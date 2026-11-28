@@ -69,7 +69,7 @@ def cases(
 
     case(sales.groupBy("category").agg(F.sum("amount").alias("total")))
 
-    # count 10
+    # count
     case(numbers.limit(10))
 
     case(appended)
