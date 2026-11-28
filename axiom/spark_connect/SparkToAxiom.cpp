@@ -21,6 +21,7 @@
 
 #include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
+#include "axiom/connectors/hive/HiveConnectorMetadata.h"
 #include "axiom/logical_plan/Expr.h"
 #include "axiom/logical_plan/NameMappings.h"
 #include "axiom/logical_plan/PlanPrinter.h"
@@ -214,7 +215,9 @@ SparkToAxiom::PlanBuilder SparkToAxiom::newBuilder() const {
   return PlanBuilder(builderContext_, /*allowAmbiguousOutputNames=*/true);
 }
 
-SparkToAxiom::Columns SparkToAxiom::columnsOf(const PlanBuilder& builder) {
+SparkToAxiom::Columns SparkToAxiom::columnsOf(
+    const PlanBuilder& builder,
+    bool hidden) {
   const auto& outputType = builder.planNode()->outputType();
   const auto names = builder.outputNames(/*includeHiddenColumns=*/true);
   const auto* mapping = builder.outputMapping();
@@ -223,7 +226,7 @@ SparkToAxiom::Columns SparkToAxiom::columnsOf(const PlanBuilder& builder) {
   columns.reserve(outputType->size());
   for (uint32_t i = 0; i < outputType->size(); ++i) {
     const auto& id = outputType->nameOf(i);
-    if (mapping->isHidden(id)) {
+    if (mapping->isHidden(id) != hidden) {
       continue;
     }
     columns.push_back(
@@ -240,9 +243,11 @@ SparkToAxiom::ExprApi SparkToAxiom::toCol(const Column& column) {
 }
 
 void SparkToAxiom::finishRelation(const SparkPlanVisitorContext& context) {
-  scope_ = columnsOf(*builder_);
+  scope_ = columnsOf(*builder_, /*hidden=*/false);
+  hiddenScope_ = columnsOf(*builder_, /*hidden=*/true);
   if (context.planId >= 0) {
     planIdOutputs_[context.planId].push_back(scope_);
+    planIdHiddenOutputs_[context.planId].push_back(hiddenScope_);
   }
 }
 
@@ -270,6 +275,16 @@ SparkToAxiom::ExprApi SparkToAxiom::toExpr(
 SparkToAxiom::LogicalPlanNodePtr SparkToAxiom::planNode() {
   if (plan_ == nullptr) {
     VELOX_CHECK(builder_.has_value(), "No relation was visited");
+    if (!isWrite_ && !hiddenScope_.empty()) {
+      // The result has the visible columns only. An output node needs any
+      // hidden columns after the visible ones, which a join interleaves.
+      std::vector<ExprApi> columns;
+      columns.reserve(scope_.size());
+      for (const auto& column : scope_) {
+        columns.push_back(toCol(column));
+      }
+      builder_->project(columns);
+    }
     plan_ = isWrite_ ? builder_->planNode() : builder_->build();
   }
   return plan_;
@@ -332,7 +347,8 @@ void SparkToAxiom::visit(
   builder_->tableScan(
       catalog,
       metadata->normalizeIdentifier(schema),
-      metadata->normalizeIdentifier(table));
+      metadata->normalizeIdentifier(table),
+      /*includeHiddenColumns=*/true);
   finishRelation(context);
   aliasOutputs_[table].push_back(scope_);
 }
@@ -404,8 +420,11 @@ void SparkToAxiom::visit(
   SparkPlanVisitor::visit(join.left(), context);
 
   // The condition reads columns of both inputs.
-  const auto rightColumns = columnsOf(right);
+  const auto rightColumns = columnsOf(right, /*hidden=*/false);
   scope_.insert(scope_.end(), rightColumns.begin(), rightColumns.end());
+  const auto rightHiddenColumns = columnsOf(right, /*hidden=*/true);
+  hiddenScope_.insert(
+      hiddenScope_.end(), rightHiddenColumns.begin(), rightHiddenColumns.end());
 
   std::optional<ExprApi> condition;
   if (join.has_join_condition()) {
@@ -661,9 +680,9 @@ void SparkToAxiom::visit(
     const spark::connect::SetOperation& setOperation,
     SparkPlanVisitorContext& context) {
   auto left = visitInput(setOperation.left_input(), context);
-  const auto leftColumns = columnsOf(left);
+  const auto leftColumns = columnsOf(left, /*hidden=*/false);
   auto right = visitInput(setOperation.right_input(), context);
-  const auto rightColumns = columnsOf(right);
+  const auto rightColumns = columnsOf(right, /*hidden=*/false);
 
   // unionByName matches the right input's columns to the left input's by name.
   // With allowMissingColumns, a column one input lacks reads as NULL there, and
@@ -810,7 +829,8 @@ void SparkToAxiom::visitProjectWithGenerator(
     unnestedNames.push_back(aliasAt(aliasOffset + 1, "value"));
   }
 
-  scope_ = columnsOf(*builder_);
+  scope_ = columnsOf(*builder_, /*hidden=*/false);
+  hiddenScope_ = columnsOf(*builder_, /*hidden=*/true);
 
   std::vector<ExprApi> projections;
   projections.reserve(otherExprs.size());
@@ -859,6 +879,20 @@ lp::ExprApi readFields(
     column = lp::Call("subscript", column, lp::Lit(field));
   }
   return column.as(nameParts.back());
+}
+
+// Returns true if 'nameParts' read a field of Spark's '_metadata' column, the
+// metadata of the file a row comes from. A column of that name in 'columns'
+// takes precedence.
+template <typename Columns>
+bool readsMetadataField(
+    std::span<const std::string> nameParts,
+    const Columns& columns) {
+  constexpr std::string_view kMetadataColumn{"_metadata"};
+  return nameParts.size() >= 2 && nameParts[0] == kMetadataColumn &&
+      std::none_of(columns.begin(), columns.end(), [&](const auto& column) {
+           return column.name == kMetadataColumn;
+         });
 }
 
 // Splits a column reference, such as 'a', 't.a' or 'a.f', into its parts.
@@ -924,8 +958,18 @@ void SparkToAxiom::visit(
         it != planIdOutputs_.end(),
         "Unable to find Spark Connect plan id: {}",
         planId);
-    expr_ = readFields(
-        bindColumn(nameParts.front(), it->second, text), nameParts, 1);
+    const auto& outputs = it->second;
+    if (std::all_of(outputs.begin(), outputs.end(), [&](const auto& columns) {
+          return readsMetadataField(nameParts, columns);
+        })) {
+      expr_ = readFields(
+          bindMetadataField(nameParts[1], planIdHiddenOutputs_.at(planId)),
+          nameParts,
+          2);
+    } else {
+      expr_ = readFields(
+          bindColumn(nameParts.front(), outputs, text), nameParts, 1);
+    }
   } else {
     expr_ = bindName(nameParts);
   }
@@ -1106,12 +1150,50 @@ SparkToAxiom::ExprApi SparkToAxiom::bindName(
       numBound = 2;
     }
   }
+  if (!expr.has_value() && readsMetadataField(nameParts, scope_)) {
+    expr = bindMetadataField(nameParts[1], {hiddenScope_});
+    numBound = 2;
+  }
   if (!expr.has_value()) {
     expr = bindColumn(nameParts[0]);
     numBound = 1;
   }
 
   return readFields(*expr, nameParts, numBound);
+}
+
+SparkToAxiom::ExprApi SparkToAxiom::bindMetadataField(
+    const std::string& field,
+    const std::vector<Columns>& candidates) const {
+  // The fields of Spark's '_metadata' and the hidden columns of a Hive table
+  // that hold them.
+  static const folly::F14FastMap<std::string_view, std::string_view> kFields{
+      {"file_path", facebook::axiom::connector::hive::HiveTable::kPath},
+      {"file_size", facebook::axiom::connector::hive::HiveTable::kFileSize},
+  };
+  const auto it = kFields.find(field);
+  VELOX_USER_CHECK(
+      it != kFields.end(), "Metadata field is not supported: {}", field);
+  const Column* match = nullptr;
+  for (const auto& columns : candidates) {
+    for (const auto& column : columns) {
+      if (column.name != it->second ||
+          (match != nullptr && match->id == column.id)) {
+        continue;
+      }
+      const bool inScope = std::any_of(
+          hiddenScope_.begin(), hiddenScope_.end(), [&](const auto& hidden) {
+            return hidden.id == column.id;
+          });
+      if (inScope) {
+        VELOX_USER_CHECK_NULL(match, "Metadata field is ambiguous: {}", field);
+        match = &column;
+      }
+    }
+  }
+  VELOX_USER_CHECK_NOT_NULL(
+      match, "Metadata field is not available in the current input: {}", field);
+  return lp::Col(match->id).as(field);
 }
 
 void SparkToAxiom::visit(
