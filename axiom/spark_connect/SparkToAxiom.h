@@ -50,7 +50,14 @@ class SparkToAxiom : public SparkPlanVisitor {
   /// @param catalog Connector to read and write tables in.
   /// @param schema Schema to read and write tables in.
   /// @param pool Memory pool for local relation and range data.
-  SparkToAxiom(std::string catalog, std::string schema, MemoryPool* pool);
+  /// @param pythonEnvironmentUri URI of the Python environment Python UDFs run
+  /// in, such as file:///usr/bin/python3. Empty if Python UDFs are not
+  /// supported.
+  SparkToAxiom(
+      std::string catalog,
+      std::string schema,
+      MemoryPool* pool,
+      std::string pythonEnvironmentUri);
 
   void visit(
       const spark::connect::Read_NamedTable& namedTable,
@@ -168,6 +175,12 @@ class SparkToAxiom : public SparkPlanVisitor {
       const spark::connect::Expression::ExpressionString& expressionString,
       SparkPlanVisitorContext& context) override;
 
+  /// Translates a plain Python UDF, as F.udf makes, into a Python call. Other
+  /// UDFs, such as pandas UDFs, are not supported.
+  void visit(
+      const spark::connect::CommonInlineUserDefinedFunction& function,
+      SparkPlanVisitorContext& context) override;
+
   void visit(
       const spark::connect::SetOperation& setOperation,
       SparkPlanVisitorContext& context) override;
@@ -247,9 +260,23 @@ class SparkToAxiom : public SparkPlanVisitor {
       const spark::connect::Project& project,
       SparkPlanVisitorContext& context);
 
+  // A Python UDF and the type its calls return.
+  struct PythonUdf {
+    facebook::axiom::logical_plan::PythonFunctionPtr function;
+    facebook::velox::TypePtr resultType;
+  };
+
   const std::string catalog_;
   const std::string schema_;
   MemoryPool* const pool_;
+  // URI of the Python environment Python UDFs run in, or empty.
+  const std::string pythonEnvironmentUri_;
+
+  // The Python UDFs the plan calls, by the name the calls use. Shared with
+  // the resolver hook of 'builderContext_', which turns a call into a Python
+  // call, so it is declared before 'builderContext_'.
+  const std::shared_ptr<folly::F14FastMap<std::string, PythonUdf>> pythonUdfs_{
+      std::make_shared<folly::F14FastMap<std::string, PythonUdf>>()};
 
   // Shared by all builders, so column IDs are unique across the plan.
   PlanBuilder::Context builderContext_;

@@ -47,6 +47,28 @@ velox::TypePtr SparkVeloxConverter::toVeloxType(
   }
 
   switch (sparkType.kind_case()) {
+    case spark::connect::DataType::kDecimal: {
+      // Spark's DecimalType() is DECIMAL(10, 0).
+      const auto& decimal = sparkType.decimal();
+      return velox::DECIMAL(
+          decimal.has_precision() ? decimal.precision() : 10,
+          decimal.has_scale() ? decimal.scale() : 0);
+    }
+    case spark::connect::DataType::kArray:
+      return velox::ARRAY(toVeloxType(sparkType.array().element_type()));
+    case spark::connect::DataType::kMap:
+      return velox::MAP(
+          toVeloxType(sparkType.map().key_type()),
+          toVeloxType(sparkType.map().value_type()));
+    case spark::connect::DataType::kStruct: {
+      std::vector<std::string> names;
+      std::vector<velox::TypePtr> types;
+      for (const auto& field : sparkType.struct_().fields()) {
+        names.push_back(field.name());
+        types.push_back(toVeloxType(field.data_type()));
+      }
+      return velox::ROW(std::move(names), std::move(types));
+    }
     default:
       VELOX_NYI(
           "Data type conversion not implemented yet for '{}'",
