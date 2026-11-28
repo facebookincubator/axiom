@@ -225,8 +225,7 @@ def cases(t: DataFrame, spark: SparkSession) -> None:
     # error: ZeroDivisionError
     case(t.select(fail(t.i)))
 
-    # A result of the wrong type fails, where Spark returns NULL (GF22).
-    # error: <lambda> result must be INTEGER: str 'x'
+    # gap: GF22
     case(t.select(F.udf(lambda v: "x", IntegerType())(t.i)))
 
     # gap: GF25

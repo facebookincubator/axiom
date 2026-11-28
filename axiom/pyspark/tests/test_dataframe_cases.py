@@ -13,7 +13,7 @@
 # limitations under the License.
 
 """Runs the case files in cases/ against Collagen and local Spark. See
-dataframe_cases.py for the file format."""
+README.md for the file format."""
 
 from __future__ import annotations
 
@@ -82,14 +82,25 @@ def _check(test: unittest.TestCase, case: Case) -> None:
     if annotations.error is not None:
         assert collagen.error is not None, "Collagen did not fail"
         test.assertIn(annotations.error, collagen.error)
+        if spark is not None:
+            test.assertIsNotNone(
+                spark.error,
+                "Spark ran: a query Spark runs and Collagen fails is a gap, "
+                "annotated with '# gap'",
+            )
         return
 
-    if annotations.count is not None:
+    if annotations.count:
         test.assertIsNone(collagen.error, f"Collagen failed: {collagen.error}")
-        test.assertEqual(len(collagen.rows), annotations.count)
+        if annotations.num_rows is not None:
+            test.assertEqual(len(collagen.rows), annotations.num_rows)
+            return
+        assert spark is not None, "A case not compared with Spark needs '# count N'"
+        test.assertIsNone(spark.error, f"Spark failed: {spark.error}")
+        test.assertEqual(len(collagen.rows), len(spark.rows))
         return
 
-    assert spark is not None, "A case not compared with Spark needs '# count'"
+    assert spark is not None, "A case not compared with Spark needs '# count N'"
     test.assertIsNone(spark.error, f"Spark failed: {spark.error}")
     if annotations.gap is not None:
         _check_gap(test, annotations.gap, collagen, spark, annotations.ordered)
