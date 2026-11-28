@@ -178,15 +178,26 @@ lp::SetOperation toSetOperation(
 SparkToAxiom::SparkToAxiom(
     std::string catalog,
     std::string schema,
-    MemoryPool* pool)
+    MemoryPool* pool,
+    std::string pythonEnvironmentUri)
     : catalog_(std::move(catalog)),
       schema_(std::move(schema)),
       pool_(pool),
+      pythonEnvironmentUri_(std::move(pythonEnvironmentUri)),
       builderContext_{
           catalog_,
           schema_,
           /*queryCtxPtr=*/nullptr,
-          &resolveSubscript,
+          [pythonUdfs = pythonUdfs_](
+              const std::string& name,
+              const std::vector<lp::ExprPtr>& args) -> lp::ExprPtr {
+            if (const auto it = pythonUdfs->find(name);
+                it != pythonUdfs->end()) {
+              return std::make_shared<lp::PythonCallExpr>(
+                  it->second.resultType, it->second.function, args);
+            }
+            return resolveSubscript(name, args);
+          },
           std::make_shared<lp::ThrowingSqlExpressionsParser>(),
           &velox::functions::prestosql::typeCoercer()} {
   builderContext_.columnsById = true;
@@ -979,6 +990,49 @@ void SparkToAxiom::visit(
   }
 
   expr_ = lp::Cast(targetType, input);
+}
+
+void SparkToAxiom::visit(
+    const spark::connect::CommonInlineUserDefinedFunction& function,
+    SparkPlanVisitorContext& context) {
+  VELOX_NYI_CHECK(
+      function.has_python_udf(),
+      "Java and Scala UDFs are not supported: {}",
+      function.function_name());
+  const auto& udf = function.python_udf();
+  // PySpark's PythonEvalType.SQL_BATCHED_UDF: a function of one row's values.
+  constexpr int32_t kBatchedUdf{100};
+  VELOX_NYI_CHECK_EQ(
+      udf.eval_type(),
+      kBatchedUdf,
+      "Pandas and Arrow UDFs are not supported: {}",
+      function.function_name());
+  VELOX_USER_CHECK(
+      !pythonEnvironmentUri_.empty(),
+      "Python UDFs are not supported without a Python environment: {}",
+      function.function_name());
+
+  std::vector<ExprApi> args;
+  args.reserve(function.arguments().size());
+  for (const auto& argument : function.arguments()) {
+    args.push_back(toExpr(argument, context));
+  }
+
+  // Each UDF gets a name of its own, so UDFs that share a name, as lambdas
+  // do, stay apart.
+  auto name = fmt::format("__python_udf_{}", pythonUdfs_->size());
+  pythonUdfs_->emplace(
+      name,
+      PythonUdf{
+          std::make_shared<lp::PythonFunction>(lp::PythonFunction{
+              .name = function.function_name(),
+              .pickledFunction = udf.command(),
+              .environmentUri = pythonEnvironmentUri_,
+              .pythonVersion = udf.python_ver(),
+              .deterministic = function.deterministic(),
+          }),
+          SparkVeloxConverter::toVeloxType(udf.output_type())});
+  expr_ = lp::Call(std::move(name), args);
 }
 
 namespace {
