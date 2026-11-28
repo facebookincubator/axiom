@@ -32,7 +32,6 @@ def cases(spark: SparkSession) -> None:
 
     case(spark.range(0, 100, 25))
 
-    # gap: GF12
     case(spark.range(5, 5))
 
     case(spark.range(1, 2))
@@ -40,3 +39,10 @@ def cases(spark: SparkSession) -> None:
     case(spark.range(10).filter(F.col("id") > 5))
 
     case(spark.range(3).select((F.col("id") * 2).alias("doubled")))
+
+    # A result larger than the 128 MB a gRPC client accepts in one message,
+    # made of parts that each fit in one. Its 150 MB of rows are too many to
+    # compare quickly, so the case compares row counts.
+    part = spark.range(30_000).select(F.repeat(F.lit("x"), 1_000).alias("s"))
+    # count
+    case(part.union(part).union(part).union(part).union(part))
