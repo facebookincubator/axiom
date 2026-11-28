@@ -17,6 +17,7 @@ from __future__ import annotations
 import importlib.resources
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -25,6 +26,7 @@ import psutil
 from pyspark.sql.connect.session import SparkSession
 
 COLLAGEN_SERVER = "collagen_server"
+PYTHON_INTERPRETER = "python_interpreter"
 
 # The tests run in a time zone that is ahead of UTC by a fraction of an hour,
 # whatever the machine's. A result that ignores the time zone, or assumes
@@ -49,6 +51,13 @@ def collagen_server_path() -> str:
     return str(importlib.resources.files(__package__).joinpath(COLLAGEN_SERVER))
 
 
+def python_interpreter_path() -> str:
+    """Returns the interpreter the server runs Python UDFs in: the one packaged
+    next to this file, else this process's own, as in a CMake build."""
+    path = importlib.resources.files(__package__).joinpath(PYTHON_INTERPRETER)
+    return str(path) if path.is_file() else sys.executable
+
+
 def detect_server_port(pid: int, timeout: float = 60.0) -> int:
     start = time.time()
     while time.time() - start < timeout:
@@ -68,7 +77,12 @@ class CollagenServer:
     reads from the catalog and schema in 'options'."""
 
     def __init__(self, options: dict[str, str | int]) -> None:
-        server_args = [f"--{k}={v}" for k, v in {**options, "port": 0}.items()]
+        server_options = {
+            **options,
+            "port": 0,
+            "python_environment": f"file://{python_interpreter_path()}",
+        }
+        server_args = [f"--{k}={v}" for k, v in server_options.items()]
         # The server's output goes to a file, not a pipe: a pipe nobody reads
         # until the server stops fills up and blocks the server mid-request.
         self._output = tempfile.TemporaryFile()

@@ -65,6 +65,42 @@ TEST_F(SparkVeloxConverterTest, toVeloxTypeFromDataType) {
 
   dataType.mutable_null();
   EXPECT_EQ(velox::UNKNOWN(), SparkVeloxConverter::toVeloxType(dataType));
+
+  // DecimalType() is DECIMAL(10, 0).
+  dataType.mutable_decimal();
+  EXPECT_EQ(
+      *velox::DECIMAL(10, 0), *SparkVeloxConverter::toVeloxType(dataType));
+  dataType.mutable_decimal()->set_precision(20);
+  dataType.mutable_decimal()->set_scale(3);
+  EXPECT_EQ(
+      *velox::DECIMAL(20, 3), *SparkVeloxConverter::toVeloxType(dataType));
+
+  spark::connect::DataType array;
+  array.mutable_array()->mutable_element_type()->mutable_integer();
+  EXPECT_EQ(
+      *velox::ARRAY(velox::INTEGER()),
+      *SparkVeloxConverter::toVeloxType(array));
+
+  spark::connect::DataType map;
+  map.mutable_map()->mutable_key_type()->mutable_string();
+  *map.mutable_map()->mutable_value_type() = array;
+  EXPECT_EQ(
+      *velox::MAP(velox::VARCHAR(), velox::ARRAY(velox::INTEGER())),
+      *SparkVeloxConverter::toVeloxType(map));
+
+  spark::connect::DataType row;
+  auto* first = row.mutable_struct_()->add_fields();
+  first->set_name("x");
+  first->mutable_data_type()->mutable_long_();
+  auto* second = row.mutable_struct_()->add_fields();
+  second->set_name("y");
+  *second->mutable_data_type() = map;
+  EXPECT_EQ(
+      *velox::ROW(
+          {"x", "y"},
+          {velox::BIGINT(),
+           velox::MAP(velox::VARCHAR(), velox::ARRAY(velox::INTEGER()))}),
+      *SparkVeloxConverter::toVeloxType(row));
 }
 
 TEST_F(SparkVeloxConverterTest, toVeloxTypeFromLiteral) {

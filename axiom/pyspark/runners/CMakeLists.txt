@@ -18,6 +18,7 @@ target_link_libraries(
   collagen_runners
   axiom_runner_local_runner
   axiom_optimizer_multifragment_plan
+  velox_exec_python
   velox_memory
   velox_vector
   Folly::folly

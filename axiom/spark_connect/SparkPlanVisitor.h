@@ -384,6 +384,10 @@ class SparkPlanVisitor {
         visit(expression.expression_string(), context);
         break;
 
+      case spark::connect::Expression::kCommonInlineUserDefinedFunction:
+        visit(expression.common_inline_user_defined_function(), context);
+        break;
+
       case spark::connect::Expression::EXPR_TYPE_NOT_SET:
         VELOX_USER_FAIL(
             "Expression type not set for plan node '{}'.", context.planId);
@@ -457,6 +461,14 @@ class SparkPlanVisitor {
       SparkPlanVisitorContext& context) {
     // Visit the expression being cast
     visit(cast.expr(), context);
+  }
+
+  virtual void visit(
+      const spark::connect::CommonInlineUserDefinedFunction& function,
+      SparkPlanVisitorContext& context) {
+    for (const auto& argument : function.arguments()) {
+      visit(argument, context);
+    }
   }
 };
 
