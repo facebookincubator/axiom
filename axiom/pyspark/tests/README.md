@@ -61,7 +61,7 @@ table back.
 
 `setup()` also runs once per session, so each engine writes and reads its own
 copy of every table `setup()` saves. Collagen's local-hive catalog keeps its
-files in a temporary directory the server creates; local Spark keeps its files
+files in a temporary directory the test harness creates; local Spark keeps its files
 in another, its `spark.sql.warehouse.dir`. Values that depend on the copy, such
 as file paths and sizes, differ between the engines, so a case compares only
 what holds for both.

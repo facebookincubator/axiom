@@ -17,6 +17,7 @@
 #include "axiom/cli/Connectors.h"
 
 #include <folly/system/HardwareConcurrency.h>
+#include "axiom/application/CatalogProperties.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/connectors/file/FileConnector.h"
 #include "axiom/connectors/file/core/FileConnectorMetadata.h"
@@ -124,6 +125,28 @@ Connectors::registerLocalHiveConnector(
                    : velox::memory::memoryManager()->addRootPool()));
 
   return connector;
+}
+
+void Connectors::registerCatalogs(std::string_view etcDir) {
+  for (const auto& catalog : application::loadCatalogProperties(etcDir)) {
+    registerConnector(
+        catalog.connectorName, catalog.connectorConfig, catalog.catalogName);
+  }
+  for (const auto& catalog : defaultCatalogs()) {
+    const std::string catalogName{catalog.catalogName};
+    if (metadataRegistry().find(catalogName) == nullptr) {
+      registerConnector(catalog.connectorName, {}, catalogName);
+    }
+  }
+}
+
+std::span<const Connectors::DefaultCatalog> Connectors::defaultCatalogs()
+    const {
+  static constexpr std::array<DefaultCatalog, 2> kDefaultCatalogs{{
+      {.catalogName = kTpchConnectorId, .connectorName = "tpch"},
+      {.catalogName = kTestConnectorId, .connectorName = "test"},
+  }};
+  return kDefaultCatalogs;
 }
 
 std::shared_ptr<velox::connector::Connector> Connectors::registerConnector(

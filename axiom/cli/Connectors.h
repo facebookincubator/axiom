@@ -18,6 +18,7 @@
 
 #include <folly/container/F14Map.h>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -85,6 +86,18 @@ class Connectors {
       const std::string& connectorId = kLocalHiveConnectorId,
       std::shared_ptr<velox::memory::MemoryPool> rootPool = nullptr);
 
+  /// A catalog registerCatalogs() registers unless a catalog file replaces it.
+  struct DefaultCatalog {
+    std::string_view catalogName;
+    std::string_view connectorName;
+  };
+
+  /// Registers a catalog for each `.properties` file under `etcDir`, then each
+  /// of defaultCatalogs() the registries don't hold yet, so a file named after
+  /// a default catalog replaces it. An empty `etcDir` registers only the
+  /// default catalogs, each with an empty config.
+  void registerCatalogs(std::string_view etcDir);
+
   /// Registers a connector from configuration properties.
   ///
   /// Delegates to specific registration helpers for each supported connector
@@ -97,7 +110,7 @@ class Connectors {
   /// this typically includes hive_local_data_path and optionally
   /// hive_local_file_format. The `connectorId` is the catalog name used to
   /// reference this connector in queries.
-  std::shared_ptr<velox::connector::Connector> registerConnector(
+  virtual std::shared_ptr<velox::connector::Connector> registerConnector(
       std::string_view connectorName,
       const folly::F14FastMap<std::string, std::string>& connectorConfig,
       const std::string& connectorId);
@@ -114,6 +127,9 @@ class Connectors {
   void registerFileConnector(const std::string& connectorId = "file");
 
  protected:
+  /// The catalogs registerCatalogs() registers by default: `tpch` and `test`.
+  virtual std::span<const DefaultCatalog> defaultCatalogs() const;
+
   /// Initialize file formats and ioExecutor. Must be called before
   /// registering any connectors.
   void initialize();

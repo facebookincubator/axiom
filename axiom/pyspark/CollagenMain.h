@@ -20,6 +20,7 @@
 #include <memory>
 #include <string>
 
+#include "axiom/cli/Connectors.h"
 #include "axiom/pyspark/CollagenService.h"
 
 namespace axiom::collagen {
@@ -32,7 +33,7 @@ class CollagenMain {
       std::string schema,
       int port);
 
-  virtual ~CollagenMain();
+  virtual ~CollagenMain() = default;
 
   virtual void init();
 
@@ -41,14 +42,15 @@ class CollagenMain {
  protected:
   virtual void initMemory();
   virtual void registerRunner();
-  virtual void registerSerde();
   virtual void registerFileSystems();
-  virtual void registerConnector();
   virtual void registerFunctions();
 
-  void registerTpchConnector();
-  void registerTestConnector();
-  void registerLocalHiveConnector();
+  // Returns the helper that registers the catalogs of --etc_dir and the
+  // default catalogs into the global registries.
+  virtual std::unique_ptr<facebook::axiom::Connectors> makeConnectors();
+
+  // Registers the catalogs, and checks that 'catalog_' is one of them.
+  void registerCatalogs();
 
   const std::string runnerId_;
   const std::string catalog_;

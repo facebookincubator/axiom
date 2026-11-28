@@ -51,19 +51,12 @@ target_link_libraries(
   collagen_main
   collagen_service
   collagen_runners
+  axiom_cli
   axiom_connectors
-  axiom_hive_connector_metadata
-  axiom_tpch_connector_metadata
-  axiom_test_connector
   axiom_optimizer_core
   axiom_functions_sparksql
   velox_connector_registry
-  velox_hive_connector
-  velox_tpch_connector
-  velox_dwio_common
-  velox_dwio_dwrf_reader
-  velox_dwio_dwrf_writer
-  velox_dwio_parquet_reader
+  velox_file
   velox_functions_spark
   velox_functions_spark_aggregates
   velox_functions_spark_window

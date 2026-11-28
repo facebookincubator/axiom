@@ -22,20 +22,12 @@
 #include <gflags/gflags.h>
 #include <glog/logging.h>
 
-#include "axiom/connectors/ConnectorMetadata.h"
-#include "axiom/connectors/hive/LocalHiveConnectorMetadata.h"
-#include "axiom/connectors/tests/TestConnector.h"
-#include "axiom/connectors/tpch/TpchConnectorMetadata.h"
+#include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/functions/sparksql/SparkFunctions.h"
 #include "axiom/pyspark/runners/LocalRunner.h"
+#include "velox/common/base/Exceptions.h"
+#include "velox/common/file/FileSystems.h"
 #include "velox/common/memory/Memory.h"
-#include "velox/connectors/hive/HiveConnector.h"
-#include "velox/connectors/tpch/TpchConnector.h"
-#include "velox/dwio/common/FileSink.h"
-#include "velox/dwio/dwrf/RegisterDwrfReader.h"
-#include "velox/dwio/dwrf/RegisterDwrfWriter.h"
-#include "velox/dwio/parquet/RegisterParquetReader.h"
-#include "velox/dwio/parquet/RegisterParquetWriter.h"
 #include "velox/functions/axiom/Register.h"
 #include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
 #include "velox/functions/prestosql/window/WindowFunctionsRegistration.h"
@@ -45,23 +37,12 @@
 #include "velox/serializers/PrestoSerializer.h"
 
 DEFINE_string(
-    local_hive_data_path,
+    etc_dir,
     "",
-    "Path for local-hive connector data. If empty, a temp directory is created.");
+    "Directory of catalog .properties files, one per catalog, as in "
+    "etc/catalog of a Presto server.");
 
 namespace axiom::collagen {
-namespace {
-
-std::string makeDataDirectory() {
-  char dirname[] = "/tmp/collagen_hive_XXXXXX";
-  char* dir = mkdtemp(dirname);
-  if (dir == nullptr) {
-    LOG(FATAL) << "Failed to create temp directory for LocalHiveConnector";
-  }
-  return std::string(dir);
-}
-
-} // namespace
 
 CollagenMain::CollagenMain(
     std::string runnerId,
@@ -73,20 +54,14 @@ CollagenMain::CollagenMain(
       schema_(std::move(schema)),
       port_(port) {}
 
-CollagenMain::~CollagenMain() {
-  facebook::axiom::connector::ConnectorMetadata::unregisterMetadata(catalog_);
-  facebook::velox::connector::unregisterConnector(catalog_);
-}
-
 void CollagenMain::init() {
   LOG(INFO) << "Starting Collagen service with catalog=" << catalog_
             << ", schema=" << schema_ << ", runner=" << runnerId_;
 
   initMemory();
   registerRunner();
-  registerSerde();
   registerFileSystems();
-  registerConnector();
+  registerCatalogs();
   registerFunctions();
 
   std::string serverAddress(fmt::format("0.0.0.0:{}", port_));
@@ -124,92 +99,23 @@ void CollagenMain::registerRunner() {
   }
 }
 
-void CollagenMain::registerSerde() {
-  facebook::velox::core::PlanNode::registerSerDe();
-  facebook::velox::Type::registerSerDe();
-  facebook::velox::common::Filter::registerSerDe();
-  facebook::velox::connector::hive::HiveConnector::registerSerDe();
-  facebook::velox::core::ITypedExpr::registerSerDe();
-}
-
 void CollagenMain::registerFileSystems() {
   facebook::velox::filesystems::registerLocalFileSystem();
-  facebook::velox::dwio::common::registerFileSinks();
-  facebook::velox::dwrf::registerDwrfReaderFactory();
-  facebook::velox::dwrf::registerDwrfWriterFactory();
-  facebook::velox::parquet::registerParquetReaderFactory();
-  facebook::velox::parquet::registerParquetWriterFactory();
 }
 
-void CollagenMain::registerTestConnector() {
-  auto connector =
-      std::make_shared<facebook::axiom::connector::TestConnector>(catalog_);
-
-  connector->addTable(
-      "training_table",
-      facebook::velox::ROW({"viewer_rid"}, {facebook::velox::BIGINT()}));
-  connector->addTable(
-      "feature_table",
-      facebook::velox::ROW({"primary_rid"}, {facebook::velox::BIGINT()}));
-
-  facebook::velox::connector::registerConnector(connector);
-  facebook::axiom::connector::ConnectorMetadata::registerMetadata(
-      catalog_, connector->metadata());
+std::unique_ptr<facebook::axiom::Connectors> CollagenMain::makeConnectors() {
+  return std::make_unique<facebook::axiom::Connectors>(
+      facebook::velox::connector::ConnectorRegistry::global(),
+      facebook::axiom::connector::ConnectorMetadataRegistry::global());
 }
 
-void CollagenMain::registerTpchConnector() {
-  auto emptyConfig = std::make_shared<facebook::velox::config::ConfigBase>(
-      std::unordered_map<std::string, std::string>{});
-
-  facebook::velox::connector::tpch::TpchConnectorFactory factory;
-  auto tpchConnector = factory.newConnector(catalog_, emptyConfig);
-  facebook::velox::connector::registerConnector(tpchConnector);
-
-  facebook::axiom::connector::ConnectorMetadata::registerMetadata(
-      catalog_,
-      std::make_shared<facebook::axiom::connector::tpch::TpchConnectorMetadata>(
-          dynamic_cast<facebook::velox::connector::tpch::TpchConnector*>(
-              tpchConnector.get())));
-}
-
-void CollagenMain::registerLocalHiveConnector() {
-  std::string dataPath = FLAGS_local_hive_data_path.empty()
-      ? makeDataDirectory()
-      : FLAGS_local_hive_data_path;
-
-  std::unordered_map<std::string, std::string> connectorConfig = {
-      {facebook::axiom::connector::hive::HiveMetadataConfig::kLocalDataPath,
-       dataPath},
-      {facebook::axiom::connector::hive::HiveMetadataConfig::kLocalFileFormat,
-       "dwrf"},
-  };
-  auto config = std::make_shared<facebook::velox::config::ConfigBase>(
-      std::move(connectorConfig));
-
-  facebook::velox::connector::hive::HiveConnectorFactory factory;
-  auto hiveConnector = factory.newConnector(catalog_, config);
-  facebook::velox::connector::registerConnector(hiveConnector);
-
-  facebook::axiom::connector::ConnectorMetadata::registerMetadata(
-      catalog_,
-      std::make_shared<
-          facebook::axiom::connector::hive::LocalHiveConnectorMetadata>(
-          dynamic_cast<facebook::velox::connector::hive::HiveConnector*>(
-              hiveConnector.get()),
-          facebook::velox::memory::memoryManager()->addRootPool()));
-}
-
-void CollagenMain::registerConnector() {
-  if (catalog_ == "test") {
-    registerTestConnector();
-  } else if (catalog_ == "tpch") {
-    registerTpchConnector();
-  } else if (catalog_ == "local-hive") {
-    registerLocalHiveConnector();
-  } else {
-    LOG(FATAL) << "Unknown catalog: " << catalog_
-               << ". OSS supported catalogs: test, tpch, local-hive";
-  }
+void CollagenMain::registerCatalogs() {
+  makeConnectors()->registerCatalogs(FLAGS_etc_dir);
+  VELOX_USER_CHECK_NOT_NULL(
+      facebook::axiom::connector::ConnectorMetadataRegistry::global().find(
+          catalog_),
+      "Catalog not found: {}",
+      catalog_);
 }
 
 void CollagenMain::registerFunctions() {

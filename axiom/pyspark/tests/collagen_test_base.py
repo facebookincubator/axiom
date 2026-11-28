@@ -77,10 +77,21 @@ class CollagenServer:
     reads from the catalog and schema in 'options'."""
 
     def __init__(self, options: dict[str, str | int]) -> None:
+        # The local-hive catalog keeps its tables in a directory of its own.
+        self._etc_dir = tempfile.TemporaryDirectory()
+        with open(
+            os.path.join(self._etc_dir.name, "local-hive.properties"), "w"
+        ) as file:
+            file.write(
+                "connector.name=hive\n"
+                f"hive_local_data_path={tempfile.mkdtemp(dir=self._etc_dir.name)}\n"
+                "hive_local_file_format=dwrf\n"
+            )
         server_options = {
             **options,
             "port": 0,
             "python_environment": f"file://{python_interpreter_path()}",
+            "etc_dir": self._etc_dir.name,
         }
         server_args = [f"--{k}={v}" for k, v in server_options.items()]
         # The server's output goes to a file, not a pipe: a pipe nobody reads
@@ -108,6 +119,7 @@ class CollagenServer:
         self._output.seek(0)
         output = self._output.read().decode("utf-8")
         self._output.close()
+        self._etc_dir.cleanup()
         return output
 
 
