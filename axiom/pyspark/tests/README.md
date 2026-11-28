@@ -55,6 +55,10 @@ floating-point values included.
 Each case runs in its own try block, so a case that fails, even while building
 its DataFrame, does not stop the others.
 
+A case may also be a write, such as `df.writeTo("t").append()`. It returns no
+columns or rows, so the case checks only whether it runs; a later case reads the
+table back.
+
 `setup()` also runs once per session, so each engine writes and reads its own
 copy of every table `setup()` saves. Collagen's local-hive catalog keeps its
 files in a temporary directory the server creates; local Spark keeps its files
@@ -70,8 +74,8 @@ A case file may set:
 - `CATALOG` and `SCHEMA`: where Collagen reads tables; `test` and `default` by
   default.
 - `COMPARE_WITH_SPARK = False`: the cases run only in Collagen, for data local
-  Spark does not have, such as TPC-H. Every case then needs a `# count N` or a
-  `# error` annotation, which check only Collagen.
+  Spark does not have, such as TPC-H. Every case then needs a `# count N`, a
+  `# error` or a `# gap` annotation for a GF gap, which check only Collagen.
 
 ## Annotations
 
@@ -85,7 +89,7 @@ directly above the case; other comment lines are prose.
 | `# ordered` | Passes if both run and return the same columns and the same rows in the same order. For a query whose row order is part of its answer, such as one ending in `orderBy`. |
 | `# count [N]` | With N, passes if Collagen runs and returns N rows; Spark's outcome is not checked. Without N, passes if both run and return the same number of rows. The values are not compared. For a query whose rows are not determined, such as a `limit` without an order, or a result too large to compare quickly; with N, also for a query Spark cannot run, such as one that uses an API local Spark lacks. |
 | `# show [N] [truncate=K] [vertical]` | Passes if both run and `DataFrame.show(N, truncate=K, vertical)` prints the same text. N is 20 and K is 20 by default. For checking how values are printed. |
-| `# gap: <ID>` | Passes while Collagen shows gap `<ID>` from [Gaps.md](../../spark_connect/docs/Gaps.md) and Spark runs. For a GF gap, Collagen fails, with any error; for a GC gap, Collagen runs and returns a different result. |
+| `# gap: <ID> [<message>]` | Passes while Collagen shows gap `<ID>` from [Gaps.md](../../spark_connect/docs/Gaps.md) and Spark runs. For a GF gap, Collagen fails, with an error containing `<message>` if given; for a GC gap, Collagen runs and returns a different result. |
 
 A `# gap` case fails once Collagen matches Spark, so a fix also removes the
 annotation and the entry in Gaps.md.

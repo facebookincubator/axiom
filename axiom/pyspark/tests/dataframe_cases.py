@@ -38,8 +38,9 @@ from .collagen_test_base import TIME_ZONE
 Session = SparkSession | ConnectSparkSession
 
 
-def case(df: DataFrame) -> None:
-    """Marks a case in cases(). The runner reads it from the source."""
+def case(df: DataFrame | None) -> None:
+    """Marks a case in cases(): a DataFrame, or a write, which returns None.
+    The runner reads it from the source."""
 
 
 @dataclasses.dataclass
@@ -58,6 +59,8 @@ class Annotations:
     # The number of rows '# count N' expects of Collagen, instead of Spark's.
     num_rows: int | None = None
     gap: str | None = None
+    # The error message '# gap: GF<n> <message>' expects of Collagen.
+    gap_error: str | None = None
     show: ShowOptions | None = None
 
 
@@ -121,7 +124,9 @@ def _annotations(lines: list[str], line: int, file: str) -> Annotations:
             if text != "count":
                 annotations.num_rows = int(text[len("count ") :])
         elif text.startswith("gap:"):
-            annotations.gap = text[len("gap:") :].strip()
+            gap, _, message = text[len("gap:") :].strip().partition(" ")
+            annotations.gap = gap
+            annotations.gap_error = message.strip() or None
         elif text == "show" or text.startswith("show "):
             annotations.show = _show_options(text.split()[1:])
         index -= 1
@@ -165,9 +170,12 @@ def evaluate(
     show: ShowOptions | None,
 ) -> Outcome:
     """Evaluates 'expression', which yields a DataFrame, and collects it, or
-    with 'show' returns the text DataFrame.show() prints as the only row."""
+    with 'show' returns the text DataFrame.show() prints as the only row. A
+    write yields None; its outcome has no columns or rows."""
     try:
         df = eval(compile(ast.Expression(expression), file, "eval"), namespace)
+        if df is None:
+            return Outcome()
         if show is not None:
             return Outcome(
                 columns=[("show_string", "string")], rows=[(_show_string(df, show),)]

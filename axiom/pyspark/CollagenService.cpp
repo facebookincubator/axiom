@@ -126,23 +126,27 @@ CollagenService::CollagenService(
   }
 }
 
-facebook::axiom::logical_plan::LogicalPlanNodePtr CollagenService::translate(
+CollagenService::Translation CollagenService::translate(
     const spark::connect::Plan& plan) const {
   spark_connect::SparkToAxiom converter(
       catalog_, schema_, pool_.get(), FLAGS_python_environment);
   spark_connect::SparkPlanVisitorContext context;
   converter.visit(plan, context);
-  return converter.planNode();
+  return {
+      .plan = converter.planNode(),
+      .writeTarget = converter.writeTarget(),
+  };
 }
 
 PlanAndStats CollagenService::plan(
-    const facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
+    const Translation& translation,
     const Query& query) const {
   const auto& queryCtx = query.runner->queryCtx();
   auto options = runner::planOptions(runnerId_);
   options.queryId = queryCtx->queryId();
   return optimize(
-      logicalPlan,
+      translation.plan,
+      translation.writeTarget.tableOptions,
       pool_.get(),
       functionRegistry_,
       options,
@@ -152,7 +156,9 @@ PlanAndStats CollagenService::plan(
 }
 
 CollagenService::Query CollagenService::startQuery(
-    const std::string& sessionId) {
+    const std::string& sessionId,
+    const facebook::axiom::connector::ConnectorProperties&
+        connectorProperties) {
   const facebook::axiom::SessionConfig session =
       sessions_.withRLock([&](const auto& sessions) {
         auto it = sessions.find(sessionId);
@@ -160,19 +166,24 @@ CollagenService::Query CollagenService::startQuery(
                                     : it->second.session();
       });
   using facebook::axiom::application::SessionProperties;
-  auto connectorProperties = SessionProperties::connectorProperties(
+  auto properties = SessionProperties::connectorProperties(
       session,
       facebook::axiom::connector::ConnectorMetadataRegistry::global().ids());
+  for (const auto& [connectorId, values] : connectorProperties) {
+    for (const auto& [name, value] : values) {
+      properties[connectorId][name] = value;
+    }
+  }
   auto runner = runner::buildRunner(
       runnerId_,
       queryIdGenerator_.createNextQueryId(),
       SessionProperties::queryConfig(
           session, kExecutionPrefix, kSparkFunctionsPrefix),
-      connectorProperties,
+      properties,
       rootPool_);
   return {
       .optimizerProperties = session.effectiveValues(kOptimizerPrefix),
-      .connectorProperties = std::move(connectorProperties),
+      .connectorProperties = std::move(properties),
       .runner = std::move(runner),
   };
 }
@@ -189,10 +200,11 @@ grpc::Status CollagenService::ExecutePlan(
   velox::RowTypePtr outputType;
   PlanAndStats veloxPlanStats;
   try {
-    query = startQuery(request->session_id());
-    const auto logicalPlan = translate(request->plan());
-    outputType = logicalPlan->outputType();
-    veloxPlanStats = plan(logicalPlan, query);
+    const auto translation = translate(request->plan());
+    query = startQuery(
+        request->session_id(), translation.writeTarget.connectorProperties);
+    outputType = translation.plan->outputType();
+    veloxPlanStats = plan(translation, query);
 
     if (veloxPlanStats.plan == nullptr) {
       return grpc::Status(
@@ -277,18 +289,19 @@ grpc::Status CollagenService::AnalyzePlan(
         spark::connect::AnalyzePlanRequest::kSchema) {
       *response->mutable_schema()->mutable_schema() =
           spark_connect::SparkVeloxConverter::toSparkType(
-              translate(request->schema().plan())->outputType());
+              translate(request->schema().plan()).plan->outputType());
       return grpc::Status::OK;
     }
 
     std::string logicalPlanStr;
     switch (request->analyze_case()) {
       case spark::connect::AnalyzePlanRequest::kExplain: {
-        const auto query = startQuery(request->session_id());
-        const auto logicalPlan = translate(request->explain().plan());
-        logicalPlanStr =
-            facebook::axiom::logical_plan::PlanPrinter::toText(*logicalPlan);
-        veloxPlanStats = plan(logicalPlan, query);
+        const auto translation = translate(request->explain().plan());
+        const auto query = startQuery(
+            request->session_id(), translation.writeTarget.connectorProperties);
+        logicalPlanStr = facebook::axiom::logical_plan::PlanPrinter::toText(
+            *translation.plan);
+        veloxPlanStats = plan(translation, query);
         break;
       }
 

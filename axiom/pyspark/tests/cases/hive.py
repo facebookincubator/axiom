@@ -15,6 +15,8 @@
 
 # Tables that setup() writes to the catalog and reads back.
 
+import os
+import tempfile
 import uuid
 
 from axiom.pyspark.tests.dataframe_cases import case
@@ -23,8 +25,12 @@ from pyspark.sql import DataFrame, functions as F, SparkSession
 CATALOG = "local-hive"
 
 
+def _name() -> str:
+    return f"t_{uuid.uuid4().hex[:8]}"
+
+
 def _write(spark: SparkSession, rows: list[tuple], columns: list[str]) -> str:
-    name = f"t_{uuid.uuid4().hex[:8]}"
+    name = _name()
     spark.createDataFrame(rows, columns).write.mode("error").saveAsTable(name)
     return name
 
@@ -59,7 +65,11 @@ def setup(spark: SparkSession) -> dict[str, DataFrame]:
 
 
 def cases(
-    people: DataFrame, sales: DataFrame, numbers: DataFrame, appended: DataFrame
+    spark: SparkSession,
+    people: DataFrame,
+    sales: DataFrame,
+    numbers: DataFrame,
+    appended: DataFrame,
 ) -> None:
     case(people)
 
@@ -114,3 +124,40 @@ def cases(
 
     # error: Metadata field is ambiguous: file_path
     case(numbers.join(appended, F.length("_metadata.file_path") > 0))
+
+    # A table partitioned by a column has the column last.
+    partitioned = _name()
+    case(
+        spark.createDataFrame(
+            [("2025-01-01", 1, "a"), ("2025-01-02", 2, "b")], ["ds", "id", "value"]
+        )
+        .writeTo(partitioned)
+        .using("parquet")
+        .partitionedBy(F.col("ds"))
+        .create()
+    )
+
+    case(spark.read.table(partitioned))
+
+    qualified = _name()
+    case(people.write.saveAsTable(f"default.{qualified}"))
+
+    case(spark.read.table(qualified))
+
+    # gap: GF10 df.write.partitionBy is not supported
+    case(sales.write.partitionBy("category").saveAsTable(_name()))
+
+    # gap: GF10 df.write.bucketBy is not supported
+    case(sales.write.bucketBy(2, "category").saveAsTable(_name()))
+
+    # gap: GF10 df.write.insertInto is not supported
+    case(sales.write.insertInto(_write(spark, [("A", 1)], ["category", "amount"])))
+
+    # gap: GF10 df.write with mode overwrite is not supported
+    case(sales.write.mode("overwrite").saveAsTable(_name()))
+
+    # gap: GF10 df.write with mode ignore is not supported
+    case(sales.write.mode("ignore").saveAsTable(_name()))
+
+    # gap: GF10 Writing to a path is not supported
+    case(sales.write.parquet(os.path.join(tempfile.mkdtemp(), "sales")))

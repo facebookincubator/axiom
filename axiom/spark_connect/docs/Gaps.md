@@ -27,7 +27,7 @@ runs. A new gap takes the next number.
 | GF7 | Sort and filter on a column a projection dropped fail |
 | GF8 | `explode_outer` and `posexplode_outer` fail |
 | GF9 | A join on USING columns fails |
-| GF10 | Writes support only append and error-if-exists |
+| GF10 | `df.write` supports only `saveAsTable` creating an unpartitioned table or appending |
 | GC11 | `posexplode` returns the position as BIGINT |
 | GC13 | TIMESTAMP values come back in UTC |
 | GF14 | A map lookup that returns an array fails |
@@ -43,6 +43,8 @@ runs. A new gap takes the next number.
 | GF25 | `createDataFrame` with a decimal column fails |
 | GF26 | A `_metadata` field other than `file_path` and `file_size` fails |
 | GF27 | Setting a session time zone other than UTC, or case-insensitive column names, fails |
+| GF28 | `df.writeTo` supports only `create`, `append` and `overwritePartitions`, with plain partition columns |
+| GF29 | Appending to a partition that exists fails |
 
 ## Details
 
@@ -121,7 +123,7 @@ df1.join(df2, "id")
 Collagen fails as not implemented. A join condition, such as
 `df1.id == df2.id`, works.
 
-### GF10: Writes support only append and error-if-exists
+### GF10: `df.write` supports only `saveAsTable` creating an unpartitioned table or appending
 
 ```python
 df.write.mode("overwrite").saveAsTable("t")
@@ -130,8 +132,11 @@ df.write.mode("overwrite").saveAsTable("t")
 Collagen fails as not implemented for:
 
 - the overwrite and ignore modes;
-- writes to a path;
-- schema-qualified table names.
+- `partitionBy`, `bucketBy` and `sortBy`;
+- `insertInto`;
+- writes to a path.
+
+`df.writeTo` creates partitioned tables and overwrites partitions.
 
 ### GC11: `posexplode` returns the position as BIGINT
 
@@ -303,3 +308,26 @@ queries in UTC and resolves column names with regard to case, so it accepts
 these settings only with the values `UTC` and `true`, and they read back as
 those values when not set. Spark's default for `spark.sql.caseSensitive` is
 `false`.
+
+### GF28: `df.writeTo` supports only `create`, `append` and `overwritePartitions`, with plain partition columns
+
+```python
+df.writeTo("t").partitionedBy(F.years("ts")).create()
+df.writeTo("t").overwrite(F.col("ds") == "2025-01-01")
+```
+
+Collagen fails as not implemented for:
+
+- `replace`, `createOrReplace` and `overwrite`;
+- partition transforms, such as `years` and `bucket`;
+- `tableProperty`.
+
+### GF29: Appending to a partition that exists fails
+
+```python
+df.writeTo("t").append()
+```
+
+Collagen fails when `df` has rows for a partition `t` already has. It appends
+rows only to new partitions. `overwritePartitions` replaces the rows of the
+partitions it writes.

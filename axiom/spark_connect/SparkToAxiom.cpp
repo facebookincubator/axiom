@@ -18,6 +18,7 @@
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <folly/String.h>
+#include <folly/container/F14Set.h>
 
 #include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
@@ -29,6 +30,7 @@
 #include "axiom/sql/spark/SparkFunctions.h"
 #include "axiom/sql/spark/SparkSqlParser.h"
 #include "velox/common/base/Exceptions.h"
+#include "velox/connectors/hive/HiveConfig.h"
 #include "velox/functions/prestosql/coercion/PrestoCoercions.h"
 #include "velox/type/tz/TimeZoneMap.h"
 #include "velox/vector/FlatVector.h"
@@ -116,12 +118,14 @@ lp::WriteKind toWriteKind(spark::connect::WriteOperation::SaveMode mode) {
   switch (mode) {
     case spark::connect::WriteOperation::SAVE_MODE_APPEND:
       return lp::WriteKind::kInsert;
+    case spark::connect::WriteOperation::SAVE_MODE_UNSPECIFIED:
     case spark::connect::WriteOperation::SAVE_MODE_ERROR_IF_EXISTS:
       return lp::WriteKind::kCreate;
     case spark::connect::WriteOperation::SAVE_MODE_OVERWRITE:
-      VELOX_NYI("SAVE_MODE_OVERWRITE is not yet supported for table writes");
+      VELOX_NYI(
+          "df.write with mode overwrite is not supported; use df.writeTo");
     case spark::connect::WriteOperation::SAVE_MODE_IGNORE:
-      VELOX_NYI("SAVE_MODE_IGNORE is not yet supported for table writes");
+      VELOX_NYI("df.write with mode ignore is not supported");
     default:
       VELOX_NYI(
           "Unknown save mode: {}",
@@ -322,27 +326,35 @@ std::vector<std::string> splitTableName(std::string_view name) {
 
 } // namespace
 
+SparkToAxiom::TableName SparkToAxiom::resolveTableName(
+    std::string_view name) const {
+  const auto parts = splitTableName(name);
+  const auto& catalog = parts.size() > 2 ? parts[0] : catalog_;
+  const auto& schema = parts.size() > 1 ? parts[parts.size() - 2] : schema_;
+  const auto metadata =
+      facebook::axiom::connector::ConnectorMetadataRegistry::tryGet(catalog);
+  VELOX_USER_CHECK_NOT_NULL(metadata, "Catalog not found: {}", catalog);
+  return {
+      .catalog = catalog,
+      .schema = metadata->normalizeIdentifier(schema),
+      .table = metadata->normalizeIdentifier(parts.back()),
+  };
+}
+
 void SparkToAxiom::visit(
     const spark::connect::Read_NamedTable& namedTable,
     SparkPlanVisitorContext& context) {
   const auto& identifier = namedTable.unparsed_identifier();
-  const auto parts = splitTableName(identifier);
-  const auto& table = parts.back();
-  const auto& schema = parts.size() > 1 ? parts[parts.size() - 2] : schema_;
-  const auto& catalog = parts.size() > 2 ? parts[0] : catalog_;
-
-  const auto metadata =
-      facebook::axiom::connector::ConnectorMetadataRegistry::tryGet(catalog);
-  VELOX_USER_CHECK_NOT_NULL(metadata, "Catalog not found: {}", catalog);
+  const auto table = resolveTableName(identifier);
 
   builder_.emplace(newBuilder());
   builder_->tableScan(
-      catalog,
-      metadata->normalizeIdentifier(schema),
-      metadata->normalizeIdentifier(table),
+      table.catalog,
+      table.schema,
+      table.table,
       /*includeHiddenColumns=*/true);
   finishRelation(context);
-  aliasOutputs_[table].push_back(scope_);
+  aliasOutputs_[splitTableName(identifier).back()].push_back(scope_);
 }
 
 void SparkToAxiom::visit(
@@ -547,44 +559,182 @@ void SparkToAxiom::visit(
 
   VELOX_NYI_CHECK(
       writeOperation.save_type_case() == spark::connect::WriteOperation::kTable,
-      "Unsupported write operation type: {}",
-      fmt::underlying(writeOperation.save_type_case()));
-
-  const auto& rawTableName = writeOperation.table().table_name();
+      "Writing to a path is not supported");
+  const auto& name = writeOperation.table().table_name();
   VELOX_NYI_CHECK(
-      rawTableName.find('.') == std::string::npos,
-      "Schema-qualified table names are not supported: {}",
-      rawTableName);
+      writeOperation.table().save_method() !=
+          spark::connect::WriteOperation::SaveTable::
+              TABLE_SAVE_METHOD_INSERT_INTO,
+      "df.write.insertInto is not supported; use df.writeTo: {}",
+      name);
+  VELOX_NYI_CHECK(
+      writeOperation.partitioning_columns().empty(),
+      "df.write.partitionBy is not supported; use df.writeTo: {}",
+      name);
+  VELOX_NYI_CHECK(
+      !writeOperation.has_bucket_by(),
+      "df.write.bucketBy is not supported: {}",
+      name);
+  VELOX_NYI_CHECK(
+      writeOperation.sort_column_names().empty(),
+      "df.write.sortBy is not supported: {}",
+      name);
 
-  const auto writeKind = toWriteKind(writeOperation.mode());
+  write(
+      resolveTableName(name),
+      toWriteKind(writeOperation.mode()),
+      /*partitionColumns=*/{},
+      writeOperation.has_source()
+          ? std::optional<std::string_view>(writeOperation.source())
+          : std::nullopt,
+      writeOperation.options());
+}
 
+void SparkToAxiom::visit(
+    const spark::connect::WriteOperationV2& writeOperation,
+    SparkPlanVisitorContext& context) {
+  SparkPlanVisitor::visit(writeOperation.input(), context);
+
+  using spark::connect::WriteOperationV2;
+  const auto& name = writeOperation.table_name();
+
+  VELOX_NYI_CHECK(
+      writeOperation.table_properties().empty(),
+      "Table properties are not supported: {}",
+      name);
+
+  std::vector<std::string> partitionColumns;
+  for (const auto& column : writeOperation.partitioning_columns()) {
+    VELOX_NYI_CHECK(
+        column.has_unresolved_attribute(),
+        "Partition transforms are not supported: {}",
+        name);
+    partitionColumns.push_back(
+        column.unresolved_attribute().unparsed_identifier());
+  }
+
+  const auto table = resolveTableName(name);
+
+  lp::WriteKind kind;
+  switch (writeOperation.mode()) {
+    case WriteOperationV2::MODE_CREATE:
+      kind = lp::WriteKind::kCreate;
+      break;
+    case WriteOperationV2::MODE_APPEND:
+      kind = lp::WriteKind::kInsert;
+      break;
+    case WriteOperationV2::MODE_OVERWRITE_PARTITIONS: {
+      // The Hive session property insert_existing_partitions_behavior set to
+      // OVERWRITE makes an insert replace the partitions it writes.
+      const facebook::axiom::connector::TablePtr existing =
+          facebook::axiom::connector::ConnectorMetadataRegistry::get(
+              table.catalog)
+              ->findTable({table.schema, table.table});
+      VELOX_USER_CHECK_NOT_NULL(existing, "Table not found: {}", name);
+      const auto* layout =
+          existing->primaryLayout()
+              ->as<facebook::axiom::connector::hive::HiveTableLayout>();
+      VELOX_NYI_CHECK_NOT_NULL(
+          layout,
+          "df.writeTo overwritePartitions into a non-Hive table is not supported: {}",
+          name);
+      VELOX_USER_CHECK(
+          !layout->hivePartitionColumns().empty(),
+          "df.writeTo overwritePartitions must write to a partitioned table: {}",
+          name);
+      kind = lp::WriteKind::kInsert;
+      writeTarget_
+          .connectorProperties[table.catalog]
+                              [velox::connector::hive::HiveConfig::
+                                   kInsertExistingPartitionsBehaviorSession] =
+          "OVERWRITE";
+      break;
+    }
+    default:
+      VELOX_NYI(
+          "df.writeTo mode is not supported: {}",
+          WriteOperationV2::Mode_Name(writeOperation.mode()));
+  }
+
+  write(
+      table,
+      kind,
+      partitionColumns,
+      writeOperation.has_provider()
+          ? std::optional<std::string_view>(writeOperation.provider())
+          : std::nullopt,
+      writeOperation.options());
+}
+
+void SparkToAxiom::write(
+    const TableName& table,
+    lp::WriteKind kind,
+    const std::vector<std::string>& partitionColumns,
+    std::optional<std::string_view> format,
+    const google::protobuf::Map<std::string, std::string>& options) {
+  using facebook::axiom::connector::hive::HiveWriteOptions;
   const auto metadata =
-      facebook::axiom::connector::ConnectorMetadataRegistry::global().get(
-          catalog_);
+      facebook::axiom::connector::ConnectorMetadataRegistry::get(table.catalog);
 
   std::vector<std::string> columnNames;
   std::vector<ExprApi> columnExprs;
   columnNames.reserve(scope_.size());
   columnExprs.reserve(scope_.size());
   for (const auto& column : scope_) {
-    columnNames.push_back(metadata->normalizeIdentifier(column.name));
-    columnExprs.push_back(toCol(column));
+    if (std::find(
+            partitionColumns.begin(), partitionColumns.end(), column.name) ==
+        partitionColumns.end()) {
+      columnNames.push_back(metadata->normalizeIdentifier(column.name));
+      columnExprs.push_back(toCol(column));
+    }
+  }
+  std::vector<velox::Variant> partitionedBy;
+  folly::F14FastSet<std::string_view> seen;
+  for (const auto& name : partitionColumns) {
+    VELOX_USER_CHECK(
+        seen.insert(name).second, "Duplicate partition column: {}", name);
+    columnNames.push_back(metadata->normalizeIdentifier(name));
+    columnExprs.push_back(bindColumn(name));
+    partitionedBy.emplace_back(columnNames.back());
   }
 
-  folly::F14FastMap<std::string, std::string> options;
-  for (const auto& [key, value] : writeOperation.options()) {
-    options.emplace(key, value);
+  if (kind == lp::WriteKind::kCreate) {
+    // Hive reads these options as arrays and numbers, not strings.
+    static const folly::F14FastSet<std::string_view> kTypedOptions = {
+        HiveWriteOptions::kPartitionedBy,
+        HiveWriteOptions::kBucketedBy,
+        HiveWriteOptions::kBucketCount,
+        HiveWriteOptions::kSortedBy,
+    };
+    for (const auto& [key, value] : options) {
+      VELOX_USER_CHECK(
+          !kTypedOptions.contains(key),
+          "Write option is not supported: {}",
+          key);
+      writeTarget_.tableOptions.emplace(key, velox::Variant(value));
+    }
+    if (!partitionedBy.empty()) {
+      writeTarget_.tableOptions[HiveWriteOptions::kPartitionedBy] =
+          velox::Variant::array(partitionedBy);
+    }
+    if (format.has_value()) {
+      writeTarget_.tableOptions[HiveWriteOptions::kFormat] =
+          velox::Variant(std::string(*format));
+    }
+  } else {
+    VELOX_NYI_CHECK(
+        options.empty(),
+        "Write options are not supported when writing to an existing table: {}",
+        table.table);
   }
 
-  // TODO: Handle partitioning, bucketing, and sorting.
   builder_->tableWrite(
-      catalog_,
-      metadata->normalizeIdentifier(schema_),
-      metadata->normalizeIdentifier(rawTableName),
-      writeKind,
+      table.catalog,
+      table.schema,
+      table.table,
+      kind,
       std::move(columnNames),
-      columnExprs,
-      std::move(options));
+      columnExprs);
   isWrite_ = true;
 }
 

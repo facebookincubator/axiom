@@ -50,20 +50,26 @@ def _case_file(name: str) -> ModuleType:
 def _check_gap(
     test: unittest.TestCase,
     gap: str,
+    error: str | None,
     collagen: Outcome,
-    spark: Outcome,
+    spark: Outcome | None,
     ordered: bool,
 ) -> None:
     """Checks that Collagen still shows the kind of gap Gaps.md records: a GF
-    gap fails where Spark runs, a GC gap returns a different answer."""
+    gap fails where Spark runs, a GC gap returns a different answer. Without
+    'spark', from a file that does not compare with Spark, only a GF gap can be
+    checked."""
     if gap.startswith("GF"):
         test.assertIsNotNone(
             collagen.error,
             f"{gap} records a failure, but Collagen ran: if it matches Spark, "
             "remove the '# gap' annotation and the entry in Gaps.md",
         )
+        if error is not None:
+            test.assertIn(error, collagen.error or "")
         return
 
+    assert spark is not None, f"A case not compared with Spark cannot check {gap}"
     test.assertIsNone(
         collagen.error, f"{gap} records a different answer, but Collagen failed"
     )
@@ -100,11 +106,21 @@ def _check(test: unittest.TestCase, case: Case) -> None:
         test.assertEqual(len(collagen.rows), len(spark.rows))
         return
 
+    if annotations.gap is not None:
+        if spark is not None:
+            test.assertIsNone(spark.error, f"Spark failed: {spark.error}")
+        _check_gap(
+            test,
+            annotations.gap,
+            annotations.gap_error,
+            collagen,
+            spark,
+            annotations.ordered,
+        )
+        return
+
     assert spark is not None, "A case not compared with Spark needs '# count N'"
     test.assertIsNone(spark.error, f"Spark failed: {spark.error}")
-    if annotations.gap is not None:
-        _check_gap(test, annotations.gap, collagen, spark, annotations.ordered)
-        return
 
     test.assertIsNone(collagen.error, f"Collagen failed: {collagen.error}")
     test.assertEqual(collagen.columns, spark.columns)
