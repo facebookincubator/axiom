@@ -19,6 +19,7 @@
 #include <span>
 
 #include <folly/container/F14Map.h>
+#include "axiom/connectors/ConnectorSession.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/spark_connect/SparkPlanVisitor.h"
 #include "axiom/spark_connect/third-party/protos/relations.grpc.pb.h" // @manual=fbcode//axiom/spark_connect/third-party/protos:spark_connect_proto-cpp
@@ -110,8 +111,14 @@ class SparkToAxiom : public SparkPlanVisitor {
     SparkPlanVisitor::visit(expression, context);
   }
 
+  /// Translates df.write.
   void visit(
       const spark::connect::WriteOperation& writeOperation,
+      SparkPlanVisitorContext& context) override;
+
+  /// Translates df.writeTo.
+  void visit(
+      const spark::connect::WriteOperationV2& writeOperation,
       SparkPlanVisitorContext& context) override;
 
   void visit(const spark::connect::Sort& sort, SparkPlanVisitorContext& context)
@@ -197,6 +204,23 @@ class SparkToAxiom : public SparkPlanVisitor {
   /// ends in an OutputNode carrying the user-visible column names.
   LogicalPlanNodePtr planNode();
 
+  /// What a write needs from its connector beyond the logical plan, in the
+  /// Hive connector's terms.
+  struct WriteTarget {
+    /// The options to create the table with, for a write that creates one,
+    /// such as its partition columns.
+    folly::F14FastMap<std::string, facebook::velox::Variant> tableOptions;
+
+    /// The session properties the write sets on its connector, such as
+    /// overwriting the partitions it writes.
+    facebook::axiom::connector::ConnectorProperties connectorProperties;
+  };
+
+  /// Returns what the visited write needs. Empty for a query.
+  const WriteTarget& writeTarget() const {
+    return writeTarget_;
+  }
+
  private:
   using PlanBuilder = ::facebook::axiom::logical_plan::PlanBuilder;
   using ExprApi = ::facebook::axiom::logical_plan::ExprApi;
@@ -212,6 +236,27 @@ class SparkToAxiom : public SparkPlanVisitor {
 
   // Returns a builder with no plan that shares IDs and names with the others.
   PlanBuilder newBuilder() const;
+
+  // A table's catalog, schema and name, as its connector spells them.
+  struct TableName {
+    std::string catalog;
+    std::string schema;
+    std::string table;
+  };
+
+  // Resolves a table name, such as "t", "schema.t" or "catalog.schema.t",
+  // against the default catalog and schema.
+  TableName resolveTableName(std::string_view name) const;
+
+  // Writes the current relation to 'table' with 'kind', with
+  // 'partitionColumns' last, as a Hive table has them. A create records
+  // 'options', 'partitionColumns' and 'format' as the options of the table.
+  void write(
+      const TableName& table,
+      facebook::axiom::logical_plan::WriteKind kind,
+      const std::vector<std::string>& partitionColumns,
+      std::optional<std::string_view> format,
+      const google::protobuf::Map<std::string, std::string>& options);
 
   // Makes the output of 'builder_' the scope of later expressions, and records
   // it as the output of the relation with the context's plan ID.
@@ -315,6 +360,9 @@ class SparkToAxiom : public SparkPlanVisitor {
 
   // True if the plan is a table write, which has no OutputNode.
   bool isWrite_{false};
+
+  // What the visited write needs from its connector.
+  WriteTarget writeTarget_;
 
   // Plan returned by planNode(), built on first use.
   LogicalPlanNodePtr plan_;

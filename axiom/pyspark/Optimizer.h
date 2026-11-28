@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <folly/container/F14Map.h>
+
 #include "axiom/connectors/ConnectorSession.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
 #include "axiom/optimizer/FunctionRegistry.h"
@@ -23,6 +25,7 @@
 #include "axiom/optimizer/PlanAndStats.h"
 #include "velox/common/memory/Memory.h"
 #include "velox/core/QueryCtx.h"
+#include "velox/type/Variant.h"
 
 namespace axiom::collagen {
 
@@ -30,6 +33,8 @@ namespace axiom::collagen {
 /// plan fragments using Axiom (axiom/optimizer).
 ///
 /// @param logicalPlan The input logical plan.
+/// @param tableOptions The options of the table a create writes, such as its
+/// format and partition columns.
 /// @param pool Memory pool to be used for allocating structures required by the
 /// query optimizer.
 /// @param functionRegistry Function semantics to plan with.
@@ -40,6 +45,8 @@ namespace axiom::collagen {
 /// @param connectorProperties Each connector's session properties.
 ::facebook::axiom::optimizer::PlanAndStats optimize(
     const ::facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
+    const folly::F14FastMap<std::string, ::facebook::velox::Variant>&
+        tableOptions,
     ::facebook::velox::memory::MemoryPool* pool,
     const std::shared_ptr<const ::facebook::axiom::optimizer::FunctionRegistry>&
         functionRegistry,
