@@ -103,7 +103,11 @@ PlanAndStats CollagenService::plan(
   outputType = converter.planNode()->outputType();
 
   return optimize(
-      converter.planNode(), catalog_, pool_.get(), functionRegistry_);
+      converter.planNode(),
+      catalog_,
+      pool_.get(),
+      functionRegistry_,
+      runner::planOptions(runnerId_));
 }
 
 grpc::Status CollagenService::ExecutePlan(

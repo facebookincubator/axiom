@@ -100,7 +100,8 @@ facebook::axiom::optimizer::PlanAndStats optimize(
     const std::string& connectorId,
     velox::memory::MemoryPool* pool,
     const std::shared_ptr<const facebook::axiom::optimizer::FunctionRegistry>&
-        functionRegistry) {
+        functionRegistry,
+    const facebook::axiom::optimizer::MultiFragmentPlan::Options& options) {
   facebook::axiom::optimizer::OptimizerOptions optimizerOptions;
 
   // Set up thread local structures.
@@ -135,11 +136,6 @@ facebook::axiom::optimizer::PlanAndStats optimize(
         connectorId, createTableNode->tableName(), std::move(table));
   }
 
-  facebook::axiom::optimizer::MultiFragmentPlan::Options runnerOpts{
-      .maxRemotePartitions = 1,
-      .maxLocalPartitions = 1,
-  };
-
   velox::exec::SimpleExpressionEvaluator evaluator(queryCtx.get(), pool);
   auto optimizerSession =
       std::make_shared<facebook::axiom::optimizer::OptimizerSession>(
@@ -154,7 +150,7 @@ facebook::axiom::optimizer::PlanAndStats optimize(
              *optimizerSession,
              evaluator,
              queryCtx)
-      .optimize(runnerOpts);
+      .optimize(options);
 }
 
 } // namespace axiom::collagen
