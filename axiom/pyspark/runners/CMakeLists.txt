@@ -19,6 +19,8 @@ target_link_libraries(
   axiom_runner_local_runner
   axiom_optimizer_multifragment_plan
   velox_exec_python
+  velox_local_exchange_source
+  velox_presto_serializer
   velox_memory
   velox_vector
   Folly::folly

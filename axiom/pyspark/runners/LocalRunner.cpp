@@ -25,7 +25,11 @@
 #include "axiom/runner/LocalRunner.h"
 #include "velox/common/base/Exceptions.h"
 #include "velox/core/QueryCtx.h"
+#include "velox/exec/ExchangeSource.h"
 #include "velox/exec/python/PythonEnvironmentResolver.h"
+#include "velox/exec/tests/utils/LocalExchangeSource.h"
+#include "velox/serializers/CompactRowSerializer.h"
+#include "velox/serializers/PrestoSerializer.h"
 
 DEFINE_int32(num_workers, 4, "Number of in-process workers");
 DEFINE_int32(num_drivers, 4, "Number of drivers per worker");
@@ -119,6 +123,13 @@ std::vector<velox::RowVectorPtr> LocalRunner::execute(
 } // namespace
 
 void registerLocalRunnerFactory(const std::string& runnerId) {
+  // The workers of a plan run in this process and exchange data in it, in
+  // either format the optimizer picks for an exchange.
+  velox::exec::ExchangeSource::registerFactory(
+      velox::exec::test::createLocalExchangeSource);
+  velox::serializer::presto::PrestoVectorSerde::tryRegisterNamedVectorSerde();
+  velox::serializer::CompactRowVectorSerde::tryRegisterNamedVectorSerde();
+
   registerRunnerFactory(
       runnerId,
       [](const std::string& runId,
@@ -127,6 +138,10 @@ void registerLocalRunnerFactory(const std::string& runnerId) {
          std::shared_ptr<::facebook::velox::memory::MemoryPool> pool) {
         return std::make_unique<LocalRunner>(
             runId, std::move(plan), std::move(finishWrite), std::move(pool));
+      },
+      {
+          .maxRemotePartitions = FLAGS_num_workers,
+          .maxLocalPartitions = FLAGS_num_drivers,
       });
 }
 

@@ -52,13 +52,21 @@ using TRunnerFactory = std::function<std::unique_ptr<Runner>(
     facebook::axiom::optimizer::FinishWrite,
     std::shared_ptr<::facebook::velox::memory::MemoryPool>)>;
 
-/// Registers a factory for a given runnerId.
-void registerRunnerFactory(const std::string runnerId, TRunnerFactory factory);
+/// Registers a factory for a given runnerId, with the options plans for its
+/// runners are made with, such as how many workers and threads a plan uses.
+void registerRunnerFactory(
+    const std::string& runnerId,
+    TRunnerFactory factory,
+    const facebook::axiom::optimizer::MultiFragmentPlan::Options& planOptions);
+
+/// Returns the plan options registered with the factory for 'runnerId'.
+const facebook::axiom::optimizer::MultiFragmentPlan::Options& planOptions(
+    const std::string& runnerId);
 
 /// Builds a runner using the respective factory method registered using the
 /// function above.
 std::unique_ptr<Runner> buildRunner(
-    const std::string runnerId,
+    const std::string& runnerId,
     const std::string& runId,
     facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
     facebook::axiom::optimizer::FinishWrite finishWrite,
