@@ -73,3 +73,44 @@ def cases(
     case(numbers.limit(10))
 
     case(appended)
+
+    # The rows of each file: each write to 'appended' adds a file.
+    case(appended.groupBy("_metadata.file_path").count().select("count"))
+
+    case(
+        people.select(
+            "id",
+            (F.length("_metadata.file_path") > 0).alias("has_path"),
+            (F.col("_metadata.file_size") > 0).alias("has_size"),
+        )
+    )
+
+    # Metadata fields in SQL text.
+    case(people.select("id", F.expr("_metadata.file_size > 0").alias("has_size")))
+
+    # A filter keeps the file path available above it.
+    case(
+        numbers.filter(F.col("value") > 500)
+        .filter(F.length("_metadata.file_path") > 0)
+        .agg(F.count("*").alias("rows"))
+    )
+
+    # gap: GF26
+    case(people.select("_metadata.file_name"))
+
+    # A DataFrame's metadata reads the files of that DataFrame: the two tables
+    # have no file in common, so all 200 pairs of rows pass. Local Spark fails
+    # on this query with a ClassCastException, so the case checks only
+    # Collagen.
+    # count 200
+    case(
+        numbers.join(
+            appended,
+            numbers["_metadata.file_path"] != appended["_metadata.file_path"],
+        ).select(numbers.id.alias("number"), appended.id.alias("appended"))
+    )
+
+    case(numbers.join(appended, numbers.id == appended.id))
+
+    # error: Metadata field is ambiguous: file_path
+    case(numbers.join(appended, F.length("_metadata.file_path") > 0))
