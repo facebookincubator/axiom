@@ -42,6 +42,7 @@ runs. A new gap takes the next number.
 | GF24 | A Python UDF registered by name fails |
 | GF25 | `createDataFrame` with a decimal column fails |
 | GF26 | A `_metadata` field other than `file_path` and `file_size` fails |
+| GF27 | Setting a session time zone other than UTC, or case-insensitive column names, fails |
 
 ## Details
 
@@ -288,3 +289,17 @@ Collagen fails with `Metadata field is not supported: file_name`. Spark also
 has `file_name`, `file_block_start`, `file_block_length` and
 `file_modification_time`. Collagen reads `file_path` and `file_size` from the
 table's hidden columns, and has no hidden column for the others.
+
+### GF27: Setting a session time zone other than UTC, or case-insensitive column names, fails
+
+```python
+spark.conf.set("spark.sql.session.timeZone", "America/Los_Angeles")
+spark.conf.set("spark.sql.caseSensitive", "false")
+```
+
+Collagen fails with `Session time zones other than UTC are not supported` and
+`Resolving column names without regard to case is not supported`. Collagen runs
+queries in UTC and resolves column names with regard to case, so it accepts
+these settings only with the values `UTC` and `true`, and they read back as
+those values when not set. Spark's default for `spark.sql.caseSensitive` is
+`false`.

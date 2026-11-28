@@ -22,6 +22,7 @@ add_library(
   axiom_spark_connect
   ArrowIpc.cpp
   ShowStringFormatter.cpp
+  SparkConf.cpp
   SparkToAxiom.cpp
   SparkVeloxConverter.cpp
 )
@@ -29,6 +30,7 @@ add_library(
 target_link_libraries(
   axiom_spark_connect
   axiom_spark_connect_proto
+  axiom_common
   axiom_connectors
   axiom_hive_connector_metadata
   axiom_logical_plan
@@ -42,4 +44,6 @@ target_link_libraries(
   arrow
   fmt::fmt
   Folly::folly
+  velox_core
+  velox_spark_query_config
 )

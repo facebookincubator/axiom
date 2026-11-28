@@ -24,6 +24,8 @@ add_test(NAME axiom_application_test COMMAND axiom_application_test)
 target_link_libraries(
   axiom_application_test
   axiom_application
+  axiom_test_connector
+  velox_tpch_connector
   velox_query_config_provider
   velox_presto_query_config
   velox_test_util

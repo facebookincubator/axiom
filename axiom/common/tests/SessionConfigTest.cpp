@@ -122,6 +122,14 @@ TEST_F(SessionConfigTest, unknownProperty) {
   VELOX_ASSERT_THROW(
       config_->effectiveValue("noDotPrefix"),
       "Session property must be prefix-qualified");
+
+  // The registry answers the same lookups without throwing.
+  EXPECT_TRUE(registry_->contains("test.count"));
+  EXPECT_FALSE(registry_->contains("test.nonexistent"));
+  EXPECT_FALSE(registry_->contains("unknown.flag"));
+  EXPECT_FALSE(registry_->contains("noDotPrefix"));
+  EXPECT_TRUE(registry_->hasPrefix("test"));
+  EXPECT_FALSE(registry_->hasPrefix("unknown"));
 }
 
 TEST_F(SessionConfigTest, effective) {

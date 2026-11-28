@@ -21,6 +21,7 @@
 #include <gflags/gflags.h>
 #include <glog/logging.h>
 
+#include "axiom/application/SessionProperties.h"
 #include "axiom/pyspark/runners/Runner.h"
 #include "axiom/runner/LocalRunner.h"
 #include "velox/common/base/Exceptions.h"
@@ -49,43 +50,52 @@ folly::CPUThreadPoolExecutor* getCPUExecutor() {
 class LocalRunner : public Runner {
  public:
   LocalRunner(
-      const std::string& runId,
-      ::facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
-      ::facebook::axiom::optimizer::FinishWrite finishWrite,
+      std::string queryId,
+      const std::unordered_map<std::string, std::string>& veloxProperties,
+      ::facebook::axiom::connector::ConnectorProperties connectorProperties,
       std::shared_ptr<::facebook::velox::memory::MemoryPool> pool)
       : Runner(
-            runId,
-            std::move(plan),
-            std::move(finishWrite),
-            std::move(pool)) {
-    aggregatePool_ = rootPool_->addAggregateChild("TestRunner");
-    VELOX_CHECK_NOT_NULL(aggregatePool_, "Failed to create aggregate pool");
+            std::move(queryId),
+            std::move(connectorProperties),
+            std::move(pool)),
+        aggregatePool_{rootPool_->addAggregateChild(queryId_)},
+        leafPool_{aggregatePool_->addLeafChild("LocalRunner")},
+        queryCtx_{makeQueryCtx(veloxProperties)} {}
 
-    leafPool_ = aggregatePool_->addLeafChild("LocalRunner");
-    VELOX_CHECK_NOT_NULL(leafPool_, "Failed to create leaf pool");
+  const std::shared_ptr<velox::core::QueryCtx>& queryCtx() const override {
+    return queryCtx_;
   }
 
-  ~LocalRunner() override = default;
-
   void execute(
-      const std::unordered_map<std::string, std::string>& queryConfigs,
+      ::facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
+      ::facebook::axiom::optimizer::FinishWrite finishWrite,
       const std::function<void(::facebook::velox::RowVectorPtr)>& onBatch)
       override;
 
  private:
-  std::shared_ptr<::facebook::velox::memory::MemoryPool> aggregatePool_;
-  std::shared_ptr<::facebook::velox::memory::MemoryPool> leafPool_;
+  // Returns a QueryCtx with 'veloxProperties', the connector properties, and
+  // the resolvers of Python environments.
+  std::shared_ptr<velox::core::QueryCtx> makeQueryCtx(
+      const std::unordered_map<std::string, std::string>& veloxProperties)
+      const;
+
+  const std::shared_ptr<::facebook::velox::memory::MemoryPool> aggregatePool_;
+  const std::shared_ptr<::facebook::velox::memory::MemoryPool> leafPool_;
+  const std::shared_ptr<velox::core::QueryCtx> queryCtx_;
 };
 
-void LocalRunner::execute(
-    const std::unordered_map<std::string, std::string>& queryConfigs,
-    const std::function<void(velox::RowVectorPtr)>& onBatch) {
-  auto queryCtx = velox::core::QueryCtx::create(
-      getCPUExecutor(),
-      velox::core::QueryConfig{queryConfigs},
-      {}, // Connector configs
-      velox::cache::AsyncDataCache::getInstance(),
-      aggregatePool_);
+std::shared_ptr<velox::core::QueryCtx> LocalRunner::makeQueryCtx(
+    const std::unordered_map<std::string, std::string>& veloxProperties) const {
+  auto queryCtx =
+      velox::core::QueryCtx::Builder()
+          .executor(getCPUExecutor())
+          .queryConfig(velox::core::QueryConfig{veloxProperties})
+          .connectorConfigs(
+              facebook::axiom::application::SessionProperties::connectorConfigs(
+                  connectorProperties_))
+          .pool(aggregatePool_)
+          .queryId(queryId_)
+          .build();
   // Python UDFs run in an environment the server names by a file:// URI.
   auto pythonResolvers =
       std::make_shared<velox::exec::python::PythonEnvironmentResolvers>();
@@ -94,25 +104,28 @@ void LocalRunner::execute(
   queryCtx->setRegistry(
       velox::exec::python::PythonEnvironmentResolvers::kRegistryKey,
       std::move(pythonResolvers));
+  return queryCtx;
+}
 
-  auto splitSourceFactory =
-      std::make_shared<facebook::axiom::runner::ConnectorSplitSourceFactory>();
-
+void LocalRunner::execute(
+    ::facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
+    ::facebook::axiom::optimizer::FinishWrite finishWrite,
+    const std::function<void(velox::RowVectorPtr)>& onBatch) {
   auto runner = std::make_shared<facebook::axiom::runner::LocalRunner>(
       std::make_shared<facebook::axiom::runner::RunnerSession>(
           std::make_shared<facebook::axiom::connector::ConnectorContext>(
-              queryCtx->queryId(),
+              queryId_,
               /*user=*/"pyspark-runner",
-              facebook::axiom::connector::ConnectorProperties{},
+              connectorProperties_,
               facebook::axiom::connector::ConnectorContext::
                   noopStatWriterProvider(),
               facebook::axiom::connector::ConnectorMetadataRegistry::global()),
           std::make_shared<velox::NoopRuntimeStatWriter>(),
           facebook::axiom::runner::Properties{}),
-      plan_,
-      std::move(finishWrite_),
-      queryCtx,
-      splitSourceFactory,
+      std::move(plan),
+      std::move(finishWrite),
+      queryCtx_,
+      std::make_shared<facebook::axiom::runner::ConnectorSplitSourceFactory>(),
       leafPool_,
       /*baseSpillDirectory=*/"");
   runner->drain(onBatch);
@@ -130,12 +143,15 @@ void registerLocalRunnerFactory(const std::string& runnerId) {
 
   registerRunnerFactory(
       runnerId,
-      [](const std::string& runId,
-         ::facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
-         ::facebook::axiom::optimizer::FinishWrite finishWrite,
+      [](const std::string& queryId,
+         const std::unordered_map<std::string, std::string>& veloxProperties,
+         ::facebook::axiom::connector::ConnectorProperties connectorProperties,
          std::shared_ptr<::facebook::velox::memory::MemoryPool> pool) {
         return std::make_unique<LocalRunner>(
-            runId, std::move(plan), std::move(finishWrite), std::move(pool));
+            queryId,
+            veloxProperties,
+            std::move(connectorProperties),
+            std::move(pool));
       },
       {
           .maxRemotePartitions = FLAGS_num_workers,

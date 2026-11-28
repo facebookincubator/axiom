@@ -197,9 +197,6 @@ class SparkToAxiom : public SparkPlanVisitor {
   /// ends in an OutputNode carrying the user-visible column names.
   LogicalPlanNodePtr planNode();
 
-  /// Returns the text of planNode(), or "<empty>" before a visit.
-  std::string toString();
-
  private:
   using PlanBuilder = ::facebook::axiom::logical_plan::PlanBuilder;
   using ExprApi = ::facebook::axiom::logical_plan::ExprApi;

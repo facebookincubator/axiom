@@ -15,6 +15,8 @@
  */
 #pragma once
 
+#include <optional>
+
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -63,6 +65,13 @@ class ConfigRegistry {
   /// (e.g., "optimizer.sample_joins"). Throws if not found.
   Resolution resolve(std::string_view qualifiedName) const;
 
+  /// Returns whether a provider is registered under 'prefix'.
+  bool hasPrefix(std::string_view prefix) const;
+
+  /// Returns whether 'qualifiedName' (e.g., "optimizer.sample_joins") names a
+  /// registered property.
+  bool contains(std::string_view qualifiedName) const;
+
   /// A property with its namespace prefix.
   struct Entry {
     std::string prefix;
@@ -73,6 +82,9 @@ class ConfigRegistry {
   std::vector<Entry> all() const;
 
  private:
+  // Returns the provider and property 'qualifiedName' names, if any.
+  std::optional<Resolution> find(std::string_view qualifiedName) const;
+
   struct ProviderEntry {
     std::shared_ptr<velox::config::ConfigProvider> provider;
     folly::F14FastMap<std::string, velox::config::ConfigProperty> properties;

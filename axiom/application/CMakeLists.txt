@@ -19,7 +19,7 @@ target_link_libraries(
   axiom_common
   axiom_connectors
   velox_common_config
-  velox_presto_query_config
+  velox_connector_registry
   velox_common_base
   Folly::folly
   fmt::fmt
