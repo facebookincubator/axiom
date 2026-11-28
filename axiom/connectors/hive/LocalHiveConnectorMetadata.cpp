@@ -367,6 +367,7 @@ folly::coro::Task<SplitBatch> LocalHiveSplitSource::co_getSplits(
                                          : filePath.substr(lastSlash + 1));
       builder.rowIdProperties(
           {.metadataVersion = 0, .partitionId = 0, .tableGuid = tableName_});
+      builder.infoColumn(HiveTable::kFileSize, std::to_string(fileSize));
 
       auto* info = files_[fileIdx_];
       if (info->bucketNumber.has_value()) {
