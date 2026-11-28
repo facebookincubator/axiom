@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <functional>
+
 #include "axiom/optimizer/MultiFragmentPlan.h"
 #include "velox/vector/ComplexVector.h"
 
@@ -32,9 +34,12 @@ class Runner {
 
   virtual ~Runner() = default;
 
-  virtual std::vector<::facebook::velox::RowVectorPtr> execute(
-      const std::unordered_map<std::string, std::string>& queryConfigs =
-          {}) = 0;
+  /// Runs the plan with 'queryConfigs' and calls 'onBatch' with each result
+  /// batch as it is produced, one batch at a time, on the calling thread. An
+  /// exception from 'onBatch' stops the run and is rethrown.
+  virtual void execute(
+      const std::unordered_map<std::string, std::string>& queryConfigs,
+      const std::function<void(::facebook::velox::RowVectorPtr)>& onBatch) = 0;
 
  protected:
   const std::string runId_;

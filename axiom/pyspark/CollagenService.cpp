@@ -140,7 +140,6 @@ grpc::Status CollagenService::ExecutePlan(
       veloxPlanStats.plan,
       std::move(veloxPlanStats.finishWrite),
       rootPool_);
-  std::vector<velox::RowVectorPtr> results;
 
   // TODO: these configs should be somewhere else. We should also allow clients
   // to set/overwrite them.
@@ -148,16 +147,39 @@ grpc::Status CollagenService::ExecutePlan(
       {"selective_nimble_reader_enabled", "true"},
   };
 
-  try {
+  auto run = [&](const std::function<void(velox::RowVectorPtr)>& onBatch) {
     if (FLAGS_skip_run) {
-      results = getDummyRowVector(pool_.get());
+      for (const auto& batch : getDummyRowVector(pool_.get())) {
+        onBatch(batch);
+      }
     } else {
-      results = runner->execute(queryConfigs);
+      runner->execute(queryConfigs, onBatch);
     }
+  };
 
-    // DataFrame.show() returns its text as the one cell of the result.
+  // Spark Connect streams a result as a sequence of responses, each an Arrow
+  // IPC stream.
+  bool wroteResponse{false};
+  auto write = [&](const std::vector<velox::RowVectorPtr>& batches) {
+    uint64_t numRows{0};
+    auto buffer = spark_connect::ArrowIpc::serialize(batches, numRows);
+    auto* arrowBatch = planResponse.mutable_arrow_batch();
+    arrowBatch->set_data(buffer->data(), buffer->size());
+    arrowBatch->set_row_count(numRows);
+    if (!writer->Write(planResponse)) {
+      VELOX_FAIL("Client stopped reading the result");
+    }
+    wroteResponse = true;
+  };
+
+  try {
     const auto& root = request->plan().root();
     if (root.has_show_string()) {
+      // DataFrame.show() returns its text as the one cell of the result.
+      std::vector<velox::RowVectorPtr> results;
+      run([&](velox::RowVectorPtr batch) {
+        results.push_back(std::move(batch));
+      });
       const auto& showString = root.show_string();
       auto text = spark_connect::ShowStringFormatter::format(
           outputType,
@@ -165,23 +187,27 @@ grpc::Status CollagenService::ExecutePlan(
           showString.num_rows(),
           showString.truncate(),
           showString.vertical());
-      results = {
+      auto textVector =
           facebook::velox::BaseVector::create<facebook::velox::RowVector>(
               facebook::velox::ROW("show_string", facebook::velox::VARCHAR()),
               1,
-              pool_.get())};
-      results[0]->childAt(0)->asFlatVector<facebook::velox::StringView>()->set(
+              pool_.get());
+      textVector->childAt(0)->asFlatVector<facebook::velox::StringView>()->set(
           0, facebook::velox::StringView(text));
+      write({textVector});
+    } else {
+      run([&](velox::RowVectorPtr batch) { write({batch}); });
+      // The client needs the schema even for a result with no rows.
+      if (!wroteResponse) {
+        write(
+            {facebook::velox::RowVector::createEmpty(outputType, pool_.get())});
+      }
     }
-
-    auto* arrowBatch = planResponse.mutable_arrow_batch();
-    uint64_t rowCount;
-    auto outputBuffer = spark_connect::ArrowIpc::serialize(results, rowCount);
-    arrowBatch->set_data(outputBuffer->data(), outputBuffer->size());
-    arrowBatch->set_row_count(rowCount);
-    writer->Write(planResponse);
     return grpc::Status::OK;
   } catch (const std::exception& e) {
+    if (context->IsCancelled()) {
+      return grpc::Status::CANCELLED;
+    }
     return toStatus(e);
   }
 }

@@ -67,8 +67,9 @@ class LocalRunner : public Runner {
 
   ~LocalRunner() override = default;
 
-  std::vector<::facebook::velox::RowVectorPtr> execute(
-      const std::unordered_map<std::string, std::string>& queryConfigs = {})
+  void execute(
+      const std::unordered_map<std::string, std::string>& queryConfigs,
+      const std::function<void(::facebook::velox::RowVectorPtr)>& onBatch)
       override;
 
  private:
@@ -76,10 +77,9 @@ class LocalRunner : public Runner {
   std::shared_ptr<::facebook::velox::memory::MemoryPool> leafPool_;
 };
 
-std::vector<velox::RowVectorPtr> LocalRunner::execute(
-    const std::unordered_map<std::string, std::string>& queryConfigs) {
-  std::vector<velox::RowVectorPtr> results;
-
+void LocalRunner::execute(
+    const std::unordered_map<std::string, std::string>& queryConfigs,
+    const std::function<void(velox::RowVectorPtr)>& onBatch) {
   auto queryCtx = velox::core::QueryCtx::create(
       getCPUExecutor(),
       velox::core::QueryConfig{queryConfigs},
@@ -115,9 +115,7 @@ std::vector<velox::RowVectorPtr> LocalRunner::execute(
       splitSourceFactory,
       leafPool_,
       /*baseSpillDirectory=*/"");
-  runner->drain(
-      [&](velox::RowVectorPtr batch) { results.push_back(std::move(batch)); });
-  return results;
+  runner->drain(onBatch);
 }
 
 } // namespace

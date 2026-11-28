@@ -29,7 +29,6 @@ runs. A new gap takes the next number.
 | GF9 | A join on USING columns fails |
 | GF10 | Writes support only append and error-if-exists |
 | GC11 | `posexplode` returns the position as BIGINT |
-| GF12 | A query that returns no rows fails |
 | GC13 | TIMESTAMP values come back in UTC |
 | GF14 | A map lookup that returns an array fails |
 | GC15 | Division of integers returns DECIMAL |
@@ -141,16 +140,6 @@ df.select(F.posexplode("arr"))
 
 Collagen returns `pos` as BIGINT, the type of the Axiom unnest's ordinality
 column. Spark returns INT.
-
-### GF12: A query that returns no rows fails
-
-```python
-spark.range(5, 5)
-```
-
-The client fails with `Tried reading schema message, was null or length 0`.
-Collagen sends an empty Arrow stream when execution produces no batches, and
-the client needs the schema even for zero rows.
 
 ### GC13: TIMESTAMP values come back in UTC
 

@@ -83,7 +83,7 @@ directly above the case; other comment lines are prose.
 | --- | --- |
 | `# error: <message>` | Passes if Collagen fails with an error containing `<message>` and Spark fails too, with any error. For a query that should fail, such as one that reads a column that does not exist. A query Spark runs and Collagen fails is a gap and should be annotated with `# gap`. |
 | `# ordered` | Passes if both run and return the same columns and the same rows in the same order. For a query whose row order is part of its answer, such as one ending in `orderBy`. |
-| `# count [N]` | With N, passes if Collagen runs and returns N rows; Spark's outcome is not checked. Without N, passes if both run and return the same number of rows. The values are not compared. For a query whose rows are not determined, such as a `limit` without an order; with N, also for a query Spark cannot run, such as one that uses an API local Spark lacks. |
+| `# count [N]` | With N, passes if Collagen runs and returns N rows; Spark's outcome is not checked. Without N, passes if both run and return the same number of rows. The values are not compared. For a query whose rows are not determined, such as a `limit` without an order, or a result too large to compare quickly; with N, also for a query Spark cannot run, such as one that uses an API local Spark lacks. |
 | `# show [N] [truncate=K] [vertical]` | Passes if both run and `DataFrame.show(N, truncate=K, vertical)` prints the same text. N is 20 and K is 20 by default. For checking how values are printed. |
 | `# gap: <ID>` | Passes while Collagen shows gap `<ID>` from [Gaps.md](../../spark_connect/docs/Gaps.md) and Spark runs. For a GF gap, Collagen fails, with any error; for a GC gap, Collagen runs and returns a different result. |
 
