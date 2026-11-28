@@ -25,6 +25,7 @@
 #include "axiom/runner/LocalRunner.h"
 #include "velox/common/base/Exceptions.h"
 #include "velox/core/QueryCtx.h"
+#include "velox/exec/python/PythonEnvironmentResolver.h"
 
 DEFINE_int32(num_workers, 4, "Number of in-process workers");
 DEFINE_int32(num_drivers, 4, "Number of drivers per worker");
@@ -81,6 +82,14 @@ std::vector<velox::RowVectorPtr> LocalRunner::execute(
       {}, // Connector configs
       velox::cache::AsyncDataCache::getInstance(),
       aggregatePool_);
+  // Python UDFs run in an environment the server names by a file:// URI.
+  auto pythonResolvers =
+      std::make_shared<velox::exec::python::PythonEnvironmentResolvers>();
+  pythonResolvers->insert(
+      "file", std::make_shared<velox::exec::python::FileEnvironmentResolver>());
+  queryCtx->setRegistry(
+      velox::exec::python::PythonEnvironmentResolvers::kRegistryKey,
+      std::move(pythonResolvers));
 
   auto splitSourceFactory =
       std::make_shared<facebook::axiom::runner::ConnectorSplitSourceFactory>();
