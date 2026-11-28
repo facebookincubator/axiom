@@ -32,6 +32,11 @@ using namespace ::facebook;
 using facebook::axiom::optimizer::PlanAndStats;
 
 DEFINE_bool(skip_run, false, "Skip running the query and return.");
+DEFINE_string(
+    python_environment,
+    "",
+    "URI of the Python environment Python UDFs run in, such as "
+    "file:///usr/bin/python3. If empty, a plan with a Python UDF fails.");
 
 namespace {
 
@@ -89,7 +94,8 @@ PlanAndStats CollagenService::plan(
     const spark::connect::Plan& plan,
     std::string& logicalPlanStr,
     facebook::velox::RowTypePtr& outputType) {
-  spark_connect::SparkToAxiom converter(catalog_, schema_, pool_.get());
+  spark_connect::SparkToAxiom converter(
+      catalog_, schema_, pool_.get(), FLAGS_python_environment);
   spark_connect::SparkPlanVisitorContext axiomContext;
   converter.visit(plan, axiomContext);
 
@@ -186,7 +192,8 @@ grpc::Status CollagenService::AnalyzePlan(
   try {
     if (request->analyze_case() ==
         spark::connect::AnalyzePlanRequest::kSchema) {
-      spark_connect::SparkToAxiom converter(catalog_, schema_, pool_.get());
+      spark_connect::SparkToAxiom converter(
+          catalog_, schema_, pool_.get(), FLAGS_python_environment);
       spark_connect::SparkPlanVisitorContext context;
       converter.visit(request->schema().plan(), context);
       *response->mutable_schema()->mutable_schema() =

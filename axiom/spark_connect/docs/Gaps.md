@@ -37,6 +37,11 @@ runs. A new gap takes the next number.
 | GC17 | `range` with 2^31 or more rows returns too few rows |
 | GF19 | Casting an array, map or struct to a string, or showing one, fails |
 | GF20 | A simple CASE fails |
+| GC21 | A Python UDF sees TIMESTAMP values in UTC |
+| GF22 | A Python UDF result of the wrong type fails |
+| GF23 | A Python UDF under CASE WHEN or COALESCE fails |
+| GF24 | A Python UDF registered by name fails |
+| GF25 | `createDataFrame` with a decimal column fails |
 
 ## Details
 
@@ -222,3 +227,63 @@ THEN ...`, works.
 
 Velox's simple CASE looks up the equality function by its Presto name, `eq`.
 Velox's Spark functions name it `equalto`.
+
+### GC21: A Python UDF sees TIMESTAMP values in UTC
+
+```python
+hour = F.udf(lambda t: t.hour, IntegerType())
+df.select(hour(df.ts))  # ts is 2024-02-29 12:30 in the session time zone
+```
+
+In the Asia/Kathmandu session time zone, Collagen returns 6, the hour in UTC.
+Spark returns 12: it gives a function the time in the session time zone.
+Collagen has no session time zone yet (see GC13).
+
+### GF22: A Python UDF result of the wrong type fails
+
+```python
+df.select(F.udf(lambda v: "x", IntegerType())(df.i))
+```
+
+Collagen fails with `<lambda> result must be INTEGER: str 'x'`. Spark returns
+NULL for each row. Collagen checks each result against the UDF's return type,
+so a function that returns the wrong type fails instead of losing data.
+
+### GF23: A Python UDF under CASE WHEN or COALESCE fails
+
+```python
+double = F.udf(lambda v: v * 2, IntegerType())
+df.select(F.coalesce(F.lit(0), double(df.i)))
+```
+
+Collagen fails with `Python call is not supported under COALESCE`. Spark runs
+the UDF on every row, also on rows where COALESCE does not need it, and fails
+the query if the UDF fails on any of them. A UDF computed in a select below,
+and read by the COALESCE above, works.
+
+Axiom plans a Python call as a node of its own that runs on every row of its
+input, and rejects it where its expression may evaluate it on only some rows.
+
+### GF24: A Python UDF registered by name fails
+
+```python
+spark.udf.register("double_it", lambda v: v * 2, IntegerType())
+df.select(F.expr("double_it(i)"))
+```
+
+Collagen fails with `Command type not implemented: 1`, the command that
+registers the function. Spark keeps the function for the session, and SQL text
+in `F.expr` or `spark.sql` can call it by name.
+
+### GF25: `createDataFrame` with a decimal column fails
+
+```python
+spark.createDataFrame(
+    [(decimal.Decimal("1.5"),)],
+    StructType([StructField("dec", DecimalType(10, 2))]),
+)
+```
+
+Collagen fails with `Spark JSON type is not supported: "decimal(10,2)"`. The
+local relation's schema comes as JSON, and Collagen reads no decimal type from
+it. Casting a column to a decimal type works.
