@@ -18,6 +18,7 @@
 
 #include "axiom/logical_plan/LogicalPlanNode.h"
 #include "axiom/optimizer/FunctionRegistry.h"
+#include "axiom/optimizer/MultiFragmentPlan.h"
 #include "axiom/optimizer/PlanAndStats.h"
 #include "velox/common/memory/Memory.h"
 
@@ -36,5 +37,6 @@ namespace axiom::collagen {
     const std::string& connectorId,
     ::facebook::velox::memory::MemoryPool* pool,
     const std::shared_ptr<const ::facebook::axiom::optimizer::FunctionRegistry>&
-        functionRegistry);
+        functionRegistry,
+    const ::facebook::axiom::optimizer::MultiFragmentPlan::Options& options);
 } // namespace axiom::collagen
