@@ -32,6 +32,10 @@ add_library(collagen_service CollagenService.cpp)
 target_link_libraries(
   collagen_service
   collagen_optimizer
+  axiom_application
+  velox_connector_registry
+  velox_query_config_provider
+  velox_spark_query_config
   axiom_spark_connect
   axiom_spark_connect_proto
   collagen_runners

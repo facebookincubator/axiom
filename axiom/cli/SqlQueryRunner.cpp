@@ -387,34 +387,8 @@ void SqlQueryRunner::initialize(
       std::make_shared<
           facebook::velox::functions::prestosql::PrestoConfigProvider>());
 
-  // Register config providers for connectors that support session properties.
-  for (const auto& [connectorId, veloxConnector] :
-       connectorRegistry_.snapshot()) {
-    const auto metadata = metadataRegistry_.find(connectorId);
-    std::shared_ptr<const velox::config::ConfigProvider> executionProvider;
-    if (const auto* provider = veloxConnector->configProvider()) {
-      executionProvider = std::shared_ptr<const velox::config::ConfigProvider>(
-          veloxConnector, provider);
-    }
-    std::shared_ptr<const velox::config::ConfigProvider> metadataProvider;
-    if (metadata != nullptr) {
-      if (const auto* provider = metadata->configProvider()) {
-        metadataProvider = std::shared_ptr<const velox::config::ConfigProvider>(
-            metadata, provider);
-      }
-    }
-    if (executionProvider == nullptr && metadataProvider == nullptr) {
-      continue;
-    }
-    configRegistry_->add(
-        connectorId,
-        facebook::axiom::ConfigRegistry::combineProviders(
-            connectorId,
-            {
-                {"execution", executionProvider},
-                {"metadata", metadataProvider},
-            }));
-  }
+  application::SessionProperties::addConnectorProviders(
+      *configRegistry_, connectorRegistry_, metadataRegistry_);
 
   sessionConfig_ =
       std::make_shared<facebook::axiom::SessionConfig>(configRegistry_);
@@ -1689,7 +1663,9 @@ std::shared_ptr<velox::core::QueryCtx> SqlQueryRunner::newQuery(
       options.queryId.value_or(fmt::format("query_{}", ++queryCounter_));
 
   auto queryConfig = application::SessionProperties::queryConfig(
-      *sessionConfig_, kExecutionPrefix);
+      *sessionConfig_,
+      kExecutionPrefix,
+      velox::functions::prestosql::PrestoQueryConfig::kPrefix);
   // Per-query value, not a session property.
   queryConfig[velox::core::QueryConfig::kSessionStartTime] = std::to_string(
       options.sessionStartTimeMs.value_or(velox::getCurrentTimeMs()));

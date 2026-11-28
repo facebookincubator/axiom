@@ -18,44 +18,60 @@
 
 #include <functional>
 
+#include "axiom/connectors/ConnectorSession.h"
 #include "axiom/optimizer/MultiFragmentPlan.h"
+#include "velox/core/QueryCtx.h"
 #include "velox/vector/ComplexVector.h"
 
 namespace axiom::collagen::runner {
 
-/// API for executing physical plans.
+/// Runs one query. Created before the query is planned, so that planning and
+/// execution share its QueryCtx:
+///
+///   auto runner = buildRunner(
+///       runnerId, queryId, veloxProperties, connectorProperties, pool);
+///   auto plan = optimize(..., runner->queryCtx(), ...);
+///   runner->execute(plan.plan, plan.finishWrite, onBatch);
 class Runner {
  public:
+  /// 'queryId' identifies the query, 'connectorProperties' are each
+  /// connector's session properties, and 'pool' is the root pool for its
+  /// memory.
   Runner(
-      const std::string& runId,
-      facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
-      facebook::axiom::optimizer::FinishWrite finishWrite,
+      std::string queryId,
+      facebook::axiom::connector::ConnectorProperties connectorProperties,
       std::shared_ptr<::facebook::velox::memory::MemoryPool> pool);
 
   virtual ~Runner() = default;
 
-  /// Runs the plan with 'queryConfigs' and calls 'onBatch' with each result
-  /// batch as it is produced, one batch at a time, on the calling thread. An
-  /// exception from 'onBatch' stops the run and is rethrown.
+  /// Returns the query's QueryCtx.
+  virtual const std::shared_ptr<::facebook::velox::core::QueryCtx>& queryCtx()
+      const = 0;
+
+  /// Runs 'plan' and calls 'onBatch' with each result batch as it is produced,
+  /// one batch at a time, on the calling thread. An exception from 'onBatch'
+  /// stops the run and is rethrown.
   virtual void execute(
-      const std::unordered_map<std::string, std::string>& queryConfigs,
+      facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
+      facebook::axiom::optimizer::FinishWrite finishWrite,
       const std::function<void(::facebook::velox::RowVectorPtr)>& onBatch) = 0;
 
  protected:
-  const std::string runId_;
+  // Identifies the query.
+  const std::string queryId_;
 
-  facebook::axiom::optimizer::MultiFragmentPlanPtr plan_;
+  // Each connector's session properties.
+  const facebook::axiom::connector::ConnectorProperties connectorProperties_;
 
-  facebook::axiom::optimizer::FinishWrite finishWrite_;
-
-  std::shared_ptr<::facebook::velox::memory::MemoryPool> rootPool_;
+  // The root pool for the query's memory.
+  const std::shared_ptr<::facebook::velox::memory::MemoryPool> rootPool_;
 };
 
 using TRunnerFactory = std::function<std::unique_ptr<Runner>(
-    const std::string&,
-    facebook::axiom::optimizer::MultiFragmentPlanPtr,
-    facebook::axiom::optimizer::FinishWrite,
-    std::shared_ptr<::facebook::velox::memory::MemoryPool>)>;
+    const std::string& queryId,
+    const std::unordered_map<std::string, std::string>& veloxProperties,
+    facebook::axiom::connector::ConnectorProperties connectorProperties,
+    std::shared_ptr<::facebook::velox::memory::MemoryPool> pool)>;
 
 /// Registers a factory for a given runnerId, with the options plans for its
 /// runners are made with, such as how many workers and threads a plan uses.
@@ -68,13 +84,13 @@ void registerRunnerFactory(
 const facebook::axiom::optimizer::MultiFragmentPlan::Options& planOptions(
     const std::string& runnerId);
 
-/// Builds a runner using the respective factory method registered using the
-/// function above.
+/// Builds a runner for query 'queryId', with Velox query properties
+/// 'veloxProperties', using the factory registered for 'runnerId'.
 std::unique_ptr<Runner> buildRunner(
     const std::string& runnerId,
-    const std::string& runId,
-    facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
-    facebook::axiom::optimizer::FinishWrite finishWrite,
+    const std::string& queryId,
+    const std::unordered_map<std::string, std::string>& veloxProperties,
+    facebook::axiom::connector::ConnectorProperties connectorProperties,
     std::shared_ptr<::facebook::velox::memory::MemoryPool> pool);
 
 } // namespace axiom::collagen::runner

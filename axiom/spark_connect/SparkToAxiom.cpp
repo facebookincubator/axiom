@@ -24,7 +24,6 @@
 #include "axiom/connectors/hive/HiveConnectorMetadata.h"
 #include "axiom/logical_plan/Expr.h"
 #include "axiom/logical_plan/NameMappings.h"
-#include "axiom/logical_plan/PlanPrinter.h"
 #include "axiom/spark_connect/ArrowIpc.h"
 #include "axiom/spark_connect/SparkVeloxConverter.h"
 #include "axiom/sql/spark/SparkFunctions.h"
@@ -288,13 +287,6 @@ SparkToAxiom::LogicalPlanNodePtr SparkToAxiom::planNode() {
     plan_ = isWrite_ ? builder_->planNode() : builder_->build();
   }
   return plan_;
-}
-
-std::string SparkToAxiom::toString() {
-  if (!builder_.has_value()) {
-    return "<empty>";
-  }
-  return lp::PlanPrinter::toText(*planNode());
 }
 
 namespace {

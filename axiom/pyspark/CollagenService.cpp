@@ -18,6 +18,11 @@
 
 #include <folly/json.h>
 
+#include "axiom/application/SessionProperties.h"
+#include "axiom/common/ConfigRegistry.h"
+#include "axiom/connectors/ConnectorMetadataRegistry.h"
+#include "axiom/logical_plan/PlanPrinter.h"
+#include "axiom/optimizer/OptimizerOptions.h"
 #include "axiom/optimizer/PlanAndStats.h"
 #include "axiom/pyspark/Optimizer.h"
 #include "axiom/pyspark/runners/Runner.h"
@@ -26,7 +31,10 @@
 #include "axiom/spark_connect/SparkToAxiom.h"
 #include "axiom/spark_connect/SparkVeloxConverter.h"
 #include "velox/common/base/Exceptions.h"
-#include "velox/common/memory/MemoryPool.h"
+#include "velox/connectors/ConnectorRegistry.h"
+#include "velox/core/QueryConfigProvider.h"
+#include "velox/functions/sparksql/SparkConfigProvider.h"
+#include "velox/functions/sparksql/SparkQueryConfig.h"
 
 using namespace ::facebook;
 using facebook::axiom::optimizer::PlanAndStats;
@@ -40,30 +48,57 @@ DEFINE_string(
 
 namespace {
 
-std::vector<facebook::velox::RowVectorPtr> getDummyRowVector(
-    facebook::velox::memory::MemoryPool* pool) {
-  static auto responseType =
-      facebook::velox::ROW({"show_string"}, {facebook::velox::VARCHAR()});
-  static auto response = {
-      facebook::velox::RowVector::createEmpty(responseType, pool)};
-  return response;
+constexpr std::string_view kOptimizerPrefix{"optimizer"};
+constexpr std::string_view kExecutionPrefix{"execution"};
+// Velox's Spark functions read their properties from the QueryConfig under
+// SparkQueryConfig::kPrefix, which includes the dot that ends a registry
+// prefix.
+static_assert(
+    velox::functions::sparksql::SparkQueryConfig::kPrefix.ends_with('.'));
+constexpr std::string_view kSparkFunctionsPrefix =
+    velox::functions::sparksql::SparkQueryConfig::kPrefix.substr(
+        0,
+        velox::functions::sparksql::SparkQueryConfig::kPrefix.size() - 1);
+
+// Returns the session properties of the optimizer, Velox, Velox's Spark
+// functions and each registered connector.
+std::shared_ptr<const facebook::axiom::ConfigRegistry> makeConfigRegistry() {
+  auto registry = std::make_shared<facebook::axiom::ConfigRegistry>();
+  registry->add(
+      kOptimizerPrefix,
+      std::make_shared<facebook::axiom::optimizer::OptimizerOptions>());
+  registry->add(
+      kExecutionPrefix, std::make_shared<velox::core::QueryConfigProvider>());
+  registry->add(
+      kSparkFunctionsPrefix,
+      std::make_shared<velox::functions::sparksql::SparkConfigProvider>());
+  facebook::axiom::application::SessionProperties::addConnectorProviders(
+      *registry,
+      velox::connector::ConnectorRegistry::global(),
+      facebook::axiom::connector::ConnectorMetadataRegistry::global());
+  return registry;
+}
+
+// Returns the settings of a new Spark session.
+::axiom::spark_connect::SparkConf newSparkConf(
+    const std::shared_ptr<const facebook::axiom::ConfigRegistry>& registry) {
+  return ::axiom::spark_connect::SparkConf{
+      registry, kOptimizerPrefix, kExecutionPrefix, kSparkFunctionsPrefix};
 }
 
 // Returns the gRPC status for a failed request. A Velox error carries whether
 // the request was wrong, asked for something unsupported, or hit a bug.
 grpc::Status toStatus(const std::exception& e) {
-  const auto* veloxError =
-      dynamic_cast<const facebook::velox::VeloxException*>(&e);
+  const auto* veloxError = dynamic_cast<const velox::VeloxException*>(&e);
   if (veloxError == nullptr) {
     return grpc::Status(grpc::StatusCode::INTERNAL, e.what());
   }
   const auto& code = veloxError->errorCode();
-  if (code == facebook::velox::error_code::kNotImplemented ||
-      code == facebook::velox::error_code::kUnsupported) {
+  if (code == velox::error_code::kNotImplemented ||
+      code == velox::error_code::kUnsupported) {
     return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, veloxError->message());
   }
-  if (veloxError->exceptionType() ==
-      facebook::velox::VeloxException::Type::kUser) {
+  if (veloxError->exceptionType() == velox::VeloxException::Type::kUser) {
     return grpc::Status(
         grpc::StatusCode::INVALID_ARGUMENT, veloxError->message());
   }
@@ -83,31 +118,63 @@ CollagenService::CollagenService(
     : runnerId_(std::move(runnerId)),
       catalog_(std::move(catalog)),
       schema_(std::move(schema)),
+      configRegistry_(makeConfigRegistry()),
+      defaultSparkConf_(newSparkConf(configRegistry_)),
       functionRegistry_(std::move(functionRegistry)) {
   if (rootPool_->reclaimer() == nullptr) {
-    rootPool_->setReclaimer(facebook::velox::memory::MemoryReclaimer::create());
+    rootPool_->setReclaimer(velox::memory::MemoryReclaimer::create());
   }
 }
 
-// In Spark Connect, Relation represents any execution plan node.
-PlanAndStats CollagenService::plan(
-    const spark::connect::Plan& plan,
-    std::string& logicalPlanStr,
-    facebook::velox::RowTypePtr& outputType) {
+facebook::axiom::logical_plan::LogicalPlanNodePtr CollagenService::translate(
+    const spark::connect::Plan& plan) const {
   spark_connect::SparkToAxiom converter(
       catalog_, schema_, pool_.get(), FLAGS_python_environment);
-  spark_connect::SparkPlanVisitorContext axiomContext;
-  converter.visit(plan, axiomContext);
+  spark_connect::SparkPlanVisitorContext context;
+  converter.visit(plan, context);
+  return converter.planNode();
+}
 
-  logicalPlanStr = converter.toString();
-  outputType = converter.planNode()->outputType();
-
+PlanAndStats CollagenService::plan(
+    const facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
+    const Query& query) const {
+  const auto& queryCtx = query.runner->queryCtx();
+  auto options = runner::planOptions(runnerId_);
+  options.queryId = queryCtx->queryId();
   return optimize(
-      converter.planNode(),
-      catalog_,
+      logicalPlan,
       pool_.get(),
       functionRegistry_,
-      runner::planOptions(runnerId_));
+      options,
+      queryCtx,
+      query.optimizerProperties,
+      query.connectorProperties);
+}
+
+CollagenService::Query CollagenService::startQuery(
+    const std::string& sessionId) {
+  const facebook::axiom::SessionConfig session =
+      sessions_.withRLock([&](const auto& sessions) {
+        auto it = sessions.find(sessionId);
+        return it == sessions.end() ? defaultSparkConf_.session()
+                                    : it->second.session();
+      });
+  using facebook::axiom::application::SessionProperties;
+  auto connectorProperties = SessionProperties::connectorProperties(
+      session,
+      facebook::axiom::connector::ConnectorMetadataRegistry::global().ids());
+  auto runner = runner::buildRunner(
+      runnerId_,
+      queryIdGenerator_.createNextQueryId(),
+      SessionProperties::queryConfig(
+          session, kExecutionPrefix, kSparkFunctionsPrefix),
+      connectorProperties,
+      rootPool_);
+  return {
+      .optimizerProperties = session.effectiveValues(kOptimizerPrefix),
+      .connectorProperties = std::move(connectorProperties),
+      .runner = std::move(runner),
+  };
 }
 
 grpc::Status CollagenService::ExecutePlan(
@@ -118,12 +185,14 @@ grpc::Status CollagenService::ExecutePlan(
   spark::connect::ExecutePlanResponse planResponse;
   planResponse.set_session_id(request->session_id());
 
-  std::string logicalPlanStr;
-  facebook::velox::RowTypePtr outputType;
+  Query query;
+  velox::RowTypePtr outputType;
   PlanAndStats veloxPlanStats;
-
   try {
-    veloxPlanStats = plan(request->plan(), logicalPlanStr, outputType);
+    query = startQuery(request->session_id());
+    const auto logicalPlan = translate(request->plan());
+    outputType = logicalPlan->outputType();
+    veloxPlanStats = plan(logicalPlan, query);
 
     if (veloxPlanStats.plan == nullptr) {
       return grpc::Status(
@@ -134,26 +203,14 @@ grpc::Status CollagenService::ExecutePlan(
     return toStatus(e);
   }
 
-  auto runner = runner::buildRunner(
-      runnerId_,
-      "Test",
-      veloxPlanStats.plan,
-      std::move(veloxPlanStats.finishWrite),
-      rootPool_);
-
-  // TODO: these configs should be somewhere else. We should also allow clients
-  // to set/overwrite them.
-  std::unordered_map<std::string, std::string> queryConfigs = {
-      {"selective_nimble_reader_enabled", "true"},
-  };
-
   auto run = [&](const std::function<void(velox::RowVectorPtr)>& onBatch) {
     if (FLAGS_skip_run) {
-      for (const auto& batch : getDummyRowVector(pool_.get())) {
-        onBatch(batch);
-      }
+      onBatch(
+          velox::RowVector::createEmpty(
+              velox::ROW("show_string", velox::VARCHAR()), pool_.get()));
     } else {
-      runner->execute(queryConfigs, onBatch);
+      query.runner->execute(
+          veloxPlanStats.plan, std::move(veloxPlanStats.finishWrite), onBatch);
     }
   };
 
@@ -187,20 +244,16 @@ grpc::Status CollagenService::ExecutePlan(
           showString.num_rows(),
           showString.truncate(),
           showString.vertical());
-      auto textVector =
-          facebook::velox::BaseVector::create<facebook::velox::RowVector>(
-              facebook::velox::ROW("show_string", facebook::velox::VARCHAR()),
-              1,
-              pool_.get());
-      textVector->childAt(0)->asFlatVector<facebook::velox::StringView>()->set(
-          0, facebook::velox::StringView(text));
+      auto textVector = velox::BaseVector::create<velox::RowVector>(
+          velox::ROW("show_string", velox::VARCHAR()), 1, pool_.get());
+      textVector->childAt(0)->asFlatVector<velox::StringView>()->set(
+          0, velox::StringView(text));
       write({textVector});
     } else {
       run([&](velox::RowVectorPtr batch) { write({batch}); });
       // The client needs the schema even for a result with no rows.
       if (!wroteResponse) {
-        write(
-            {facebook::velox::RowVector::createEmpty(outputType, pool_.get())});
+        write({velox::RowVector::createEmpty(outputType, pool_.get())});
       }
     }
     return grpc::Status::OK;
@@ -222,23 +275,22 @@ grpc::Status CollagenService::AnalyzePlan(
   try {
     if (request->analyze_case() ==
         spark::connect::AnalyzePlanRequest::kSchema) {
-      spark_connect::SparkToAxiom converter(
-          catalog_, schema_, pool_.get(), FLAGS_python_environment);
-      spark_connect::SparkPlanVisitorContext context;
-      converter.visit(request->schema().plan(), context);
       *response->mutable_schema()->mutable_schema() =
           spark_connect::SparkVeloxConverter::toSparkType(
-              converter.planNode()->outputType());
+              translate(request->schema().plan())->outputType());
       return grpc::Status::OK;
     }
 
     std::string logicalPlanStr;
-    facebook::velox::RowTypePtr outputType;
     switch (request->analyze_case()) {
-      case spark::connect::AnalyzePlanRequest::kExplain:
-        veloxPlanStats =
-            plan(request->explain().plan(), logicalPlanStr, outputType);
+      case spark::connect::AnalyzePlanRequest::kExplain: {
+        const auto query = startQuery(request->session_id());
+        const auto logicalPlan = translate(request->explain().plan());
+        logicalPlanStr =
+            facebook::axiom::logical_plan::PlanPrinter::toText(*logicalPlan);
+        veloxPlanStats = plan(logicalPlan, query);
         break;
+      }
 
       default:
         break;
@@ -274,8 +326,21 @@ grpc::Status CollagenService::Config(
     grpc::ServerContext* context,
     const spark::connect::ConfigRequest* request,
     spark::connect::ConfigResponse* response) {
-  return grpc::Status(
-      grpc::StatusCode::UNIMPLEMENTED, "Config() method not implemented yet.");
+  response->set_session_id(request->session_id());
+  try {
+    sessions_.withWLock([&](auto& sessions) {
+      auto it = sessions.find(request->session_id());
+      if (it == sessions.end()) {
+        it = sessions
+                 .emplace(request->session_id(), newSparkConf(configRegistry_))
+                 .first;
+      }
+      it->second.apply(request->operation(), *response);
+    });
+    return grpc::Status::OK;
+  } catch (const std::exception& e) {
+    return toStatus(e);
+  }
 }
 
 grpc::Status CollagenService::AddArtifacts(

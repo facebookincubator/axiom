@@ -108,28 +108,47 @@ void ConfigRegistry::add(
   providers_[key] = ProviderEntry{std::move(provider), std::move(propertyMap)};
 }
 
+bool ConfigRegistry::hasPrefix(std::string_view prefix) const {
+  return providers_.contains(std::string(prefix));
+}
+
+std::optional<ConfigRegistry::Resolution> ConfigRegistry::find(
+    std::string_view qualifiedName) const {
+  const auto dot = qualifiedName.find('.');
+  if (dot == std::string_view::npos) {
+    return std::nullopt;
+  }
+  auto it = providers_.find(std::string(qualifiedName.substr(0, dot)));
+  if (it == providers_.end()) {
+    return std::nullopt;
+  }
+  auto propIt =
+      it->second.properties.find(std::string(qualifiedName.substr(dot + 1)));
+  if (propIt == it->second.properties.end()) {
+    return std::nullopt;
+  }
+  return Resolution{it->second.provider.get(), propIt->second};
+}
+
+bool ConfigRegistry::contains(std::string_view qualifiedName) const {
+  return find(qualifiedName).has_value();
+}
+
 ConfigRegistry::Resolution ConfigRegistry::resolve(
     std::string_view qualifiedName) const {
-  auto dot = qualifiedName.find('.');
+  if (auto resolution = find(qualifiedName)) {
+    return std::move(*resolution);
+  }
+  const auto dot = qualifiedName.find('.');
   VELOX_USER_CHECK(
       dot != std::string_view::npos,
       "Session property must be prefix-qualified (e.g., "
       "'optimizer.sample_joins'): {}",
       qualifiedName);
-
-  const auto prefix = std::string(qualifiedName.substr(0, dot));
-  auto it = providers_.find(prefix);
+  const auto prefix = qualifiedName.substr(0, dot);
   VELOX_USER_CHECK(
-      it != providers_.end(), "Unknown session property prefix: {}", prefix);
-
-  const auto name = std::string(qualifiedName.substr(dot + 1));
-  auto propIt = it->second.properties.find(name);
-  VELOX_USER_CHECK(
-      propIt != it->second.properties.end(),
-      "Unknown session property: {}.{}",
-      prefix,
-      name);
-  return {it->second.provider.get(), propIt->second};
+      hasPrefix(prefix), "Unknown session property prefix: {}", prefix);
+  VELOX_USER_FAIL("Unknown session property: {}", qualifiedName);
 }
 
 std::vector<ConfigRegistry::Entry> ConfigRegistry::all() const {

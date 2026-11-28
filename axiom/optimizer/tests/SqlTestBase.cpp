@@ -74,31 +74,10 @@ std::shared_ptr<const ConfigRegistry> makeConfigRegistry() {
   registry->add(
       velox::functions::prestosql::PrestoQueryConfig::kPrefix,
       std::make_shared<velox::functions::prestosql::PrestoConfigProvider>());
-  for (const auto& [id, connector] :
-       velox::connector::ConnectorRegistry::global().snapshot()) {
-    std::shared_ptr<const velox::config::ConfigProvider> executionProvider;
-    if (const auto* provider = connector->configProvider()) {
-      executionProvider = {connector, provider};
-    }
-    std::shared_ptr<const velox::config::ConfigProvider> metadataProvider;
-    if (const auto metadata =
-            connector::ConnectorMetadataRegistry::global().find(id)) {
-      if (const auto* provider = metadata->configProvider()) {
-        metadataProvider = {metadata, provider};
-      }
-    }
-    if (executionProvider == nullptr && metadataProvider == nullptr) {
-      continue;
-    }
-    registry->add(
-        id,
-        ConfigRegistry::combineProviders(
-            id,
-            {
-                {"execution", executionProvider},
-                {"metadata", metadataProvider},
-            }));
-  }
+  application::SessionProperties::addConnectorProviders(
+      *registry,
+      velox::connector::ConnectorRegistry::global(),
+      connector::ConnectorMetadataRegistry::global());
   return registry;
 }
 } // namespace
@@ -183,7 +162,9 @@ std::shared_ptr<runner::LocalRunner> makeLocalRunnerImpl(
   auto queryCtx = core::QueryCtx::create(
       executor,
       core::QueryConfig{application::SessionProperties::queryConfig(
-          session, SqlTestBase::kExecutionPrefix)},
+          session,
+          SqlTestBase::kExecutionPrefix,
+          velox::functions::prestosql::PrestoQueryConfig::kPrefix)},
       application::SessionProperties::connectorConfigs(session, connectors),
       asyncDataCache,
       rootPool->addAggregateChild(queryId),

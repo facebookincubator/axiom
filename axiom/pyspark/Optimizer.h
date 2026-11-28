@@ -16,11 +16,13 @@
 
 #pragma once
 
+#include "axiom/connectors/ConnectorSession.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
 #include "axiom/optimizer/FunctionRegistry.h"
 #include "axiom/optimizer/MultiFragmentPlan.h"
 #include "axiom/optimizer/PlanAndStats.h"
 #include "velox/common/memory/Memory.h"
+#include "velox/core/QueryCtx.h"
 
 namespace axiom::collagen {
 
@@ -28,15 +30,21 @@ namespace axiom::collagen {
 /// plan fragments using Axiom (axiom/optimizer).
 ///
 /// @param logicalPlan The input logical plan.
-/// @param connectorId Id of the connector to be used to resolve metadata.
 /// @param pool Memory pool to be used for allocating structures required by the
 /// query optimizer.
 /// @param functionRegistry Function semantics to plan with.
+/// @param options How many workers and threads the plan runs on.
+/// @param queryCtx The query's QueryCtx, which execution uses too, so constant
+/// expressions evaluate as they would there.
+/// @param optimizerProperties The optimizer's session properties.
+/// @param connectorProperties Each connector's session properties.
 ::facebook::axiom::optimizer::PlanAndStats optimize(
     const ::facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
-    const std::string& connectorId,
     ::facebook::velox::memory::MemoryPool* pool,
     const std::shared_ptr<const ::facebook::axiom::optimizer::FunctionRegistry>&
         functionRegistry,
-    const ::facebook::axiom::optimizer::MultiFragmentPlan::Options& options);
+    const ::facebook::axiom::optimizer::MultiFragmentPlan::Options& options,
+    const std::shared_ptr<::facebook::velox::core::QueryCtx>& queryCtx,
+    ::facebook::axiom::connector::Properties optimizerProperties,
+    ::facebook::axiom::connector::ConnectorProperties connectorProperties);
 } // namespace axiom::collagen

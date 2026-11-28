@@ -19,6 +19,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "axiom/connectors/tests/TestConnector.h"
+#include "velox/connectors/tpch/TpchConnector.h"
 #include "velox/core/QueryConfig.h"
 #include "velox/core/QueryConfigProvider.h"
 #include "velox/functions/prestosql/PrestoConfigProvider.h"
@@ -41,6 +43,41 @@ std::shared_ptr<const ConfigRegistry> makeRegistry() {
   return registry;
 }
 
+TEST(SessionPropertiesTest, addConnectorProviders) {
+  // 'both' has its Velox connector's properties and its metadata's; 'velox'
+  // has no metadata in the metadata registry, so only the Velox connector's;
+  // 'none' has neither.
+  auto connectors = velox::connector::ConnectorRegistry::create();
+  auto metadata = connector::ConnectorMetadataRegistry::create();
+  auto both = std::make_shared<connector::TestConnector>("both");
+  connectors->insert("both", both);
+  metadata->insert("both", both->metadata());
+  connectors->insert(
+      "velox", std::make_shared<connector::TestConnector>("velox"));
+  connectors->insert(
+      "none",
+      std::make_shared<velox::connector::tpch::TpchConnector>(
+          "none",
+          std::make_shared<velox::config::ConfigBase>(
+              std::unordered_map<std::string, std::string>{}),
+          /*executor=*/nullptr));
+
+  ConfigRegistry registry;
+  SessionProperties::addConnectorProviders(registry, *connectors, *metadata);
+
+  using connector::TestConfigProvider;
+  using connector::TestMetadataConfigProvider;
+  EXPECT_TRUE(registry.contains(
+      fmt::format("both.{}", TestConfigProvider::kValidateTableVersions)));
+  EXPECT_TRUE(registry.contains(
+      fmt::format("both.{}", TestMetadataConfigProvider::kMetadataProperty)));
+  EXPECT_TRUE(registry.contains(
+      fmt::format("velox.{}", TestConfigProvider::kValidateTableVersions)));
+  EXPECT_FALSE(registry.contains(
+      fmt::format("velox.{}", TestMetadataConfigProvider::kMetadataProperty)));
+  EXPECT_FALSE(registry.hasPrefix("none"));
+}
+
 TEST(SessionPropertiesTest, queryConfig) {
   SessionConfig session{makeRegistry()};
   session.set("execution", QueryConfig::kSessionTimezone, "Asia/Tokyo");
@@ -49,7 +86,8 @@ TEST(SessionPropertiesTest, queryConfig) {
       PrestoQueryConfig::kArrayAggIgnoreNulls,
       "true");
 
-  const auto config = SessionProperties::queryConfig(session, "execution");
+  const auto config = SessionProperties::queryConfig(
+      session, "execution", PrestoQueryConfig::kPrefix);
   EXPECT_EQ(config.at(QueryConfig::kSessionTimezone), "Asia/Tokyo");
   EXPECT_EQ(
       config.at(

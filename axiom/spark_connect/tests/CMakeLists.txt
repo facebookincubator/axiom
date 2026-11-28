@@ -23,3 +23,19 @@ target_link_libraries(
 )
 
 add_test(NAME axiom_spark_velox_converter_test COMMAND axiom_spark_velox_converter_test)
+
+add_executable(axiom_spark_conf_test SparkConfTest.cpp)
+
+target_link_libraries(
+  axiom_spark_conf_test
+  axiom_spark_connect
+  axiom_application
+  axiom_optimizer_core
+  velox_query_config_provider
+  velox_exception
+  GTest::gmock
+  GTest::gtest
+  GTest::gtest_main
+)
+
+add_test(NAME axiom_spark_conf_test COMMAND axiom_spark_conf_test)

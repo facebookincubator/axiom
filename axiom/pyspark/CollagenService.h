@@ -16,14 +16,23 @@
 
 #pragma once
 
+#include <folly/Synchronized.h>
+#include <folly/container/F14Map.h>
 #include <folly/io/async/AsyncSignalHandler.h>
 #include <grpcpp/grpcpp.h> // @manual=//grpc_fb/cpp:grpc
 #include <signal.h>
 #include <string>
 
+#include "axiom/application/QueryIdGenerator.h"
+#include "axiom/common/ConfigRegistry.h"
+#include "axiom/connectors/ConnectorSession.h"
+#include "axiom/logical_plan/LogicalPlanNode.h"
+#include "axiom/pyspark/runners/Runner.h"
+#include "axiom/spark_connect/SparkConf.h"
 #include "axiom/spark_connect/third-party/protos/base.grpc.pb.h" // @manual=fbcode//axiom/spark_connect/third-party/protos:spark_connect_proto-cpp
 #include "velox/common/memory/Memory.h"
 #include "velox/common/memory/MemoryPool.h"
+#include "velox/core/QueryCtx.h"
 #include "velox/type/Type.h"
 
 namespace facebook::axiom::optimizer {
@@ -72,12 +81,25 @@ class CollagenService final
  private:
   using PlanAndStats = facebook::axiom::optimizer::PlanAndStats;
 
-  // Translates and optimizes 'plan'. Sets 'logicalPlanStr' to the logical
-  // plan's text and 'outputType' to its columns.
+  // A query: the session properties of the optimizer and connectors it runs
+  // with, and its runner, which holds the query's QueryCtx.
+  struct Query {
+    facebook::axiom::connector::Properties optimizerProperties;
+    facebook::axiom::connector::ConnectorProperties connectorProperties;
+    std::unique_ptr<runner::Runner> runner;
+  };
+
+  // Starts a query in Spark session 'sessionId', with the session's settings.
+  Query startQuery(const std::string& sessionId);
+
+  // Translates Spark Connect 'plan' to an Axiom logical plan.
+  facebook::axiom::logical_plan::LogicalPlanNodePtr translate(
+      const spark::connect::Plan& plan) const;
+
+  // Optimizes 'logicalPlan' for 'query'.
   PlanAndStats plan(
-      const spark::connect::Plan& plan,
-      std::string& logicalPlanStr,
-      facebook::velox::RowTypePtr& outputType);
+      const facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
+      const Query& query) const;
 
   // Runner id (e.g., "local").
   const std::string runnerId_;
@@ -85,6 +107,22 @@ class CollagenService final
   const std::string catalog_;
   // Schema to prepend to table names (e.g., "tiny" for TPCH).
   const std::string schema_;
+
+  // The session properties of the optimizer, Velox, Velox's Spark functions
+  // and each connector.
+  const std::shared_ptr<const facebook::axiom::ConfigRegistry> configRegistry_;
+
+  // The settings of a session that has set none.
+  const spark_connect::SparkConf defaultSparkConf_;
+
+  // Names each query.
+  facebook::axiom::application::QueryIdGenerator queryIdGenerator_;
+
+  // The settings of each Spark session, by session ID.
+  // TODO: Remove a session's settings when the session ends. Spark Connect
+  // 3.4 has no request that ends a session, so they accumulate.
+  folly::Synchronized<folly::F14FastMap<std::string, spark_connect::SparkConf>>
+      sessions_;
 
   // Function semantics the optimizer plans with.
   const std::shared_ptr<const facebook::axiom::optimizer::FunctionRegistry>

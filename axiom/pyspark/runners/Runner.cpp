@@ -42,16 +42,13 @@ const RegisteredRunner& registeredRunner(const std::string& runnerId) {
 } // namespace
 
 Runner::Runner(
-    const std::string& runId,
-    ::facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
-    ::facebook::axiom::optimizer::FinishWrite finishWrite,
+    std::string queryId,
+    ::facebook::axiom::connector::ConnectorProperties connectorProperties,
     std::shared_ptr<::facebook::velox::memory::MemoryPool> pool)
-    : runId_(runId),
-      plan_(std::move(plan)),
-      finishWrite_(std::move(finishWrite)),
+    : queryId_(std::move(queryId)),
+      connectorProperties_(std::move(connectorProperties)),
       rootPool_(std::move(pool)) {
   VELOX_CHECK_NOT_NULL(rootPool_, "Memory pool cannot be null");
-  VELOX_CHECK_NOT_NULL(plan_, "Plan cannot be null");
 }
 
 void registerRunnerFactory(
@@ -68,12 +65,15 @@ void registerRunnerFactory(
 
 std::unique_ptr<Runner> buildRunner(
     const std::string& runnerId,
-    const std::string& runId,
-    ::facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
-    ::facebook::axiom::optimizer::FinishWrite finishWrite,
+    const std::string& queryId,
+    const std::unordered_map<std::string, std::string>& veloxProperties,
+    ::facebook::axiom::connector::ConnectorProperties connectorProperties,
     std::shared_ptr<::facebook::velox::memory::MemoryPool> pool) {
   return registeredRunner(runnerId).factory(
-      runId, std::move(plan), std::move(finishWrite), std::move(pool));
+      queryId,
+      veloxProperties,
+      std::move(connectorProperties),
+      std::move(pool));
 }
 
 const ::facebook::axiom::optimizer::MultiFragmentPlan::Options& planOptions(
