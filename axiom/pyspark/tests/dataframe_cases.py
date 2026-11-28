@@ -12,56 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Runs DataFrame case files against Collagen and against local Spark.
-
-A case file is a Python module with two functions:
-
-    def setup(spark):
-        return {"t": spark.createDataFrame([(1, "a")], ["a", "b"])}
-
-    def cases(t):
-        u = t.filter(t.a > 0)
-
-        case(u.select("b"))
-
-        # error: Unable to resolve reference: c
-        case(t.select("c"))
-
-setup() returns the DataFrames the cases use, by name. cases() takes them as
-parameters of the same names, and the session as a parameter named 'spark'.
-setup() holds the tables several cases share. A table that one case uses is
-created in cases(), next to the case. Its body is a sequence of statements: each
-case(...) call is a case, and other statements, such as assignments, run in
-order. A case(...) call must be its own statement in the body of cases().
-
-The runner executes the body one statement at a time, once with a Collagen
-session and once with a local Spark session, and compares each case's result.
-Each case runs in its own try block, so a case that fails, even while building
-its DataFrame, does not stop the others.
-
-Case files refer to functions as 'F', as in F.col("a"); the runner binds 'F'
-to the functions of each session's kind.
-
-A case file may set:
-  - CATALOG and SCHEMA: where Collagen reads tables; "test" and "default" by
-    default.
-  - COMPARE_WITH_SPARK = False: the cases run only in Collagen, for data local
-    Spark does not have, such as TPC-H. Every case then needs a '# count' or a
-    '# error' annotation.
-
-Comment lines directly above a case annotate it:
-  - '# error: <message>': Collagen fails with an error containing <message>.
-  - '# ordered': row order is part of the result.
-  - '# count N': Collagen returns N rows; their values are not compared.
-  - '# show [N] [truncate=K] [vertical]': compares the text
-    DataFrame.show(N, truncate=K, vertical) prints, instead of the rows. N is 20
-    and K is 20 by default.
-  - '# gap: <ID>': Collagen shows gap <ID> from axiom/spark_connect/docs/Gaps.md.
-    For a GF gap, Collagen fails where Spark runs; for a GC gap, Collagen runs
-    and returns a different answer than Spark. The case fails once Collagen
-    matches Spark, so a fix also updates the case and Gaps.md.
-Other comment lines are prose.
-"""
+"""Runs DataFrame case files against Collagen and against local Spark. See
+README.md for how to write a case file."""
 
 from __future__ import annotations
 
@@ -101,7 +53,10 @@ class ShowOptions:
 class Annotations:
     error: str | None = None
     ordered: bool = False
-    count: int | None = None
+    # '# count': compare the number of rows with Spark's, not the rows.
+    count: bool = False
+    # The number of rows '# count N' expects of Collagen, instead of Spark's.
+    num_rows: int | None = None
     gap: str | None = None
     show: ShowOptions | None = None
 
@@ -161,8 +116,10 @@ def _annotations(lines: list[str], line: int, file: str) -> Annotations:
             annotations.error = text[len("error:") :].strip()
         elif text == "ordered":
             annotations.ordered = True
-        elif text.startswith("count "):
-            annotations.count = int(text[len("count ") :])
+        elif text == "count" or text.startswith("count "):
+            annotations.count = True
+            if text != "count":
+                annotations.num_rows = int(text[len("count ") :])
         elif text.startswith("gap:"):
             annotations.gap = text[len("gap:") :].strip()
         elif text == "show" or text.startswith("show "):
