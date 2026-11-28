@@ -30,6 +30,7 @@ target_link_libraries(
   axiom_spark_connect
   axiom_spark_connect_proto
   axiom_connectors
+  axiom_hive_connector_metadata
   axiom_logical_plan
   axiom_logical_plan_builder
   axiom_sql_spark

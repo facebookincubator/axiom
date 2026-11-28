@@ -224,8 +224,9 @@ class SparkToAxiom : public SparkPlanVisitor {
   // which PlanBuilder reads as a reference rather than a rename.
   static ExprApi toCol(const Column& column);
 
-  // Returns the output columns of 'builder', without hidden columns.
-  static Columns columnsOf(const PlanBuilder& builder);
+  // Returns the hidden output columns of 'builder' if 'hidden', else the
+  // others.
+  static Columns columnsOf(const PlanBuilder& builder, bool hidden);
 
   // Visits 'relation' and returns the builder holding its plan.
   PlanBuilder visitInput(
@@ -250,6 +251,13 @@ class SparkToAxiom : public SparkPlanVisitor {
   // Returns the column a name refers to: a, a column of a DataFrame alias or
   // table, t.a or s.t.a, or a struct field, a.f or t.a.f.
   ExprApi bindName(std::span<const std::string> nameParts) const;
+
+  // Returns the column holding Spark's '_metadata.<field>', one of the hidden
+  // columns in 'candidates' that 'hiddenScope_' has. Supports file_path and
+  // file_size.
+  ExprApi bindMetadataField(
+      const std::string& field,
+      const std::vector<Columns>& candidates) const;
 
   // Translates a Project that has a generator (explode, posexplode) into an
   // Unnest followed by a Project. Spark allows one generator per Project. The
@@ -287,12 +295,19 @@ class SparkToAxiom : public SparkPlanVisitor {
   // Columns that expressions being translated can reference.
   Columns scope_;
 
+  // Hidden columns of the relation 'scope_' comes from, such as a table's
+  // $path. Expressions reach them only through '_metadata'.
+  Columns hiddenScope_;
+
   // Translated expression, set by the expression visit methods.
   std::optional<ExprApi> expr_;
 
   // Output columns of each relation with a plan ID. A plan ID appears more
   // than once when the client reuses a DataFrame, as in a self-join.
   folly::F14FastMap<int64_t, std::vector<Columns>> planIdOutputs_;
+
+  // Hidden columns of each relation with a plan ID, as 'planIdOutputs_'.
+  folly::F14FastMap<int64_t, std::vector<Columns>> planIdHiddenOutputs_;
 
   // Output columns of each DataFrame alias and table name.
   folly::F14FastMap<std::string, std::vector<Columns>> aliasOutputs_;
