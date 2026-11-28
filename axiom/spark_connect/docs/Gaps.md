@@ -42,6 +42,7 @@ runs. A new gap takes the next number.
 | GF23 | A Python UDF under CASE WHEN or COALESCE fails |
 | GF24 | A Python UDF registered by name fails |
 | GF25 | `createDataFrame` with a decimal column fails |
+| GF26 | A `_metadata` field other than `file_path` and `file_size` fails |
 
 ## Details
 
@@ -287,3 +288,14 @@ spark.createDataFrame(
 Collagen fails with `Spark JSON type is not supported: "decimal(10,2)"`. The
 local relation's schema comes as JSON, and Collagen reads no decimal type from
 it. Casting a column to a decimal type works.
+
+### GF26: A `_metadata` field other than `file_path` and `file_size` fails
+
+```python
+spark.read.table("t").select("_metadata.file_name")
+```
+
+Collagen fails with `Metadata field is not supported: file_name`. Spark also
+has `file_name`, `file_block_start`, `file_block_length` and
+`file_modification_time`. Collagen reads `file_path` and `file_size` from the
+table's hidden columns, and has no hidden column for the others.
