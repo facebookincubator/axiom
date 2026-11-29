@@ -71,4 +71,4 @@ target_link_libraries(
 
 add_executable(collagen_server CollagenServer.cpp)
 
-target_link_libraries(collagen_server collagen_main Folly::folly gflags)
+target_link_libraries(collagen_server collagen_main Folly::folly)

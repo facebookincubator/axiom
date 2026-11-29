@@ -50,9 +50,10 @@ class CollagenService final
     : public spark::connect::SparkConnectService::Service {
  public:
   CollagenService(
-      std::string runnerId,
+      runner::RunnerFactory runnerFactory,
       std::string catalog,
       std::string schema,
+      std::string pythonEnvironment,
       std::shared_ptr<const facebook::axiom::optimizer::FunctionRegistry>
           functionRegistry);
 
@@ -114,12 +115,15 @@ class CollagenService final
   // Optimizes 'translation' for 'query'.
   PlanAndStats plan(const Translation& translation, const Query& query) const;
 
-  // Runner id (e.g., "local").
-  const std::string runnerId_;
+  // Makes each query's runner.
+  const runner::RunnerFactory runnerFactory_;
   // Catalog name (e.g., "tpch", "local-hive", "test").
   const std::string catalog_;
   // Schema to prepend to table names (e.g., "tiny" for TPCH).
   const std::string schema_;
+  // URI of the Python environment Python UDFs run in. Empty fails a plan with
+  // a Python UDF.
+  const std::string pythonEnvironment_;
 
   // The session properties of the optimizer, Velox, Velox's Spark functions
   // and each connector.

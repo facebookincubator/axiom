@@ -39,13 +39,6 @@
 using namespace ::facebook;
 using facebook::axiom::optimizer::PlanAndStats;
 
-DEFINE_bool(skip_run, false, "Skip running the query and return.");
-DEFINE_string(
-    python_environment,
-    "",
-    "URI of the Python environment Python UDFs run in, such as "
-    "file:///usr/bin/python3. If empty, a plan with a Python UDF fails.");
-
 namespace {
 
 constexpr std::string_view kOptimizerPrefix{"optimizer"};
@@ -110,14 +103,16 @@ grpc::Status toStatus(const std::exception& e) {
 namespace axiom::collagen {
 
 CollagenService::CollagenService(
-    std::string runnerId,
+    runner::RunnerFactory runnerFactory,
     std::string catalog,
     std::string schema,
+    std::string pythonEnvironment,
     std::shared_ptr<const facebook::axiom::optimizer::FunctionRegistry>
         functionRegistry)
-    : runnerId_(std::move(runnerId)),
+    : runnerFactory_(std::move(runnerFactory)),
       catalog_(std::move(catalog)),
       schema_(std::move(schema)),
+      pythonEnvironment_(std::move(pythonEnvironment)),
       configRegistry_(makeConfigRegistry()),
       defaultSparkConf_(newSparkConf(configRegistry_)),
       functionRegistry_(std::move(functionRegistry)) {
@@ -129,7 +124,7 @@ CollagenService::CollagenService(
 CollagenService::Translation CollagenService::translate(
     const spark::connect::Plan& plan) const {
   spark_connect::SparkToAxiom converter(
-      catalog_, schema_, pool_.get(), FLAGS_python_environment);
+      catalog_, schema_, pool_.get(), pythonEnvironment_);
   spark_connect::SparkPlanVisitorContext context;
   converter.visit(plan, context);
   return {
@@ -142,7 +137,7 @@ PlanAndStats CollagenService::plan(
     const Translation& translation,
     const Query& query) const {
   const auto& queryCtx = query.runner->queryCtx();
-  auto options = runner::planOptions(runnerId_);
+  auto options = runnerFactory_.planOptions;
   options.queryId = queryCtx->queryId();
   return optimize(
       translation.plan,
@@ -174,8 +169,7 @@ CollagenService::Query CollagenService::startQuery(
       properties[connectorId][name] = value;
     }
   }
-  auto runner = runner::buildRunner(
-      runnerId_,
+  auto runner = runnerFactory_.makeRunner(
       queryIdGenerator_.createNextQueryId(),
       SessionProperties::queryConfig(
           session, kExecutionPrefix, kSparkFunctionsPrefix),
@@ -216,14 +210,8 @@ grpc::Status CollagenService::ExecutePlan(
   }
 
   auto run = [&](const std::function<void(velox::RowVectorPtr)>& onBatch) {
-    if (FLAGS_skip_run) {
-      onBatch(
-          velox::RowVector::createEmpty(
-              velox::ROW("show_string", velox::VARCHAR()), pool_.get()));
-    } else {
-      query.runner->execute(
-          veloxPlanStats.plan, std::move(veloxPlanStats.finishWrite), onBatch);
-    }
+    query.runner->execute(
+        veloxPlanStats.plan, std::move(veloxPlanStats.finishWrite), onBatch);
   };
 
   // Spark Connect streams a result as a sequence of responses, each an Arrow

@@ -36,30 +36,38 @@
 #include "velox/functions/sparksql/window/WindowFunctionsRegistration.h"
 #include "velox/serializers/PrestoSerializer.h"
 
+DEFINE_int32(port, 12345, "TCP port to listen to.");
+DEFINE_string(catalog, "tpch", "Default catalog.");
+DEFINE_string(schema, "", "Default schema.");
 DEFINE_string(
     etc_dir,
     "",
     "Directory of catalog .properties files, one per catalog, as in "
     "etc/catalog of a Presto server.");
+DEFINE_string(
+    python_environment,
+    "",
+    "URI of the Python environment Python UDFs run in, such as "
+    "file:///usr/bin/python3. If empty, a plan with a Python UDF fails.");
+DEFINE_int32(num_workers, 4, "Number of in-process workers");
+DEFINE_int32(num_drivers, 4, "Number of drivers per worker");
 
 namespace axiom::collagen {
 
-CollagenMain::CollagenMain(
-    std::string runnerId,
-    std::string catalog,
-    std::string schema,
-    int port)
-    : runnerId_(std::move(runnerId)),
-      catalog_(std::move(catalog)),
-      schema_(std::move(schema)),
-      port_(port) {}
+CollagenMain::CollagenMain()
+    : catalog_(FLAGS_catalog),
+      schema_(FLAGS_schema),
+      port_(FLAGS_port),
+      etcDir_(FLAGS_etc_dir),
+      pythonEnvironment_(FLAGS_python_environment),
+      numWorkers_(FLAGS_num_workers),
+      numDrivers_(FLAGS_num_drivers) {}
 
 void CollagenMain::init() {
   LOG(INFO) << "Starting Collagen service with catalog=" << catalog_
-            << ", schema=" << schema_ << ", runner=" << runnerId_;
+            << ", schema=" << schema_;
 
   initMemory();
-  registerRunner();
   registerFileSystems();
   registerCatalogs();
   registerFunctions();
@@ -69,7 +77,11 @@ void CollagenMain::init() {
       facebook::axiom::functions::sparksql::SparkFunctions::makeRegistry();
   functionRegistry->registerInternalPrefix("axiom_");
   service_ = std::make_unique<CollagenService>(
-      runnerId_, catalog_, schema_, std::move(functionRegistry));
+      runner::makeLocalRunnerFactory(numWorkers_, numDrivers_),
+      catalog_,
+      schema_,
+      pythonEnvironment_,
+      std::move(functionRegistry));
 
   grpc::ServerBuilder builder;
   builder.AddListeningPort(serverAddress, grpc::InsecureServerCredentials());
@@ -90,15 +102,6 @@ void CollagenMain::initMemory() {
       facebook::velox::memory::MemoryManager::Options{});
 }
 
-void CollagenMain::registerRunner() {
-  if (runnerId_ == "local") {
-    runner::registerLocalRunnerFactory(runnerId_);
-  } else {
-    LOG(FATAL) << "Unknown runner id: " << runnerId_
-               << ". OSS supported runners: local";
-  }
-}
-
 void CollagenMain::registerFileSystems() {
   facebook::velox::filesystems::registerLocalFileSystem();
 }
@@ -110,7 +113,7 @@ std::unique_ptr<facebook::axiom::Connectors> CollagenMain::makeConnectors() {
 }
 
 void CollagenMain::registerCatalogs() {
-  makeConnectors()->registerCatalogs(FLAGS_etc_dir);
+  makeConnectors()->registerCatalogs(etcDir_);
   VELOX_USER_CHECK_NOT_NULL(
       facebook::axiom::connector::ConnectorMetadataRegistry::global().find(
           catalog_),

@@ -137,7 +137,7 @@ class DataFrameCasesTest(CollagenTest):
     def options(self) -> dict[str, str | int]:
         name = self._testMethodName.removeprefix("test_")
         catalog_name, schema = catalog(_case_file(name))
-        return {"catalog": catalog_name, "schema": schema, "runner_id": "local"}
+        return {"catalog": catalog_name, "schema": schema}
 
     @parameterized.expand(
         _case_file_names(), name_func=lambda func, num, param: f"test_{param.args[0]}"

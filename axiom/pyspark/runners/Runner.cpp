@@ -18,28 +18,6 @@
 #include "velox/common/base/Exceptions.h"
 
 namespace axiom::collagen::runner {
-namespace {
-
-struct RegisteredRunner {
-  TRunnerFactory factory;
-  ::facebook::axiom::optimizer::MultiFragmentPlan::Options planOptions;
-};
-
-std::unordered_map<std::string, RegisteredRunner>& runnerFactories() {
-  static std::unordered_map<std::string, RegisteredRunner> factories;
-  return factories;
-}
-
-const RegisteredRunner& registeredRunner(const std::string& runnerId) {
-  auto it = runnerFactories().find(runnerId);
-  VELOX_CHECK(
-      it != runnerFactories().end(),
-      "RunnerFactory with name '{}' not registered.",
-      runnerId);
-  return it->second;
-}
-
-} // namespace
 
 Runner::Runner(
     std::string queryId,
@@ -49,36 +27,6 @@ Runner::Runner(
       connectorProperties_(std::move(connectorProperties)),
       rootPool_(std::move(pool)) {
   VELOX_CHECK_NOT_NULL(rootPool_, "Memory pool cannot be null");
-}
-
-void registerRunnerFactory(
-    const std::string& runnerId,
-    TRunnerFactory factory,
-    const ::facebook::axiom::optimizer::MultiFragmentPlan::Options&
-        planOptions) {
-  bool status = runnerFactories()
-                    .insert({runnerId, {std::move(factory), planOptions}})
-                    .second;
-  VELOX_CHECK(
-      status, "RunnerFactory with name '{}' is already registered.", runnerId);
-}
-
-std::unique_ptr<Runner> buildRunner(
-    const std::string& runnerId,
-    const std::string& queryId,
-    const std::unordered_map<std::string, std::string>& veloxProperties,
-    ::facebook::axiom::connector::ConnectorProperties connectorProperties,
-    std::shared_ptr<::facebook::velox::memory::MemoryPool> pool) {
-  return registeredRunner(runnerId).factory(
-      queryId,
-      veloxProperties,
-      std::move(connectorProperties),
-      std::move(pool));
-}
-
-const ::facebook::axiom::optimizer::MultiFragmentPlan::Options& planOptions(
-    const std::string& runnerId) {
-  return registeredRunner(runnerId).planOptions;
 }
 
 } // namespace axiom::collagen::runner
