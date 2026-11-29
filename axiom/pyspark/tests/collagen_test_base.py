@@ -152,7 +152,6 @@ class CollagenTest(unittest.TestCase):
         return {
             "catalog": "test",
             "schema": "default",
-            "runner_id": "local",
         }
 
     def setUp(self) -> None:

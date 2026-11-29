@@ -142,9 +142,7 @@ def main() -> int:
     server = None
     if args.engine == "collagen":
         catalog_name, schema = catalog(module)
-        server = CollagenServer(
-            {"catalog": catalog_name, "schema": schema, "runner_id": "local"}
-        )
+        server = CollagenServer({"catalog": catalog_name, "schema": schema})
     try:
         spark = server.spark if server else get_local_spark()
         namespace = make_namespace(module, spark)
