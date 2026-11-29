@@ -89,7 +89,7 @@ facebook::axiom::optimizer::PlanAndStats optimize(
     const facebook::axiom::optimizer::MultiFragmentPlan::Options& options,
     const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
     facebook::axiom::connector::Properties optimizerProperties,
-    facebook::axiom::connector::ConnectorProperties connectorProperties) {
+    const facebook::axiom::connector::ConnectorContextPtr& connectorContext) {
   auto optimizerOptions =
       facebook::axiom::optimizer::OptimizerOptions::from(optimizerProperties);
 
@@ -102,14 +102,6 @@ facebook::axiom::optimizer::PlanAndStats optimize(
   SCOPE_EXIT {
     facebook::axiom::optimizer::queryCtx() = nullptr;
   };
-
-  auto connectorContext = std::make_shared<
-      facebook::axiom::connector::ConnectorContext>(
-      queryCtx->queryId(),
-      /*user=*/"pyspark-optimizer",
-      std::move(connectorProperties),
-      facebook::axiom::connector::ConnectorContext::noopStatWriterProvider(),
-      facebook::axiom::connector::ConnectorMetadataRegistry::global());
 
   auto schemaResolver =
       std::make_shared<facebook::axiom::connector::SchemaResolver>(

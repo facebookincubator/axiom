@@ -20,12 +20,13 @@
 namespace axiom::collagen::runner {
 
 Runner::Runner(
-    std::string queryId,
+    ::facebook::axiom::connector::ConnectorContextPtr connectorContext,
     ::facebook::axiom::connector::ConnectorProperties connectorProperties,
     std::shared_ptr<::facebook::velox::memory::MemoryPool> pool)
-    : queryId_(std::move(queryId)),
+    : connectorContext_(std::move(connectorContext)),
       connectorProperties_(std::move(connectorProperties)),
       rootPool_(std::move(pool)) {
+  VELOX_CHECK_NOT_NULL(connectorContext_);
   VELOX_CHECK_NOT_NULL(rootPool_, "Memory pool cannot be null");
 }
 
