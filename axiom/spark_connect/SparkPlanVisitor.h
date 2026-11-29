@@ -321,6 +321,10 @@ class SparkPlanVisitor {
         visit(command.write_operation(), context);
         break;
 
+      case spark::connect::Command::kWriteOperationV2:
+        visit(command.write_operation_v2(), context);
+        break;
+
       default:
         VELOX_NYI(
             "Command type not implemented: {}",
@@ -330,6 +334,12 @@ class SparkPlanVisitor {
 
   virtual void visit(
       const spark::connect::WriteOperation& writeOperation,
+      SparkPlanVisitorContext& context) {
+    visit(writeOperation.input(), context);
+  }
+
+  virtual void visit(
+      const spark::connect::WriteOperationV2& writeOperation,
       SparkPlanVisitorContext& context) {
     visit(writeOperation.input(), context);
   }

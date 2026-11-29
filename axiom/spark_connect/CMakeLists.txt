@@ -36,6 +36,7 @@ target_link_libraries(
   axiom_logical_plan
   axiom_logical_plan_builder
   axiom_sql_spark
+  velox_hive_config
   velox_arrow_bridge
   velox_presto_coercions
   velox_memory

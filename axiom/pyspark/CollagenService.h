@@ -29,6 +29,7 @@
 #include "axiom/logical_plan/LogicalPlanNode.h"
 #include "axiom/pyspark/runners/Runner.h"
 #include "axiom/spark_connect/SparkConf.h"
+#include "axiom/spark_connect/SparkToAxiom.h"
 #include "axiom/spark_connect/third-party/protos/base.grpc.pb.h" // @manual=fbcode//axiom/spark_connect/third-party/protos:spark_connect_proto-cpp
 #include "velox/common/memory/Memory.h"
 #include "velox/common/memory/MemoryPool.h"
@@ -89,17 +90,29 @@ class CollagenService final
     std::unique_ptr<runner::Runner> runner;
   };
 
-  // Starts a query in Spark session 'sessionId', with the session's settings.
-  Query startQuery(const std::string& sessionId);
+  // An Axiom logical plan translated from Spark Connect, and the table and
+  // connector settings of its write, if it writes.
+  struct Translation {
+    // The plan to optimize.
+    facebook::axiom::logical_plan::LogicalPlanNodePtr plan;
+
+    // The table options and connector properties of the write. Empty for a
+    // query.
+    spark_connect::SparkToAxiom::WriteTarget writeTarget;
+  };
+
+  // Starts a query in Spark session 'sessionId', with the session's settings
+  // and, over them, the connector properties in 'connectorProperties'.
+  Query startQuery(
+      const std::string& sessionId,
+      const facebook::axiom::connector::ConnectorProperties&
+          connectorProperties);
 
   // Translates Spark Connect 'plan' to an Axiom logical plan.
-  facebook::axiom::logical_plan::LogicalPlanNodePtr translate(
-      const spark::connect::Plan& plan) const;
+  Translation translate(const spark::connect::Plan& plan) const;
 
-  // Optimizes 'logicalPlan' for 'query'.
-  PlanAndStats plan(
-      const facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
-      const Query& query) const;
+  // Optimizes 'translation' for 'query'.
+  PlanAndStats plan(const Translation& translation, const Query& query) const;
 
   // Runner id (e.g., "local").
   const std::string runnerId_;

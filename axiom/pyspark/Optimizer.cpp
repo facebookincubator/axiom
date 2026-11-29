@@ -42,19 +42,14 @@ createTableNode(const facebook::axiom::logical_plan::LogicalPlanNode& plan) {
   return writeNode->writeKind() == WriteKind::kCreate ? writeNode : nullptr;
 }
 
-// Creates a table with connector metadata.
+// Creates the table 'writeNode' writes, with 'options'.
 facebook::axiom::connector::TablePtr createTable(
     const facebook::axiom::connector::ConnectorContextPtr& connectorContext,
-    const facebook::axiom::logical_plan::TableWriteNode& writeNode) {
+    const facebook::axiom::logical_plan::TableWriteNode& writeNode,
+    const folly::F14FastMap<std::string, velox::Variant>& options) {
   const auto& connectorId = writeNode.connectorId();
   auto* metadata =
       facebook::axiom::connector::ConnectorMetadata::metadata(connectorId);
-
-  // Convert string options to velox::Variant options
-  folly::F14FastMap<std::string, velox::Variant> options;
-  for (const auto& [key, value] : writeNode.options()) {
-    options[key] = velox::Variant(value);
-  }
 
   // Build the table schema from column names and column expressions
   const auto& columnNames = writeNode.columnNames();
@@ -87,6 +82,7 @@ facebook::axiom::connector::TablePtr createTable(
 
 facebook::axiom::optimizer::PlanAndStats optimize(
     const facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
+    const folly::F14FastMap<std::string, velox::Variant>& tableOptions,
     velox::memory::MemoryPool* pool,
     const std::shared_ptr<const facebook::axiom::optimizer::FunctionRegistry>&
         functionRegistry,
@@ -121,7 +117,7 @@ facebook::axiom::optimizer::PlanAndStats optimize(
 
   // Check if this is a CREATE TABLE operation and set up schema resolver.
   if (const auto* writeNode = createTableNode(*logicalPlan)) {
-    auto table = createTable(connectorContext, *writeNode);
+    auto table = createTable(connectorContext, *writeNode, tableOptions);
     schemaResolver->setTargetTable(
         writeNode->connectorId(), writeNode->tableName(), std::move(table));
   }
