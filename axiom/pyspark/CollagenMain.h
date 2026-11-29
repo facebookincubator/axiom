@@ -25,13 +25,10 @@
 
 namespace axiom::collagen {
 
+/// Runs the Collagen server, configured by command-line flags.
 class CollagenMain {
  public:
-  CollagenMain(
-      std::string runnerId,
-      std::string catalog,
-      std::string schema,
-      int port);
+  CollagenMain();
 
   virtual ~CollagenMain() = default;
 
@@ -41,7 +38,6 @@ class CollagenMain {
 
  protected:
   virtual void initMemory();
-  virtual void registerRunner();
   virtual void registerFileSystems();
   virtual void registerFunctions();
 
@@ -52,10 +48,13 @@ class CollagenMain {
   // Registers the catalogs, and checks that 'catalog_' is one of them.
   void registerCatalogs();
 
-  const std::string runnerId_;
   const std::string catalog_;
   const std::string schema_;
   const int port_;
+  const std::string etcDir_;
+  const std::string pythonEnvironment_;
+  const int numWorkers_;
+  const int numDrivers_;
 
   std::unique_ptr<CollagenService> service_;
   std::unique_ptr<grpc::Server> server_;

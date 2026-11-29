@@ -15,22 +15,13 @@
  */
 
 #include <folly/init/Init.h>
-#include <gflags/gflags.h>
-#include <glog/logging.h>
 
 #include "axiom/pyspark/CollagenMain.h"
 
-DEFINE_int32(port, 12345, "TCP port to listen to.");
-DEFINE_string(catalog, "tpch", "Catalog of table names without one.");
-DEFINE_string(schema, "", "Schema of table names without one.");
-DEFINE_string(runner_id, "local", "Runner id to use, supported: local.");
-
 int main(int argc, char** argv) {
   folly::Init init{&argc, &argv};
-  FLAGS_velox_exception_user_stacktrace_enabled = true;
 
-  axiom::collagen::CollagenMain collagenMain(
-      FLAGS_runner_id, FLAGS_catalog, FLAGS_schema, FLAGS_port);
+  axiom::collagen::CollagenMain collagenMain;
   collagenMain.init();
   collagenMain.run();
 

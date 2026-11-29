@@ -16,10 +16,12 @@
 
 #pragma once
 
-#include <string>
+#include "axiom/pyspark/runners/Runner.h"
 
 namespace axiom::collagen::runner {
 
-void registerLocalRunnerFactory(const std::string& runnerId);
+/// Returns a factory of runners that run each plan in this process on
+/// 'numWorkers' workers with 'numDrivers' drivers each.
+RunnerFactory makeLocalRunnerFactory(int numWorkers, int numDrivers);
 
 } // namespace axiom::collagen::runner

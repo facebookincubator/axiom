@@ -18,7 +18,6 @@
 
 #include <folly/coro/BlockingWait.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
-#include <gflags/gflags.h>
 #include <glog/logging.h>
 
 #include "axiom/application/SessionProperties.h"
@@ -32,19 +31,10 @@
 #include "velox/serializers/CompactRowSerializer.h"
 #include "velox/serializers/PrestoSerializer.h"
 
-DEFINE_int32(num_workers, 4, "Number of in-process workers");
-DEFINE_int32(num_drivers, 4, "Number of drivers per worker");
-
 using namespace ::facebook;
 
 namespace axiom::collagen::runner {
 namespace {
-
-folly::CPUThreadPoolExecutor* getCPUExecutor() {
-  static auto executor = std::make_shared<folly::CPUThreadPoolExecutor>(
-      FLAGS_num_workers * FLAGS_num_drivers);
-  return executor.get();
-}
 
 /// A runner implementation that executes plans using Velox LocalRunner.
 class LocalRunner : public Runner {
@@ -53,13 +43,15 @@ class LocalRunner : public Runner {
       std::string queryId,
       const std::unordered_map<std::string, std::string>& veloxProperties,
       ::facebook::axiom::connector::ConnectorProperties connectorProperties,
-      std::shared_ptr<::facebook::velox::memory::MemoryPool> pool)
+      std::shared_ptr<::facebook::velox::memory::MemoryPool> pool,
+      std::shared_ptr<folly::Executor> executor)
       : Runner(
             std::move(queryId),
             std::move(connectorProperties),
             std::move(pool)),
         aggregatePool_{rootPool_->addAggregateChild(queryId_)},
         leafPool_{aggregatePool_->addLeafChild("LocalRunner")},
+        executor_{std::move(executor)},
         queryCtx_{makeQueryCtx(veloxProperties)} {}
 
   const std::shared_ptr<velox::core::QueryCtx>& queryCtx() const override {
@@ -73,14 +65,17 @@ class LocalRunner : public Runner {
       override;
 
  private:
-  // Returns a QueryCtx with 'veloxProperties', the connector properties, and
-  // the resolvers of Python environments.
+  // Returns a QueryCtx that runs on 'executor_', with 'veloxProperties', the
+  // connector properties, and the resolvers of Python environments.
   std::shared_ptr<velox::core::QueryCtx> makeQueryCtx(
       const std::unordered_map<std::string, std::string>& veloxProperties)
       const;
 
   const std::shared_ptr<::facebook::velox::memory::MemoryPool> aggregatePool_;
   const std::shared_ptr<::facebook::velox::memory::MemoryPool> leafPool_;
+  // Runs the query's drivers. Declared before 'queryCtx_', which holds it as
+  // a raw pointer, so that it outlives the QueryCtx.
+  const std::shared_ptr<folly::Executor> executor_;
   const std::shared_ptr<velox::core::QueryCtx> queryCtx_;
 };
 
@@ -88,7 +83,7 @@ std::shared_ptr<velox::core::QueryCtx> LocalRunner::makeQueryCtx(
     const std::unordered_map<std::string, std::string>& veloxProperties) const {
   auto queryCtx =
       velox::core::QueryCtx::Builder()
-          .executor(getCPUExecutor())
+          .executor(executor_.get())
           .queryConfig(velox::core::QueryConfig{veloxProperties})
           .connectorConfigs(
               facebook::axiom::application::SessionProperties::connectorConfigs(
@@ -133,7 +128,7 @@ void LocalRunner::execute(
 
 } // namespace
 
-void registerLocalRunnerFactory(const std::string& runnerId) {
+RunnerFactory makeLocalRunnerFactory(int numWorkers, int numDrivers) {
   // The workers of a plan run in this process and exchange data in it, in
   // either format the optimizer picks for an exchange.
   velox::exec::ExchangeSource::registerFactory(
@@ -141,22 +136,31 @@ void registerLocalRunnerFactory(const std::string& runnerId) {
   velox::serializer::presto::PrestoVectorSerde::tryRegisterNamedVectorSerde();
   velox::serializer::CompactRowVectorSerde::tryRegisterNamedVectorSerde();
 
-  registerRunnerFactory(
-      runnerId,
-      [](const std::string& queryId,
-         const std::unordered_map<std::string, std::string>& veloxProperties,
-         ::facebook::axiom::connector::ConnectorProperties connectorProperties,
-         std::shared_ptr<::facebook::velox::memory::MemoryPool> pool) {
-        return std::make_unique<LocalRunner>(
-            queryId,
-            veloxProperties,
-            std::move(connectorProperties),
-            std::move(pool));
-      },
-      {
-          .maxRemotePartitions = FLAGS_num_workers,
-          .maxLocalPartitions = FLAGS_num_drivers,
-      });
+  // Shared by the runners of all queries; each runner holds a reference.
+  std::shared_ptr<folly::CPUThreadPoolExecutor> executor =
+      std::make_shared<folly::CPUThreadPoolExecutor>(numWorkers * numDrivers);
+  return {
+      .makeRunner =
+          [executor](
+              const std::string& queryId,
+              const std::unordered_map<std::string, std::string>&
+                  veloxProperties,
+              ::facebook::axiom::connector::ConnectorProperties
+                  connectorProperties,
+              std::shared_ptr<::facebook::velox::memory::MemoryPool> pool) {
+            return std::make_unique<LocalRunner>(
+                queryId,
+                veloxProperties,
+                std::move(connectorProperties),
+                std::move(pool),
+                executor);
+          },
+      .planOptions =
+          {
+              .maxRemotePartitions = numWorkers,
+              .maxLocalPartitions = numDrivers,
+          },
+  };
 }
 
 } // namespace axiom::collagen::runner
