@@ -83,11 +83,12 @@ class CollagenService final
  private:
   using PlanAndStats = facebook::axiom::optimizer::PlanAndStats;
 
-  // A query: the session properties of the optimizer and connectors it runs
-  // with, and its runner, which holds the query's QueryCtx.
+  // A query: the session properties of the optimizer, the connector context
+  // its planning and execution share, and its runner, which holds the query's
+  // QueryCtx.
   struct Query {
     facebook::axiom::connector::Properties optimizerProperties;
-    facebook::axiom::connector::ConnectorProperties connectorProperties;
+    facebook::axiom::connector::ConnectorContextPtr connectorContext;
     std::unique_ptr<runner::Runner> runner;
   };
 
@@ -102,10 +103,12 @@ class CollagenService final
     spark_connect::SparkToAxiom::WriteTarget writeTarget;
   };
 
-  // Starts a query in Spark session 'sessionId', with the session's settings
-  // and, over them, the connector properties in 'connectorProperties'.
+  // Starts a query of 'user' in Spark session 'sessionId', with the session's
+  // settings and, over them, the connector properties in
+  // 'connectorProperties'.
   Query startQuery(
       const std::string& sessionId,
+      const std::string& user,
       const facebook::axiom::connector::ConnectorProperties&
           connectorProperties);
 

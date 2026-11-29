@@ -40,16 +40,17 @@ namespace {
 class LocalRunner : public Runner {
  public:
   LocalRunner(
-      std::string queryId,
+      ::facebook::axiom::connector::ConnectorContextPtr connectorContext,
       const std::unordered_map<std::string, std::string>& veloxProperties,
       ::facebook::axiom::connector::ConnectorProperties connectorProperties,
       std::shared_ptr<::facebook::velox::memory::MemoryPool> pool,
       std::shared_ptr<folly::Executor> executor)
       : Runner(
-            std::move(queryId),
+            std::move(connectorContext),
             std::move(connectorProperties),
             std::move(pool)),
-        aggregatePool_{rootPool_->addAggregateChild(queryId_)},
+        aggregatePool_{
+            rootPool_->addAggregateChild(connectorContext_->queryId())},
         leafPool_{aggregatePool_->addLeafChild("LocalRunner")},
         executor_{std::move(executor)},
         queryCtx_{makeQueryCtx(veloxProperties)} {}
@@ -89,7 +90,7 @@ std::shared_ptr<velox::core::QueryCtx> LocalRunner::makeQueryCtx(
               facebook::axiom::application::SessionProperties::connectorConfigs(
                   connectorProperties_))
           .pool(aggregatePool_)
-          .queryId(queryId_)
+          .queryId(connectorContext_->queryId())
           .build();
   // Python UDFs run in an environment the server names by a file:// URI.
   auto pythonResolvers =
@@ -108,13 +109,7 @@ void LocalRunner::execute(
     const std::function<void(velox::RowVectorPtr)>& onBatch) {
   auto runner = std::make_shared<facebook::axiom::runner::LocalRunner>(
       std::make_shared<facebook::axiom::runner::RunnerSession>(
-          std::make_shared<facebook::axiom::connector::ConnectorContext>(
-              queryId_,
-              /*user=*/"pyspark-runner",
-              connectorProperties_,
-              facebook::axiom::connector::ConnectorContext::
-                  noopStatWriterProvider(),
-              facebook::axiom::connector::ConnectorMetadataRegistry::global()),
+          connectorContext_,
           std::make_shared<velox::NoopRuntimeStatWriter>(),
           facebook::axiom::runner::Properties{}),
       std::move(plan),
@@ -142,14 +137,15 @@ RunnerFactory makeLocalRunnerFactory(int numWorkers, int numDrivers) {
   return {
       .makeRunner =
           [executor](
-              const std::string& queryId,
+              ::facebook::axiom::connector::ConnectorContextPtr
+                  connectorContext,
               const std::unordered_map<std::string, std::string>&
                   veloxProperties,
               ::facebook::axiom::connector::ConnectorProperties
                   connectorProperties,
               std::shared_ptr<::facebook::velox::memory::MemoryPool> pool) {
             return std::make_unique<LocalRunner>(
-                queryId,
+                std::move(connectorContext),
                 veloxProperties,
                 std::move(connectorProperties),
                 std::move(pool),

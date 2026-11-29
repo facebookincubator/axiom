@@ -18,6 +18,7 @@
 
 #include <functional>
 
+#include "axiom/connectors/ConnectorContext.h"
 #include "axiom/connectors/ConnectorSession.h"
 #include "axiom/optimizer/MultiFragmentPlan.h"
 #include "velox/core/QueryCtx.h"
@@ -29,16 +30,16 @@ namespace axiom::collagen::runner {
 /// execution share its QueryCtx:
 ///
 ///   auto runner = factory.makeRunner(
-///       queryId, veloxProperties, connectorProperties, pool);
+///       connectorContext, veloxProperties, connectorProperties, pool);
 ///   auto plan = optimize(..., runner->queryCtx(), ...);
 ///   runner->execute(plan.plan, plan.finishWrite, onBatch);
 class Runner {
  public:
-  /// 'queryId' identifies the query, 'connectorProperties' are each
-  /// connector's session properties, and 'pool' is the root pool for its
-  /// memory.
+  /// 'connectorContext' is the query's connector context, shared with its
+  /// planning, 'connectorProperties' are each connector's session properties,
+  /// and 'pool' is the root pool for its memory.
   Runner(
-      std::string queryId,
+      facebook::axiom::connector::ConnectorContextPtr connectorContext,
       facebook::axiom::connector::ConnectorProperties connectorProperties,
       std::shared_ptr<::facebook::velox::memory::MemoryPool> pool);
 
@@ -57,8 +58,8 @@ class Runner {
       const std::function<void(::facebook::velox::RowVectorPtr)>& onBatch) = 0;
 
  protected:
-  // Identifies the query.
-  const std::string queryId_;
+  // The query's connector context: its id, user and connector sessions.
+  const facebook::axiom::connector::ConnectorContextPtr connectorContext_;
 
   // Each connector's session properties.
   const facebook::axiom::connector::ConnectorProperties connectorProperties_;
@@ -69,10 +70,10 @@ class Runner {
 
 /// Makes the runners of a server's queries.
 struct RunnerFactory {
-  /// Makes the runner of query 'queryId', with Velox query properties
-  /// 'veloxProperties'.
+  /// Makes the runner of the query 'connectorContext' belongs to, with Velox
+  /// query properties 'veloxProperties'.
   std::function<std::unique_ptr<Runner>(
-      const std::string& queryId,
+      facebook::axiom::connector::ConnectorContextPtr connectorContext,
       const std::unordered_map<std::string, std::string>& veloxProperties,
       facebook::axiom::connector::ConnectorProperties connectorProperties,
       std::shared_ptr<::facebook::velox::memory::MemoryPool> pool)>

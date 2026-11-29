@@ -18,6 +18,7 @@
 
 #include <folly/container/F14Map.h>
 
+#include "axiom/connectors/ConnectorContext.h"
 #include "axiom/connectors/ConnectorSession.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
 #include "axiom/optimizer/FunctionRegistry.h"
@@ -42,7 +43,8 @@ namespace axiom::collagen {
 /// @param queryCtx The query's QueryCtx, which execution uses too, so constant
 /// expressions evaluate as they would there.
 /// @param optimizerProperties The optimizer's session properties.
-/// @param connectorProperties Each connector's session properties.
+/// @param connectorContext The query's connector context, which execution
+/// shares.
 ::facebook::axiom::optimizer::PlanAndStats optimize(
     const ::facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
     const folly::F14FastMap<std::string, ::facebook::velox::Variant>&
@@ -53,5 +55,5 @@ namespace axiom::collagen {
     const ::facebook::axiom::optimizer::MultiFragmentPlan::Options& options,
     const std::shared_ptr<::facebook::velox::core::QueryCtx>& queryCtx,
     ::facebook::axiom::connector::Properties optimizerProperties,
-    ::facebook::axiom::connector::ConnectorProperties connectorProperties);
+    const ::facebook::axiom::connector::ConnectorContextPtr& connectorContext);
 } // namespace axiom::collagen
