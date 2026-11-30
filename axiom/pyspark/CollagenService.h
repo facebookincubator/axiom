@@ -27,6 +27,7 @@
 #include "axiom/common/ConfigRegistry.h"
 #include "axiom/connectors/ConnectorSession.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
+#include "axiom/pyspark/QueryPlanner.h"
 #include "axiom/pyspark/runners/Runner.h"
 #include "axiom/spark_connect/SparkConf.h"
 #include "axiom/spark_connect/SparkToAxiom.h"
@@ -115,8 +116,12 @@ class CollagenService final
   // Translates Spark Connect 'plan' to an Axiom logical plan.
   Translation translate(const spark::connect::Plan& plan) const;
 
-  // Optimizes 'translation' for 'query'.
-  PlanAndStats plan(const Translation& translation, const Query& query) const;
+  // Returns the planner of 'translation' for 'query'.
+  QueryPlanner planner(const Translation& translation, const Query& query)
+      const;
+
+  // Returns what df.explain prints for 'request', in the mode it asks for.
+  std::string explainText(const spark::connect::AnalyzePlanRequest& request);
 
   // Makes each query's runner.
   const runner::RunnerFactory runnerFactory_;

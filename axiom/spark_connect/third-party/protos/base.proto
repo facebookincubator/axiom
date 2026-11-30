@@ -217,9 +217,6 @@ message AnalyzePlanResponse {
 
   message Explain {
     string explain_string = 1;
-    // The Velox physical plan string (MultiFragmentPlan.toString())
-    // This is populated when the Axiom optimizer successfully generates a physical plan.
-    string velox_plan_string = 2;
   }
 
   message TreeString {

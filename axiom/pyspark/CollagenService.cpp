@@ -16,15 +16,12 @@
 
 #include "axiom/pyspark/CollagenService.h"
 
-#include <folly/json.h>
-
 #include "axiom/application/SessionProperties.h"
 #include "axiom/common/ConfigRegistry.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
-#include "axiom/logical_plan/PlanPrinter.h"
+#include "axiom/optimizer/MultiFragmentPlanPrinter.h"
 #include "axiom/optimizer/OptimizerOptions.h"
 #include "axiom/optimizer/PlanAndStats.h"
-#include "axiom/pyspark/Optimizer.h"
 #include "axiom/pyspark/runners/Runner.h"
 #include "axiom/spark_connect/ArrowIpc.h"
 #include "axiom/spark_connect/ShowStringFormatter.h"
@@ -133,18 +130,18 @@ CollagenService::Translation CollagenService::translate(
   };
 }
 
-PlanAndStats CollagenService::plan(
+QueryPlanner CollagenService::planner(
     const Translation& translation,
     const Query& query) const {
   const auto& queryCtx = query.runner->queryCtx();
   auto options = runnerFactory_.planOptions;
   options.queryId = queryCtx->queryId();
-  return optimize(
+  return QueryPlanner(
       translation.plan,
       translation.writeTarget.tableOptions,
       pool_.get(),
       functionRegistry_,
-      options,
+      std::move(options),
       queryCtx,
       query.optimizerProperties,
       query.connectorContext);
@@ -200,7 +197,7 @@ grpc::Status CollagenService::ExecutePlan(
 
   Query query;
   velox::RowTypePtr outputType;
-  PlanAndStats veloxPlanStats;
+  PlanAndStats planAndStats;
   try {
     const auto translation = translate(request->plan());
     query = startQuery(
@@ -208,20 +205,14 @@ grpc::Status CollagenService::ExecutePlan(
         request->user_context().user_id(),
         translation.writeTarget.connectorProperties);
     outputType = translation.plan->outputType();
-    veloxPlanStats = plan(translation, query);
-
-    if (veloxPlanStats.plan == nullptr) {
-      return grpc::Status(
-          grpc::StatusCode::INTERNAL,
-          "Failed to generate Velox plan from Spark Connect plan.");
-    }
+    planAndStats = planner(translation, query).toPlan(/*explain=*/false);
   } catch (const std::exception& e) {
     return toStatus(e);
   }
 
   auto run = [&](const std::function<void(velox::RowVectorPtr)>& onBatch) {
     query.runner->execute(
-        veloxPlanStats.plan, std::move(veloxPlanStats.finishWrite), onBatch);
+        planAndStats.plan, std::move(planAndStats.finishWrite), onBatch);
   };
 
   // Spark Connect streams a result as a sequence of responses, each an Arrow
@@ -276,63 +267,102 @@ grpc::Status CollagenService::ExecutePlan(
 }
 
 grpc::Status CollagenService::AnalyzePlan(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const spark::connect::AnalyzePlanRequest* request,
     spark::connect::AnalyzePlanResponse* response) {
+  using Request = spark::connect::AnalyzePlanRequest;
   response->set_session_id(request->session_id());
 
-  PlanAndStats veloxPlanStats;
+  // Returns the Spark schema of the output of 'plan'.
+  auto sparkSchema = [&](const spark::connect::Plan& plan) {
+    return spark_connect::SparkVeloxConverter::toSparkType(
+        translate(plan).plan->outputType());
+  };
+
   try {
-    if (request->analyze_case() ==
-        spark::connect::AnalyzePlanRequest::kSchema) {
-      *response->mutable_schema()->mutable_schema() =
-          spark_connect::SparkVeloxConverter::toSparkType(
-              translate(request->schema().plan()).plan->outputType());
-      return grpc::Status::OK;
-    }
-
-    std::string logicalPlanStr;
     switch (request->analyze_case()) {
-      case spark::connect::AnalyzePlanRequest::kExplain: {
-        const auto translation = translate(request->explain().plan());
-        const auto query = startQuery(
-            request->session_id(),
-            request->user_context().user_id(),
-            translation.writeTarget.connectorProperties);
-        logicalPlanStr = facebook::axiom::logical_plan::PlanPrinter::toText(
-            *translation.plan);
-        veloxPlanStats = plan(translation, query);
+      case Request::kSchema:
+        *response->mutable_schema()->mutable_schema() =
+            sparkSchema(request->schema().plan());
         break;
-      }
-
+      case Request::kTreeString:
+        response->mutable_tree_string()->set_tree_string(
+            spark_connect::SparkVeloxConverter::toTreeString(
+                sparkSchema(request->tree_string().plan())));
+        break;
+      case Request::kExplain:
+        response->mutable_explain()->set_explain_string(explainText(*request));
+        break;
+      // Collagen keeps no cache, so persist and unpersist do nothing.
+      case Request::kPersist:
+        response->mutable_persist();
+        break;
+      case Request::kUnpersist:
+        response->mutable_unpersist();
+        break;
+      case Request::ANALYZE_NOT_SET:
+        VELOX_USER_FAIL("Analyze request has no kind");
       default:
-        break;
+        VELOX_NYI(
+            "Analyze request is not supported: {}",
+            Request::descriptor()
+                ->FindFieldByNumber(request->analyze_case())
+                ->name());
     }
-    auto* explain = response->mutable_explain();
-
-    // Build the complete explain string with both logical and physical plans
-    std::string fullExplainStr = logicalPlanStr;
-
-    // Append the Velox physical plan (MultiFragmentPlan) if available
-    if (veloxPlanStats.plan != nullptr) {
-      std::string veloxPlanStr = veloxPlanStats.plan->toString();
-      fullExplainStr += "\n\n== Velox Physical Plan (MultiFragmentPlan) ==\n";
-      fullExplainStr += veloxPlanStr;
-
-      for (const auto& stage : veloxPlanStats.plan->stages()) {
-        fullExplainStr += "\n\n== Velox Plan JSON ==\n";
-        fullExplainStr += folly::toJson(stage.plan->serialize());
-      }
-
-      // Also set the separate field for programmatic access
-      explain->set_velox_plan_string(veloxPlanStr);
-    }
-
-    explain->set_explain_string(fullExplainStr);
     return grpc::Status::OK;
   } catch (const std::exception& e) {
     return toStatus(e);
   }
+}
+
+std::string CollagenService::explainText(
+    const spark::connect::AnalyzePlanRequest& request) {
+  using Explain = spark::connect::AnalyzePlanRequest::Explain;
+  static constexpr std::string_view kLogical = "== Axiom Logical Plan ==\n";
+  static constexpr std::string_view kOptimized = "== Axiom Optimized Plan ==\n";
+  static constexpr std::string_view kSummary = "== Velox Plan Summary ==\n";
+  static constexpr std::string_view kPhysical =
+      "== Velox Physical Plan (MultiFragmentPlan) ==\n";
+
+  const auto mode = request.explain().explain_mode();
+  switch (mode) {
+    case Explain::EXPLAIN_MODE_UNSPECIFIED:
+    case Explain::EXPLAIN_MODE_SIMPLE:
+    case Explain::EXPLAIN_MODE_EXTENDED:
+    case Explain::EXPLAIN_MODE_COST:
+    case Explain::EXPLAIN_MODE_FORMATTED:
+      break;
+    case Explain::EXPLAIN_MODE_CODEGEN:
+      VELOX_USER_FAIL(
+          "df.explain mode codegen is not supported: Velox does not generate code");
+    default:
+      VELOX_NYI("Explain mode is not supported: {}", static_cast<int>(mode));
+  }
+
+  const auto translation = translate(request.explain().plan());
+  const auto query = startQuery(
+      request.session_id(),
+      request.user_context().user_id(),
+      translation.writeTarget.connectorProperties);
+  const auto queryPlanner = planner(translation, query);
+  if (mode == Explain::EXPLAIN_MODE_COST) {
+    return fmt::format("{}{}", kOptimized, queryPlanner.toText());
+  }
+
+  // Simple prints the physical plan; extended and formatted print a section
+  // before it.
+  const auto planAndStats = queryPlanner.toPlan(/*explain=*/true);
+  std::string text;
+  if (mode == Explain::EXPLAIN_MODE_EXTENDED) {
+    text = fmt::format("{}{}\n\n", kLogical, translation.plan->toString());
+  } else if (mode == Explain::EXPLAIN_MODE_FORMATTED) {
+    text = fmt::format(
+        "{}{}\n\n",
+        kSummary,
+        facebook::axiom::optimizer::MultiFragmentPlanPrinter::toSummaryText(
+            *planAndStats.plan));
+  }
+  return fmt::format("{}{}{}", text, kPhysical, planAndStats.toString());
 }
 
 grpc::Status CollagenService::Config(
