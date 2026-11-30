@@ -704,11 +704,11 @@ TEST_P(PlanTest, filterBreakup) {
     // Expect the per table filters to be extracted from the OR.
     auto lineitemFilters =
         common::test::SubfieldFiltersBuilder()
-            .add("l_shipinstruct", exec::equal("DELIVER IN PERSON"))
+            .add("l_shipinstruct", common::Filter::equal("DELIVER IN PERSON"))
             .add(
                 "l_shipmode",
-                exec::in(std::vector<std::string>{"AIR", "AIR REG"}))
-            .add("l_quantity", exec::betweenDouble(1.0, 30.0))
+                common::Filter::in(std::vector<std::string>{"AIR", "AIR REG"}))
+            .add("l_quantity", common::Filter::betweenDouble(1.0, 30.0))
             .build();
 
     auto plan = toSingleNodePlan(logicalPlan);
@@ -719,12 +719,12 @@ TEST_P(PlanTest, filterBreakup) {
                 common::test::SubfieldFiltersBuilder()
                     .add(
                         "p_brand",
-                        exec::in({
+                        common::Filter::in({
                             "Brand#12",
                             "Brand#23",
                             "Brand#34",
                         }))
-                    .add("p_size", exec::between(1, 15))
+                    .add("p_size", common::Filter::between(1, 15))
                     .build(),
                 "\"and\"("
                 "\"or\"(\"or\"(\"and\"((p_brand = 'Brand#12' AND p_container LIKE 'SM%'), p_size between 1 and 5), "
