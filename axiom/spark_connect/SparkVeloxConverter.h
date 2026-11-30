@@ -49,6 +49,14 @@ class SparkVeloxConverter {
   /// nullability, so every field, element and map value is nullable.
   static spark::connect::DataType toSparkType(
       const facebook::velox::TypePtr& type);
+
+  /// Returns 'schema', a struct, as the tree df.printSchema() prints:
+  ///
+  ///   root
+  ///    |-- id: long (nullable = true)
+  ///    |-- tags: array (nullable = true)
+  ///    |    |-- element: string (containsNull = true)
+  static std::string toTreeString(const spark::connect::DataType& schema);
 };
 
 } // namespace axiom::spark_connect

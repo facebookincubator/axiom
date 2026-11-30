@@ -15,6 +15,7 @@
  */
 
 #include "axiom/spark_connect/SparkVeloxConverter.h"
+#include <fmt/format.h>
 #include <folly/String.h>
 #include <folly/json.h>
 #include <string>
@@ -209,6 +210,8 @@ velox::TypePtr jsonToVeloxType(const folly::dynamic& obj) {
       return velox::TIMESTAMP();
     } else if (sparkType == "date") {
       return velox::DATE();
+    } else if (sparkType == "void") {
+      return velox::UNKNOWN();
     }
   }
   // Complex types are handled differently. Rows have a string description as
@@ -328,6 +331,106 @@ spark::connect::DataType SparkVeloxConverter::toSparkType(
       VELOX_NYI("Type is not supported in a schema: {}", type->toString());
   }
   return result;
+}
+
+namespace {
+
+// Returns Spark's name for 'type' in a schema tree.
+std::string typeName(const spark::connect::DataType& type) {
+  using Kind = spark::connect::DataType::KindCase;
+  switch (type.kind_case()) {
+    case Kind::kNull:
+      return "void";
+    case Kind::kBoolean:
+      return "boolean";
+    case Kind::kByte:
+      return "byte";
+    case Kind::kShort:
+      return "short";
+    case Kind::kInteger:
+      return "integer";
+    case Kind::kLong:
+      return "long";
+    case Kind::kFloat:
+      return "float";
+    case Kind::kDouble:
+      return "double";
+    case Kind::kString:
+      return "string";
+    case Kind::kBinary:
+      return "binary";
+    case Kind::kDate:
+      return "date";
+    case Kind::kTimestamp:
+      return "timestamp";
+    case Kind::kDecimal:
+      return fmt::format(
+          "decimal({},{})", type.decimal().precision(), type.decimal().scale());
+    case Kind::kArray:
+      return "array";
+    case Kind::kMap:
+      return "map";
+    case Kind::kStruct:
+      return "struct";
+    default:
+      VELOX_NYI(
+          "Type is not supported in a schema tree: {}",
+          spark::connect::DataType::descriptor()
+              ->FindFieldByNumber(type.kind_case())
+              ->name());
+  }
+}
+
+// Appends the lines of the fields, element, or key and value of 'type' to
+// 'out', each starting with 'prefix'.
+void appendTree(
+    const spark::connect::DataType& type,
+    std::string_view prefix,
+    std::string& out) {
+  if (!type.has_struct_() && !type.has_array() && !type.has_map()) {
+    return;
+  }
+  const auto nested = fmt::format("{}    |", prefix);
+  if (type.has_struct_()) {
+    for (const auto& field : type.struct_().fields()) {
+      out += fmt::format(
+          "{}-- {}: {} (nullable = {})\n",
+          prefix,
+          field.name(),
+          typeName(field.data_type()),
+          field.nullable());
+      appendTree(field.data_type(), nested, out);
+    }
+  } else if (type.has_array()) {
+    const auto& array = type.array();
+    out += fmt::format(
+        "{}-- element: {} (containsNull = {})\n",
+        prefix,
+        typeName(array.element_type()),
+        array.contains_null());
+    appendTree(array.element_type(), nested, out);
+  } else if (type.has_map()) {
+    const auto& map = type.map();
+    out += fmt::format("{}-- key: {}\n", prefix, typeName(map.key_type()));
+    appendTree(map.key_type(), nested, out);
+    out += fmt::format(
+        "{}-- value: {} (valueContainsNull = {})\n",
+        prefix,
+        typeName(map.value_type()),
+        map.value_contains_null());
+    appendTree(map.value_type(), nested, out);
+  }
+}
+
+} // namespace
+
+// static
+std::string SparkVeloxConverter::toTreeString(
+    const spark::connect::DataType& schema) {
+  VELOX_CHECK(schema.has_struct_(), "A schema must be a struct");
+  std::string out = "root\n";
+  appendTree(schema, " |", out);
+  return out;
 }
 
 } // namespace axiom::spark_connect

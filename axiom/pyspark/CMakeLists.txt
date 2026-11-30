@@ -14,10 +14,10 @@
 
 add_subdirectory(runners)
 
-add_library(collagen_optimizer Optimizer.cpp)
+add_library(query_planner QueryPlanner.cpp)
 
 target_link_libraries(
-  collagen_optimizer
+  query_planner
   axiom_common
   axiom_connectors
   axiom_logical_plan
@@ -31,7 +31,7 @@ add_library(collagen_service CollagenService.cpp)
 
 target_link_libraries(
   collagen_service
-  collagen_optimizer
+  query_planner
   axiom_application
   velox_connector_registry
   velox_query_config_provider
@@ -40,6 +40,7 @@ target_link_libraries(
   axiom_spark_connect_proto
   collagen_runners
   axiom_optimizer_core
+  axiom_optimizer_multifragment_plan
   velox_memory
   Folly::folly
   gRPC::grpc++

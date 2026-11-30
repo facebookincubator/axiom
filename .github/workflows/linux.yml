@@ -121,6 +121,7 @@ jobs:
             psutil parameterized
           export COLLAGEN_SERVER="$GITHUB_WORKSPACE/_build/release/axiom/pyspark/collagen_server"
           python -m unittest -v \
+            axiom.pyspark.tests.test_analyze \
             axiom.pyspark.tests.test_dataframe_cases \
             axiom.pyspark.tests.test_explain
 

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "axiom/pyspark/Optimizer.h"
+#include "axiom/pyspark/QueryPlanner.h"
 #include "axiom/optimizer/OptimizerOptions.h"
 
 #include <folly/ScopeGuard.h>
@@ -23,6 +23,7 @@
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/connectors/SchemaResolver.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
+#include "axiom/optimizer/NodePrinter.h"
 #include "axiom/optimizer/Optimize.h"
 #include "velox/expression/Expr.h"
 
@@ -46,7 +47,8 @@ createTableNode(const facebook::axiom::logical_plan::LogicalPlanNode& plan) {
 facebook::axiom::connector::TablePtr createTable(
     const facebook::axiom::connector::ConnectorContextPtr& connectorContext,
     const facebook::axiom::logical_plan::TableWriteNode& writeNode,
-    const folly::F14FastMap<std::string, velox::Variant>& options) {
+    const folly::F14FastMap<std::string, velox::Variant>& options,
+    bool explain) {
   const auto& connectorId = writeNode.connectorId();
   auto* metadata =
       facebook::axiom::connector::ConnectorMetadata::metadata(connectorId);
@@ -73,31 +75,42 @@ facebook::axiom::connector::TablePtr createTable(
       writeNode.tableName(),
       facebook::axiom::connector::TableDefinition::create(tableSchema, options),
       /*ifNotExists=*/false,
-      /*explain=*/false));
+      explain));
   VELOX_CHECK_NOT_NULL(table);
   return table;
 }
 
 } // namespace
 
-facebook::axiom::optimizer::PlanAndStats optimize(
-    const facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
-    const folly::F14FastMap<std::string, velox::Variant>& tableOptions,
+QueryPlanner::QueryPlanner(
+    facebook::axiom::logical_plan::LogicalPlanNodePtr logicalPlan,
+    folly::F14FastMap<std::string, velox::Variant> tableOptions,
     velox::memory::MemoryPool* pool,
-    const std::shared_ptr<const facebook::axiom::optimizer::FunctionRegistry>&
+    std::shared_ptr<const facebook::axiom::optimizer::FunctionRegistry>
         functionRegistry,
-    const facebook::axiom::optimizer::MultiFragmentPlan::Options& options,
-    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
+    facebook::axiom::optimizer::MultiFragmentPlan::Options options,
+    std::shared_ptr<velox::core::QueryCtx> queryCtx,
     facebook::axiom::connector::Properties optimizerProperties,
-    const facebook::axiom::connector::ConnectorContextPtr& connectorContext) {
-  auto optimizerOptions =
-      facebook::axiom::optimizer::OptimizerOptions::from(optimizerProperties);
+    facebook::axiom::connector::ConnectorContextPtr connectorContext)
+    : logicalPlan_{std::move(logicalPlan)},
+      tableOptions_{std::move(tableOptions)},
+      pool_{pool},
+      functionRegistry_{std::move(functionRegistry)},
+      options_{std::move(options)},
+      queryCtx_{std::move(queryCtx)},
+      optimizerProperties_{std::move(optimizerProperties)},
+      connectorContext_{std::move(connectorContext)} {}
 
-  // Set up thread local structures.
-  auto allocator = std::make_unique<velox::HashStringAllocator>(pool);
+template <typename Operation>
+auto QueryPlanner::withOptimizer(bool explain, Operation&& operation) const {
+  auto optimizerOptions =
+      facebook::axiom::optimizer::OptimizerOptions::from(optimizerProperties_);
+  optimizerOptions.explain = explain;
+
+  auto allocator = std::make_unique<velox::HashStringAllocator>(pool_);
   auto context =
       std::make_unique<facebook::axiom::optimizer::QueryGraphContext>(
-          *allocator, optimizerOptions.maxPlanObjects, functionRegistry);
+          *allocator, optimizerOptions.maxPlanObjects, functionRegistry_);
   facebook::axiom::optimizer::queryCtx() = context.get();
   SCOPE_EXIT {
     facebook::axiom::optimizer::queryCtx() = nullptr;
@@ -107,28 +120,42 @@ facebook::axiom::optimizer::PlanAndStats optimize(
       std::make_shared<facebook::axiom::connector::SchemaResolver>(
           facebook::axiom::connector::ConnectorMetadataRegistry::global());
 
-  // Check if this is a CREATE TABLE operation and set up schema resolver.
-  if (const auto* writeNode = createTableNode(*logicalPlan)) {
-    auto table = createTable(connectorContext, *writeNode, tableOptions);
+  // A create plans its writes against the table it creates.
+  if (const auto* writeNode = createTableNode(*logicalPlan_)) {
+    auto table =
+        createTable(connectorContext_, *writeNode, tableOptions_, explain);
     schemaResolver->setTargetTable(
         writeNode->connectorId(), writeNode->tableName(), std::move(table));
   }
 
-  velox::exec::SimpleExpressionEvaluator evaluator(queryCtx.get(), pool);
+  velox::exec::SimpleExpressionEvaluator evaluator(queryCtx_.get(), pool_);
   auto optimizerSession =
       std::make_shared<facebook::axiom::optimizer::OptimizerSession>(
-          connectorContext,
-          functionRegistry,
+          connectorContext_,
+          functionRegistry_,
           std::make_shared<velox::NoopRuntimeStatWriter>(),
-          std::move(optimizerProperties),
+          optimizerProperties_,
           std::move(optimizerOptions));
-  return facebook::axiom::optimizer::Optimizer(
-             *logicalPlan,
-             *schemaResolver,
-             *optimizerSession,
-             evaluator,
-             queryCtx)
-      .optimize(options);
+  facebook::axiom::optimizer::Optimizer optimizer(
+      *logicalPlan_, *schemaResolver, *optimizerSession, evaluator, queryCtx_);
+  return operation(optimizer);
+}
+
+facebook::axiom::optimizer::PlanAndStats QueryPlanner::toPlan(
+    bool explain) const {
+  return withOptimizer(
+      explain, [&](facebook::axiom::optimizer::Optimizer& optimizer) {
+        return optimizer.optimize(options_);
+      });
+}
+
+std::string QueryPlanner::toText() const {
+  return withOptimizer(
+      /*explain=*/true, [&](facebook::axiom::optimizer::Optimizer& optimizer) {
+        const auto plan = optimizer.debugPlanTo(options_);
+        return facebook::axiom::optimizer::NodePrinter::toText(
+            plan.root, {.estimates = plan.estimates});
+      });
 }
 
 } // namespace axiom::collagen

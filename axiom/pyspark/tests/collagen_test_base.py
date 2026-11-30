@@ -160,14 +160,3 @@ class CollagenTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._server_output = self._server.stop()
-
-    def plan_json(self, df):
-        """Return the Velox physical plan as a parsed JSON dict."""
-        import json
-
-        full_output = df._explain_string(extended=True)
-        marker = "== Velox Plan JSON =="
-        if marker not in full_output:
-            self.fail("No Velox plan JSON in explain output")
-        json_str = full_output.rsplit(marker, 1)[1].strip()
-        return json.loads(json_str)
