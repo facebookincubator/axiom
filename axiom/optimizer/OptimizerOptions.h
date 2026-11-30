@@ -45,6 +45,8 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
       "always_plan_partial_aggregation";
   static constexpr std::string_view kEnableReducingExistences =
       "enable_reducing_existences";
+  static constexpr std::string_view kEvaluateOverDiscreteValues =
+      "evaluate_over_discrete_values";
   static constexpr std::string_view kParallelProjectWidth =
       "parallel_project_width";
   static constexpr std::string_view kGreedyJoinThreshold =
@@ -99,6 +101,7 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
   static constexpr bool kSampleFiltersDefault = false;
   static constexpr bool kUseFilteredTableStatsDefault = true;
   static constexpr bool kEnableReducingExistencesDefault = true;
+  static constexpr bool kEvaluateOverDiscreteValuesDefault = true;
   static constexpr uint32_t kTraceFlagsDefault = 0;
   static constexpr bool kSyntacticJoinOrderDefault = false;
   static constexpr bool kAlwaysPlanPartialAggregationDefault = false;
@@ -190,6 +193,9 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
 
   /// Enable reducing semi joins.
   bool enableReducingExistences{kEnableReducingExistencesDefault};
+
+  /// Answer aggregations over partition keys from metadata.
+  bool evaluateOverDiscreteValues{kEvaluateOverDiscreteValuesDefault};
 
   /// Produce trace of plan candidates.
   uint32_t traceFlags{kTraceFlagsDefault};
