@@ -1707,52 +1707,109 @@ TEST_F(FixedPointTest, kMeans) {
   // decides when to stop and emits the result. Each step runs with all of a
   // worker's drivers. The per-cluster sums split around local exchanges. The
   // array_agg of the centroids runs in a single step after a local gather.
+  // The state is replicated whatever its size, even when nothing fits a
+  // broadcast: the loop cannot be partitioned, and one task would hold the
+  // whole state and all the points.
+  for (const int64_t broadcastSizeLimit :
+       {optimizerOptions_.broadcastSizeLimit, int64_t{0}}) {
+    SCOPED_TRACE(fmt::format("broadcastSizeLimit: {}", broadcastSizeLimit));
+    optimizerOptions_.broadcastSizeLimit = broadcastSizeLimit;
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        planVelox(logicalPlan).plan,
+        matchFixedPoint(
+            startFixedPoint(kCentroids)
+                .outputState(
+                    /*append=*/false, matchScan("seeds").project().broadcast())
+                .vectorState("points", matchScan("points"))
+                .plan(
+                    centroids()
+                        .hashJoinLeft(
+                            core::PlanMatcherBuilder()
+                                .stateSource("points", /*delta=*/false)
+                                .nestedLoopJoin(
+                                    centroids()
+                                        .project()
+                                        .localGather()
+                                        .singleAggregation())
+                                .project()
+                                .partialAggregation()
+                                .shuffle()
+                                .localPartition()
+                                .finalAggregation()
+                                .project()
+                                .broadcast())
+                        .project())
+                .convergeOnWorkerZero(
+                    centroids()
+                        .filter("NOT converged")
+                        .finalLimit(0, 1)
+                        .project()
+                        .enforceSingleRow()
+                        .project(),
+                    {.maxIterations = 20, .failAtBound = false})
+                .outputOnWorkerZero())
+            .gather()
+            .build());
+
+    // The first iteration moves both centroids to their clusters' means; the
+    // second moves neither.
+    checkSame(
+        logicalPlan,
+        {makeRowVector({
+            makeFlatVector<int64_t>({1, 2}),
+            makeArrayVector<double>({{1.0 / 3, 1.0 / 3}, {31.0 / 3, 31.0 / 3}}),
+            makeConstant(true, 2),
+        })});
+  }
+}
+
+// A row-local loop with no convergence runs as independent loops on the tasks
+// that run its anchor. Over an anchor on one task, such as one row of VALUES,
+// that is one task, so the state is replicated whatever its size.
+TEST_F(FixedPointTest, gatheredAnchor) {
+  testConnector_->addTable("t", ROW("d", BIGINT()))
+      ->addData(makeRowVector({makeFlatVector<int64_t>({1})}));
+  optimizerOptions_.broadcastSizeLimit = 0;
+
+  auto context = makeContext();
+  auto anchor = lp::PlanBuilder(context).values(
+      ROW("n", BIGINT()), std::vector<Variant>{Variant::row({int64_t{1}})});
+  auto step = lp::PlanBuilder(context)
+                  .fixedPointState("r", anchor)
+                  .crossJoin(lp::PlanBuilder(context).tableScan("t"))
+                  .project({"n + d AS n"});
+  auto logicalPlan =
+      anchor.iterate("r", step, /*numIterations=*/3, /*keyColumns=*/{}).build();
+
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan),
+      matchFixedPoint(startFixedPoint("r")
+                          .outputState(/*append=*/false, matchValues())
+                          .vectorState("t", matchScan("t"))
+                          .plan(matchDelta("r", {"n"})
+                                    .nestedLoopJoin(
+                                        core::PlanMatcherBuilder().stateSource(
+                                            "t", /*delta=*/false))
+                                    .project({"n + d"})))
+          .build());
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
       planVelox(logicalPlan).plan,
       matchFixedPoint(
-          startFixedPoint(kCentroids)
-              .outputState(
-                  /*append=*/false, matchScan("seeds").project().broadcast())
-              .vectorState("points", matchScan("points"))
-              .plan(
-                  centroids()
-                      .hashJoinLeft(
-                          core::PlanMatcherBuilder()
-                              .stateSource("points", /*delta=*/false)
-                              .nestedLoopJoin(
-                                  centroids()
-                                      .project()
-                                      .localGather()
-                                      .singleAggregation())
-                              .project()
-                              .partialAggregation()
-                              .shuffle()
-                              .localPartition()
-                              .finalAggregation()
-                              .project()
-                              .broadcast())
-                      .project())
-              .convergeOnWorkerZero(
-                  centroids()
-                      .filter("NOT converged")
-                      .finalLimit(0, 1)
-                      .project()
-                      .enforceSingleRow()
-                      .project(),
-                  {.maxIterations = 20, .failAtBound = false})
+          startFixedPoint("r")
+              .outputState(/*append=*/false, matchValues().broadcast())
+              .vectorState("t", matchScan("t"))
+              .plan(matchDelta("r", {"n"})
+                        .nestedLoopJoin(
+                            core::PlanMatcherBuilder().stateSource(
+                                "t", /*delta=*/false))
+                        .project({"n + d"})
+                        .broadcast())
               .outputOnWorkerZero())
           .gather()
           .build());
 
-  // The first iteration moves both centroids to their clusters' means; the
-  // second moves neither.
-  checkSame(
-      logicalPlan,
-      {makeRowVector({
-          makeFlatVector<int64_t>({1, 2}),
-          makeArrayVector<double>({{1.0 / 3, 1.0 / 3}, {31.0 / 3, 31.0 / 3}}),
-          makeConstant(true, 2),
-      })});
+  // 1 moves to 2, 3 and 4.
+  checkSame(logicalPlan, {makeRowVector({makeFlatVector<int64_t>({4})})});
 }
 
 // A union inside a loop's step whose state every worker holds: a union of

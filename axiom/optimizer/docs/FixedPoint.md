@@ -431,13 +431,19 @@ These rules are fixed rather than costed (first version; see
 [Follow-ups](#follow-ups)).
 
 PlanPhysical also plans a loop that replaces its state with the state
-replicated, when the state and every input the step broadcasts fit
-`broadcast_size_limit` and the step moves rows between workers. When both a
-partitioned loop and a replicated state plan, PlanPhysical keeps the one whose
-step and convergence move fewer bytes per iteration, the partitioned loop on a
-tie. Connected components keeps its partitioned loop; PageRank and k-means,
-for which a partitioned loop does not plan, get a replicated state when it
-fits. Planning the step over a replicated state follows these rules:
+replicated, when the step moves rows between workers. When a partitioned loop
+also plans, or the loop could run as independent loops on several tasks, the
+state and every input the step broadcasts must also fit
+`broadcast_size_limit`, and when both a partitioned loop and a replicated state
+plan, PlanPhysical keeps the one whose step and convergence move fewer bytes
+per iteration, the partitioned loop on a tie. Independent loops run on the
+tasks that run the anchor, so they use several tasks only when the anchor is
+not on one task. Otherwise the loop would run on one task, which holds the
+whole state and every input of the step. A replica holds the state and its
+share of the inputs, so it needs no more memory than that task, and the state
+is replicated whatever its size. Connected components keeps its partitioned
+loop; PageRank and k-means get a replicated state. Planning the step over a
+replicated state follows these rules:
 
 - An operator over replicated inputs runs on each worker over all the rows,
   and its output is replicated.
@@ -501,6 +507,19 @@ Each of these is rejected with a specific error.
   rules, on the keys the step needs first. A cost model can weigh one shuffle
   per iteration against broadcasting a join input or gathering the anchor, and
   choose the keys.
+- **Keys with fewer values than workers.** A partitioned loop runs the rows of
+  each value of its keys on one worker. K-means over a few groups, such as a
+  few partitions of a table, then runs on one worker per group, and the other
+  workers stay idle. Replicating the state would use every worker, but each
+  worker would hold the whole state instead of its group's, and each iteration
+  would broadcast the whole state. PlanPhysical compares the two loops only on
+  the bytes they move per iteration. Choosing well needs a cost model that
+  weighs:
+  - the work each iteration spreads over the workers each loop uses;
+  - the memory each worker holds, under a per-worker limit;
+  - how many values the keys take in every iteration, which the anchor alone
+    does not tell: a walk from one vertex starts with one value and reaches
+    many.
 - **Drawing a fixed point's plans.** `MultiFragmentPlanDotPrinter` draws a
   `FixedPointNode` as one node, without its states, body plans or
   convergence, and `LogicalPlanDotPrinter` does not draw a `FixedPointNode` or
