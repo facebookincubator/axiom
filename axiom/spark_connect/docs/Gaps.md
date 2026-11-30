@@ -43,7 +43,7 @@ runs. A new gap takes the next number.
 | GF25 | `createDataFrame` with a decimal column fails |
 | GF26 | A `_metadata` field other than `file_path` and `file_size` fails |
 | GF27 | Setting a session time zone other than UTC, or case-insensitive column names, fails |
-| GF28 | `df.writeTo` supports only `create`, `append` and `overwritePartitions`, with plain partition columns |
+| GF28 | `df.writeTo` fails for `replace`, `createOrReplace`, `overwrite`, partition transforms other than `bucket`, and table properties |
 | GF29 | Appending to a partition that exists fails |
 
 ## Details
@@ -132,11 +132,14 @@ df.write.mode("overwrite").saveAsTable("t")
 Collagen fails as not implemented for:
 
 - the overwrite and ignore modes;
-- `partitionBy`, `bucketBy` and `sortBy`;
+- `partitionBy`;
+- `bucketBy` when appending to a table;
+- a bucket count that is not a power of 2, which Hive requires;
 - `insertInto`;
 - writes to a path.
 
-`df.writeTo` creates partitioned tables and overwrites partitions.
+`df.writeTo` creates partitioned tables and overwrites partitions. `bucketBy`,
+optionally with `sortBy`, creates a bucketed table.
 
 ### GC11: `posexplode` returns the position as BIGINT
 
@@ -309,7 +312,7 @@ these settings only with the values `UTC` and `true`, and they read back as
 those values when not set. Spark's default for `spark.sql.caseSensitive` is
 `false`.
 
-### GF28: `df.writeTo` supports only `create`, `append` and `overwritePartitions`, with plain partition columns
+### GF28: `df.writeTo` fails for `replace`, `createOrReplace`, `overwrite`, partition transforms other than `bucket`, and table properties
 
 ```python
 df.writeTo("t").partitionedBy(F.years("ts")).create()
@@ -319,7 +322,9 @@ df.writeTo("t").overwrite(F.col("ds") == "2025-01-01")
 Collagen fails as not implemented for:
 
 - `replace`, `createOrReplace` and `overwrite`;
-- partition transforms, such as `years` and `bucket`;
+- partition transforms other than `bucket`, such as `years`, and more than one
+  `bucket`;
+- a bucket count that is not a power of 2, which Hive requires;
 - `tableProperty`.
 
 ### GF29: Appending to a partition that exists fails

@@ -248,13 +248,23 @@ class SparkToAxiom : public SparkPlanVisitor {
   // against the default catalog and schema.
   TableName resolveTableName(std::string_view name) const;
 
+  // The columns a table is bucketed by, its number of buckets, and the columns
+  // each bucket is sorted by, ascending.
+  struct Bucketing {
+    std::vector<std::string> columns;
+    int32_t numBuckets{0};
+    std::vector<std::string> sortColumns;
+  };
+
   // Writes the current relation to 'table' with 'kind', with
   // 'partitionColumns' last, as a Hive table has them. A create records
-  // 'options', 'partitionColumns' and 'format' as the options of the table.
+  // 'options', 'partitionColumns', 'bucketing' and 'format' as the options of
+  // the table. Only a create may set 'bucketing'.
   void write(
       const TableName& table,
       facebook::axiom::logical_plan::WriteKind kind,
       const std::vector<std::string>& partitionColumns,
+      const std::optional<Bucketing>& bucketing,
       std::optional<std::string_view> format,
       const google::protobuf::Map<std::string, std::string>& options);
 
@@ -280,7 +290,8 @@ class SparkToAxiom : public SparkPlanVisitor {
       const spark::connect::Expression& expression,
       SparkPlanVisitorContext& context);
 
-  // Returns the column of 'scope_' with the given name.
+  // Returns the column of 'scope_' with the given name, or else the hidden
+  // column of 'hiddenScope_' with that name, such as $bucket.
   ExprApi bindColumn(std::string_view name) const;
 
   // Returns the column of 'scope_' that one of 'outputs' named 'name'.
@@ -289,6 +300,15 @@ class SparkToAxiom : public SparkPlanVisitor {
       std::string_view name,
       const std::vector<Columns>& outputs,
       std::string_view reference) const;
+
+  // Returns the column of 'scope' that one of 'outputs' named 'name', or
+  // nullptr if none of 'outputs' has a column of that name. 'reference'
+  // describes the reference in error messages.
+  const Column* findColumn(
+      std::string_view name,
+      const std::vector<Columns>& outputs,
+      std::string_view reference,
+      const Columns& scope) const;
 
   // Returns the column a name refers to: a, a column of a DataFrame alias or
   // table, t.a or s.t.a, or a struct field, a.f or t.a.f.
@@ -338,7 +358,8 @@ class SparkToAxiom : public SparkPlanVisitor {
   Columns scope_;
 
   // Hidden columns of the relation 'scope_' comes from, such as a table's
-  // $path. Expressions reach them only through '_metadata'.
+  // $path. Expressions reach them by name, such as $bucket, when no column of
+  // 'scope_' has that name, and through '_metadata'.
   Columns hiddenScope_;
 
   // Translated expression, set by the expression visit methods.

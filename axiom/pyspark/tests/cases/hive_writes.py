@@ -115,7 +115,37 @@ def cases(spark: SparkSession, events: DataFrame) -> None:
     # error: Write options are not supported when writing to an existing table
     case(events.writeTo(table).option("format", "orc").append())
 
-    # gap: GF28 Partition transforms are not supported
+    # A table partitioned by ds and bucketed by id. Hive puts a small
+    # non-negative BIGINT v in bucket v % 4, and $bucket reads it back.
+    bucketed = _name()
+    # count 0
+    case(
+        events.writeTo(bucketed).partitionedBy(F.col("ds"), F.bucket(4, "id")).create()
+    )
+
+    # count 2
+    case(spark.read.table(bucketed))
+
+    # count 0
+    case(spark.read.table(bucketed).filter(F.col("$bucket") != F.col("id") % 4))
+
+    # error: Unable to resolve reference: day
+    case(events.writeTo(_name()).partitionedBy(F.bucket(4, "day")).create())
+
+    # error: A partition column cannot also be a bucket column: id
+    case(events.writeTo(_name()).partitionedBy(F.col("id"), F.bucket(4, "id")).create())
+
+    # gap: GF28 Multiple bucket transforms are not supported
+    case(
+        events.writeTo(_name())
+        .partitionedBy(F.bucket(4, "id"), F.bucket(2, "value"))
+        .create()
+    )
+
+    # gap: GF28
+    case(events.writeTo(_name()).partitionedBy(F.bucket(3, "id")).create())
+
+    # gap: GF28 Partition transforms other than bucket are not supported
     case(events.writeTo(_name()).partitionedBy(F.years("ds")).create())
 
     # gap: GF28 Table properties are not supported
