@@ -1415,7 +1415,13 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         partitionedLoop = planPartitionedLoop(
             node, anchor, exprFactory_.replace(*keys, readToState));
       }
-      NodeCP replicatedLoop = planReplicatedLoop(node, anchor);
+      // The state must fit `broadcast_size_limit` only when the loop has
+      // another way to use several workers: a partitioned loop, or independent
+      // loops. See FixedPoint.md for why.
+      const bool limitReplicaSize =
+          partitionedLoop != nullptr || runsIndependentLoops(*node, anchor);
+      NodeCP replicatedLoop =
+          planReplicatedLoop(node, anchor, limitReplicaSize);
       if (partitionedLoop != nullptr && replicatedLoop != nullptr) {
         const auto partitionedBytes = bytesPerIteration(partitionedLoop);
         const auto replicatedBytes = bytesPerIteration(replicatedLoop);
@@ -1435,7 +1441,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
     std::function<NodeCP(NodeCP)> replicate;
     Partitioning statePartitioning;
     if (numWorkers_ > 1) {
-      if (!isRowLocal(node->step()) || node->convergence() != nullptr) {
+      if (!runsIndependentLoops(*node, anchor)) {
         anchor = ensureGathered(anchor);
       }
       const bool gathered = isGathered(anchor);
@@ -1587,12 +1593,15 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // it, and the step is planned with the query's workers; its output is
   // broadcast for the next iteration unless it is replicated already. The
   // convergence is planned over the state with no exchange: worker 0 decides on
-  // its own replica. Returns null when the loop appends to its state, the state
-  // or another input the step broadcasts does not fit `broadcast_size_limit`,
-  // the planned step moves no rows between workers, so that every worker would
-  // repeat the same work, or the convergence moves the state.
-  NodeCP planReplicatedLoop(const FixedPoint* node, NodeCP anchor) {
-    if (node->mode() != FixedPointMode::kReplace || !broadcastFits(node)) {
+  // its own replica. Returns null when the loop appends to its state, the
+  // planned step moves no rows between workers, so that every worker would
+  // repeat the same work, or the convergence moves the state. With
+  // 'limitSize', also returns null when the state or another input the step
+  // broadcasts does not fit `broadcast_size_limit`.
+  NodeCP
+  planReplicatedLoop(const FixedPoint* node, NodeCP anchor, bool limitSize) {
+    if (node->mode() != FixedPointMode::kReplace ||
+        (limitSize && !broadcastFits(node))) {
       return nullptr;
     }
     anchor = exchange({anchor, Partitioning::globalBroadcast()});
@@ -1629,7 +1638,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
     NodeCP convergence = oneDriver.rewrite(
         node->convergence() != nullptr ? node->convergence()
                                        : emptyDeltaCheck(node));
-    if (!FixedPoint::movesState(step) || !broadcastsFit(step) ||
+    if (!FixedPoint::movesState(step) || (limitSize && !broadcastsFit(step)) ||
         FixedPoint::movesState(convergence)) {
       return nullptr;
     }
@@ -2558,6 +2567,14 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   static bool isGathered(NodeCP input) {
     return input->physicalProperties().globalPartition.is(
         PartitionKind::kGather);
+  }
+
+  // True when 'node' runs as independent loops on several tasks: its step is
+  // row-local, it has no convergence, and 'anchor', its placed anchor, is not
+  // on one task. Independent loops run on the tasks that run the anchor.
+  static bool runsIndependentLoops(const FixedPoint& node, NodeCP anchor) {
+    return isRowLocal(node.step()) && node.convergence() == nullptr &&
+        !isGathered(anchor);
   }
 
   // True when each task that runs 'input' holds all of its rows: gathered on
