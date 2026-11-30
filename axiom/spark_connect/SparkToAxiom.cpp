@@ -43,6 +43,22 @@ namespace lp = facebook::axiom::logical_plan;
 
 namespace {
 
+// Returns the column of 'columns' named 'name', or nullptr if there is none.
+// Fails if several have that name.
+template <typename Columns>
+const typename Columns::value_type* findByName(
+    const Columns& columns,
+    std::string_view name) {
+  const typename Columns::value_type* match = nullptr;
+  for (const auto& column : columns) {
+    if (column.name == name) {
+      VELOX_USER_CHECK_NULL(match, "Reference is ambiguous: {}", name);
+      match = &column;
+    }
+  }
+  return match;
+}
+
 // Resolves Spark's 'x[key]', which reaches the resolver as a subscript call
 // once the type of 'x' is known:
 //  - an array subscript reads a 0-based index, Spark's get();
@@ -571,19 +587,30 @@ void SparkToAxiom::visit(
       writeOperation.partitioning_columns().empty(),
       "df.write.partitionBy is not supported; use df.writeTo: {}",
       name);
-  VELOX_NYI_CHECK(
-      !writeOperation.has_bucket_by(),
-      "df.write.bucketBy is not supported: {}",
-      name);
-  VELOX_NYI_CHECK(
-      writeOperation.sort_column_names().empty(),
-      "df.write.sortBy is not supported: {}",
+
+  std::optional<Bucketing> bucketing;
+  if (writeOperation.has_bucket_by()) {
+    const auto& bucketBy = writeOperation.bucket_by();
+    bucketing = Bucketing{
+        .columns =
+            {bucketBy.bucket_column_names().begin(),
+             bucketBy.bucket_column_names().end()},
+        .numBuckets = bucketBy.num_buckets(),
+        .sortColumns =
+            {writeOperation.sort_column_names().begin(),
+             writeOperation.sort_column_names().end()},
+    };
+  }
+  VELOX_USER_CHECK(
+      bucketing.has_value() || writeOperation.sort_column_names().empty(),
+      "df.write.sortBy requires bucketBy: {}",
       name);
 
   write(
       resolveTableName(name),
       toWriteKind(writeOperation.mode()),
       /*partitionColumns=*/{},
+      bucketing,
       writeOperation.has_source()
           ? std::optional<std::string_view>(writeOperation.source())
           : std::nullopt,
@@ -603,11 +630,44 @@ void SparkToAxiom::visit(
       "Table properties are not supported: {}",
       name);
 
+  // Plain columns partition the table, and F.bucket(n, column) buckets it.
   std::vector<std::string> partitionColumns;
+  std::optional<Bucketing> bucketing;
   for (const auto& column : writeOperation.partitioning_columns()) {
+    if (column.has_unresolved_function() &&
+        column.unresolved_function().function_name() == "bucket") {
+      const auto& arguments = column.unresolved_function().arguments();
+      VELOX_NYI_CHECK(
+          !bucketing.has_value(),
+          "Multiple bucket transforms are not supported: {}",
+          name);
+      VELOX_USER_CHECK_EQ(
+          arguments.size(),
+          2,
+          "A bucket transform takes 2 arguments: {}",
+          name);
+      VELOX_USER_CHECK(
+          arguments[0].has_literal(),
+          "The number of buckets must be a literal: {}",
+          name);
+      VELOX_USER_CHECK(
+          arguments[0].literal().has_integer(),
+          "The number of buckets must be an integer: {}",
+          name);
+      VELOX_NYI_CHECK(
+          arguments[1].has_unresolved_attribute(),
+          "Bucketing by an expression is not supported: {}",
+          name);
+      bucketing = Bucketing{
+          .columns =
+              {arguments[1].unresolved_attribute().unparsed_identifier()},
+          .numBuckets = arguments[0].literal().integer(),
+      };
+      continue;
+    }
     VELOX_NYI_CHECK(
         column.has_unresolved_attribute(),
-        "Partition transforms are not supported: {}",
+        "Partition transforms other than bucket are not supported: {}",
         name);
     partitionColumns.push_back(
         column.unresolved_attribute().unparsed_identifier());
@@ -660,6 +720,7 @@ void SparkToAxiom::visit(
       table,
       kind,
       partitionColumns,
+      bucketing,
       writeOperation.has_provider()
           ? std::optional<std::string_view>(writeOperation.provider())
           : std::nullopt,
@@ -670,6 +731,7 @@ void SparkToAxiom::write(
     const TableName& table,
     lp::WriteKind kind,
     const std::vector<std::string>& partitionColumns,
+    const std::optional<Bucketing>& bucketing,
     std::optional<std::string_view> format,
     const google::protobuf::Map<std::string, std::string>& options) {
   using facebook::axiom::connector::hive::HiveWriteOptions;
@@ -688,14 +750,40 @@ void SparkToAxiom::write(
       columnExprs.push_back(toCol(column));
     }
   }
-  std::vector<velox::Variant> partitionedBy;
+  // Partition, bucket and sort columns name columns of the relation written.
+  auto checkColumn = [&](const std::string& name) -> const Column& {
+    const Column* column = findByName(scope_, name);
+    VELOX_USER_CHECK_NOT_NULL(column, "Unable to resolve reference: {}", name);
+    return *column;
+  };
+  // Returns the table option that lists 'names'.
+  auto toArray = [&](const std::vector<std::string>& names) {
+    std::vector<velox::Variant> array;
+    array.reserve(names.size());
+    for (const auto& name : names) {
+      array.emplace_back(metadata->normalizeIdentifier(name));
+    }
+    return velox::Variant::array(array);
+  };
+
   folly::F14FastSet<std::string_view> seen;
   for (const auto& name : partitionColumns) {
     VELOX_USER_CHECK(
         seen.insert(name).second, "Duplicate partition column: {}", name);
     columnNames.push_back(metadata->normalizeIdentifier(name));
-    columnExprs.push_back(bindColumn(name));
-    partitionedBy.emplace_back(columnNames.back());
+    columnExprs.push_back(toCol(checkColumn(name)));
+  }
+  if (bucketing.has_value()) {
+    for (const auto& name : bucketing->columns) {
+      checkColumn(name);
+      VELOX_USER_CHECK(
+          !seen.contains(name),
+          "A partition column cannot also be a bucket column: {}",
+          name);
+    }
+    for (const auto& name : bucketing->sortColumns) {
+      checkColumn(name);
+    }
   }
 
   if (kind == lp::WriteKind::kCreate) {
@@ -713,15 +801,29 @@ void SparkToAxiom::write(
           key);
       writeTarget_.tableOptions.emplace(key, velox::Variant(value));
     }
-    if (!partitionedBy.empty()) {
+    if (!partitionColumns.empty()) {
       writeTarget_.tableOptions[HiveWriteOptions::kPartitionedBy] =
-          velox::Variant::array(partitionedBy);
+          toArray(partitionColumns);
+    }
+    if (bucketing.has_value()) {
+      writeTarget_.tableOptions[HiveWriteOptions::kBucketedBy] =
+          toArray(bucketing->columns);
+      writeTarget_.tableOptions[HiveWriteOptions::kBucketCount] =
+          velox::Variant(bucketing->numBuckets);
+      if (!bucketing->sortColumns.empty()) {
+        writeTarget_.tableOptions[HiveWriteOptions::kSortedBy] =
+            toArray(bucketing->sortColumns);
+      }
     }
     if (format.has_value()) {
       writeTarget_.tableOptions[HiveWriteOptions::kFormat] =
           velox::Variant(std::string(*format));
     }
   } else {
+    VELOX_NYI_CHECK(
+        !bucketing.has_value(),
+        "Bucketing an existing table is not supported: {}",
+        table.table);
     VELOX_NYI_CHECK(
         options.empty(),
         "Write options are not supported when writing to an existing table: {}",
@@ -1048,12 +1150,9 @@ std::vector<std::string> splitNameParts(const std::string& text) {
 } // namespace
 
 SparkToAxiom::ExprApi SparkToAxiom::bindColumn(std::string_view name) const {
-  const Column* match = nullptr;
-  for (const auto& column : scope_) {
-    if (column.name == name) {
-      VELOX_USER_CHECK_NULL(match, "Reference is ambiguous: {}", name);
-      match = &column;
-    }
+  const Column* match = findByName(scope_, name);
+  if (match == nullptr) {
+    match = findByName(hiddenScope_, name);
   }
   VELOX_USER_CHECK_NOT_NULL(match, "Unable to resolve reference: {}", name);
   return toCol(*match);
@@ -1063,6 +1162,17 @@ SparkToAxiom::ExprApi SparkToAxiom::bindColumn(
     std::string_view name,
     const std::vector<Columns>& outputs,
     std::string_view reference) const {
+  const Column* match = findColumn(name, outputs, reference, scope_);
+  VELOX_USER_CHECK_NOT_NULL(
+      match, "Unable to resolve reference: {}", reference);
+  return toCol(*match);
+}
+
+const SparkToAxiom::Column* SparkToAxiom::findColumn(
+    std::string_view name,
+    const std::vector<Columns>& outputs,
+    std::string_view reference,
+    const Columns& scope) const {
   bool found = false;
   const Column* match = nullptr;
   for (const auto& columns : outputs) {
@@ -1071,20 +1181,22 @@ SparkToAxiom::ExprApi SparkToAxiom::bindColumn(
         continue;
       }
       found = true;
-      auto it = std::find_if(scope_.begin(), scope_.end(), [&](const auto& c) {
+      auto it = std::find_if(scope.begin(), scope.end(), [&](const auto& c) {
         return c.id == column.id;
       });
-      if (it == scope_.end() || (match != nullptr && match->id == column.id)) {
+      if (it == scope.end() || (match != nullptr && match->id == column.id)) {
         continue;
       }
       VELOX_USER_CHECK_NULL(match, "Reference is ambiguous: {}", reference);
       match = &*it;
     }
   }
-  VELOX_USER_CHECK(found, "Unable to resolve reference: {}", reference);
+  if (!found) {
+    return nullptr;
+  }
   VELOX_USER_CHECK_NOT_NULL(
       match, "Column is not available in the current input: {}", reference);
-  return toCol(*match);
+  return match;
 }
 
 void SparkToAxiom::visit(
@@ -1109,8 +1221,17 @@ void SparkToAxiom::visit(
           nameParts,
           2);
     } else {
-      expr_ = readFields(
-          bindColumn(nameParts.front(), outputs, text), nameParts, 1);
+      const Column* match =
+          findColumn(nameParts.front(), outputs, text, scope_);
+      if (match == nullptr) {
+        match = findColumn(
+            nameParts.front(),
+            planIdHiddenOutputs_.at(planId),
+            text,
+            hiddenScope_);
+      }
+      VELOX_USER_CHECK_NOT_NULL(match, "Unable to resolve reference: {}", text);
+      expr_ = readFields(toCol(*match), nameParts, 1);
     }
   } else {
     expr_ = bindName(nameParts);

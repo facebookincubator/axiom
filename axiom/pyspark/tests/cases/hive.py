@@ -108,6 +108,30 @@ def cases(
     # gap: GF26
     case(people.select("_metadata.file_name"))
 
+    # A table's hidden columns by name. They are Axiom's, so these cases check
+    # only Collagen. $path holds what _metadata.file_path reads.
+    # count 0
+    case(people.filter(F.col("$path") != F.col("_metadata.file_path")))
+
+    # Hidden columns by name in SQL text.
+    # count 3
+    case(people.filter("`$path` = _metadata.file_path"))
+
+    # A hidden column of a DataFrame, as df["$path"].
+    # count 3
+    case(people.select(people["$path"]))
+
+    # A column of the relation takes precedence over a hidden column of the same
+    # name.
+    case(people.withColumnRenamed("first_name", "$path").select("$path"))
+
+    # Each table of a join has its own $path.
+    # error: Reference is ambiguous: $path
+    case(numbers.join(appended, numbers.id == appended.id).select(F.col("$path")))
+
+    # count 2
+    case(numbers.join(appended, numbers.id == appended.id).select(numbers["$path"]))
+
     # A DataFrame's metadata reads the files of that DataFrame: the two tables
     # have no file in common, so all 200 pairs of rows pass. Local Spark fails
     # on this query with a ClassCastException, so the case checks only
@@ -147,8 +171,32 @@ def cases(
     # gap: GF10 df.write.partitionBy is not supported
     case(sales.write.partitionBy("category").saveAsTable(_name()))
 
-    # gap: GF10 df.write.bucketBy is not supported
-    case(sales.write.bucketBy(2, "category").saveAsTable(_name()))
+    # A bucketed table. Hive puts a small non-negative BIGINT v in bucket v % 4,
+    # and $bucket reads back the bucket of each row's file.
+    bucketed = _name()
+    case(numbers.write.bucketBy(4, "id").saveAsTable(bucketed))
+
+    # count 25
+    case(spark.read.table(bucketed).filter(F.col("$bucket") == 1))
+
+    # count 0
+    case(spark.read.table(bucketed).filter(F.col("$bucket") != F.col("id") % 4))
+
+    # A bucketed table sorted within each bucket.
+    sorted_buckets = _name()
+    case(numbers.write.bucketBy(4, "id").sortBy("value").saveAsTable(sorted_buckets))
+
+    # count 0
+    case(spark.read.table(sorted_buckets).filter(F.col("$bucket") != F.col("id") % 4))
+
+    # error: df.write.sortBy requires bucketBy
+    case(numbers.write.sortBy("value").saveAsTable(_name()))
+
+    # gap: GF10 Bucketing an existing table is not supported
+    case(numbers.write.bucketBy(4, "id").mode("append").saveAsTable(bucketed))
+
+    # gap: GF10
+    case(numbers.write.bucketBy(3, "id").saveAsTable(_name()))
 
     # gap: GF10 df.write.insertInto is not supported
     case(sales.write.insertInto(_write(spark, [("A", 1)], ["category", "amount"])))
