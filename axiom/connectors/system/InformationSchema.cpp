@@ -455,11 +455,8 @@ InformationSchemaTableLayout::createTableHandle(
   std::optional<std::vector<std::string>> tables;
   const auto& parser = velox::exec::ExprToSubfieldFilterParser::getInstance();
   for (size_t i = 0; i < filters.size(); ++i) {
-    auto subfieldFilter = filters[i]->isCallKind()
-        ? parser->leafCallToSubfieldFilter(
-              *filters[i]->asUnchecked<velox::core::CallTypedExpr>(),
-              &evaluator)
-        : std::nullopt;
+    auto subfieldFilter =
+        parser->toSubfieldFilter(*filters[i], &evaluator, /*negated=*/false);
 
     if (!subfieldFilter.has_value()) {
       rejectedFilterIndices.push_back(static_cast<int32_t>(i));
