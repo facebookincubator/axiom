@@ -158,12 +158,14 @@ TEST_P(FilterPushdownTest, distinctFromDomain) {
     AXIOM_ASSERT_PLAN_V2(plan, matcher);
   };
 
-  assertFilter("o_orderkey IS DISTINCT FROM NULL", exec::isNotNull());
-  assertFilter("o_orderkey IS NOT DISTINCT FROM NULL", exec::isNull());
-  assertFilter("o_orderkey IS DISTINCT FROM 1", exec::notEqual(1, true));
+  assertFilter("o_orderkey IS DISTINCT FROM NULL", common::Filter::isNotNull());
+  assertFilter(
+      "o_orderkey IS NOT DISTINCT FROM NULL", common::Filter::isNull());
+  assertFilter(
+      "o_orderkey IS DISTINCT FROM 1", common::Filter::notEqual(1, true));
   assertFilter(
       "o_orderkey IS NOT DISTINCT FROM 1",
-      exec::equal(1),
+      common::Filter::equal(1),
       {"1",
        "o_custkey",
        "o_orderstatus",

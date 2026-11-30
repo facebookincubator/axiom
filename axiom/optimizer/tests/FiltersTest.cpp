@@ -26,7 +26,6 @@
 #include "axiom/optimizer/StatsFilterSelectivityEstimator.h"
 #include "axiom/optimizer/tests/QueryTestBase.h"
 #include "velox/common/base/tests/GTestUtils.h"
-#include "velox/expression/ExprToSubfieldFilter.h"
 #include "velox/type/Filter.h"
 
 using namespace facebook::velox;
@@ -717,7 +716,7 @@ TEST_F(FiltersTest, equalitySelectivity) {
       std::vector<IntegerFilterTestCase>{
           {
               .condition = "n_nationkey = 10",
-              .pushedDownFilter = velox::exec::equal(10),
+              .pushedDownFilter = velox::common::Filter::equal(10),
               .expectedSelectivity = 1.0 / 25,
               .expectedMin = 10,
               .expectedMax = 10,
@@ -725,7 +724,7 @@ TEST_F(FiltersTest, equalitySelectivity) {
           },
           {
               .condition = "n_nationkey = 0",
-              .pushedDownFilter = velox::exec::equal(0),
+              .pushedDownFilter = velox::common::Filter::equal(0),
               .expectedSelectivity = 1.0 / 25,
               .expectedMin = 0,
               .expectedMax = 0,
@@ -733,7 +732,7 @@ TEST_F(FiltersTest, equalitySelectivity) {
           },
           {
               .condition = "n_nationkey = 24",
-              .pushedDownFilter = velox::exec::equal(24),
+              .pushedDownFilter = velox::common::Filter::equal(24),
               .expectedSelectivity = 1.0 / 25,
               .expectedMin = 24,
               .expectedMax = 24,
@@ -794,7 +793,7 @@ TEST_F(FiltersTest, integerFilterEdgeCases) {
       std::vector<IntegerFilterTestCase>{
           {
               .condition = fmt::format("c = {}", kMax),
-              .pushedDownFilter = velox::exec::equal(kMax),
+              .pushedDownFilter = velox::common::Filter::equal(kMax),
               .expectedSelectivity = 1.0 / 6,
               .expectedMin = kMax,
               .expectedMax = kMax,
@@ -811,12 +810,13 @@ TEST_F(FiltersTest, integerFilterEdgeCases) {
           },
           {
               .condition = fmt::format("c = {}", kMax + 1),
-              .pushedDownFilter = velox::exec::equal(kMax + 1),
+              .pushedDownFilter = velox::common::Filter::equal(kMax + 1),
               .expectedSelectivity = Selectivity::kLikelyZero,
           },
           {
               .condition = fmt::format("c BETWEEN {} AND {}", kMin, kMidpoint),
-              .pushedDownFilter = velox::exec::between(kMin, kMidpoint),
+              .pushedDownFilter =
+                  velox::common::Filter::between(kMin, kMidpoint),
               .expectedSelectivity = 0.5,
               .expectedMin = kMin,
               .expectedMax = kMidpoint,
@@ -824,7 +824,7 @@ TEST_F(FiltersTest, integerFilterEdgeCases) {
           },
           {
               .condition = "d > 0",
-              .pushedDownFilter = velox::exec::greaterThan(0),
+              .pushedDownFilter = velox::common::Filter::greaterThan(0),
               .expectedSelectivity = 0.5,
               .expectedMin = 1,
               .expectedMax = std::numeric_limits<int64_t>::max(),
@@ -841,37 +841,37 @@ TEST_F(FiltersTest, strictInequalityIntegerBounds) {
       std::vector<IntegerFilterTestCase>{
           // Strict lower and upper bounds are adjusted for integers.
           {.condition = "n_nationkey > 2 AND n_nationkey < 22",
-           .pushedDownFilter = velox::exec::between(3, 21),
+           .pushedDownFilter = velox::common::Filter::between(3, 21),
            .expectedMin = 3,
            .expectedMax = 21},
           // Non-strict bounds are not adjusted.
           {.condition = "n_nationkey >= 2 AND n_nationkey <= 22",
-           .pushedDownFilter = velox::exec::between(2, 22),
+           .pushedDownFilter = velox::common::Filter::between(2, 22),
            .expectedMin = 2,
            .expectedMax = 22},
           // Mixed: strict lower, non-strict upper.
           {.condition = "n_nationkey > 2 AND n_nationkey <= 15",
-           .pushedDownFilter = velox::exec::between(3, 15),
+           .pushedDownFilter = velox::common::Filter::between(3, 15),
            .expectedMin = 3,
            .expectedMax = 15},
           // Mixed: non-strict lower, strict upper.
           {.condition = "n_nationkey >= 5 AND n_nationkey < 20",
-           .pushedDownFilter = velox::exec::between(5, 19),
+           .pushedDownFilter = velox::common::Filter::between(5, 19),
            .expectedMin = 5,
            .expectedMax = 19},
           // Only strict lower bound.
           {.condition = "n_nationkey > 10",
-           .pushedDownFilter = velox::exec::greaterThan(10),
+           .pushedDownFilter = velox::common::Filter::greaterThan(10),
            .expectedMin = 11,
            .expectedMax = 24},
           // Only strict upper bound.
           {.condition = "n_nationkey < 10",
-           .pushedDownFilter = velox::exec::lessThan(10),
+           .pushedDownFilter = velox::common::Filter::lessThan(10),
            .expectedMin = 0,
            .expectedMax = 9},
           // Strict lower bound at column minimum (> 0 on column with min=0).
           {.condition = "n_nationkey > 0",
-           .pushedDownFilter = velox::exec::greaterThan(0),
+           .pushedDownFilter = velox::common::Filter::greaterThan(0),
            .expectedMin = 1,
            .expectedMax = 24},
       });
@@ -885,7 +885,7 @@ TEST_F(FiltersTest, varcharRangeSelectivity) {
       {
           .name = "exclusive range",
           .condition = "n_name > 'B' AND n_name < 'P'",
-          .pushedDownFilter = velox::exec::betweenExclusive("B", "P"),
+          .pushedDownFilter = velox::common::Filter::betweenExclusive("B", "P"),
           .expectedMin = "B",
           .expectedMax = "P",
       },
@@ -894,7 +894,7 @@ TEST_F(FiltersTest, varcharRangeSelectivity) {
           .name = "overlapping ranges",
           .condition =
               "n_name >= 'B' AND n_name <= 'P' AND n_name >= 'A' AND n_name <= 'G'",
-          .pushedDownFilter = velox::exec::between("B", "G"),
+          .pushedDownFilter = velox::common::Filter::between("B", "G"),
           .expectedSelectivity = 6.0 / 22,
           .expectedMin = "B",
           .expectedMax = "G",
@@ -906,7 +906,8 @@ TEST_F(FiltersTest, varcharRangeSelectivity) {
       {
           .name = "same-prefix range",
           .condition = "n_name >= 'BRAZIL' AND n_name <= 'BRITAIN'",
-          .pushedDownFilter = velox::exec::between("BRAZIL", "BRITAIN"),
+          .pushedDownFilter =
+              velox::common::Filter::between("BRAZIL", "BRITAIN"),
           .expectedSelectivity = 1.0 / 22,
           .expectedMin = "BRAZIL",
           .expectedMax = "BRITAIN",
@@ -925,7 +926,7 @@ TEST_F(FiltersTest, varcharRangeSelectivity) {
           {
               .name = "missing bounds",
               .condition = "c BETWEEN 'a' AND 'z'",
-              .pushedDownFilter = velox::exec::between("a", "z"),
+              .pushedDownFilter = velox::common::Filter::between("a", "z"),
               .expectedSelectivity = Selectivity::kNoRange,
               .expectedMin = "a",
               .expectedMax = "z",

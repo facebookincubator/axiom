@@ -522,66 +522,67 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
 
 /// Filters on BIGINT columns.
 inline auto eq(const std::string& name, int64_t n) {
-  return velox::common::test::singleSubfieldFilter(name, velox::exec::equal(n));
+  return velox::common::test::singleSubfieldFilter(
+      name, velox::common::Filter::equal(n));
 }
 
 inline auto lt(const std::string& name, int64_t n) {
   return velox::common::test::singleSubfieldFilter(
-      name, velox::exec::lessThan(n));
+      name, velox::common::Filter::lessThan(n));
 }
 
 inline auto gt(const std::string& name, int64_t n) {
   return velox::common::test::singleSubfieldFilter(
-      name, velox::exec::greaterThan(n));
+      name, velox::common::Filter::greaterThan(n));
 }
 
 inline auto gte(const std::string& name, int64_t n) {
   return velox::common::test::singleSubfieldFilter(
-      name, velox::exec::greaterThanOrEqual(n));
+      name, velox::common::Filter::greaterThanOrEqual(n));
 }
 
 inline auto lte(const std::string& name, int64_t n) {
   return velox::common::test::singleSubfieldFilter(
-      name, velox::exec::lessThanOrEqual(n));
+      name, velox::common::Filter::lessThanOrEqual(n));
 }
 
 inline auto between(const std::string& name, int64_t min, int64_t max) {
   return velox::common::test::singleSubfieldFilter(
-      name, velox::exec::between(min, max));
+      name, velox::common::Filter::between(min, max));
 }
 
 /// Filters on DOUBLE columns.
 inline auto gt(const std::string& name, double d) {
   return velox::common::test::singleSubfieldFilter(
-      name, velox::exec::greaterThanDouble(d));
+      name, velox::common::Filter::greaterThanDouble(d));
 }
 
 inline auto lt(const std::string& name, double d) {
   return velox::common::test::singleSubfieldFilter(
-      name, velox::exec::lessThanDouble(d));
+      name, velox::common::Filter::lessThanDouble(d));
 }
 
 /// Filters on VARCHAR columns.
 inline auto eq(const std::string& name, const std::string& value) {
   return velox::common::test::singleSubfieldFilter(
-      name, velox::exec::equal(value));
+      name, velox::common::Filter::equal(value));
 }
 
 inline auto lt(const std::string& name, const std::string& value) {
   return velox::common::test::singleSubfieldFilter(
-      name, velox::exec::lessThan(value));
+      name, velox::common::Filter::lessThan(value));
 }
 
 inline auto gt(const std::string& name, const std::string& value) {
   return velox::common::test::singleSubfieldFilter(
-      name, velox::exec::greaterThan(value));
+      name, velox::common::Filter::greaterThan(value));
 }
 
 inline auto in(
     const std::string& name,
     const std::vector<std::string>& values) {
   return velox::common::test::singleSubfieldFilter(
-      name, velox::exec::in(values));
+      name, velox::common::Filter::in(values));
 }
 
 } // namespace facebook::axiom::optimizer::test
