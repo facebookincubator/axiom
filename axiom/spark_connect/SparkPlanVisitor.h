@@ -132,6 +132,12 @@ class SparkPlanVisitor {
   }
 
   virtual void visit(
+      const spark::connect::Drop& drop,
+      SparkPlanVisitorContext& context) {
+    visit(drop.input(), context);
+  }
+
+  virtual void visit(
       const spark::connect::WithColumns& withColumns,
       SparkPlanVisitorContext& context) {
     visit(withColumns.input(), context);
@@ -275,6 +281,10 @@ class SparkPlanVisitor {
         visit(relation.with_columns_renamed(), context);
         break;
 
+      case spark::connect::Relation::kDrop:
+        visit(relation.drop(), context);
+        break;
+
       case spark::connect::Relation::kWithColumns:
         visit(relation.with_columns(), context);
         break;
@@ -390,6 +400,10 @@ class SparkPlanVisitor {
         visit(expression.cast(), context);
         break;
 
+      case spark::connect::Expression::kWindow:
+        visit(expression.window(), context);
+        break;
+
       case spark::connect::Expression::kExpressionString:
         visit(expression.expression_string(), context);
         break;
@@ -448,6 +462,18 @@ class SparkPlanVisitor {
       const spark::connect::Expression::SortOrder& sortOrder,
       SparkPlanVisitorContext& context) {
     visit(sortOrder.child(), context);
+  }
+
+  virtual void visit(
+      const spark::connect::Expression::Window& window,
+      SparkPlanVisitorContext& context) {
+    visit(window.window_function(), context);
+    for (const auto& key : window.partition_spec()) {
+      visit(key, context);
+    }
+    for (const auto& key : window.order_spec()) {
+      visit(key, context);
+    }
   }
 
   virtual void visit(

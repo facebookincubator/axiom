@@ -178,6 +178,14 @@ class SparkToAxiom : public SparkPlanVisitor {
       const spark::connect::Expression::Cast& cast,
       SparkPlanVisitorContext& context) override;
 
+  /// Translates 'function.over(window)'. A frame offset is a signed literal:
+  /// negative for PRECEDING, positive for FOLLOWING, 0 for CURRENT ROW. A
+  /// RANGE frame's offset becomes a boundary on its one ORDER BY key, such as
+  /// 'day - 1' for 1 PRECEDING over an ascending 'day'.
+  void visit(
+      const spark::connect::Expression::Window& window,
+      SparkPlanVisitorContext& context) override;
+
   void visit(
       const spark::connect::Expression::ExpressionString& expressionString,
       SparkPlanVisitorContext& context) override;
@@ -195,6 +203,14 @@ class SparkToAxiom : public SparkPlanVisitor {
   void visit(
       const spark::connect::WithColumnsRenamed& withColumnsRenamed,
       SparkPlanVisitorContext& context) override;
+
+  /// Translates DataFrame.drop() as a projection of the remaining columns. A
+  /// name drops every column with that name. A column reference drops the
+  /// column it resolves to; a reference to a struct field drops nothing. A
+  /// name or reference that matches no column of the input is ignored, as in
+  /// Spark.
+  void visit(const spark::connect::Drop& drop, SparkPlanVisitorContext& context)
+      override;
 
   void visit(
       const spark::connect::WithColumns& withColumns,
@@ -285,6 +301,12 @@ class SparkToAxiom : public SparkPlanVisitor {
       const spark::connect::Relation& relation,
       SparkPlanVisitorContext& context);
 
+  // Translates 'sortOrders' into sort keys over the current scope.
+  std::vector<facebook::axiom::logical_plan::SortKey> toSortKeys(
+      const google::protobuf::RepeatedPtrField<
+          spark::connect::Expression::SortOrder>& sortOrders,
+      SparkPlanVisitorContext& context);
+
   // Visits 'expression' and returns it with the name it was given, if any.
   ExprApi toExpr(
       const spark::connect::Expression& expression,
@@ -300,6 +322,15 @@ class SparkToAxiom : public SparkPlanVisitor {
       std::string_view name,
       const std::vector<Columns>& outputs,
       std::string_view reference) const;
+
+  // Returns true if 'attribute', split into 'nameParts', refers to a column of
+  // the current input, directly or through a DataFrame alias.
+  bool referencesInput(
+      const spark::connect::Expression::UnresolvedAttribute& attribute,
+      const std::vector<std::string>& nameParts) const;
+
+  // Returns the outputs of the relation with plan ID 'planId'.
+  const std::vector<Columns>& planOutputs(int64_t planId) const;
 
   // Returns the column of 'scope' that one of 'outputs' named 'name', or
   // nullptr if none of 'outputs' has a column of that name. 'reference'
