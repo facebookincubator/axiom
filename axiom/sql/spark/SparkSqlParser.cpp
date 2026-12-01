@@ -244,6 +244,17 @@ std::string toName(Parser::IdentifierContext* context) {
   return name;
 }
 
+// Returns the name a column or alias declares. An unquoted name must not
+// contain '-', which the grammar reads as the end of the name.
+std::string toName(Parser::ErrorCapturingIdentifierContext* context) {
+  VELOX_USER_CHECK_NULL(
+      dynamic_cast<Parser::ErrorIdentContext*>(
+          context->errorCapturingIdentifierExtra()),
+      "Unquoted identifier must not contain '-': {}",
+      context->getText());
+  return toName(context->identifier());
+}
+
 TypePtr toType(Parser::DataTypeContext* context);
 
 TypePtr toPrimitiveType(Parser::PrimitiveDataTypeContext* context) {
@@ -541,7 +552,7 @@ class ExpressionBuilder {
   lp::ExprApi toExpr(Parser::NamedExpressionContext* context) {
     auto expr = toExpr(context->expression());
     if (context->name != nullptr) {
-      return expr.as(toAlias(context->name));
+      return expr.as(toName(context->name));
     }
     if (context->identifierList() != nullptr) {
       notSupported("alias with several names", context);
@@ -550,15 +561,6 @@ class ExpressionBuilder {
   }
 
  private:
-  static std::string toAlias(Parser::ErrorCapturingIdentifierContext* context) {
-    VELOX_USER_CHECK_NULL(
-        dynamic_cast<Parser::ErrorIdentContext*>(
-            context->errorCapturingIdentifierExtra()),
-        "Unquoted identifier must not contain '-': {}",
-        context->getText());
-    return toName(context->identifier());
-  }
-
   lp::ExprApi toExpr(Parser::ExpressionContext* context) {
     return toExpr(context->booleanExpression());
   }
@@ -842,6 +844,41 @@ TypePtr SparkSqlParser::parseDataType(std::string_view sql) {
   auto* tree = state.parser.singleDataType();
   state.checkErrors();
   return toType(tree->dataType());
+}
+
+TypePtr SparkSqlParser::parseSchema(std::string_view sql) {
+  ParserState state{sql};
+  auto* tree = state.parser.singleTableSchema();
+  if (!state.errors.hasError()) {
+    // Fails on an unclosed bracketed comment, which is not a syntax error.
+    state.checkErrors();
+    std::vector<std::string> names;
+    std::vector<TypePtr> types;
+    for (auto* column : tree->colTypeList()->colType()) {
+      names.push_back(toName(column->colName));
+      types.push_back(toType(column->dataType()));
+    }
+    return ROW(std::move(names), std::move(types));
+  }
+
+  ParserState typeState{sql};
+  auto* type = typeState.parser.singleDataType()->dataType();
+  if (!typeState.errors.hasError()) {
+    typeState.checkErrors();
+    return toType(type);
+  }
+
+  // The fields of a struct without 'struct<>' around them. If the schema is
+  // not that either, the error is the column list's, which a schema usually
+  // is.
+  const auto structSql = fmt::format("struct<{}>", sql);
+  ParserState structState{structSql};
+  auto* structType = structState.parser.singleDataType()->dataType();
+  if (structState.errors.hasError()) {
+    state.checkErrors();
+  }
+  structState.checkErrors();
+  return toType(structType);
 }
 
 } // namespace axiom::sql::spark

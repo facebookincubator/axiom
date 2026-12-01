@@ -26,7 +26,8 @@
 #include "axiom/spark_connect/ArrowIpc.h"
 #include "axiom/spark_connect/ShowStringFormatter.h"
 #include "axiom/spark_connect/SparkToAxiom.h"
-#include "axiom/spark_connect/SparkVeloxConverter.h"
+#include "axiom/spark_connect/SparkTypes.h"
+#include "axiom/sql/spark/SparkSqlParser.h"
 #include "velox/common/base/Exceptions.h"
 #include "velox/connectors/ConnectorRegistry.h"
 #include "velox/core/QueryConfigProvider.h"
@@ -275,7 +276,7 @@ grpc::Status CollagenService::AnalyzePlan(
 
   // Returns the Spark schema of the output of 'plan'.
   auto sparkSchema = [&](const spark::connect::Plan& plan) {
-    return spark_connect::SparkVeloxConverter::toSparkType(
+    return spark_connect::SparkTypes::toSparkType(
         translate(plan).plan->outputType());
   };
 
@@ -287,11 +288,17 @@ grpc::Status CollagenService::AnalyzePlan(
         break;
       case Request::kTreeString:
         response->mutable_tree_string()->set_tree_string(
-            spark_connect::SparkVeloxConverter::toTreeString(
+            spark_connect::SparkTypes::toTreeString(
                 sparkSchema(request->tree_string().plan())));
         break;
       case Request::kExplain:
         response->mutable_explain()->set_explain_string(explainText(*request));
+        break;
+      case Request::kDdlParse:
+        *response->mutable_ddl_parse()->mutable_parsed() =
+            spark_connect::SparkTypes::toSparkType(
+                sql::spark::SparkSqlParser::parseSchema(
+                    request->ddl_parse().ddl_string()));
         break;
       // Collagen keeps no cache, so persist and unpersist do nothing.
       case Request::kPersist:

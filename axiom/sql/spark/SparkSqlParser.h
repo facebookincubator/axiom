@@ -75,6 +75,16 @@ class SparkSqlParser {
   /// yet, such as an interval.
   static facebook::velox::TypePtr parseDataType(std::string_view sql);
 
+  /// Parses a schema written as DDL, as Spark reads the schema of
+  /// createDataFrame() and the return type of a UDF. Returns a row type for a
+  /// column list, 'id bigint, name string', or the fields of a struct written
+  /// without 'struct<>', 'id: bigint, name: string', and any other type as
+  /// itself: 'struct<id: bigint>' or 'array<int>'. NOT NULL and COMMENT are
+  /// accepted and ignored. As in Spark, names may repeat.
+  ///
+  /// @throws VeloxUserError on a syntax error or an unknown type.
+  static facebook::velox::TypePtr parseSchema(std::string_view sql);
+
  private:
   const facebook::velox::tz::TimeZone* sessionTimeZone_;
 };

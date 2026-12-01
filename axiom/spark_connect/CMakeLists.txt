@@ -24,7 +24,7 @@ add_library(
   ShowStringFormatter.cpp
   SparkConf.cpp
   SparkToAxiom.cpp
-  SparkVeloxConverter.cpp
+  SparkTypes.cpp
 )
 
 target_link_libraries(

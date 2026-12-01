@@ -26,8 +26,9 @@
 
 namespace axiom::spark_connect {
 
-/// Converts types and values between Spark Connect and Velox.
-class SparkVeloxConverter {
+/// Spark Connect's data types and values: converts them to and from Velox, and
+/// renders a schema as printSchema() prints it.
+class SparkTypes {
  public:
   /// Returns the Velox type for a Spark data type.
   static facebook::velox::TypePtr toVeloxType(

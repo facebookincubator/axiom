@@ -38,6 +38,7 @@ target_link_libraries(
   velox_spark_query_config
   axiom_spark_connect
   axiom_spark_connect_proto
+  axiom_sql_spark
   collagen_runners
   axiom_optimizer_core
   axiom_optimizer_multifragment_plan
