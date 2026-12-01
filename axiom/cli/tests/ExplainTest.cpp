@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include <algorithm>
+
 #include <folly/String.h>
 #include <folly/json/json.h>
 #include <gmock/gmock.h>
@@ -380,7 +382,11 @@ TEST_P(ExplainTest, explainLastPass) {
 
   VELOX_ASSERT_USER_THROW(
       run("EXPLAIN (TYPE LOGICAL WITH (last_pass = 'translate')) SELECT 1 AS x"),
-      "EXPLAIN settings are supported for TYPE OPTIMIZED and TYPE EXECUTABLE only");
+      "EXPLAIN settings are not supported for TYPE LOGICAL");
+
+  VELOX_ASSERT_USER_THROW(
+      run("EXPLAIN (TYPE IO WITH (x = 'y')) SELECT 1 AS x"),
+      "EXPLAIN settings are not supported for TYPE IO");
 }
 
 TEST_P(ExplainTest, explainPopulatesOptimizeTiming) {
@@ -412,6 +418,22 @@ TEST_P(ExplainTest, explainPopulatesOptimizeTiming) {
   EXPECT_GT(analyzeTiming.execute, 0);
 }
 
+TEST_P(ExplainTest, analyzeVerbose) {
+  // VERBOSE adds the counters particular to each operator, a line each.
+  auto numLines = [&](std::string_view sql) {
+    const auto result = run(sql);
+    VELOX_CHECK(result.message.has_value());
+    return std::ranges::count(result.message.value(), '\n');
+  };
+  EXPECT_GT(
+      numLines("EXPLAIN ANALYZE VERBOSE SELECT 1"),
+      numLines("EXPLAIN ANALYZE SELECT 1"));
+
+  VELOX_ASSERT_USER_THROW(
+      run("EXPLAIN VERBOSE SELECT 1"),
+      "EXPLAIN VERBOSE must be used with ANALYZE");
+}
+
 TEST_P(ExplainTest, explainFormatGraphviz) {
   // TYPE LOGICAL FORMAT GRAPHVIZ produces DOT output under both optimizers.
   {
@@ -441,16 +463,23 @@ TEST_P(ExplainTest, explainFormatGraphviz) {
     ASSERT_TRUE(text.message.has_value());
     EXPECT_THAT(
         text.message.value(), ::testing::Not(::testing::HasSubstr("digraph")));
+
+    VELOX_ASSERT_USER_THROW(
+        run("EXPLAIN (TYPE GRAPH, FORMAT JSON) SELECT 1 AS x"),
+        "Unsupported EXPLAIN format for TYPE GRAPH: JSON");
+    VELOX_ASSERT_USER_THROW(
+        run("EXPLAIN (TYPE GRAPH WITH (detail = 'summary')) SELECT 1 AS x"),
+        "EXPLAIN settings are not supported for TYPE GRAPH");
   }
 
   // FORMAT GRAPHVIZ with an unsupported TYPE fails.
   VELOX_ASSERT_USER_THROW(
       run("EXPLAIN (TYPE OPTIMIZED, FORMAT GRAPHVIZ) SELECT 1 AS x"),
-      "EXPLAIN FORMAT GRAPHVIZ is supported for TYPE LOGICAL and TYPE GRAPH only");
+      "EXPLAIN FORMAT GRAPHVIZ is not supported for TYPE OPTIMIZED");
 
   VELOX_ASSERT_USER_THROW(
       run("EXPLAIN (FORMAT GRAPHVIZ) SELECT 1 AS x"),
-      "EXPLAIN FORMAT GRAPHVIZ is supported for TYPE LOGICAL and TYPE GRAPH only");
+      "EXPLAIN FORMAT GRAPHVIZ is not supported for TYPE EXECUTABLE");
 
   VELOX_ASSERT_USER_THROW(
       run("EXPLAIN (FORMAT JSON) SELECT 1 AS x"),
@@ -597,11 +626,11 @@ TEST_P(ExplainTest, summaryErrors) {
   VELOX_ASSERT_USER_THROW(
       run("EXPLAIN (TYPE EXECUTABLE WITH (detail = 'partial'), FORMAT JSON) "
           "SELECT 1 AS x"),
-      "Invalid detail value. Expected: summary");
+      "Invalid detail value: partial. Expected: summary");
 
   VELOX_ASSERT_USER_THROW(
       run("EXPLAIN (TYPE EXECUTABLE WITH (verbosity = 'high')) SELECT 1 AS x"),
-      "Unrecognized EXPLAIN setting. Accepted settings: detail, estimates");
+      "Unrecognized EXPLAIN setting: verbosity. Accepted settings: detail, estimates");
 
   VELOX_ASSERT_USER_THROW(
       run("EXPLAIN (TYPE EXECUTABLE WITH (estimates = 'false')) SELECT 1 AS x"),
@@ -610,7 +639,7 @@ TEST_P(ExplainTest, summaryErrors) {
   VELOX_ASSERT_USER_THROW(
       run("EXPLAIN (TYPE EXECUTABLE WITH (detail = 'summary', "
           "estimates = 'no')) SELECT 1 AS x"),
-      "Invalid estimates value. Expected: true or false");
+      "Invalid estimates value: no. Expected: true or false");
 }
 
 INSTANTIATE_TEST_SUITE_P(

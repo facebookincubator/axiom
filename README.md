@@ -219,8 +219,8 @@ id | name  | amount
 Axiom is a set of reusable and extensible components designed to be compatible
 with Velox. These components are:
 
-- [SQL Parser](axiom/sql/presto/README.md) compatible with PrestoSQL dialect.
-  - top-level “sql” directory
+- SQL Parsers: [PrestoSQL](axiom/sql/presto/README.md) and Spark SQL.
+  - top-level “sql” directory: “presto” and “spark”
 - Logical Plan - a representation of SQL relations and expressions.
   - top-level “logical_plan” directory
 - Cost-based [Optimizer](axiom/optimizer/README.md) compatible with Velox
@@ -246,10 +246,19 @@ with Velox. These components are:
 - [CLI](axiom/cli/README.md) - Interactive SQL command line for executing
   queries against in-memory TPC-H dataset and local Hive data.
   - top-level “cli” directory
+- [Collagen](axiom/spark_connect/docs) - a Spark Connect server that runs
+  PySpark DataFrame programs on Axiom. Built with `-DAXIOM_ENABLE_COLLAGEN=ON`.
+  - top-level “spark_connect” directory: translates Spark Connect plans and
+    data types into Axiom logical plans and Velox types
+  - top-level “pyspark” directory: the server, its runners, and Python client
+    modules such as `axiom.pyspark.explain`
+  - “functions/sparksql” directory: Spark's function semantics
 
 Design docs of features built across several components are in
 [axiom/docs](axiom/docs):
 
+- [EXPLAIN](axiom/docs/Explain.md) - what EXPLAIN prints for each type,
+  format and setting, and EXPLAIN ANALYZE.
 - [Vector Search](axiom/docs/VectorSearch.md) - vector indexes on tables, built
   by REFRESH and searched by `vector_search`.
 

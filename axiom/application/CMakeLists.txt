@@ -12,12 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-add_library(axiom_application CatalogProperties.cpp QueryIdGenerator.cpp SessionProperties.cpp)
+add_library(
+  axiom_application
+  CatalogProperties.cpp
+  Explain.cpp
+  QueryIdGenerator.cpp
+  SessionProperties.cpp
+)
 
 target_link_libraries(
   axiom_application
   axiom_common
   axiom_connectors
+  axiom_graphviz_printers
+  axiom_logical_plan
+  axiom_optimizer
+  axiom_optimizer_core
+  axiom_optimizer_multifragment_plan
   velox_common_config
   velox_connector_registry
   velox_common_base

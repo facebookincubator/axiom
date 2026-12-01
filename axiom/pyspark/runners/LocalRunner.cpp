@@ -65,7 +65,18 @@ class LocalRunner : public Runner {
       const std::function<void(::facebook::velox::RowVectorPtr)>& onBatch)
       override;
 
+  std::string analyze(
+      ::facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
+      ::facebook::axiom::optimizer::FinishWrite finishWrite,
+      const ::facebook::axiom::optimizer::NodePredictionMap& estimates,
+      bool verbose) override;
+
  private:
+  // Returns an axiom runner for 'plan' that runs on 'queryCtx_'.
+  std::shared_ptr<facebook::axiom::runner::LocalRunner> makeRunner(
+      ::facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
+      ::facebook::axiom::optimizer::FinishWrite finishWrite) const;
+
   // Returns a QueryCtx that runs on 'executor_', with 'veloxProperties', the
   // connector properties, and the resolvers of Python environments.
   std::shared_ptr<velox::core::QueryCtx> makeQueryCtx(
@@ -103,11 +114,10 @@ std::shared_ptr<velox::core::QueryCtx> LocalRunner::makeQueryCtx(
   return queryCtx;
 }
 
-void LocalRunner::execute(
+std::shared_ptr<facebook::axiom::runner::LocalRunner> LocalRunner::makeRunner(
     ::facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
-    ::facebook::axiom::optimizer::FinishWrite finishWrite,
-    const std::function<void(velox::RowVectorPtr)>& onBatch) {
-  auto runner = std::make_shared<facebook::axiom::runner::LocalRunner>(
+    ::facebook::axiom::optimizer::FinishWrite finishWrite) const {
+  return std::make_shared<facebook::axiom::runner::LocalRunner>(
       std::make_shared<facebook::axiom::runner::RunnerSession>(
           connectorContext_,
           std::make_shared<velox::NoopRuntimeStatWriter>(),
@@ -118,7 +128,33 @@ void LocalRunner::execute(
       std::make_shared<facebook::axiom::runner::ConnectorSplitSourceFactory>(),
       leafPool_,
       /*baseSpillDirectory=*/"");
-  runner->drain(onBatch);
+}
+
+void LocalRunner::execute(
+    ::facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
+    ::facebook::axiom::optimizer::FinishWrite finishWrite,
+    const std::function<void(velox::RowVectorPtr)>& onBatch) {
+  makeRunner(std::move(plan), std::move(finishWrite))->drain(onBatch);
+}
+
+std::string LocalRunner::analyze(
+    ::facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
+    ::facebook::axiom::optimizer::FinishWrite finishWrite,
+    const ::facebook::axiom::optimizer::NodePredictionMap& estimates,
+    bool verbose) {
+  const auto runner = makeRunner(std::move(plan), std::move(finishWrite));
+  runner->drain([](const velox::RowVectorPtr& /*batch*/) {});
+  return runner->printPlanWithStats(
+      verbose,
+      [&](const velox::core::PlanNodeId& nodeId,
+          std::string_view indentation,
+          std::ostream& out) {
+        auto it = estimates.find(nodeId);
+        if (it != estimates.end()) {
+          out << indentation << "Estimate: " << it->second.toString()
+              << std::endl;
+        }
+      });
 }
 
 } // namespace

@@ -46,18 +46,10 @@ buck run axiom/cli:cli -- \
 
 ### EXPLAIN variants
 
-The CLI uses the v2 optimizer by default; `--v1` selects v1. `EXPLAIN (TYPE
-<type>) <query>` shows the query at a stage of planning:
-
-| Command | Output |
-|---------|--------|
-| `EXPLAIN (TYPE LOGICAL) <query>` | The logical plan the parser produces, before optimization |
-| `EXPLAIN (TYPE OPTIMIZED) <query>` | The optimizer's Node IR after its last pass, `PLAN_PHYSICAL`, with estimates |
-| `EXPLAIN (TYPE OPTIMIZED WITH (last_pass = '<pass>')) <query>` | The Node IR after the named pass |
-| `EXPLAIN <query>` | The distributed Velox plan. Same as `EXPLAIN (TYPE EXECUTABLE)` and `EXPLAIN (TYPE DISTRIBUTED)` |
-| `EXPLAIN (TYPE IO) <query>` | JSON listing the tables the query reads and writes, with constraints on their partition columns |
-| `EXPLAIN (TYPE VALIDATE) <query>` | Succeeds when the query parses and resolves |
-| `EXPLAIN ANALYZE <query>` | Runs the query and shows the Velox plan with runtime statistics (row counts, timings, custom operator stats). Use `--debug` for custom operator stats |
+The CLI uses the v2 optimizer by default; `--v1` selects v1.
+[EXPLAIN](../../docs/Explain.md) describes each EXPLAIN type. To debug the
+optimizer, `EXPLAIN (TYPE OPTIMIZED WITH (last_pass = '<pass>')) <query>`
+shows its Node IR after the named pass.
 
 The v2 passes, in the order `Optimizer::planTo` (`Optimize.cpp`) runs them:
 

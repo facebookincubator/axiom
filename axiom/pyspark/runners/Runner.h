@@ -21,6 +21,7 @@
 #include "axiom/connectors/ConnectorContext.h"
 #include "axiom/connectors/ConnectorSession.h"
 #include "axiom/optimizer/MultiFragmentPlan.h"
+#include "axiom/optimizer/NodePrediction.h"
 #include "velox/core/QueryCtx.h"
 #include "velox/vector/ComplexVector.h"
 
@@ -56,6 +57,16 @@ class Runner {
       facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
       facebook::axiom::optimizer::FinishWrite finishWrite,
       const std::function<void(::facebook::velox::RowVectorPtr)>& onBatch) = 0;
+
+  /// Runs 'plan', discarding its rows, and returns the plan with the runtime
+  /// statistics of each operator and, from 'estimates', the optimizer's
+  /// estimate of each node. 'verbose' adds the counters particular to each
+  /// operator.
+  virtual std::string analyze(
+      facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
+      facebook::axiom::optimizer::FinishWrite finishWrite,
+      const facebook::axiom::optimizer::NodePredictionMap& estimates,
+      bool verbose) = 0;
 
  protected:
   // The query's connector context: its id, user and connector sessions.

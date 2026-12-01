@@ -123,6 +123,11 @@ class CollagenService final
   // Returns what df.explain prints for 'request', in the mode it asks for.
   std::string explainText(const spark::connect::AnalyzePlanRequest& request);
 
+  // Returns what Axiom's EXPLAIN prints for 'request', a command whose
+  // extension is an AxiomExplain. Fails on any other extension.
+  std::string axiomExplainText(
+      const spark::connect::ExecutePlanRequest& request);
+
   // Makes each query's runner.
   const runner::RunnerFactory runnerFactory_;
   // Catalog name (e.g., "tpch", "local-hive", "test").

@@ -20,6 +20,7 @@
 
 #include <folly/container/F14Map.h>
 
+#include "axiom/common/ExplainOptions.h"
 #include "axiom/connectors/ConnectorContext.h"
 #include "axiom/connectors/ConnectorSession.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
@@ -62,9 +63,10 @@ class QueryPlanner {
   /// and beginning a write.
   ::facebook::axiom::optimizer::PlanAndStats toPlan(bool explain) const;
 
-  /// Returns the optimized plan as text, with the optimizer's estimate for each
-  /// node. Planning it has no side effects.
-  std::string toText() const;
+  /// Returns what EXPLAIN prints for the query with 'options', which must pass
+  /// Explain::check, must not analyze, and must not be TYPE GRAPH, which
+  /// Collagen does not support. Planning it has no side effects.
+  std::string explain(const ::facebook::axiom::ExplainOptions& options) const;
 
  private:
   // Sets up an optimizer for the query, with 'explain' as toPlan() describes,
