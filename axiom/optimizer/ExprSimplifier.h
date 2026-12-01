@@ -68,7 +68,7 @@ class ExprSimplifier {
   /// Evaluates a column-free `expr` to a single value. Places no determinism
   /// or constant-ness requirement on `expr`: for contexts like VALUES where an
   /// expression is evaluated exactly once. `expr` must not reference any
-  /// columns.
+  /// columns. Throws `VeloxUserError` when evaluation fails with a user error.
   velox::Variant evaluate(ExprCP expr);
 
   /// Splits the conjunction of `predicates` into conjuncts (AND-flattened),

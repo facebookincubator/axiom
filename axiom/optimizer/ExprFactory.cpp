@@ -306,6 +306,24 @@ ExprCP ExprFactory::makeCoalesce(ExprCP value, ExprCP fallback) {
       /*specialForm=*/true);
 }
 
+ExprCP ExprFactory::makeFail(ExprCP message, TypeCP type) {
+  const Name name = builder_.functionNames().fail;
+  VELOX_USER_CHECK_NOT_NULL(
+      name,
+      "ExprFactory::makeFail requires fail registered via "
+      "FunctionRegistry::registerFail; the active dialect did not register it");
+  ExprCP fail = makeCall(
+      name,
+      Value(toType(velox::UNKNOWN()), 1),
+      {message},
+      /*specialForm=*/false);
+  return makeCall(
+      SpecialFormCallNames::kCast,
+      Value(type, 1),
+      {fail},
+      /*specialForm=*/true);
+}
+
 ExprCP ExprFactory::makeIf(ExprCP condition, ExprCP thenExpr, ExprCP elseExpr) {
   return makeCall(
       SpecialFormCallNames::kIf,
