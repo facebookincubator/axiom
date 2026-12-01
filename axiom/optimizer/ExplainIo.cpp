@@ -17,7 +17,9 @@
 #include "axiom/optimizer/ExplainIo.h"
 
 #include <algorithm>
+#include <set>
 
+#include <folly/ConstexprMath.h>
 #include <folly/dynamic.h>
 #include <folly/json.h>
 
@@ -304,11 +306,216 @@ folly::dynamic columnDomainsToJson(
   return constraints;
 }
 
+// Sum of two counts, unknown when either is. Saturates at the uint64_t maximum:
+// a total that wrapped around would pass any limit.
+std::optional<uint64_t> addCounts(
+    std::optional<uint64_t> lhs,
+    std::optional<uint64_t> rhs) {
+  if (!lhs.has_value() || !rhs.has_value()) {
+    return std::nullopt;
+  }
+  return folly::constexpr_add_overflow_clamped(*lhs, *rhs);
+}
+
+// The counts of an estimate. A count unknown for one of the scans summed is
+// unknown for the sum: adding up the rest would under-size the query.
+struct IoCounts {
+  std::optional<uint64_t> outputRowCount{0};
+  std::optional<uint64_t> inputRowCount{0};
+  std::optional<uint64_t> inputSizeInBytes{0};
+  std::optional<uint64_t> totalSizeInBytes{0};
+  std::optional<uint64_t> numSplits{0};
+
+  static IoCounts unknown() {
+    return {
+        .outputRowCount = std::nullopt,
+        .inputRowCount = std::nullopt,
+        .inputSizeInBytes = std::nullopt,
+        .totalSizeInBytes = std::nullopt,
+        .numSplits = std::nullopt,
+    };
+  }
+
+  void add(const IoCounts& other) {
+    outputRowCount = addCounts(outputRowCount, other.outputRowCount);
+    inputRowCount = addCounts(inputRowCount, other.inputRowCount);
+    inputSizeInBytes = addCounts(inputSizeInBytes, other.inputSizeInBytes);
+    totalSizeInBytes = addCounts(totalSizeInBytes, other.totalSizeInBytes);
+    numSplits = addCounts(numSplits, other.numSplits);
+  }
+
+  bool allKnown() const {
+    return outputRowCount.has_value() && inputRowCount.has_value() &&
+        inputSizeInBytes.has_value() && totalSizeInBytes.has_value() &&
+        numSplits.has_value();
+  }
+
+  // Adds the known counts to 'json'.
+  void addTo(folly::dynamic& json) const {
+    const auto addIfKnown = [&](std::string_view name,
+                                std::optional<uint64_t> count) {
+      if (count.has_value()) {
+        json[name] = *count;
+      }
+    };
+    addIfKnown("outputRowCount", outputRowCount);
+    addIfKnown("inputRowCount", inputRowCount);
+    addIfKnown("inputSizeInBytes", inputSizeInBytes);
+    addIfKnown("totalSizeInBytes", totalSizeInBytes);
+    addIfKnown("numSplits", numSplits);
+  }
+};
+
+// The estimate of one input table. Counts, sizes included, add up over its
+// scans, since each scan reads its rows; partitions are those any of its scans
+// selects, each counted once.
+class TableIoEstimate {
+ public:
+  void add(const ScanIoEstimate& scan) {
+    ++numScans_;
+    counts_.add({
+        .outputRowCount = scan.outputRowCount,
+        .inputRowCount = scan.inputRowCount,
+        .inputSizeInBytes = scan.inputSizeInBytes,
+        .totalSizeInBytes = scan.summary.has_value()
+            ? scan.summary->totalSizeInBytes
+            : std::nullopt,
+        .numSplits = scan.numSplits,
+    });
+    errors_.insert(errors_.end(), scan.errors.begin(), scan.errors.end());
+
+    if (!scan.summary.has_value()) {
+      summarized_ = false;
+      return;
+    }
+    const auto& summary = *scan.summary;
+    if (!summary.numPartitions.has_value()) {
+      return;
+    }
+    ++numPartitionedScans_;
+    numScanPartitions_ = *summary.numPartitions;
+    listsAllPartitions_ &=
+        summary.partitionNames.size() == *summary.numPartitions;
+    partitionNames_.insert(
+        summary.partitionNames.begin(), summary.partitionNames.end());
+  }
+
+  // Unknown when no scan of the table was estimated.
+  IoCounts counts() const {
+    return numScans_ > 0 ? counts_ : IoCounts::unknown();
+  }
+
+  // True when every scan of the table was summarized.
+  bool summarized() const {
+    return summarized_;
+  }
+
+  bool partitioned() const {
+    return numPartitionedScans_ > 0;
+  }
+
+  // The number of distinct partitions the scans select. Unknown when a scan was
+  // not summarized, and when there are several scans and one of them did not
+  // list all of its partitions, since which partitions they share is then
+  // unknown.
+  std::optional<uint64_t> numPartitions() const {
+    if (!partitioned() || !summarized_) {
+      return std::nullopt;
+    }
+    if (listsAllPartitions_) {
+      return partitionNames_.size();
+    }
+    if (numPartitionedScans_ == 1) {
+      return numScanPartitions_;
+    }
+    return std::nullopt;
+  }
+
+  bool complete() const {
+    return numScans_ > 0 && summarized_ && errors_.empty() &&
+        counts_.allKnown() && (!partitioned() || numPartitions().has_value());
+  }
+
+  folly::dynamic toJson() const {
+    folly::dynamic result = folly::dynamic::object;
+    counts().addTo(result);
+    if (partitioned()) {
+      if (const auto count = numPartitions()) {
+        result["numPartitions"] = *count;
+      }
+      folly::dynamic names = folly::dynamic::array;
+      for (const auto& name : partitionNames_) {
+        if (names.size() == kMaxExplainIoPartitionNames) {
+          break;
+        }
+        names.push_back(name);
+      }
+      result["partitionNames"] = std::move(names);
+      result["partitionNamesTruncated"] = !summarized_ ||
+          !listsAllPartitions_ ||
+          partitionNames_.size() > kMaxExplainIoPartitionNames;
+    }
+    result["complete"] = complete();
+    if (!errors_.empty()) {
+      folly::dynamic errors = folly::dynamic::array;
+      for (const auto& error : errors_) {
+        errors.push_back(error);
+      }
+      result["errors"] = std::move(errors);
+    }
+    return result;
+  }
+
+ private:
+  size_t numScans_{0};
+  IoCounts counts_;
+  std::vector<std::string> errors_;
+  bool summarized_{true};
+  size_t numPartitionedScans_{0};
+  bool listsAllPartitions_{true};
+  // Partitions the only partitioned scan selects. Read only when there is one.
+  uint64_t numScanPartitions_{0};
+  std::set<std::string> partitionNames_;
+};
+
+// The estimate over all input tables.
+class TotalIoEstimate {
+ public:
+  void add(const TableIoEstimate& table) {
+    counts_.add(table.counts());
+    if (!table.summarized()) {
+      // The table may be partitioned.
+      numPartitions_ = std::nullopt;
+    } else if (table.partitioned()) {
+      partitioned_ = true;
+      numPartitions_ = addCounts(numPartitions_, table.numPartitions());
+    }
+    complete_ &= table.complete();
+  }
+
+  folly::dynamic toJson() const {
+    folly::dynamic result = folly::dynamic::object;
+    counts_.addTo(result);
+    if (partitioned_ && numPartitions_.has_value()) {
+      result["numPartitions"] = *numPartitions_;
+    }
+    result["complete"] = complete_;
+    return result;
+  }
+
+ private:
+  IoCounts counts_;
+  bool partitioned_{false};
+  std::optional<uint64_t> numPartitions_{0};
+  bool complete_{true};
+};
+
 } // namespace
 
 std::string explainIo(
     const std::vector<std::pair<BaseTableCP, ExprVector>>& tableFilters,
-    std::optional<CatalogSchemaTableName> outputTable) {
+    std::optional<CatalogSchemaTableName> outputTable,
+    const std::optional<std::vector<ScanIoEstimate>>& estimates) {
   // Group input tables by connector table and merge column domains. Multiple
   // scans of the same table (e.g., UNION ALL branches) are combined by
   // uniting their per-column domains.
@@ -353,6 +560,7 @@ std::string explainIo(
       });
 
   folly::dynamic tableInfos = folly::dynamic::array;
+  TotalIoEstimate total;
 
   for (auto* connectorTable : tableOrder) {
     folly::dynamic tableInfo = folly::dynamic::object;
@@ -360,11 +568,25 @@ std::string explainIo(
         tableToJson(connectorTable->connectorId(), connectorTable->name());
     tableInfo["columnConstraints"] =
         columnDomainsToJson(mergedDomains[connectorTable], *connectorTable);
+    if (estimates.has_value()) {
+      TableIoEstimate estimate;
+      for (const auto& scan : *estimates) {
+        if (scan.table.catalogName == connectorTable->connectorId() &&
+            scan.table.schemaTableName == connectorTable->name()) {
+          estimate.add(scan);
+        }
+      }
+      tableInfo["estimate"] = estimate.toJson();
+      total.add(estimate);
+    }
     tableInfos.push_back(std::move(tableInfo));
   }
 
   folly::dynamic root = folly::dynamic::object;
   root["inputTableColumnInfos"] = std::move(tableInfos);
+  if (estimates.has_value()) {
+    root["totalEstimate"] = total.toJson();
+  }
 
   if (outputTable) {
     root["outputTable"] =

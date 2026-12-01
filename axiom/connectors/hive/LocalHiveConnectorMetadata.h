@@ -171,6 +171,15 @@ class LocalHiveTableLayout : public HiveTableLayout {
       std::vector<std::string> columns,
       const FilterSelectivityEstimator& estimator) const override;
 
+  /// Lists the partitions whose persisted stats match the partition-key
+  /// filters pushed into 'tableHandle'. The total size is known only when every
+  /// data column is fixed-width, as the stats record no column sizes.
+  folly::coro::Task<std::optional<ScanSummary>> co_summarizeScan(
+      ConnectorSessionPtr session,
+      velox::connector::ConnectorTableHandlePtr tableHandle,
+      velox::core::ExpressionEvaluator& evaluator,
+      size_t maxPartitionNames) const override;
+
   /// Returns exact per-group row counts and per-column null counts from
   /// persisted partition stats, one group per distinct tuple of
   /// 'groupingColumns' values. Declines (nullopt) if a grouping column is not a

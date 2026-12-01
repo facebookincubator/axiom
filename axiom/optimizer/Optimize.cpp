@@ -16,9 +16,12 @@
 
 #include "axiom/optimizer/Optimize.h"
 
+#include <cmath>
 #include <functional>
 #include <limits>
 
+#include <folly/coro/BlockingWait.h>
+#include <folly/coro/Collect.h>
 #include <glog/logging.h>
 
 #include "axiom/optimizer/Builder.h"
@@ -35,7 +38,10 @@
 #include "axiom/optimizer/OptimizerMetrics.h"
 #include "axiom/optimizer/PlanPhysicalPass.h"
 #include "axiom/optimizer/PushdownAndPrunePass.h"
+#include "axiom/optimizer/TableAccessHandle.h"
 #include "axiom/optimizer/TranslatePass.h"
+#include "velox/common/base/Exceptions.h"
+#include "velox/expression/Expr.h"
 
 namespace facebook::axiom::optimizer {
 
@@ -122,6 +128,54 @@ int32_t chooseNumWorkers(
   }
 
   return std::min(options.smallQueryNumWorkers, maxWorkers);
+}
+
+// Returns the message of 'error' without the details, such as the stack trace,
+// a VeloxException adds to what().
+std::string errorMessage(const folly::exception_wrapper& error) {
+  if (const auto* veloxError = error.get_exception<velox::VeloxException>()) {
+    return veloxError->message();
+  }
+  return error.what().toStdString();
+}
+
+// Calls `TableLayout::co_summarizeScan` for each scan 'estimates' covers, all
+// concurrently, and returns the results in the same order. Skips a scan whose
+// estimate failed: its summary would likely fail the same way, after the same
+// wait.
+std::vector<folly::Try<std::optional<connector::ScanSummary>>> summarizeScans(
+    const std::vector<EstimateLeafStatsPass::ScanEstimate>& estimates,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
+    const OptimizerSession& session) {
+  struct SummaryRequest {
+    std::shared_ptr<velox::memory::MemoryPool> evaluatorPool;
+    std::unique_ptr<velox::core::ExpressionEvaluator> evaluator;
+  };
+  std::vector<SummaryRequest> requests;
+  requests.reserve(estimates.size());
+  std::vector<folly::coro::Task<std::optional<connector::ScanSummary>>> tasks;
+  for (const auto& estimate : estimates) {
+    if (estimate.error) {
+      tasks.push_back(
+          folly::coro::makeTask(std::optional<connector::ScanSummary>{}));
+      continue;
+    }
+    const auto* layout = estimate.scan->baseTable()
+                             ->schemaTable->connectorTable->primaryLayout();
+    auto evaluatorPool = queryCtx->pool()->addLeafChild(
+        fmt::format("summarizeScan{}", requests.size()));
+    auto evaluator = std::make_unique<velox::exec::SimpleExpressionEvaluator>(
+        queryCtx.get(), evaluatorPool.get());
+    tasks.push_back(layout->co_summarizeScan(
+        session.context()->sessionFor(layout->connectorId()),
+        estimate.scan->scanHandle()->tableHandle,
+        *evaluator,
+        kMaxExplainIoPartitionNames));
+    requests.push_back({std::move(evaluatorPool), std::move(evaluator)});
+  }
+
+  return folly::coro::blockingWait(
+      folly::coro::collectAllTryRange(std::move(tasks)));
 }
 
 } // namespace
@@ -343,8 +397,26 @@ PlanAndStats Optimizer::optimize(
 }
 
 std::string Optimizer::explainIo(
-    std::optional<CatalogSchemaTableName> outputTable) {
+    std::optional<CatalogSchemaTableName> outputTable,
+    bool estimates) {
   markUsed();
+
+  // The estimate needs the filters offered to the connector, which moves them
+  // into the scans' handles, while the report below reads them from the query.
+  // So the estimate plans the query in an Optimizer of its own. That Optimizer
+  // is not marked used: it shares this one's QueryGraphContext, whose totals
+  // this one's destructor records once.
+  std::optional<std::vector<ScanIoEstimate>> scanEstimates;
+  if (estimates) {
+    Optimizer estimator{
+        plan_,
+        placeholderValues_,
+        schemaResolver_,
+        session_,
+        evaluator_,
+        queryCtx_};
+    scanEstimates = estimator.estimateScanIo();
+  }
 
   // The filters are not offered to the connector: the report is what the query
   // applies to each table, not how some connector would read it.
@@ -356,7 +428,56 @@ std::string Optimizer::explainIo(
 
   std::vector<std::pair<BaseTableCP, ExprVector>> tableFilters;
   collectScans(pushed, tableFilters);
-  return optimizer::explainIo(tableFilters, std::move(outputTable));
+  return optimizer::explainIo(
+      tableFilters, std::move(outputTable), scanEstimates);
+}
+
+std::vector<ScanIoEstimate> Optimizer::estimateScanIo() {
+  NodeCP pushed = planTo(
+      Pass::kPushdownAndPrune,
+      PushdownAndPrunePass::ConnectorPushdown::kOffer,
+      /*options=*/nullptr,
+      /*afterPass=*/nullptr);
+
+  const auto estimates =
+      EstimateLeafStatsPass::estimateScans(pushed, queryCtx_, session_);
+  auto summaries = summarizeScans(estimates, queryCtx_, session_);
+  VELOX_CHECK_EQ(summaries.size(), estimates.size());
+
+  std::vector<ScanIoEstimate> result;
+  result.reserve(estimates.size());
+  for (size_t i = 0; i < estimates.size(); ++i) {
+    const auto& estimate = estimates[i];
+    const BaseTable& baseTable = *estimate.scan->baseTable();
+    const auto* connectorTable = baseTable.schemaTable->connectorTable;
+
+    ScanIoEstimate& scan = result.emplace_back();
+    scan.table = {connectorTable->connectorId(), connectorTable->name()};
+    if (estimate.isKnownEmpty) {
+      scan.outputRowCount = 0;
+      scan.inputRowCount = 0;
+      scan.inputSizeInBytes = 0;
+      scan.numSplits = 0;
+    } else if (estimate.hasStats) {
+      // The scan's estimate includes TABLESAMPLE SYSTEM, which drops rows the
+      // connector's count includes.
+      scan.outputRowCount = static_cast<uint64_t>(
+          std::llround(*estimateProvider_.estimate(estimate.scan).cardinality));
+      scan.inputRowCount = baseTable.numRawInputRows;
+      scan.inputSizeInBytes = baseTable.numRawInputBytes();
+      scan.numSplits = baseTable.numSplits;
+    }
+    if (estimate.error) {
+      scan.errors.push_back(errorMessage(estimate.error));
+    }
+
+    if (summaries[i].hasException()) {
+      scan.errors.push_back(errorMessage(summaries[i].exception()));
+    } else {
+      scan.summary = std::move(summaries[i].value());
+    }
+  }
+  return result;
 }
 
 QueryStats Optimizer::estimateQueryStats() {

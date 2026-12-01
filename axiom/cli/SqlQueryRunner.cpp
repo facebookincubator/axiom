@@ -876,6 +876,31 @@ folly::coro::Task<SqlQueryRunner::SqlResult> materializeResult(
   co_return SqlQueryRunner::SqlResult{std::move(emptyResultType)};
 }
 
+// Reads the `estimates` setting of EXPLAIN (TYPE IO), which adds each input
+// table's estimate. Accepts the values the `estimates` setting of
+// EXPLAIN (TYPE EXECUTABLE) does.
+bool explainIoEstimates(const presto::ExplainStatement::Settings& settings) {
+  static constexpr std::string_view kEstimates = "estimates";
+
+  for (const auto& setting : settings) {
+    VELOX_USER_CHECK_EQ(
+        setting.first,
+        kEstimates,
+        "Unrecognized EXPLAIN setting. Accepted settings: {}",
+        kEstimates);
+  }
+
+  auto it = settings.find(std::string{kEstimates});
+  if (it == settings.end()) {
+    return false;
+  }
+  VELOX_USER_CHECK(
+      it->second == "true" || it->second == "false",
+      "Invalid {} value. Expected: true or false",
+      kEstimates);
+  return it->second == "true";
+}
+
 } // namespace
 
 SqlQueryRunner::SqlResult SqlQueryRunner::run(
@@ -1285,7 +1310,13 @@ SqlQueryRunner::co_runExplainStatement(
 
   if (explain.type() == presto::ExplainStatement::Type::kIo) {
     co_yield SqlResultChunk{runExplainIo(
-        *statement, logicalPlan, options, context, timing, schemaResolver)};
+        *statement,
+        logicalPlan,
+        explainIoEstimates(explain.settings()),
+        options,
+        context,
+        timing,
+        schemaResolver)};
     co_return;
   }
 
@@ -1734,6 +1765,7 @@ auto SqlQueryRunner::withOptimizerV2(
 std::string SqlQueryRunner::runExplainIo(
     const presto::SqlStatement& statement,
     const logical_plan::LogicalPlanNodePtr& logicalPlan,
+    bool estimates,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
     QueryTiming& timing,
@@ -1759,9 +1791,11 @@ std::string SqlQueryRunner::runExplainIo(
         /*explain=*/true,
         /*placeholderValues=*/{},
         [&](auto& optimizer) {
-          return optimizer.explainIo(std::move(outputTable));
+          return optimizer.explainIo(std::move(outputTable), estimates);
         });
   }
+  VELOX_USER_CHECK(
+      !estimates, "EXPLAIN (TYPE IO) estimates require optimizer v2");
   std::string text;
   optimize(
       logicalPlan,

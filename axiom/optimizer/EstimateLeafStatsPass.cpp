@@ -590,30 +590,32 @@ class EmptyScanSimplifier : public NodeRewriter<SimplifiedNodeContext> {
 
 } // namespace
 
-NodeCP EstimateLeafStatsPass::run(
+namespace {
+
+// A co_estimateStats request for one Scan.
+struct StatsRequest {
+  ScanCP scan;
+  std::vector<ColumnCP> statColumns;
+  std::shared_ptr<velox::memory::MemoryPool> evaluatorPool;
+  std::unique_ptr<velox::core::ExpressionEvaluator> evaluator;
+};
+
+// Returns a co_estimateStats task for each Scan reachable from 'root', and adds
+// its request to 'requests'. 'estimator' and 'requests' must outlive the tasks.
+// No optimizer-time executor is available, so the caller runs the tasks inline,
+// all together so a connector that suspends on I/O can overlap them.
+std::vector<folly::coro::Task<std::optional<connector::FilteredTableStats>>>
+startRequests(
     NodeCP root,
-    ColumnVector& outputColumns,
-    Builder& builder,
-    velox::core::ExpressionEvaluator& evaluator,
     const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
-    const OptimizerSession& session) {
+    const OptimizerSession& session,
+    const connector::FilterSelectivityEstimator& estimator,
+    std::vector<StatsRequest>& requests) {
   std::vector<ScanCP> scans;
   collectScans(root, scans);
 
-  // One stats request per scan.
-  struct TableTask {
-    ScanCP scan;
-    std::vector<ColumnCP> statColumns;
-    std::shared_ptr<velox::memory::MemoryPool> evaluatorPool;
-    std::unique_ptr<velox::core::ExpressionEvaluator> evaluator;
-  };
-  std::vector<TableTask> tasks;
   std::vector<folly::coro::Task<std::optional<connector::FilteredTableStats>>>
-      requests;
-
-  // Shared helper offered to each connector's co_estimateStats. Outlives the
-  // coroutines below, which run under blockingWait before this returns.
-  StatsFilterSelectivityEstimator estimator;
+      tasks;
   for (ScanCP scan : scans) {
     const auto* baseTable = scan->baseTable();
     const TableAccessHandle* handle = scan->scanHandle();
@@ -636,44 +638,99 @@ NodeCP EstimateLeafStatsPass::run(
     }
 
     auto evaluatorPool = queryCtx->pool()->addLeafChild(
-        fmt::format("estimateStats{}", tasks.size()));
+        fmt::format("estimateStats{}", requests.size()));
     auto evaluator = std::make_unique<velox::exec::SimpleExpressionEvaluator>(
         queryCtx.get(), evaluatorPool.get());
     auto* evaluatorPtr = evaluator.get();
-    tasks.push_back(
-        TableTask{
+    requests.push_back(
+        StatsRequest{
             scan,
             std::move(statColumns),
             std::move(evaluatorPool),
             std::move(evaluator)});
-    requests.push_back(layout->co_estimateStats(
+    tasks.push_back(layout->co_estimateStats(
         std::move(connectorSession),
         handle->tableHandle,
         *evaluatorPtr,
         std::move(columnNames),
         estimator));
   }
+  return tasks;
+}
 
-  if (requests.empty()) {
+void recordWallTime(
+    const OptimizerSession& session,
+    std::chrono::steady_clock::time_point start) {
+  session.statsWriter().addTiming(
+      OptimizerMetrics::kEstimateStatsWallNanos,
+      std::chrono::steady_clock::now() - start);
+}
+
+} // namespace
+
+std::vector<EstimateLeafStatsPass::ScanEstimate>
+EstimateLeafStatsPass::estimateScans(
+    NodeCP root,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
+    const OptimizerSession& session) {
+  StatsFilterSelectivityEstimator estimator;
+  std::vector<StatsRequest> requests;
+  auto tasks = startRequests(root, queryCtx, session, estimator, requests);
+  if (tasks.empty()) {
+    return {};
+  }
+
+  const auto start = std::chrono::steady_clock::now();
+  auto results = folly::coro::blockingWait(
+      folly::coro::collectAllTryRange(std::move(tasks)));
+  recordWallTime(session, start);
+  VELOX_CHECK_EQ(results.size(), requests.size());
+
+  std::vector<ScanEstimate> estimates;
+  estimates.reserve(requests.size());
+  for (size_t i = 0; i < requests.size(); ++i) {
+    ScanEstimate estimate{.scan = requests[i].scan};
+    if (results[i].hasException()) {
+      estimate.error = std::move(results[i].exception());
+    } else {
+      estimate.hasStats = results[i]->has_value();
+      estimate.isKnownEmpty = applyFilteredStats(
+          *requests[i].scan, requests[i].statColumns, results[i].value());
+    }
+    estimates.push_back(std::move(estimate));
+  }
+  return estimates;
+}
+
+NodeCP EstimateLeafStatsPass::run(
+    NodeCP root,
+    ColumnVector& outputColumns,
+    Builder& builder,
+    velox::core::ExpressionEvaluator& evaluator,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
+    const OptimizerSession& session) {
+  StatsFilterSelectivityEstimator estimator;
+  std::vector<StatsRequest> requests;
+  auto tasks = startRequests(root, queryCtx, session, estimator, requests);
+  if (tasks.empty()) {
     return root;
   }
 
-  // No optimizer-time executor is available, so the requests run inline. They
-  // are still launched together so a connector that suspends on I/O can
-  // overlap them.
-  auto estimateStart = std::chrono::steady_clock::now();
-  auto results = folly::coro::blockingWait(
-      folly::coro::collectAllRange(std::move(requests)));
-  session.statsWriter().addTiming(
-      OptimizerMetrics::kEstimateStatsWallNanos,
-      std::chrono::steady_clock::now() - estimateStart);
+  // The first error cancels the other requests and fails planning.
+  const auto start = std::chrono::steady_clock::now();
+  auto results =
+      folly::coro::blockingWait(folly::coro::collectAllRange(std::move(tasks)));
+  recordWallTime(session, start);
+  VELOX_CHECK_EQ(results.size(), requests.size());
 
   folly::F14FastSet<ScanCP> knownEmptyScans;
-  for (size_t i = 0; i < tasks.size(); ++i) {
-    if (applyFilteredStats(*tasks[i].scan, tasks[i].statColumns, results[i])) {
-      knownEmptyScans.insert(tasks[i].scan);
+  for (size_t i = 0; i < requests.size(); ++i) {
+    if (applyFilteredStats(
+            *requests[i].scan, requests[i].statColumns, results[i])) {
+      knownEmptyScans.insert(requests[i].scan);
     }
   }
+
   if (knownEmptyScans.empty()) {
     return root;
   }

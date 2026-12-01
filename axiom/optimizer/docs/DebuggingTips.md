@@ -56,6 +56,7 @@ The CLI uses the v2 optimizer by default; `--v1` selects v1. `EXPLAIN (TYPE
 | `EXPLAIN (TYPE OPTIMIZED WITH (last_pass = '<pass>')) <query>` | The Node IR after the named pass |
 | `EXPLAIN <query>` | The distributed Velox plan. Same as `EXPLAIN (TYPE EXECUTABLE)` and `EXPLAIN (TYPE DISTRIBUTED)` |
 | `EXPLAIN (TYPE IO) <query>` | JSON listing the tables the query reads and writes, with constraints on their partition columns |
+| `EXPLAIN (TYPE IO WITH (estimates = 'true')) <query>` | The same JSON, with each input table's estimated rows, bytes, splits and partitions, and their total. v2 only |
 | `EXPLAIN (TYPE VALIDATE) <query>` | Succeeds when the query parses and resolves |
 | `EXPLAIN ANALYZE <query>` | Runs the query and shows the Velox plan with runtime statistics (row counts, timings, custom operator stats). Use `--debug` for custom operator stats |
 

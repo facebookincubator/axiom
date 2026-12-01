@@ -26,6 +26,7 @@
 #include "axiom/logical_plan/LogicalPlanNode.h"
 #include "axiom/optimizer/Builder.h"
 #include "axiom/optimizer/EstimateProvider.h"
+#include "axiom/optimizer/ExplainIo.h"
 #include "axiom/optimizer/MultiFragmentPlan.h"
 #include "axiom/optimizer/OptimizerSession.h"
 #include "axiom/optimizer/PlanAndStats.h"
@@ -138,8 +139,15 @@ class Optimizer {
   /// PushdownAndPrunePass (predicate pushdown into scans) — join ordering and
   /// Emit are skipped — then extracts per-table column domains from the scan
   /// filters. 'outputTable' is included for INSERT/CTAS.
+  ///
+  /// With 'estimates', each input table also gets the connector's estimate of
+  /// what its scans read, and the root their total. The estimate needs the
+  /// filters offered to the connector, so the query is planned a second time,
+  /// and each scan calls the connector's metadata service for its statistics
+  /// and summary.
   std::string explainIo(
-      std::optional<CatalogSchemaTableName> outputTable = std::nullopt);
+      std::optional<CatalogSchemaTableName> outputTable = std::nullopt,
+      bool estimates = false);
 
   /// Estimates the result statistics of the plan (the estimate behind
   /// SHOW STATS FOR (<query>)). Runs the pipeline through EstimateLeafStats —
@@ -229,6 +237,11 @@ class Optimizer {
       PushdownAndPrunePass::ConnectorPushdown connectorPushdown,
       const MultiFragmentPlan::Options* options,
       const PassCallback& afterPass);
+
+  // Estimates what each scan reads for EXPLAIN (TYPE IO). Runs the pipeline
+  // through PushdownAndPrunePass with the filters offered to the connector,
+  // then asks the connector for each scan's statistics and summary.
+  std::vector<ScanIoEstimate> estimateScanIo();
 
   // One entry point per instance: the passes annotate shared IR objects and
   // the front end runs once, so a second call would plan over what the first

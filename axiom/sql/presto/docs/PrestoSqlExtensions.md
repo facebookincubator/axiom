@@ -463,3 +463,41 @@ EXPLAIN (TYPE OPTIMIZED WITH (last_pass = 'pass_name')) query
 ```
 
 See `axiom/optimizer/docs/OptimizerPasses.md` for the passes.
+
+## EXPLAIN (TYPE IO) estimates
+
+`estimates = 'true'` adds an `estimate` to each input table and a
+`totalEstimate` over all of them. The value is `'true'` or `'false'`. Estimates
+need optimizer v2; v1 rejects `estimates = 'true'`.
+
+**Syntax:**
+```sql
+EXPLAIN (TYPE IO WITH (estimates = 'true')) query
+```
+
+The query is planned a second time, through filter pushdown with its filters
+offered to the connectors, and each table scan is estimated by the connector
+call the optimizer uses to estimate scans. Later rewrites, such as answering an
+aggregation from metadata, are not applied. This calls each connector's metadata
+service, which plain `EXPLAIN (TYPE IO)` does not.
+
+| Field | Meaning |
+|-------|---------|
+| `outputRowCount` | Rows the scans produce after the filters the connector applies. Filters the connector does not take are left out |
+| `inputRowCount` | Rows the scans read |
+| `inputSizeInBytes` | Uncompressed bytes of the columns the scans read |
+| `totalSizeInBytes` | Uncompressed bytes of all columns of the partitions the scans select, or of the whole table when it is unpartitioned |
+| `numSplits` | Splits the scans produce |
+| `numPartitions` | Distinct partitions the scans select. Partitioned tables only |
+| `partitionNames` | Names of those partitions, at most 1,000 per table. Table estimate only |
+| `partitionNamesTruncated` | Whether `partitionNames` leaves some out. Table estimate only |
+| `complete` | Whether every field above is known and no error was raised |
+| `errors` | Errors the connector raised. They leave the table's estimate incomplete instead of failing the EXPLAIN. Table estimate only |
+
+A count unknown for any scan is left out of its table's estimate and of the
+total. When a query scans a table more than once, rows, bytes and splits add up
+over the scans, `totalSizeInBytes` included, and a partition two scans select
+counts once in `numPartitions`. When one of
+those scans selects more than 1,000 partitions, the partitions they share are
+unknown, so `numPartitions` is left out. A connector may estimate only some
+tables; a table it does not estimate has an incomplete estimate with no counts.
