@@ -419,6 +419,10 @@ inline ExprApi Cast(velox::TypePtr type, const velox::Variant& value) {
   return Cast(std::move(type), Lit(value));
 }
 
+/// Returns a ROW whose fields are 'fields', named 'names'. 'names' and
+/// 'fields' must have the same size.
+ExprApi Row(std::vector<std::string> names, const std::vector<ExprApi>& fields);
+
 ExprApi Lambda(std::vector<std::string> names, const ExprApi& body);
 
 ExprApi Subquery(std::shared_ptr<const LogicalPlanNode> subquery);

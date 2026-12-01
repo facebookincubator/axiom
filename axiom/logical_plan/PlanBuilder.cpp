@@ -1633,6 +1633,10 @@ PlanBuilder& PlanBuilder::joinUsing(
     usingColumns.push_back({column, leftId.value(), rightId.value()});
   }
 
+  VELOX_CHECK(
+      !context_.equalityFunction.empty(),
+      "joinUsing requires the context's equality function");
+
   // Build equi-join condition.
   auto leftType = node_->outputType();
   auto rightType = right.node_->outputType();
@@ -1650,7 +1654,7 @@ PlanBuilder& PlanBuilder::joinUsing(
 
     eqExprs.push_back(
         std::make_shared<CallExpr>(
-            velox::BOOLEAN(), "eq", std::vector<ExprPtr>{leftRef, rightRef}));
+            velox::BOOLEAN(), context_.equalityFunction, leftRef, rightRef));
   }
 
   ExprPtr condition;
@@ -1738,9 +1742,7 @@ void PlanBuilder::addJoinUsingProjection(
           makeCoercedRef(rightColumnType, column.rightId, commonTypes[i]);
       exprs.push_back(
           std::make_shared<SpecialFormExpr>(
-              leftRef->type(),
-              SpecialForm::kCoalesce,
-              std::vector<ExprPtr>{leftRef, rightRef}));
+              leftRef->type(), SpecialForm::kCoalesce, leftRef, rightRef));
       outputNames.push_back(newName(column.name));
     } else {
       // INNER/LEFT use the left column; RIGHT uses the right column.

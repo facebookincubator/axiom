@@ -125,6 +125,19 @@ ExprApi TryCast(velox::TypePtr type, const ExprApi& input) {
       type, input.expr(), /* isTryCast */ true, kNoAlias)};
 }
 
+ExprApi Row(
+    std::vector<std::string> names,
+    const std::vector<ExprApi>& fields) {
+  VELOX_CHECK_EQ(names.size(), fields.size(), "ROW must name each field");
+  std::vector<velox::core::ExprPtr> exprs;
+  exprs.reserve(fields.size());
+  for (const auto& field : fields) {
+    exprs.push_back(field.expr());
+  }
+  return ExprApi{std::make_shared<velox::core::ConcatExpr>(
+      std::move(names), std::move(exprs))};
+}
+
 ExprApi Lit(velox::Variant&& val) {
   auto type = val.inferType();
   return ExprApi{std::make_shared<const velox::core::ConstantExpr>(

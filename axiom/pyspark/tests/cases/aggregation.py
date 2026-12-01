@@ -101,3 +101,30 @@ def cases(employees: DataFrame, sales: DataFrame, spark: SparkSession) -> None:
     )
 
     case(scores.agg(F.countDistinct("k").alias("n")))
+
+    case(e.select("department").distinct())
+
+    case(e.union(e).distinct())
+
+    case(e.union(e).dropDuplicates())
+
+    # dropDuplicates keeps one whole row per key, any of them.
+    case(e.dropDuplicates(["department"]).select("department"))
+
+    # count
+    case(e.dropDuplicates(["department"]))
+
+    # Each row dropDuplicates keeps is a row of the input.
+    # count
+    case(
+        e.dropDuplicates(["department"]).join(
+            e, ["name", "age", "salary", "department"]
+        )
+    )
+
+    case(e.dropDuplicates(["department", "age"]).select("department", "age"))
+
+    case(e.union(e).dropDuplicates(["name", "age", "salary", "department"]))
+
+    # error: dropDuplicates() names a column the input lacks: missing
+    case(e.dropDuplicates(["missing"]))

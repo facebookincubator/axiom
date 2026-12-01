@@ -25,6 +25,8 @@ namespace {
 
 namespace lp = facebook::axiom::logical_plan;
 
+constexpr std::string_view kEquality{"equalto"};
+
 // Returns the Velox name of a Spark operator or function whose Velox name
 // differs. Other names pass through: Velox registers them under their Spark
 // names.
@@ -37,8 +39,8 @@ std::string toFunctionName(std::string_view name) {
           {"/", "divide"},
           {"%", "remainder"},
           {"negative", "unaryminus"},
-          {"=", "equalto"},
-          {"==", "equalto"},
+          {"=", kEquality},
+          {"==", kEquality},
           {"<=>", "equalnullsafe"},
           {">", "greaterthan"},
           {"<", "lessthan"},
@@ -74,10 +76,25 @@ lp::ExprApi SparkFunctions::call(
   }
 
   if (name == "!=" || name == "<>") {
-    return lp::Call("not", lp::Call("equalto", args));
+    return lp::Call("not", lp::Call(std::string{kEquality}, args));
+  }
+
+  // struct names each field after its argument's name or alias, or col<N> for
+  // the N-th argument.
+  if (name == "struct") {
+    std::vector<std::string> names;
+    names.reserve(args.size());
+    for (size_t i = 0; i < args.size(); ++i) {
+      names.push_back(args[i].alias().value_or(fmt::format("col{}", i + 1)));
+    }
+    return lp::Row(std::move(names), args);
   }
 
   return lp::Call(toFunctionName(name), args);
+}
+
+std::string_view SparkFunctions::equality() {
+  return kEquality;
 }
 
 } // namespace axiom::sql::spark

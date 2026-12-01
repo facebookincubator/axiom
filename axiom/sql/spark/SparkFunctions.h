@@ -37,6 +37,9 @@ class SparkFunctions {
       std::string_view name,
       std::vector<facebook::axiom::logical_plan::ExprApi> args);
 
+  /// Returns the Velox function Spark's equality operator, ==, calls.
+  static std::string_view equality();
+
   /// Same as above, with the arguments listed: call("+", a, b).
   template <typename... T>
   static facebook::axiom::logical_plan::ExprApi call(

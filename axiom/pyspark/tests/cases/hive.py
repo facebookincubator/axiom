@@ -113,6 +113,13 @@ def cases(
     case(people.withColumnsRenamed({"age": "years"}).select("id", has_path))
     case(people.toDF("a", "b", "c", "d").select("a", has_path))
 
+    # gap: GF35 Metadata field is not available in the current input: file_path
+    case(people.distinct().select("id", has_path))
+
+    # A USING join drops the metadata columns in Spark too.
+    # error: Metadata field is not available in the current input: file_path
+    case(people.join(people.select("id"), "id").select("id", has_path))
+
     # gap: GF26
     case(people.select("_metadata.file_name"))
 
