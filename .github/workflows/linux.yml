@@ -117,7 +117,7 @@ jobs:
           dnf install -y -q java-17-openjdk-headless
           uv venv -q --python 3.11 /tmp/pyspark-venv
           source /tmp/pyspark-venv/bin/activate
-          uv pip install -q "pyspark[connect]==3.4.*" "pandas<2" "numpy<2" "pyarrow<15" \
+          uv pip install -q "pyspark[connect]==3.4.*" "pandas<2" "numpy<2" "pyarrow==18.*" \
             psutil parameterized grpcio-tools
           # The client of Axiom's EXPLAIN imports the module generated from
           # its message.

@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-# withColumnsRenamed, withColumns and toDF.
+# withColumnsRenamed, withColumns, toDF and drop.
 
 import datetime
 
@@ -30,10 +30,11 @@ def setup(spark: SparkSession) -> dict[str, DataFrame]:
             ],
             ["id", "name", "salary", "age", "active", "hire_date"],
         ),
+        "teams": spark.createDataFrame([(1, "Search"), (2, "Ads")], ["id", "name"]),
     }
 
 
-def cases(employees: DataFrame) -> None:
+def cases(employees: DataFrame, teams: DataFrame) -> None:
     e = employees
 
     case(e.withColumnsRenamed({"name": "employee_name"}))
@@ -90,3 +91,32 @@ def cases(employees: DataFrame) -> None:
     case(e.select("id", "name").toDF("name", "id"))
 
     case(e.withColumns({"c": F.lit(1), "b": F.lit(2), "a": F.lit(3)}))
+
+    case(e.drop("salary"))
+
+    case(e.drop("salary", "age"))
+
+    # A name that matches no column is ignored.
+    case(e.drop("missing"))
+
+    case(e.drop(e.age))
+
+    case(e.drop(F.col("age")))
+
+    # A reference to a column the input does not have is ignored.
+    case(e.select("id", "name").drop(e.age))
+    case(e.drop(teams.name))
+
+    # A reference qualified by a DataFrame alias.
+    case(e.alias("x").drop(F.col("x.name")))
+    case(e.alias("x").drop(F.col("x.missing")))
+
+    # A column reference drops that column even when another has its name.
+    case(e.join(teams, e.id == teams.id).drop(teams.name))
+
+    # A name drops every column with that name; a column reference to a name
+    # two columns share is ambiguous.
+    case(e.join(teams, e.id == teams.id).drop("name"))
+
+    # error: Reference is ambiguous: name
+    case(e.join(teams, e.id == teams.id).drop(F.col("name")))

@@ -19,6 +19,7 @@
 #include <boost/algorithm/string/predicate.hpp>
 #include <folly/String.h>
 #include <folly/container/F14Set.h>
+#include <limits>
 
 #include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
@@ -57,6 +58,14 @@ const typename Columns::value_type* findByName(
     }
   }
   return match;
+}
+
+// Splits a column reference, such as 'a', 't.a' or 'a.f', into its parts.
+std::vector<std::string> splitNameParts(const std::string& text) {
+  std::vector<std::string> parts;
+  folly::split('.', text, parts, /*ignoreEmpty=*/true);
+  VELOX_USER_CHECK(!parts.empty(), "Unable to parse identifier: '{}'", text);
+  return parts;
 }
 
 // Resolves Spark's 'x[key]', which reaches the resolver as a subscript call
@@ -886,9 +895,17 @@ void SparkToAxiom::visit(
     SparkPlanVisitorContext& context) {
   SparkPlanVisitor::visit(sort.input(), context);
 
+  builder_->sort(toSortKeys(sort.order(), context));
+  finishRelation(context);
+}
+
+std::vector<lp::SortKey> SparkToAxiom::toSortKeys(
+    const google::protobuf::RepeatedPtrField<
+        spark::connect::Expression::SortOrder>& sortOrders,
+    SparkPlanVisitorContext& context) {
   std::vector<lp::SortKey> sortKeys;
-  sortKeys.reserve(sort.order().size());
-  for (const auto& sortOrder : sort.order()) {
+  sortKeys.reserve(sortOrders.size());
+  for (const auto& sortOrder : sortOrders) {
     const bool ascending = sortOrder.direction() !=
         spark::connect::Expression::SortOrder::SORT_DIRECTION_DESCENDING;
     const bool nullsFirst = sortOrder.null_ordering() ==
@@ -896,9 +913,7 @@ void SparkToAxiom::visit(
     sortKeys.emplace_back(
         toExpr(sortOrder.child(), context), ascending, nullsFirst);
   }
-
-  builder_->sort(sortKeys);
-  finishRelation(context);
+  return sortKeys;
 }
 
 void SparkToAxiom::visit(
@@ -915,6 +930,83 @@ void SparkToAxiom::visit(
     projections.push_back(
         it == renames.end() ? toCol(column)
                             : lp::Col(column.id).as(it->second));
+  }
+
+  builder_->project(projections);
+  finishRelation(context);
+}
+
+bool SparkToAxiom::referencesInput(
+    const spark::connect::Expression::UnresolvedAttribute& attribute,
+    const std::vector<std::string>& nameParts) const {
+  // Returns true if one of 'outputs' has a column named 'name' that is in the
+  // current input.
+  auto inScope = [&](const std::vector<Columns>& outputs,
+                     const std::string& name) {
+    for (const auto& columns : outputs) {
+      for (const auto& column : columns) {
+        if (column.name == name &&
+            std::ranges::any_of(scope_, [&](const auto& input) {
+              return input.id == column.id;
+            })) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  if (attribute.has_plan_id()) {
+    auto it = planIdOutputs_.find(attribute.plan_id());
+    return it != planIdOutputs_.end() && inScope(it->second, nameParts[0]);
+  }
+  if (nameParts.size() >= 3) {
+    if (auto it = aliasOutputs_.find(nameParts[1]); it != aliasOutputs_.end()) {
+      return inScope(it->second, nameParts[2]);
+    }
+  }
+  if (nameParts.size() >= 2) {
+    if (auto it = aliasOutputs_.find(nameParts[0]); it != aliasOutputs_.end()) {
+      return inScope(it->second, nameParts[1]);
+    }
+  }
+  return findByName(scope_, nameParts[0]) != nullptr;
+}
+
+void SparkToAxiom::visit(
+    const spark::connect::Drop& drop,
+    SparkPlanVisitorContext& context) {
+  SparkPlanVisitor::visit(drop.input(), context);
+
+  folly::F14FastSet<std::string> droppedNames{
+      drop.column_names().begin(), drop.column_names().end()};
+  folly::F14FastSet<std::string> droppedIds;
+  for (const auto& column : drop.columns()) {
+    VELOX_USER_CHECK(
+        column.has_unresolved_attribute(),
+        "DataFrame.drop() of an expression is not supported; pass a column "
+        "name or a column reference");
+    const auto& attribute = column.unresolved_attribute();
+    const auto nameParts = splitNameParts(attribute.unparsed_identifier());
+    if (!referencesInput(attribute, nameParts)) {
+      continue;
+    }
+    const auto expr = toExpr(column, context).expr();
+    if (expr->is(velox::core::IExpr::Kind::kFieldAccess)) {
+      const auto* field = expr->as<velox::core::FieldAccessExpr>();
+      if (field->isRootColumn()) {
+        droppedIds.insert(field->name());
+      }
+    }
+  }
+
+  std::vector<ExprApi> projections;
+  projections.reserve(scope_.size());
+  for (const auto& column : scope_) {
+    if (!droppedNames.contains(column.name) &&
+        !droppedIds.contains(column.id)) {
+      projections.push_back(toCol(column));
+    }
   }
 
   builder_->project(projections);
@@ -1179,14 +1271,6 @@ bool readsMetadataField(
          });
 }
 
-// Splits a column reference, such as 'a', 't.a' or 'a.f', into its parts.
-std::vector<std::string> splitNameParts(const std::string& text) {
-  std::vector<std::string> parts;
-  folly::split('.', text, parts, /*ignoreEmpty=*/true);
-  VELOX_USER_CHECK(!parts.empty(), "Unable to parse identifier: '{}'", text);
-  return parts;
-}
-
 } // namespace
 
 SparkToAxiom::ExprApi SparkToAxiom::bindColumn(std::string_view name) const {
@@ -1206,6 +1290,16 @@ SparkToAxiom::ExprApi SparkToAxiom::bindColumn(
   VELOX_USER_CHECK_NOT_NULL(
       match, "Unable to resolve reference: {}", reference);
   return toCol(*match);
+}
+
+const std::vector<SparkToAxiom::Columns>& SparkToAxiom::planOutputs(
+    int64_t planId) const {
+  auto it = planIdOutputs_.find(planId);
+  VELOX_USER_CHECK(
+      it != planIdOutputs_.end(),
+      "Unable to find Spark Connect plan id: {}",
+      planId);
+  return it->second;
 }
 
 const SparkToAxiom::Column* SparkToAxiom::findColumn(
@@ -1247,12 +1341,7 @@ void SparkToAxiom::visit(
 
   if (unresolvedAttribute.has_plan_id()) {
     const auto planId = unresolvedAttribute.plan_id();
-    auto it = planIdOutputs_.find(planId);
-    VELOX_USER_CHECK(
-        it != planIdOutputs_.end(),
-        "Unable to find Spark Connect plan id: {}",
-        planId);
-    const auto& outputs = it->second;
+    const auto& outputs = planOutputs(planId);
     if (std::all_of(outputs.begin(), outputs.end(), [&](const auto& columns) {
           return readsMetadataField(nameParts, columns);
         })) {
@@ -1337,6 +1426,125 @@ void SparkToAxiom::visit(
   }
 
   expr_ = lp::Cast(targetType, input);
+}
+
+namespace {
+
+using BoundType = velox::core::WindowCallExpr::BoundType;
+using FrameBoundary =
+    spark::connect::Expression::Window::WindowFrame::FrameBoundary;
+
+// Returns 'value' as a literal of the narrowest integer type that holds it, so
+// coercion widens it to the type of the key it is added to.
+lp::ExprApi narrowestIntegerLiteral(int64_t value) {
+  if (value >= std::numeric_limits<int8_t>::min() &&
+      value <= std::numeric_limits<int8_t>::max()) {
+    return lp::Lit(static_cast<int8_t>(value));
+  }
+  if (value >= std::numeric_limits<int16_t>::min() &&
+      value <= std::numeric_limits<int16_t>::max()) {
+    return lp::Lit(static_cast<int16_t>(value));
+  }
+  if (value >= std::numeric_limits<int32_t>::min() &&
+      value <= std::numeric_limits<int32_t>::max()) {
+    return lp::Lit(static_cast<int32_t>(value));
+  }
+  return lp::Lit(value);
+}
+
+// Returns the type of 'boundary' and, for PRECEDING and FOLLOWING, its value:
+// a number of rows, or a boundary on 'rangeKey' for a RANGE frame.
+std::pair<BoundType, std::optional<lp::ExprApi>> toFrameBound(
+    const FrameBoundary& boundary,
+    bool isLower,
+    const lp::SortKey* rangeKey) {
+  switch (boundary.boundary_case()) {
+    case FrameBoundary::kCurrentRow:
+      return {BoundType::kCurrentRow, std::nullopt};
+    case FrameBoundary::kUnbounded:
+      return {
+          isLower ? BoundType::kUnboundedPreceding
+                  : BoundType::kUnboundedFollowing,
+          std::nullopt};
+    case FrameBoundary::kValue: {
+      const auto& literal = boundary.value().literal();
+      int64_t offset{0};
+      if (literal.has_integer()) {
+        offset = literal.integer();
+      } else if (literal.has_long_()) {
+        offset = literal.long_();
+      } else {
+        VELOX_NYI(
+            "Window frame offsets other than INTEGER and BIGINT literals are "
+            "not supported");
+      }
+      VELOX_USER_CHECK_NE(
+          offset,
+          std::numeric_limits<int64_t>::min(),
+          "Window frame offset is out of range");
+      if (offset == 0) {
+        return {BoundType::kCurrentRow, std::nullopt};
+      }
+      const auto type =
+          offset < 0 ? BoundType::kPreceding : BoundType::kFollowing;
+      if (rangeKey == nullptr) {
+        return {type, lp::Lit(offset < 0 ? -offset : offset)};
+      }
+      return {
+          type,
+          sql::spark::SparkFunctions::call(
+              rangeKey->ascending ? "+" : "-",
+              {rangeKey->expr, narrowestIntegerLiteral(offset)})};
+    }
+    default:
+      VELOX_USER_FAIL("Window frame bound is not set");
+  }
+}
+
+} // namespace
+
+void SparkToAxiom::visit(
+    const spark::connect::Expression::Window& window,
+    SparkPlanVisitorContext& context) {
+  auto function = toExpr(window.window_function(), context);
+
+  std::vector<ExprApi> partitionKeys;
+  partitionKeys.reserve(window.partition_spec().size());
+  for (const auto& key : window.partition_spec()) {
+    partitionKeys.push_back(toExpr(key, context));
+  }
+
+  lp::WindowSpec spec;
+  spec.partitionBy(std::move(partitionKeys))
+      .orderBy(toSortKeys(window.order_spec(), context));
+
+  using WindowFrame = spark::connect::Expression::Window::WindowFrame;
+  if (window.has_frame_spec()) {
+    const auto& frame = window.frame_spec();
+    VELOX_USER_CHECK(
+        frame.frame_type() != WindowFrame::FRAME_TYPE_UNDEFINED,
+        "Window frame type must be ROWS or RANGE");
+    const bool isRange = frame.frame_type() == WindowFrame::FRAME_TYPE_RANGE;
+    const lp::SortKey* rangeKey = nullptr;
+    if (isRange && (frame.lower().has_value() || frame.upper().has_value())) {
+      VELOX_USER_CHECK_EQ(
+          spec.orderByKeys().size(),
+          1,
+          "A RANGE window frame with offsets must have exactly one ORDER BY key");
+      rangeKey = &spec.orderByKeys().front();
+    }
+    auto [startType, startValue] =
+        toFrameBound(frame.lower(), /*isLower=*/true, rangeKey);
+    auto [endType, endValue] =
+        toFrameBound(frame.upper(), /*isLower=*/false, rangeKey);
+    if (isRange) {
+      spec.range(startType, startValue, endType, endValue);
+    } else {
+      spec.rows(startType, startValue, endType, endValue);
+    }
+  }
+
+  expr_ = function.over(spec);
 }
 
 void SparkToAxiom::visit(

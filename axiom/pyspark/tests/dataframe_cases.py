@@ -27,9 +27,10 @@ import warnings
 from types import ModuleType
 from typing import Any, TypeGuard
 
-from pyspark.sql import DataFrame, functions, Row, SparkSession
+from pyspark.sql import DataFrame, functions, Row, SparkSession, Window
 from pyspark.sql.connect import functions as connect_functions
 from pyspark.sql.connect.session import SparkSession as ConnectSparkSession
+from pyspark.sql.connect.window import Window as ConnectWindow
 
 from .collagen_test_base import TIME_ZONE
 
@@ -203,13 +204,14 @@ def matches(first: Outcome, second: Outcome, ordered: bool) -> bool:
 
 def make_namespace(module: ModuleType, spark: Session) -> dict[str, Any]:
     """Returns the names an expression in 'module' sees with 'spark': the
-    module's globals, the tables its setup() returns, 'spark', and 'F'."""
+    module's globals, the tables its setup() returns, 'spark', 'F' and
+    'Window'."""
     namespace = {**vars(module), **module.setup(spark), "spark": spark}
     # A classic and a Spark Connect session each need columns of their own
-    # kind, so 'F' refers to the functions of the session's kind.
-    namespace["F"] = (
-        connect_functions if isinstance(spark, ConnectSparkSession) else functions
-    )
+    # kind, so 'F' and 'Window' refer to those of the session's kind.
+    is_connect = isinstance(spark, ConnectSparkSession)
+    namespace["F"] = connect_functions if is_connect else functions
+    namespace["Window"] = ConnectWindow if is_connect else Window
     return namespace
 
 
