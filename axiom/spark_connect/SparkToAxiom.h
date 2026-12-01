@@ -212,6 +212,13 @@ class SparkToAxiom : public SparkPlanVisitor {
   void visit(const spark::connect::Drop& drop, SparkPlanVisitorContext& context)
       override;
 
+  /// Translates DataFrame.distinct() and dropDuplicates(). Without a subset of
+  /// columns, keeps one of each distinct row. With one, keeps one whole row,
+  /// any of them, for each combination of the subset's values.
+  void visit(
+      const spark::connect::Deduplicate& deduplicate,
+      SparkPlanVisitorContext& context) override;
+
   void visit(
       const spark::connect::WithColumns& withColumns,
       SparkPlanVisitorContext& context) override;
@@ -291,6 +298,9 @@ class SparkToAxiom : public SparkPlanVisitor {
   // Returns a reference to 'column'. The reference carries the column's name,
   // which PlanBuilder reads as a reference rather than a rename.
   static ExprApi toCol(const Column& column);
+
+  // Returns the columns of 'scope_', each as toCol returns it.
+  std::vector<ExprApi> visibleColumns() const;
 
   // Returns the hidden output columns of 'builder' if 'hidden', else the
   // others.

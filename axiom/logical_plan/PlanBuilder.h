@@ -180,6 +180,10 @@ class PlanBuilder {
     /// byColumnName().
     bool columnsById{false};
 
+    /// The name of the dialect's equality function, which joinUsing compares
+    /// USING columns with. Required for joinUsing.
+    std::string equalityFunction;
+
     explicit Context(
         const std::optional<std::string>& defaultConnectorId = std::nullopt,
         const std::optional<std::string>& defaultSchema = std::nullopt,

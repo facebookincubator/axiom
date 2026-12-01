@@ -92,3 +92,31 @@ def cases(orders: DataFrame, customers: DataFrame) -> None:
 
     # error: Unable to resolve reference: t
     case(orders.select(F.col("t.id")))
+
+    # A join on USING columns outputs one copy of each, first.
+    by_customer = customers.withColumnRenamed("id", "customer_id")
+    case(orders.join(by_customer, "customer_id"))
+    case(orders.join(by_customer, ["customer_id"], "left"))
+    # Unmatched rows take the USING column from the side they come from.
+    case(orders.filter("customer_id = 10").join(by_customer, "customer_id", "right"))
+    case(orders.filter("customer_id = 10").join(by_customer, "customer_id", "outer"))
+
+    # gap: GF34 Column is not available in the current input
+    case(orders.join(by_customer, "customer_id").select(by_customer.customer_id))
+
+    # gap: GF33 Unable to convert join type: JOIN_TYPE_LEFT_SEMI
+    case(orders.join(customers, orders.customer_id == customers.id, "left_semi"))
+    # gap: GF33 Unable to convert join type: JOIN_TYPE_LEFT_ANTI
+    case(orders.join(customers, orders.customer_id == customers.id, "left_anti"))
+
+    # dropDuplicates keys every column a name names: both sides' id.
+    # count
+    case(
+        orders.join(customers, orders.customer_id == customers.id).dropDuplicates(
+            ["id"]
+        )
+    )
+    case(orders.dropDuplicates(["customer_id"]).select(orders.customer_id))
+    # gap: GF37 Column is not available in the current input
+    case(orders.dropDuplicates(["customer_id"]).select(orders.id))
+    case(orders.distinct().select(orders.id))

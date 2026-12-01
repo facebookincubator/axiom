@@ -1513,13 +1513,12 @@ lp::ExprApi ExpressionPlanner::toExpr(
 
     case NodeType::kNamedRow: {
       auto* row = node->as<NamedRow>();
-      std::vector<core::ExprPtr> childExprs;
-      childExprs.reserve(row->items().size());
+      std::vector<lp::ExprApi> fields;
+      fields.reserve(row->items().size());
       for (const auto& item : row->items()) {
-        childExprs.push_back(toExpr(item, options).expr());
+        fields.push_back(toExpr(item, options));
       }
-      return lp::ExprApi{std::make_shared<core::ConcatExpr>(
-          row->fieldNames(), std::move(childExprs))};
+      return lp::Row(row->fieldNames(), fields);
     }
 
     case NodeType::kFunctionCall: {

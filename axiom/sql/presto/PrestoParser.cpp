@@ -181,6 +181,7 @@ class RelationPlanner : public AstVisitor {
     ctx.identifierCanonicalizer = &canonicalizeName;
     ctx.connectorContext = session->context();
     ctx.columnsById = true;
+    ctx.equalityFunction = "eq";
     ctx.sqlFunctionResolver =
         makeSqlFunctionResolver(session, parseSql, ctx.coercer);
     return ctx;

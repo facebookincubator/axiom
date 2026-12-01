@@ -25,7 +25,6 @@ runs. A new gap takes the next number.
 | GF5 | `exists()` with a lambda fails |
 | GF7 | Sort and filter on a column a projection dropped fail |
 | GF8 | `explode_outer` and `posexplode_outer` fail |
-| GF9 | A join on USING columns fails |
 | GF10 | `df.write` supports only `saveAsTable` creating an unpartitioned table or appending |
 | GC11 | `posexplode` returns the position as BIGINT |
 | GC13 | TIMESTAMP values come back in UTC |
@@ -46,6 +45,11 @@ runs. A new gap takes the next number.
 | GF29 | Appending to a partition that exists fails |
 | GC30 | Every column is nullable and has no metadata |
 | GC31 | `createDataFrame` casts values that do not fit a DDL schema |
+| GF33 | A `left_semi` or `left_anti` join fails |
+| GF34 | A reference to the dropped copy of a USING column fails |
+| GF35 | `_metadata` after `distinct` fails |
+| GC36 | `struct` names a field taken from another struct `col<N>` |
+| GF37 | A reference to a non-key column across `dropDuplicates` with a subset fails |
 
 ## Details
 
@@ -105,15 +109,6 @@ df.select(F.explode_outer("arr"))
 
 Collagen fails as not implemented. Spark returns a NULL row for an empty or
 NULL array.
-
-### GF9: A join on USING columns fails
-
-```python
-df1.join(df2, "id")
-```
-
-Collagen fails as not implemented. A join condition, such as
-`df1.id == df2.id`, works.
 
 ### GF10: `df.write` supports only `saveAsTable` creating an unpartitioned table or appending
 
@@ -352,3 +347,55 @@ spark.createDataFrame([(None,)], "id int NOT NULL")
 Collagen casts each value to its column's type and accepts a None in a NOT NULL
 column: it returns 12 and NULL. Spark fails on a value whose type does not fit
 the column, other than a narrower integer, and on a None in a NOT NULL column.
+
+### GF33: A `left_semi` or `left_anti` join fails
+
+```python
+orders.join(customers, orders.customer_id == customers.id, "left_semi")
+```
+
+Collagen fails with `Unable to convert join type: JOIN_TYPE_LEFT_SEMI`, or
+`JOIN_TYPE_LEFT_ANTI`. Axiom's logical plan has inner, left, right and full
+joins; it expresses semi and anti joins as EXISTS subqueries.
+
+### GF34: A reference to the dropped copy of a USING column fails
+
+```python
+orders.join(customers, "customer_id").select(customers.customer_id)
+```
+
+Collagen fails with `Column is not available in the current input`. A join on
+USING columns outputs one copy of each: the left side's for an inner or left
+join, the right side's for a right join, and a coalesce of both for a full join.
+Spark resolves a reference to either side's column to its copy; Collagen
+resolves only a reference to the copy it outputs.
+
+### GF35: `_metadata` after `distinct` fails
+
+```python
+spark.read.table("t").distinct().select("_metadata.file_path")
+```
+
+Collagen fails with `Metadata field is not available in the current input`.
+Spark keeps a table's metadata columns through `distinct`. Collagen translates
+`distinct` into an aggregation, which drops the hidden columns behind them.
+
+### GC36: `struct` names a field taken from another struct `col<N>`
+
+```python
+df.select(F.struct(F.col("s")["n"]))
+```
+
+Collagen names the field `col1`. Spark names it after the field, `n`.
+Collagen names a field after its argument's name or alias, and a field taken
+from a struct has neither.
+
+### GF37: A reference to a non-key column across `dropDuplicates` with a subset fails
+
+```python
+df.dropDuplicates(["k"]).select(df.v)
+```
+
+Collagen fails with `Column is not available in the current input`. Collagen
+keeps one row of each key's other columns as a row value and unpacks it into new
+columns. Spark keeps the input's columns, so a reference to them resolves.

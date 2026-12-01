@@ -32,6 +32,7 @@
 #include "axiom/sql/spark/SparkSqlParser.h"
 #include "velox/common/base/Exceptions.h"
 #include "velox/connectors/hive/HiveConfig.h"
+#include "velox/expression/ExprConstants.h"
 #include "velox/functions/prestosql/coercion/PrestoCoercions.h"
 #include "velox/type/tz/TimeZoneMap.h"
 #include "velox/vector/FlatVector.h"
@@ -230,6 +231,7 @@ SparkToAxiom::SparkToAxiom(
           std::make_shared<lp::ThrowingSqlExpressionsParser>(),
           &velox::functions::prestosql::typeCoercer()} {
   builderContext_.columnsById = true;
+  builderContext_.equalityFunction = sql::spark::SparkFunctions::equality();
   builderContext_.connectorContext = std::make_shared<
       facebook::axiom::connector::ConnectorContext>(
       /*queryId=*/"collagen",
@@ -261,6 +263,15 @@ SparkToAxiom::Columns SparkToAxiom::columnsOf(
         {.name = names[i].value_or(""),
          .id = id,
          .type = outputType->childAt(i)});
+  }
+  return columns;
+}
+
+std::vector<SparkToAxiom::ExprApi> SparkToAxiom::visibleColumns() const {
+  std::vector<ExprApi> columns;
+  columns.reserve(scope_.size());
+  for (const auto& column : scope_) {
+    columns.push_back(toCol(column));
   }
   return columns;
 }
@@ -306,12 +317,7 @@ SparkToAxiom::LogicalPlanNodePtr SparkToAxiom::planNode() {
     if (!isWrite_ && !hiddenScope_.empty()) {
       // The result has the visible columns only. An output node needs any
       // hidden columns after the visible ones, which a join interleaves.
-      std::vector<ExprApi> columns;
-      columns.reserve(scope_.size());
-      for (const auto& column : scope_) {
-        columns.push_back(toCol(column));
-      }
-      builder_->project(columns);
+      builder_->project(visibleColumns());
     }
     plan_ = isWrite_ ? builder_->planNode() : builder_->build();
   }
@@ -482,12 +488,17 @@ void SparkToAxiom::visit(
 void SparkToAxiom::visit(
     const spark::connect::Join& join,
     SparkPlanVisitorContext& context) {
-  VELOX_NYI_CHECK(
-      join.using_columns().empty(),
-      "Join with USING columns is not supported yet");
-
   auto right = visitInput(join.right(), context);
   SparkPlanVisitor::visit(join.left(), context);
+
+  if (!join.using_columns().empty()) {
+    builder_->joinUsing(
+        right,
+        {join.using_columns().begin(), join.using_columns().end()},
+        toJoinType(join.join_type()));
+    finishRelation(context);
+    return;
+  }
 
   // The condition reads columns of both inputs.
   const auto rightColumns = columnsOf(right, /*hidden=*/false);
@@ -1014,6 +1025,72 @@ void SparkToAxiom::visit(
 }
 
 void SparkToAxiom::visit(
+    const spark::connect::Deduplicate& deduplicate,
+    SparkPlanVisitorContext& context) {
+  SparkPlanVisitor::visit(deduplicate.input(), context);
+
+  if (deduplicate.column_names().empty()) {
+    builder_->aggregate(visibleColumns(), {});
+    finishRelation(context);
+    return;
+  }
+
+  // A name keys every column it names, as when both sides of a join have it.
+  folly::F14FastMap<std::string, size_t> keyPositions;
+  std::vector<ExprApi> keys;
+  for (const auto& name : deduplicate.column_names()) {
+    bool found = false;
+    for (const auto& column : scope_) {
+      if (column.name != name) {
+        continue;
+      }
+      found = true;
+      if (keyPositions.emplace(column.id, keys.size()).second) {
+        keys.push_back(toCol(column));
+      }
+    }
+    VELOX_USER_CHECK(
+        found, "dropDuplicates() names a column the input lacks: {}", name);
+  }
+
+  // With every column a key, each row is its own key, as in distinct().
+  if (keyPositions.size() == scope_.size()) {
+    builder_->aggregate(visibleColumns(), {});
+    finishRelation(context);
+    return;
+  }
+
+  // The other columns of any one row of each key, as one row value.
+  std::vector<ExprApi> others;
+  for (const auto& column : scope_) {
+    if (!keyPositions.contains(column.id)) {
+      others.push_back(lp::Col(column.id));
+    }
+  }
+  builder_->aggregate(
+      keys,
+      {sql::spark::SparkFunctions::call(
+          "any_value", lp::Call(velox::expression::kRowConstructor, others))});
+
+  const auto row = builder_->findOrAssignOutputNameAt(keys.size()).toCol();
+  std::vector<ExprApi> projections;
+  projections.reserve(scope_.size());
+  int64_t fieldIndex{0};
+  for (const auto& column : scope_) {
+    if (auto it = keyPositions.find(column.id); it != keyPositions.end()) {
+      projections.push_back(builder_->findOrAssignOutputNameAt(it->second)
+                                .toCol()
+                                .as(column.name));
+    } else {
+      projections.push_back(
+          lp::Call("subscript", row, lp::Lit(++fieldIndex)).as(column.name));
+    }
+  }
+  builder_->project(projections);
+  finishRelation(context);
+}
+
+void SparkToAxiom::visit(
     const spark::connect::WithColumns& withColumns,
     SparkPlanVisitorContext& context) {
   SparkPlanVisitor::visit(withColumns.input(), context);
@@ -1494,7 +1571,8 @@ std::pair<BoundType, std::optional<lp::ExprApi>> toFrameBound(
           type,
           sql::spark::SparkFunctions::call(
               rangeKey->ascending ? "+" : "-",
-              {rangeKey->expr, narrowestIntegerLiteral(offset)})};
+              rangeKey->expr,
+              narrowestIntegerLiteral(offset))};
     }
     default:
       VELOX_USER_FAIL("Window frame bound is not set");

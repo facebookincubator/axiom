@@ -618,6 +618,7 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
                          const velox::RowTypePtr& leftType,
                          const velox::RowTypePtr& rightType,
                          bool enableCoercions = true) {
+    context.equalityFunction = "eq";
     if (enableCoercions) {
       context.coercer = &velox::TypeCoercer::defaults();
     }

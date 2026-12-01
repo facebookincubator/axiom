@@ -138,6 +138,12 @@ class SparkPlanVisitor {
   }
 
   virtual void visit(
+      const spark::connect::Deduplicate& deduplicate,
+      SparkPlanVisitorContext& context) {
+    visit(deduplicate.input(), context);
+  }
+
+  virtual void visit(
       const spark::connect::WithColumns& withColumns,
       SparkPlanVisitorContext& context) {
     visit(withColumns.input(), context);
@@ -283,6 +289,10 @@ class SparkPlanVisitor {
 
       case spark::connect::Relation::kDrop:
         visit(relation.drop(), context);
+        break;
+
+      case spark::connect::Relation::kDeduplicate:
+        visit(relation.deduplicate(), context);
         break;
 
       case spark::connect::Relation::kWithColumns:

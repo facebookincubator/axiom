@@ -174,3 +174,22 @@ def cases(
 
     # gap: GF19
     case(mixed.select(F.col("m").cast("string").alias("s")))
+
+    # struct names each field after its column or alias, or col<N>.
+    case(a.select(F.struct("id", F.size("a").alias("n"), F.size("b")).alias("s")))
+
+    case(a.select(F.struct("id", F.size("a").alias("n")).alias("s")).select("s.n"))
+
+    # The smallest struct, ordered by its fields in turn.
+    case(
+        a.groupBy(F.lit(1))
+        .agg(F.min(F.struct(F.size("a").alias("n"), "id")).alias("m"))
+        .select("m.n", "m.id")
+    )
+
+    # gap: GC36
+    case(
+        a.select(F.struct("id", F.size("a").alias("n")).alias("s")).select(
+            F.struct(F.col("s")["n"]).alias("t")
+        )
+    )
