@@ -67,6 +67,12 @@ class NameMappings {
   /// via 'add' API.
   void markHidden(const std::string& id);
 
+  /// Returns true if 'name' is in use: it names a column or was marked
+  /// ambiguous.
+  bool contains(const QualifiedName& name) const {
+    return mappings_.contains(name) || isAmbiguous(name);
+  }
+
   /// Returns ID for the specified 'name' if exists.
   std::optional<std::string> lookup(const std::string& name) const;
 

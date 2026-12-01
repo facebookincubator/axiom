@@ -523,7 +523,7 @@ void SparkToAxiom::visit(
     projections.push_back(toExpr(expression, context));
   }
 
-  builder_->project(projections);
+  builder_->projectWithHiddenColumns(projections);
   finishRelation(context);
 }
 
@@ -586,7 +586,7 @@ void SparkToAxiom::visit(
     projections.push_back(lp::Col(scope_[i].id).as(toDF.column_names(i)));
   }
 
-  builder_->project(projections);
+  builder_->projectWithHiddenColumns(projections);
   finishRelation(context);
 }
 
@@ -932,7 +932,7 @@ void SparkToAxiom::visit(
                             : lp::Col(column.id).as(it->second));
   }
 
-  builder_->project(projections);
+  builder_->projectWithHiddenColumns(projections);
   finishRelation(context);
 }
 
@@ -1009,7 +1009,7 @@ void SparkToAxiom::visit(
     }
   }
 
-  builder_->project(projections);
+  builder_->projectWithHiddenColumns(projections);
   finishRelation(context);
 }
 
@@ -1049,7 +1049,7 @@ void SparkToAxiom::visit(
     projections.push_back(std::move(expr));
   }
 
-  builder_->project(projections);
+  builder_->projectWithHiddenColumns(projections);
   finishRelation(context);
 }
 

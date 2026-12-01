@@ -96,6 +96,23 @@ ExprPtr makeInputRef(const velox::TypePtr& type, const std::string& name) {
   return std::make_shared<InputReferenceExpr>(type, name);
 }
 
+// Passes input column 'id' of 'type' through to a projection's 'outputNames'
+// and 'exprs', with its names and user name from 'inputMapping'.
+void passThrough(
+    const std::string& id,
+    const velox::TypePtr& type,
+    const NameMappings& inputMapping,
+    std::vector<std::string>& outputNames,
+    std::vector<ExprPtr>& exprs,
+    NameMappings& outputMapping) {
+  outputNames.push_back(id);
+  exprs.push_back(makeInputRef(type, id));
+  for (const auto& name : inputMapping.reverseLookup(id)) {
+    outputMapping.add(name, id);
+  }
+  outputMapping.copyUserName(id, inputMapping);
+}
+
 ExprPtr applyCoercion(const ExprPtr& input, const velox::TypePtr& type) {
   if (input->isSpecialForm() &&
       input->as<SpecialFormExpr>()->form() == SpecialForm::kCast) {
@@ -423,15 +440,13 @@ PlanBuilder& PlanBuilder::keepColumns(const std::vector<size_t>& positions) {
         "Duplicate column position: {}",
         position);
 
-    outputNames.push_back(id);
-
-    for (const auto& name : outputMapping_->reverseLookup(id)) {
-      newOutputMapping->add(name, id);
-    }
-
-    newOutputMapping->copyUserName(id, *outputMapping_);
-
-    exprs.push_back(makeInputRef(inputType->childAt(position), id));
+    passThrough(
+        id,
+        inputType->childAt(position),
+        *outputMapping_,
+        outputNames,
+        exprs,
+        *newOutputMapping);
   }
 
   node_ = std::make_shared<ProjectNode>(
@@ -758,7 +773,54 @@ void PlanBuilder::resolveProjections(
   }
 }
 
+namespace {
+
+// Appends the hidden columns of 'inputType' to a projection's 'outputNames',
+// 'exprs' and 'outputMapping', as projectWithHiddenColumns describes.
+void appendHiddenColumns(
+    const velox::RowType& inputType,
+    const NameMappings& inputMapping,
+    std::vector<std::string>& outputNames,
+    std::vector<ExprPtr>& exprs,
+    NameMappings& outputMapping) {
+  for (size_t i = 0; i < inputType.size(); ++i) {
+    const auto& id = inputType.nameOf(i);
+    if (!inputMapping.isHidden(id) ||
+        std::ranges::find(outputNames, id) != outputNames.end()) {
+      continue;
+    }
+    const auto names = inputMapping.reverseLookup(id);
+    if (names.empty() || std::ranges::any_of(names, [&](const auto& name) {
+          return outputMapping.contains(name) ||
+              outputMapping.contains({std::nullopt, name.name});
+        })) {
+      continue;
+    }
+    passThrough(
+        id,
+        inputType.childAt(i),
+        inputMapping,
+        outputNames,
+        exprs,
+        outputMapping);
+    outputMapping.markHidden(id);
+  }
+}
+
+} // namespace
+
 PlanBuilder& PlanBuilder::project(const std::vector<ExprApi>& projections) {
+  return addProject(projections, /*keepHiddenColumns=*/false);
+}
+
+PlanBuilder& PlanBuilder::projectWithHiddenColumns(
+    const std::vector<ExprApi>& projections) {
+  return addProject(projections, /*keepHiddenColumns=*/true);
+}
+
+PlanBuilder& PlanBuilder::addProject(
+    const std::vector<ExprApi>& projections,
+    bool keepHiddenColumns) {
   if (!node_) {
     values(velox::ROW({}), {velox::Variant::row({})});
   }
@@ -772,6 +834,15 @@ PlanBuilder& PlanBuilder::project(const std::vector<ExprApi>& projections) {
   auto newOutputMapping = std::make_shared<NameMappings>();
 
   resolveProjections(projections, outputNames, exprs, *newOutputMapping);
+
+  if (keepHiddenColumns) {
+    appendHiddenColumns(
+        *node_->outputType(),
+        *outputMapping_,
+        outputNames,
+        exprs,
+        *newOutputMapping);
+  }
 
   node_ = std::make_shared<ProjectNode>(
       nextId(), std::move(node_), std::move(outputNames), std::move(exprs));
@@ -797,19 +868,14 @@ PlanBuilder& PlanBuilder::with(const std::vector<ExprApi>& projections) {
 
   const auto& inputType = node_->outputType();
 
-  for (auto i = 0; i < inputType->size(); i++) {
-    const auto& id = inputType->nameOf(i);
-
-    outputNames.push_back(id);
-
-    const auto names = outputMapping_->reverseLookup(id);
-    for (const auto& name : names) {
-      newOutputMapping->add(name, id);
-    }
-
-    newOutputMapping->copyUserName(id, *outputMapping_);
-
-    exprs.push_back(makeInputRef(inputType->childAt(i), id));
+  for (size_t i = 0; i < inputType->size(); ++i) {
+    passThrough(
+        inputType->nameOf(i),
+        inputType->childAt(i),
+        *outputMapping_,
+        outputNames,
+        exprs,
+        *newOutputMapping);
   }
 
   resolveProjections(projections, outputNames, exprs, *newOutputMapping);
