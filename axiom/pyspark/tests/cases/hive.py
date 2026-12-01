@@ -105,6 +105,14 @@ def cases(
         .agg(F.count("*").alias("rows"))
     )
 
+    # Projections keep the file path available above them.
+    has_path = (F.length("_metadata.file_path") > 0).alias("has_path")
+    case(people.select("id").select("id", has_path))
+    case(people.drop("age").select("id", has_path))
+    case(people.withColumn("x", F.lit(1)).select("id", has_path))
+    case(people.withColumnsRenamed({"age": "years"}).select("id", has_path))
+    case(people.toDF("a", "b", "c", "d").select("a", has_path))
+
     # gap: GF26
     case(people.select("_metadata.file_name"))
 

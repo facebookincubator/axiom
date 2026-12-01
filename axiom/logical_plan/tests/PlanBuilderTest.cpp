@@ -16,9 +16,13 @@
 #include "axiom/logical_plan/PlanBuilder.h"
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include "axiom/connectors/ConnectorMetadataRegistry.h"
+#include "axiom/connectors/tests/TestConnector.h"
+#include "axiom/connectors/tests/TestConnectorContext.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
 #include "axiom/sql/presto/tests/LogicalPlanMatcher.h"
 #include "velox/common/base/tests/GTestUtils.h"
+#include "velox/connectors/ConnectorRegistry.h"
 #include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
 #include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 
@@ -38,9 +42,49 @@ class PlanBuilderTest : public testing::Test {
   void SetUp() override {
     functions::prestosql::registerAllScalarFunctions();
     aggregate::prestosql::registerAllAggregateFunctions();
+
+    context_.connectorContext = connector::makeTestContext(kConnectorId);
+    connector_ = std::make_shared<connector::TestConnector>(kConnectorId);
+    velox::connector::ConnectorRegistry::global().insert(
+        kConnectorId, connector_);
+    connector::ConnectorMetadataRegistry::global().insert(
+        kConnectorId, connector_->metadata());
+    connector_->addTable(
+        "t", ROW({"a", "b"}, BIGINT()), ROW({"$path"}, VARCHAR()));
+  }
+
+  void TearDown() override {
+    connector::ConnectorMetadataRegistry::global().erase(kConnectorId);
+    velox::connector::ConnectorRegistry::global().erase(kConnectorId);
   }
 
  protected:
+  static constexpr auto kConnectorId = "test";
+
+  // Returns a builder that scans table 't', with columns 'a' and 'b' and
+  // hidden columns '$path' and '$row_id', including its hidden columns.
+  PlanBuilder scanWithHiddenColumns() {
+    return PlanBuilder(context_, /*allowAmbiguousOutputNames=*/true)
+        .tableScan("t", /*includeHiddenColumns=*/true);
+  }
+
+  // Returns the output names of 'builder', with its hidden columns if
+  // 'includeHiddenColumns'.
+  static std::vector<std::string> names(
+      const PlanBuilder& builder,
+      bool includeHiddenColumns) {
+    std::vector<std::string> names;
+    for (const auto& name : builder.outputNames(includeHiddenColumns)) {
+      names.push_back(name.value_or(""));
+    }
+    return names;
+  }
+
+  PlanBuilder::Context context_{
+      kConnectorId,
+      std::string{connector::TestConnector::kDefaultSchema}};
+  std::shared_ptr<connector::TestConnector> connector_;
+
   PlanBuilder makeEmptyValues(
       PlanBuilder::Context& context,
       const std::vector<TypePtr>& types) {
@@ -75,6 +119,59 @@ TEST_F(PlanBuilderTest, anonymousOutputNames) {
           Name{std::nullopt, "expr"},
           Name{std::nullopt, "b"},
           Name{std::nullopt, "expr_0"}));
+}
+
+TEST_F(PlanBuilderTest, projectWithHiddenColumns) {
+  {
+    SCOPED_TRACE("hidden columns follow the projections");
+    auto builder = scanWithHiddenColumns().projectWithHiddenColumns(
+        {(Col("a") + Lit(int64_t{1})).as("x")});
+    EXPECT_THAT(names(builder, false), testing::ElementsAre("x"));
+    EXPECT_THAT(
+        names(builder, true), testing::ElementsAre("x", "$path", "$row_id"));
+  }
+  {
+    SCOPED_TRACE("project drops hidden columns");
+    auto builder = scanWithHiddenColumns().project({Col("a")});
+    EXPECT_THAT(names(builder, true), testing::ElementsAre("a"));
+  }
+  {
+    SCOPED_TRACE("reading a hidden column makes it visible");
+    auto builder =
+        scanWithHiddenColumns().projectWithHiddenColumns({Col("$path")});
+    EXPECT_THAT(names(builder, false), testing::ElementsAre("$path"));
+    EXPECT_THAT(names(builder, true), testing::ElementsAre("$path", "$row_id"));
+  }
+  {
+    SCOPED_TRACE("a projection takes a hidden column's name");
+    auto builder = scanWithHiddenColumns().projectWithHiddenColumns(
+        {Col("b").as("$path")});
+    EXPECT_THAT(names(builder, false), testing::ElementsAre("$path"));
+    EXPECT_THAT(names(builder, true), testing::ElementsAre("$path", "$row_id"));
+  }
+  {
+    SCOPED_TRACE("an ambiguous projection name takes a hidden column's name");
+    auto builder = scanWithHiddenColumns().projectWithHiddenColumns(
+        {Col("a").as("$path"), Col("b").as("$path")});
+    EXPECT_THAT(names(builder, false), testing::ElementsAre("$path", "$path"));
+    EXPECT_THAT(
+        names(builder, true),
+        testing::ElementsAre("$path", "$path", "$row_id"));
+  }
+  {
+    // After a join, each side's $path has only a qualified name, l.$path or
+    // r.$path. A projection named $path takes both.
+    SCOPED_TRACE("a projection takes a hidden column's unqualified name");
+    auto builder =
+        scanWithHiddenColumns()
+            .as("l")
+            .join(
+                scanWithHiddenColumns().as("r"), std::nullopt, JoinType::kInner)
+            .projectWithHiddenColumns({Lit(int64_t{1}).as("$path")});
+    EXPECT_THAT(
+        names(builder, true),
+        testing::ElementsAre("$path", "$row_id", "$row_id"));
+  }
 }
 
 // Verifies that findOrAssignOutputNames returns aliases for all ambiguous
