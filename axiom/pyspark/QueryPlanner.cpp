@@ -19,11 +19,11 @@
 
 #include <folly/ScopeGuard.h>
 #include <folly/coro/BlockingWait.h>
+#include "axiom/application/Explain.h"
 #include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/connectors/SchemaResolver.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
-#include "axiom/optimizer/NodePrinter.h"
 #include "axiom/optimizer/Optimize.h"
 #include "velox/expression/Expr.h"
 
@@ -149,13 +149,36 @@ facebook::axiom::optimizer::PlanAndStats QueryPlanner::toPlan(
       });
 }
 
-std::string QueryPlanner::toText() const {
-  return withOptimizer(
-      /*explain=*/true, [&](facebook::axiom::optimizer::Optimizer& optimizer) {
-        const auto plan = optimizer.debugPlanTo(options_);
-        return facebook::axiom::optimizer::NodePrinter::toText(
-            plan.root, {.estimates = plan.estimates});
+std::string QueryPlanner::explain(
+    const facebook::axiom::ExplainOptions& options) const {
+  using facebook::axiom::ExplainOptions;
+  using facebook::axiom::application::Explain;
+  using facebook::axiom::optimizer::Optimizer;
+  VELOX_CHECK(
+      !options.analyze,
+      "EXPLAIN ANALYZE must run the query, which QueryPlanner does not do");
+
+  switch (options.type) {
+    case ExplainOptions::Type::kLogical:
+      return Explain::logical(*logicalPlan_, options.format);
+    case ExplainOptions::Type::kOptimized:
+      return withOptimizer(/*explain=*/true, [&](Optimizer& optimizer) {
+        return Explain::optimized(optimizer, options_, options.settings);
       });
+    case ExplainOptions::Type::kExecutable:
+      return Explain::executable(
+          toPlan(/*explain=*/true), options.format, options.settings);
+    case ExplainOptions::Type::kIo:
+      return withOptimizer(/*explain=*/true, [&](Optimizer& optimizer) {
+        return Explain::io(optimizer, *logicalPlan_);
+      });
+    case ExplainOptions::Type::kValidate:
+      // A query that translated to a logical plan is valid.
+      return "true";
+    case ExplainOptions::Type::kGraph:
+      VELOX_UNREACHABLE("TYPE GRAPH must be rejected before planning");
+  }
+  VELOX_UNREACHABLE();
 }
 
 } // namespace axiom::collagen

@@ -27,7 +27,6 @@
 #include <folly/coro/ScopeExit.h>
 #include <folly/coro/Task.h>
 #include <folly/coro/WithCancellation.h>
-#include <folly/json.h>
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -37,6 +36,7 @@
 #include "velox/common/base/VeloxException.h"
 #include "velox/common/process/ProcessBase.h"
 
+#include "axiom/application/Explain.h"
 #include "axiom/application/QueryIdGenerator.h"
 #include "axiom/application/SessionProperties.h"
 #include "axiom/cli/common/ComponentMetrics.h"
@@ -47,13 +47,9 @@
 #include "axiom/connectors/system/SystemConnectorMetadata.h"
 #include "axiom/functions/prestosql/PrestoFunctions.h"
 #include "axiom/graphviz/DerivedTableDotPrinter.h"
-#include "axiom/graphviz/LogicalPlanDotPrinter.h"
 #include "axiom/graphviz/MultiFragmentPlanDotPrinter.h"
 #include "axiom/logical_plan/PlanBuilder.h"
-#include "axiom/logical_plan/PlanPrinter.h"
 #include "axiom/optimizer/ConstantExprEvaluator.h"
-#include "axiom/optimizer/MultiFragmentPlanPrinter.h"
-#include "axiom/optimizer/NodePrinter.h"
 #include "axiom/optimizer/Optimize.h"
 #include "axiom/optimizer/OptimizerOptions.h"
 #include "axiom/optimizer/v1/DerivedTable.h"
@@ -985,11 +981,8 @@ SqlQueryRunner::co_run(std::string sql, RunOptions options) {
 }
 
 std::string SqlQueryRunner::toLogicalPlanDot(std::string_view sql) {
-  const auto logicalPlan = toLogicalPlan(sql);
-
-  std::ostringstream out;
-  graphviz::LogicalPlanDotPrinter::print(*logicalPlan, out);
-  return out.str();
+  return application::Explain::logical(
+      *toLogicalPlan(sql), ExplainOptions::Format::kGraphviz);
 }
 
 std::string SqlQueryRunner::toMultiFragmentPlanDot(
@@ -1096,6 +1089,12 @@ SqlQueryRunner::co_runExplainStatement(
     const connector::ConnectorContextPtr& context,
     QueryTiming& timing) {
   const auto& statement = explain.statement();
+
+  // TYPE GRAPH, which only the v1 optimizer has, is checked where it is
+  // rendered.
+  if (explain.type() != presto::ExplainStatement::Type::kGraph) {
+    application::Explain::check(explain.options());
+  }
 
   if (explain.type() == presto::ExplainStatement::Type::kValidate) {
     // An invalid query has already failed: parsing resolved it and the caller
@@ -1224,7 +1223,14 @@ SqlQueryRunner::co_runExplainStatement(
     if (explain.isAnalyze()) {
       std::string text;
       co_await co_runRefreshVectorIndex(
-          *refresh, queryId, options, context, timing, text, /*analyze=*/true);
+          *refresh,
+          queryId,
+          options,
+          context,
+          timing,
+          text,
+          /*analyze=*/true,
+          explain.options().verbose);
       co_yield SqlResultChunk{std::move(text)};
       co_return;
     }
@@ -1235,7 +1241,7 @@ SqlQueryRunner::co_runExplainStatement(
     const auto explainPlan = [&](const logical_plan::LogicalPlanNodePtr& plan) {
       return runExplain(
           plan,
-          explain,
+          explain.options(),
           options,
           makeStatementContext(queryId, options, explain.queryKind()),
           timing,
@@ -1296,11 +1302,17 @@ SqlQueryRunner::co_runExplainStatement(
         context,
         timing,
         schemaResolver,
-        /*placeholderValues=*/{})};
+        /*placeholderValues=*/{},
+        explain.options().verbose)};
     co_return;
   }
   co_yield SqlResultChunk{runExplain(
-      logicalPlan, explain, options, context, timing, schemaResolver)};
+      logicalPlan,
+      explain.options(),
+      options,
+      context,
+      timing,
+      schemaResolver)};
 }
 
 folly::coro::CleanableAsyncGenerator<SqlQueryRunner::SqlResultChunk>
@@ -1480,7 +1492,8 @@ folly::coro::Task<velox::RowVectorPtr> SqlQueryRunner::co_runRefreshVectorIndex(
     const connector::ConnectorContextPtr& context,
     QueryTiming& timing,
     std::string& planString,
-    bool analyze) {
+    bool analyze,
+    bool verbose) {
   auto metadata = context->metadataRegistry().get(refresh.connectorId());
   auto session = makeConnectorSession(context, refresh.connectorId());
   const auto& plans = refresh.plans();
@@ -1506,7 +1519,8 @@ folly::coro::Task<velox::RowVectorPtr> SqlQueryRunner::co_runRefreshVectorIndex(
           planContext,
           timing,
           /*schemaResolver=*/nullptr,
-          std::move(placeholderValues));
+          std::move(placeholderValues),
+          verbose);
       co_return;
     }
     auto&& [generator] = co_await folly::coro::co_scope_exit(
@@ -1608,7 +1622,8 @@ SqlQueryRunner::co_runUnchecked(
         context,
         timing,
         planString,
-        /*analyze=*/false)};
+        /*analyze=*/false,
+        /*verbose=*/false)};
     co_return;
   }
 
@@ -1738,9 +1753,6 @@ std::string SqlQueryRunner::runExplainIo(
     const connector::ConnectorContextPtr& context,
     QueryTiming& timing,
     std::shared_ptr<connector::SchemaResolver> schemaResolver) {
-  std::optional<CatalogSchemaTableName> outputTable =
-      explainIoOutputTable(statement, *logicalPlan);
-
   auto queryCtx = newQuery(options);
   PhaseTimer phaseTimer(
       timing.optimize,
@@ -1759,7 +1771,7 @@ std::string SqlQueryRunner::runExplainIo(
         /*explain=*/true,
         /*placeholderValues=*/{},
         [&](auto& optimizer) {
-          return optimizer.explainIo(std::move(outputTable));
+          return application::Explain::io(optimizer, *logicalPlan);
         });
   }
   std::string text;
@@ -1769,7 +1781,8 @@ std::string SqlQueryRunner::runExplainIo(
       options,
       context,
       [&](const auto& dt) {
-        text = optimizer::v1::explainIo(&dt, outputTable);
+        text = optimizer::v1::explainIo(
+            &dt, explainIoOutputTable(statement, *logicalPlan));
         return false; // Stop optimization.
       },
       nullptr,
@@ -1778,171 +1791,68 @@ std::string SqlQueryRunner::runExplainIo(
   return text;
 }
 
-namespace {
-// Reads the pass named by the `last_pass` EXPLAIN setting, or nullopt when
-// there is none. Pass names are matched ignoring case.
-std::optional<optimizer::Optimizer::Pass> explainLastPass(
-    const presto::ExplainStatement::Settings& settings) {
-  static constexpr std::string_view kLastPass = "last_pass";
-
-  for (const auto& setting : settings) {
-    VELOX_USER_CHECK_EQ(
-        setting.first,
-        kLastPass,
-        "Unrecognized EXPLAIN setting. Accepted settings: {}",
-        kLastPass);
-  }
-
-  auto it = settings.find(std::string{kLastPass});
-  if (it == settings.end()) {
-    return std::nullopt;
-  }
-
-  std::string name = it->second;
-  std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) {
-    return std::toupper(ch);
-  });
-
-  const auto pass = optimizer::Optimizer::tryToPass(name);
-  VELOX_USER_CHECK(
-      pass.has_value(),
-      "Invalid {} value: {}. Expected one of (case insensitive): {}",
-      kLastPass,
-      it->second,
-      optimizer::Optimizer::allPassNames());
-  return pass;
-}
-
-// The `detail` and `estimates` EXPLAIN settings. `detail = 'summary'` asks
-// for the plan's fragment graph and control-node tree; `estimates`, which only
-// applies to it, says whether they carry the optimizer's estimates.
-struct ExplainSummarySettings {
-  bool summary{false};
-  bool estimates{true};
-};
-
-ExplainSummarySettings explainSummarySettings(
-    const presto::ExplainStatement::Settings& settings) {
-  static constexpr std::string_view kDetail = "detail";
-  static constexpr std::string_view kSummary = "summary";
-  static constexpr std::string_view kEstimates = "estimates";
-
-  for (const auto& setting : settings) {
-    VELOX_USER_CHECK(
-        setting.first == kDetail || setting.first == kEstimates,
-        "Unrecognized EXPLAIN setting. Accepted settings: {}, {}",
-        kDetail,
-        kEstimates);
-  }
-
-  ExplainSummarySettings result;
-  if (auto it = settings.find(std::string{kDetail}); it != settings.end()) {
-    VELOX_USER_CHECK_EQ(
-        it->second,
-        kSummary,
-        "Invalid {} value. Expected: {}",
-        kDetail,
-        kSummary);
-    result.summary = true;
-  }
-  if (auto it = settings.find(std::string{kEstimates}); it != settings.end()) {
-    VELOX_USER_CHECK(
-        result.summary,
-        "EXPLAIN setting {} requires {} = '{}'",
-        kEstimates,
-        kDetail,
-        kSummary);
-    VELOX_USER_CHECK(
-        it->second == "true" || it->second == "false",
-        "Invalid {} value. Expected: true or false",
-        kEstimates);
-    result.estimates = it->second == "true";
-  }
-  return result;
-}
-
-} // namespace
-
 std::string SqlQueryRunner::runExplain(
     const logical_plan::LogicalPlanNodePtr& logicalPlan,
-    const presto::ExplainStatement& explainStatement,
+    const ExplainOptions& explainOptions,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
     QueryTiming& timing,
     std::shared_ptr<connector::SchemaResolver> schemaResolver,
     const std::vector<velox::Variant>& placeholderValues) {
+  using Type = ExplainOptions::Type;
   const bool explain = schemaResolver != nullptr;
+  const ExplainOptions::Format format = explainOptions.format;
+  const ExplainOptions::Settings& settings = explainOptions.settings;
 
-  const auto type = explainStatement.type();
-  const auto format = explainStatement.format();
-  const auto& settings = explainStatement.settings();
-  const auto summary = type == presto::ExplainStatement::Type::kExecutable
-      ? explainSummarySettings(settings)
-      : ExplainSummarySettings{};
-
-  VELOX_USER_CHECK(
-      format != presto::ExplainStatement::Format::kJson || summary.summary,
-      "Unsupported EXPLAIN format: JSON. JSON is supported for "
-      "TYPE EXECUTABLE WITH (detail = 'summary') only.");
-
-  if (format == presto::ExplainStatement::Format::kGraphviz) {
+  // TYPE GRAPH shows the v1 optimizer's query graph, as text or Graphviz.
+  if (explainOptions.type == Type::kGraph) {
     VELOX_USER_CHECK(
-        type == presto::ExplainStatement::Type::kLogical ||
-            type == presto::ExplainStatement::Type::kGraph,
-        "EXPLAIN FORMAT GRAPHVIZ is supported for TYPE LOGICAL and TYPE GRAPH only.");
+        !useOptimizerV2_,
+        "EXPLAIN TYPE GRAPH is not supported by the v2 optimizer.");
+    VELOX_USER_CHECK(
+        format != ExplainOptions::Format::kJson,
+        "Unsupported EXPLAIN format for TYPE GRAPH: JSON");
+    VELOX_USER_CHECK(
+        settings.empty(), "EXPLAIN settings are not supported for TYPE GRAPH");
+    VELOX_USER_CHECK(
+        !explainOptions.verbose, "EXPLAIN VERBOSE must be used with ANALYZE");
+    std::string text;
+    auto queryCtx = newQuery(options);
+    {
+      PhaseTimer phaseTimer(
+          timing.optimize,
+          options.componentStatWriterProvider(
+              facebook::axiom::ComponentMetrics::kCli),
+          facebook::axiom::ComponentMetrics::kOptimizeWallNanos,
+          facebook::axiom::ComponentMetrics::kOptimizeCpuNanos);
+      optimize(
+          logicalPlan,
+          queryCtx,
+          options,
+          context,
+          [&](const auto& dt) {
+            if (format == ExplainOptions::Format::kGraphviz) {
+              std::ostringstream out;
+              graphviz::DerivedTableDotPrinter::print(dt, out);
+              text = out.str();
+            } else {
+              text = optimizer::v1::DerivedTablePrinter::toText(dt);
+            }
+            return false; // Stop optimization.
+          },
+          nullptr,
+          schemaResolver,
+          explain,
+          placeholderValues);
+    }
+    return text;
   }
 
-  VELOX_USER_CHECK(
-      settings.empty() || type == presto::ExplainStatement::Type::kOptimized ||
-          type == presto::ExplainStatement::Type::kExecutable,
-      "EXPLAIN settings are supported for TYPE OPTIMIZED and TYPE EXECUTABLE only.");
+  switch (explainOptions.type) {
+    case Type::kLogical:
+      return application::Explain::logical(*logicalPlan, format);
 
-  switch (type) {
-    case presto::ExplainStatement::Type::kLogical:
-      if (format == presto::ExplainStatement::Format::kGraphviz) {
-        std::ostringstream out;
-        graphviz::LogicalPlanDotPrinter::print(*logicalPlan, out);
-        return out.str();
-      }
-      return logical_plan::PlanPrinter::toText(*logicalPlan);
-
-    case presto::ExplainStatement::Type::kGraph: {
-      VELOX_USER_CHECK(
-          !useOptimizerV2_,
-          "EXPLAIN TYPE GRAPH is not supported by the v2 optimizer.");
-      std::string text;
-      auto queryCtx = newQuery(options);
-      {
-        PhaseTimer phaseTimer(
-            timing.optimize,
-            options.componentStatWriterProvider(
-                facebook::axiom::ComponentMetrics::kCli),
-            facebook::axiom::ComponentMetrics::kOptimizeWallNanos,
-            facebook::axiom::ComponentMetrics::kOptimizeCpuNanos);
-        optimize(
-            logicalPlan,
-            queryCtx,
-            options,
-            context,
-            [&](const auto& dt) {
-              if (format == presto::ExplainStatement::Format::kGraphviz) {
-                std::ostringstream out;
-                graphviz::DerivedTableDotPrinter::print(dt, out);
-                text = out.str();
-              } else {
-                text = optimizer::v1::DerivedTablePrinter::toText(dt);
-              }
-              return false; // Stop optimization.
-            },
-            nullptr,
-            schemaResolver,
-            explain,
-            placeholderValues);
-      }
-      return text;
-    }
-
-    case presto::ExplainStatement::Type::kOptimized: {
+    case Type::kOptimized: {
       if (useOptimizerV2_) {
         auto queryCtx = newQuery(options);
         PhaseTimer phaseTimer(
@@ -1954,7 +1864,6 @@ std::string SqlQueryRunner::runExplain(
         optimizer::MultiFragmentPlan::Options opts;
         opts.maxRemotePartitions = options.numWorkers;
         opts.maxLocalPartitions = options.numDrivers;
-        const auto lastPass = explainLastPass(settings);
         return withOptimizerV2(
             options,
             context,
@@ -1964,9 +1873,7 @@ std::string SqlQueryRunner::runExplain(
             explain,
             placeholderValues,
             [&](auto& optimizer) {
-              const auto plan = optimizer.debugPlanTo(opts, lastPass);
-              return optimizer::NodePrinter::toText(
-                  plan.root, {.estimates = plan.estimates});
+              return application::Explain::optimized(optimizer, opts, settings);
             });
       }
       VELOX_USER_CHECK(
@@ -2002,7 +1909,7 @@ std::string SqlQueryRunner::runExplain(
       return text;
     }
 
-    case presto::ExplainStatement::Type::kExecutable: {
+    case Type::kExecutable: {
       optimizer::PlanAndStats planAndStats;
       auto queryCtx = newQuery(options);
       {
@@ -2023,25 +1930,15 @@ std::string SqlQueryRunner::runExplain(
             explain,
             placeholderValues);
       }
-      if (summary.summary) {
-        using Printer = optimizer::MultiFragmentPlanPrinter;
-        const auto& plan = *planAndStats.plan;
-        if (format == presto::ExplainStatement::Format::kJson) {
-          return folly::toPrettyJson(
-              summary.estimates
-                  ? Printer::toSummaryJson(plan, planAndStats.prediction)
-                  : Printer::toSummaryJson(plan));
-        }
-        return summary.estimates
-            ? Printer::toSummaryText(plan, planAndStats.prediction)
-            : Printer::toSummaryText(plan);
-      }
-      return planAndStats.toString();
+      return application::Explain::executable(planAndStats, format, settings);
     }
 
-    case presto::ExplainStatement::Type::kIo:
+    case Type::kGraph:
+      // Answered above.
       [[fallthrough]];
-    case presto::ExplainStatement::Type::kValidate:
+    case Type::kIo:
+      [[fallthrough]];
+    case Type::kValidate:
       // Answered in co_runExplainStatement(), which never calls this.
       VELOX_UNREACHABLE();
   }
@@ -2252,7 +2149,8 @@ folly::coro::Task<std::string> SqlQueryRunner::co_runExplainAnalyze(
     const connector::ConnectorContextPtr& context,
     QueryTiming& timing,
     std::shared_ptr<connector::SchemaResolver> schemaResolver,
-    std::vector<velox::Variant> placeholderValues) {
+    std::vector<velox::Variant> placeholderValues,
+    bool verbose) {
   auto queryCtx = newQuery(options);
   optimizer::PlanAndStats planAndStats;
   {
@@ -2292,7 +2190,7 @@ folly::coro::Task<std::string> SqlQueryRunner::co_runExplainAnalyze(
 
   std::stringstream out;
   out << printPlanWithStats(
-      *runner, planAndStats.prediction, options.debugMode);
+      *runner, planAndStats.prediction, verbose || options.debugMode);
 
   co_return out.str();
 }

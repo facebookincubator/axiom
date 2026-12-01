@@ -1679,6 +1679,17 @@ TEST_F(PrestoParserTest, explainSelect) {
 
     auto explainStatement = statement->as<ExplainStatement>();
     ASSERT_TRUE(explainStatement->isAnalyze());
+    ASSERT_FALSE(explainStatement->options().verbose);
+  }
+
+  // The parser carries VERBOSE with or without ANALYZE; the engine decides
+  // what it means.
+  {
+    auto statement = parseSql("EXPLAIN ANALYZE VERBOSE SELECT * FROM nation");
+    ASSERT_TRUE(statement->as<ExplainStatement>()->options().verbose);
+
+    statement = parseSql("EXPLAIN VERBOSE SELECT * FROM nation");
+    ASSERT_TRUE(statement->as<ExplainStatement>()->options().verbose);
   }
 
   {

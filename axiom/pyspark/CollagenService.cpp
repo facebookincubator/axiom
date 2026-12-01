@@ -16,12 +16,14 @@
 
 #include "axiom/pyspark/CollagenService.h"
 
+#include "axiom/application/Explain.h"
 #include "axiom/application/SessionProperties.h"
 #include "axiom/common/ConfigRegistry.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/optimizer/MultiFragmentPlanPrinter.h"
 #include "axiom/optimizer/OptimizerOptions.h"
 #include "axiom/optimizer/PlanAndStats.h"
+#include "axiom/pyspark/explain.pb.h" // @manual=fbcode//axiom/pyspark:explain_proto-cpp
 #include "axiom/pyspark/runners/Runner.h"
 #include "axiom/spark_connect/ArrowIpc.h"
 #include "axiom/spark_connect/ShowStringFormatter.h"
@@ -94,6 +96,18 @@ grpc::Status toStatus(const std::exception& e) {
         grpc::StatusCode::INVALID_ARGUMENT, veloxError->message());
   }
   return grpc::Status(grpc::StatusCode::INTERNAL, veloxError->message());
+}
+
+// Returns a result of one row and one column, 'name', with 'text'.
+velox::RowVectorPtr makeText(
+    std::string name,
+    std::string_view text,
+    velox::memory::MemoryPool* pool) {
+  auto result = velox::BaseVector::create<velox::RowVector>(
+      velox::ROW(std::move(name), velox::VARCHAR()), 1, pool);
+  result->childAt(0)->asFlatVector<velox::StringView>()->set(
+      0, velox::StringView(text));
+  return result;
 }
 
 } // namespace
@@ -192,9 +206,38 @@ grpc::Status CollagenService::ExecutePlan(
     grpc::ServerContext* context,
     const spark::connect::ExecutePlanRequest* request,
     grpc::ServerWriter<spark::connect::ExecutePlanResponse>* writer) {
-  // Set execute plan response structure.
   spark::connect::ExecutePlanResponse planResponse;
   planResponse.set_session_id(request->session_id());
+
+  // Spark Connect streams a result as a sequence of responses, each an Arrow
+  // IPC stream.
+  bool wroteResponse{false};
+  auto write = [&](const std::vector<velox::RowVectorPtr>& batches) {
+    uint64_t numRows{0};
+    auto buffer = spark_connect::ArrowIpc::serialize(batches, numRows);
+    auto* arrowBatch = planResponse.mutable_arrow_batch();
+    arrowBatch->set_data(buffer->data(), buffer->size());
+    arrowBatch->set_row_count(numRows);
+    if (!writer->Write(planResponse)) {
+      VELOX_FAIL("Client stopped reading the result");
+    }
+    wroteResponse = true;
+  };
+
+  // Returns the status of a request that failed with 'e' while it ran.
+  auto failed = [&](const std::exception& e) {
+    return context->IsCancelled() ? grpc::Status::CANCELLED : toStatus(e);
+  };
+
+  if (request->plan().has_command() &&
+      request->plan().command().has_extension()) {
+    try {
+      write({makeText("explain", axiomExplainText(*request), pool_.get())});
+      return grpc::Status::OK;
+    } catch (const std::exception& e) {
+      return failed(e);
+    }
+  }
 
   Query query;
   velox::RowTypePtr outputType;
@@ -216,21 +259,6 @@ grpc::Status CollagenService::ExecutePlan(
         planAndStats.plan, std::move(planAndStats.finishWrite), onBatch);
   };
 
-  // Spark Connect streams a result as a sequence of responses, each an Arrow
-  // IPC stream.
-  bool wroteResponse{false};
-  auto write = [&](const std::vector<velox::RowVectorPtr>& batches) {
-    uint64_t numRows{0};
-    auto buffer = spark_connect::ArrowIpc::serialize(batches, numRows);
-    auto* arrowBatch = planResponse.mutable_arrow_batch();
-    arrowBatch->set_data(buffer->data(), buffer->size());
-    arrowBatch->set_row_count(numRows);
-    if (!writer->Write(planResponse)) {
-      VELOX_FAIL("Client stopped reading the result");
-    }
-    wroteResponse = true;
-  };
-
   try {
     const auto& root = request->plan().root();
     if (root.has_show_string()) {
@@ -246,11 +274,7 @@ grpc::Status CollagenService::ExecutePlan(
           showString.num_rows(),
           showString.truncate(),
           showString.vertical());
-      auto textVector = velox::BaseVector::create<velox::RowVector>(
-          velox::ROW("show_string", velox::VARCHAR()), 1, pool_.get());
-      textVector->childAt(0)->asFlatVector<velox::StringView>()->set(
-          0, velox::StringView(text));
-      write({textVector});
+      write({makeText("show_string", text, pool_.get())});
     } else {
       run([&](velox::RowVectorPtr batch) { write({batch}); });
       // The client needs the schema even for a result with no rows.
@@ -260,10 +284,7 @@ grpc::Status CollagenService::ExecutePlan(
     }
     return grpc::Status::OK;
   } catch (const std::exception& e) {
-    if (context->IsCancelled()) {
-      return grpc::Status::CANCELLED;
-    }
-    return toStatus(e);
+    return failed(e);
   }
 }
 
@@ -324,7 +345,8 @@ grpc::Status CollagenService::AnalyzePlan(
 
 std::string CollagenService::explainText(
     const spark::connect::AnalyzePlanRequest& request) {
-  using Explain = spark::connect::AnalyzePlanRequest::Explain;
+  using SparkExplain = spark::connect::AnalyzePlanRequest::Explain;
+  using facebook::axiom::application::Explain;
   static constexpr std::string_view kLogical = "== Axiom Logical Plan ==\n";
   static constexpr std::string_view kOptimized = "== Axiom Optimized Plan ==\n";
   static constexpr std::string_view kSummary = "== Velox Plan Summary ==\n";
@@ -333,13 +355,13 @@ std::string CollagenService::explainText(
 
   const auto mode = request.explain().explain_mode();
   switch (mode) {
-    case Explain::EXPLAIN_MODE_UNSPECIFIED:
-    case Explain::EXPLAIN_MODE_SIMPLE:
-    case Explain::EXPLAIN_MODE_EXTENDED:
-    case Explain::EXPLAIN_MODE_COST:
-    case Explain::EXPLAIN_MODE_FORMATTED:
+    case SparkExplain::EXPLAIN_MODE_UNSPECIFIED:
+    case SparkExplain::EXPLAIN_MODE_SIMPLE:
+    case SparkExplain::EXPLAIN_MODE_EXTENDED:
+    case SparkExplain::EXPLAIN_MODE_COST:
+    case SparkExplain::EXPLAIN_MODE_FORMATTED:
       break;
-    case Explain::EXPLAIN_MODE_CODEGEN:
+    case SparkExplain::EXPLAIN_MODE_CODEGEN:
       VELOX_USER_FAIL(
           "df.explain mode codegen is not supported: Velox does not generate code");
     default:
@@ -352,17 +374,25 @@ std::string CollagenService::explainText(
       request.user_context().user_id(),
       translation.writeTarget.connectorProperties);
   const auto queryPlanner = planner(translation, query);
-  if (mode == Explain::EXPLAIN_MODE_COST) {
-    return fmt::format("{}{}", kOptimized, queryPlanner.toText());
+  if (mode == SparkExplain::EXPLAIN_MODE_COST) {
+    return fmt::format(
+        "{}{}",
+        kOptimized,
+        queryPlanner.explain(
+            {.type = facebook::axiom::ExplainOptions::Type::kOptimized}));
   }
 
   // Simple prints the physical plan; extended and formatted print a section
   // before it.
   const auto planAndStats = queryPlanner.toPlan(/*explain=*/true);
   std::string text;
-  if (mode == Explain::EXPLAIN_MODE_EXTENDED) {
-    text = fmt::format("{}{}\n\n", kLogical, translation.plan->toString());
-  } else if (mode == Explain::EXPLAIN_MODE_FORMATTED) {
+  if (mode == SparkExplain::EXPLAIN_MODE_EXTENDED) {
+    text = fmt::format(
+        "{}{}\n\n",
+        kLogical,
+        Explain::logical(
+            *translation.plan, facebook::axiom::ExplainOptions::Format::kText));
+  } else if (mode == SparkExplain::EXPLAIN_MODE_FORMATTED) {
     text = fmt::format(
         "{}{}\n\n",
         kSummary,
@@ -370,6 +400,74 @@ std::string CollagenService::explainText(
             *planAndStats.plan));
   }
   return fmt::format("{}{}{}", text, kPhysical, planAndStats.toString());
+}
+
+std::string CollagenService::axiomExplainText(
+    const spark::connect::ExecutePlanRequest& request) {
+  using facebook::axiom::ExplainOptions;
+  using facebook::axiom::application::Explain;
+
+  const auto& extension = request.plan().command().extension();
+  AxiomExplain axiomExplain;
+  const bool unpacked = extension.UnpackTo(&axiomExplain);
+  VELOX_USER_CHECK(
+      unpacked, "Command extension is not supported: {}", extension.type_url());
+  spark::connect::Plan plan;
+  const bool parsed = plan.ParseFromString(axiomExplain.plan());
+  VELOX_USER_CHECK(
+      parsed, "AxiomExplain plan must be a serialized spark.connect.Plan");
+
+  // A client that leaves the type or format unset gets the default.
+  const auto type = axiomExplain.type().empty()
+      ? std::optional{ExplainOptions{}.type}
+      : ExplainOptions::tryToType(axiomExplain.type());
+  VELOX_USER_CHECK(
+      type.has_value(),
+      "Unknown EXPLAIN type: {}. Expected one of: {}",
+      axiomExplain.type(),
+      ExplainOptions::allTypeNames());
+  const auto format = axiomExplain.format().empty()
+      ? std::optional{ExplainOptions{}.format}
+      : ExplainOptions::tryToFormat(axiomExplain.format());
+  VELOX_USER_CHECK(
+      format.has_value(),
+      "Unknown EXPLAIN format: {}. Expected one of: {}",
+      axiomExplain.format(),
+      ExplainOptions::allFormatNames());
+  ExplainOptions::Settings settings;
+  for (const auto& [name, value] : axiomExplain.settings()) {
+    settings.emplace(name, value);
+  }
+  const ExplainOptions options{
+      .type = *type,
+      .format = *format,
+      .settings = std::move(settings),
+      .analyze = axiomExplain.analyze(),
+      .verbose = axiomExplain.verbose(),
+  };
+  VELOX_USER_CHECK(
+      options.type != ExplainOptions::Type::kGraph,
+      "EXPLAIN type is not supported: {}",
+      options.type);
+  Explain::check(options);
+
+  const auto translation = translate(plan);
+  const auto query = startQuery(
+      request.session_id(),
+      request.user_context().user_id(),
+      translation.writeTarget.connectorProperties);
+  const auto queryPlanner = planner(translation, query);
+
+  if (options.analyze) {
+    auto planAndStats = queryPlanner.toPlan(/*explain=*/false);
+    return query.runner->analyze(
+        planAndStats.plan,
+        std::move(planAndStats.finishWrite),
+        planAndStats.prediction,
+        options.verbose);
+  }
+
+  return queryPlanner.explain(options);
 }
 
 grpc::Status CollagenService::Config(

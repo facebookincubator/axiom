@@ -660,7 +660,7 @@ class SqlQueryRunner {
 
   std::string runExplain(
       const facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
-      const presto::ExplainStatement& explainStatement,
+      const facebook::axiom::ExplainOptions& explainOptions,
       const RunOptions& options,
       const facebook::axiom::connector::ConnectorContextPtr& context,
       QueryTiming& timing,
@@ -680,7 +680,8 @@ class SqlQueryRunner {
           schemaResolver);
 
   // Runs 'logicalPlan', binding 'placeholderValues' to its placeholders, and
-  // returns its Velox plan with the runtime stats of each operator.
+  // returns its Velox plan with the runtime stats of each operator. 'verbose',
+  // or the debug mode of 'options', adds each operator's own counters.
   folly::coro::Task<std::string> co_runExplainAnalyze(
       const facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
       const RunOptions& options,
@@ -688,7 +689,8 @@ class SqlQueryRunner {
       QueryTiming& timing,
       std::shared_ptr<facebook::axiom::connector::SchemaResolver>
           schemaResolver,
-      std::vector<facebook::velox::Variant> placeholderValues);
+      std::vector<facebook::velox::Variant> placeholderValues,
+      bool verbose);
 
   // Runs SHOW STATS FOR (<query>): optimizes the inner query's logical plan
   // and returns per-column and table-level statistics as a VALUES result.
@@ -770,7 +772,8 @@ class SqlQueryRunner {
 
   // Runs a REFRESH VECTOR INDEX inside an index write and returns the
   // number of embeddings it wrote. Puts the text of its two plans in
-  // 'planString', with each operator's runtime stats if 'analyze'.
+  // 'planString', with each operator's runtime stats if 'analyze', and with
+  // its own counters too if 'verbose'.
   folly::coro::Task<facebook::velox::RowVectorPtr> co_runRefreshVectorIndex(
       const presto::RefreshVectorIndexStatement& refresh,
       std::string_view queryId,
@@ -778,7 +781,8 @@ class SqlQueryRunner {
       const facebook::axiom::connector::ConnectorContextPtr& context,
       QueryTiming& timing,
       std::string& planString,
-      bool analyze);
+      bool analyze,
+      bool verbose);
 
   // Executes a CREATE, DROP, or ALTER statement and returns its status message.
   folly::coro::Task<std::string> co_runDataDefinitionStatement(

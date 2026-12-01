@@ -2488,9 +2488,8 @@ SqlStatementPtr parseExplain(
       if (optionType == ExplainType::Type::kValidate) {
         return std::make_shared<ExplainStatement>(
             sqlStatement,
-            /*analyze=*/false,
-            ExplainStatement::Type::kValidate,
-            ExplainStatement::Format::kText);
+            facebook::axiom::ExplainOptions{
+                .type = ExplainStatement::Type::kValidate});
       }
       if (!explainType.has_value()) {
         explainType = optionType;
@@ -2506,9 +2505,8 @@ SqlStatementPtr parseExplain(
   if (explain.isAnalyze()) {
     return std::make_shared<ExplainStatement>(
         sqlStatement,
-        /*analyze=*/true,
-        ExplainStatement::Type::kExecutable,
-        ExplainStatement::Format::kText);
+        facebook::axiom::ExplainOptions{
+            .analyze = true, .verbose = explain.isVerbose()});
   }
 
   ExplainStatement::Type type{ExplainStatement::Type::kExecutable};
@@ -2553,7 +2551,12 @@ SqlStatementPtr parseExplain(
   }
 
   return std::make_shared<ExplainStatement>(
-      sqlStatement, /*analyze=*/false, type, format, std::move(settings));
+      sqlStatement,
+      facebook::axiom::ExplainOptions{
+          .type = type,
+          .format = format,
+          .settings = std::move(settings),
+          .verbose = explain.isVerbose()});
 }
 
 // Fails with a semantic error naming 'name' when 'table' is null.

@@ -15,9 +15,11 @@
 
 import contextlib
 import io
+import json
 import re
 from typing import Any
 
+from axiom.pyspark.explain import explain
 from pyspark.errors.exceptions.connect import SparkConnectGrpcException
 
 from .collagen_test_base import CollagenTest
@@ -71,3 +73,57 @@ class ExplainTest(CollagenTest):
             "df.explain mode codegen is not supported: Velox does not generate code",
         ):
             self.sections(mode="codegen")
+
+    def test_axiom_types(self) -> None:
+        """Axiom's EXPLAIN prints each type it supports."""
+        self.assertIn("Values", explain(self._df, type="logical"))
+        self.assertIn("digraph", explain(self._df, type="LOGICAL", format="graphviz"))
+        self.assertIn("Estimate", explain(self._df, type="optimized"))
+        self.assertIn("Fragment", explain(self._df))
+        self.assertIn("inputTableColumnInfos", json.loads(explain(self._df, type="io")))
+        self.assertEqual(explain(self._df, type="validate"), "true")
+
+    def test_axiom_settings(self) -> None:
+        """Settings pick the last optimizer pass and the summary of the
+        executable plan."""
+        translated = explain(
+            self._df, type="optimized", settings={"last_pass": "translate"}
+        )
+        self.assertNotIn("Estimate", translated)
+
+        summary = explain(self._df, format="json", settings={"detail": "summary"})
+        self.assertIn("fragments", json.loads(summary))
+
+    def test_axiom_analyze(self) -> None:
+        """EXPLAIN ANALYZE runs the query and prints the runtime statistics of
+        each operator."""
+        analyzed = explain(self._df, analyze=True)
+        self.assertIn("Output:", analyzed)
+        self.assertIn("Estimate:", analyzed)
+
+        # VERBOSE adds the counters particular to each operator, a line each.
+        verbose = explain(self._df, analyze=True, verbose=True)
+        self.assertGreater(len(verbose.splitlines()), len(analyzed.splitlines()))
+
+    def test_axiom_errors(self) -> None:
+        """An option Axiom's EXPLAIN does not support fails, naming it."""
+        cases: list[tuple[dict[str, Any], str]] = [
+            ({"type": "graph"}, "EXPLAIN type is not supported: GRAPH"),
+            ({"format": "yaml"}, "Unknown EXPLAIN format: YAML"),
+            ({"verbose": True}, "EXPLAIN VERBOSE must be used with ANALYZE"),
+            (
+                {"analyze": True, "type": "logical"},
+                "EXPLAIN ANALYZE must be TYPE EXECUTABLE in FORMAT TEXT",
+            ),
+            (
+                {"analyze": True, "format": "graphviz"},
+                "EXPLAIN ANALYZE must be TYPE EXECUTABLE in FORMAT TEXT",
+            ),
+            ({"type": "plan"}, "Unknown EXPLAIN type: PLAN"),
+            ({"format": "json"}, "Unsupported EXPLAIN format: JSON"),
+            ({"settings": {"x": "y"}}, "Unrecognized EXPLAIN setting"),
+        ]
+        for kwargs, message in cases:
+            with self.subTest(**kwargs):
+                with self.assertRaisesRegex(SparkConnectGrpcException, message):
+                    explain(self._df, **kwargs)

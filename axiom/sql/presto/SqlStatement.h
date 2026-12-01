@@ -19,6 +19,7 @@
 #include <folly/container/F14Map.h>
 #include "axiom/common/CatalogSchemaTableName.h"
 #include "axiom/common/Enums.h"
+#include "axiom/common/ExplainOptions.h"
 #include "axiom/common/SchemaProcedureName.h"
 #include "axiom/connectors/ConnectorSession.h"
 #include "axiom/connectors/TableDefinition.h"
@@ -790,84 +791,47 @@ class DropSchemaStatement : public SqlStatement {
 
 class ExplainStatement : public SqlStatement {
  public:
-  enum class Type {
-    /// Logical plan. Input to the optimizer.
-    kLogical,
-
-    /// Query graph.
-    kGraph,
-
-    /// Optimized physical plan.
-    kOptimized,
-
-    /// Executable Velox plan.
-    kExecutable,
-
-    /// IO plan: input/output tables and partition column constraints.
-    kIo,
-
-    /// Parse and analyze only, reporting whether the query is valid. Produces
-    /// no plan.
-    kValidate,
-  };
-
-  AXIOM_DECLARE_EMBEDDED_ENUM_NAME(Type);
-
-  enum class Format {
-    kText,
-    kGraphviz,
-    kJson,
-  };
-
-  AXIOM_DECLARE_EMBEDDED_ENUM_NAME(Format);
-
-  /// Settings written as `TYPE <type> WITH (name = 'value')`, keyed by name.
-  /// What a name means, and which types accept one, is for the engine running
-  /// the EXPLAIN to decide; the parser only carries them.
-  using Settings = folly::F14FastMap<std::string, std::string>;
+  using Type = facebook::axiom::ExplainOptions::Type;
+  using Format = facebook::axiom::ExplainOptions::Format;
+  using Settings = facebook::axiom::ExplainOptions::Settings;
 
   ExplainStatement(
       SqlStatementPtr statement,
-      bool analyze,
-      Type type,
-      Format format,
-      Settings settings = {})
+      facebook::axiom::ExplainOptions options)
       : SqlStatement(
             SqlStatementKind::kExplain,
             statement->views(),
             statement->referencedTables()),
         statement_{std::move(statement)},
-        analyze_{analyze},
-        type_{type},
-        format_{format},
-        settings_{std::move(settings)} {}
+        options_{std::move(options)} {}
 
   const SqlStatementPtr& statement() const {
     return statement_;
   }
 
+  const facebook::axiom::ExplainOptions& options() const {
+    return options_;
+  }
+
   bool isAnalyze() const {
-    return analyze_;
+    return options_.analyze;
   }
 
   Type type() const {
-    return type_;
+    return options_.type;
   }
 
   Format format() const {
-    return format_;
+    return options_.format;
   }
 
   const Settings& settings() const {
-    return settings_;
+    return options_.settings;
   }
 
  private:
   const SqlStatementPtr statement_;
-  const bool analyze_;
-  const Type type_;
-  const Format format_;
-  const Settings settings_;
+  const facebook::axiom::ExplainOptions options_;
 };
 
 /// Wraps a SELECT statement whose logical plan should be optimized to extract
@@ -970,5 +934,3 @@ class UseStatement : public SqlStatement {
 } // namespace axiom::sql::presto
 
 AXIOM_ENUM_FORMATTER(axiom::sql::presto::SqlStatementKind);
-AXIOM_EMBEDDED_ENUM_FORMATTER(axiom::sql::presto::ExplainStatement, Type);
-AXIOM_EMBEDDED_ENUM_FORMATTER(axiom::sql::presto::ExplainStatement, Format);

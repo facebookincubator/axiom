@@ -201,10 +201,11 @@ $ cat query.sql | ./axiom_sql --query ""
 
 ```
 SQL> explain select count(*) from nation;
+SQL> explain (type optimized with (last_pass = 'translate')) select count(*) from nation;
 ```
 
-Use `explain analyze` to execute the query and print the plan annotated with
-runtime statistics.
+[Explain.md](../docs/Explain.md) describes each EXPLAIN type, its formats and
+settings, and EXPLAIN ANALYZE.
 
 ## Timing Output
 
