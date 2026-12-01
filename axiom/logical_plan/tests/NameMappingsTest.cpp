@@ -205,9 +205,12 @@ TEST(NameMappingsTest, chainedMerge) {
 TEST(NameMappingsTest, markAmbiguous) {
   NameMappings mappings;
   mappings.add("x", "x_1");
+  EXPECT_TRUE(mappings.contains({.alias = std::nullopt, .name = "x"}));
   mappings.markAmbiguous({.alias = std::nullopt, .name = "x"});
 
   EXPECT_EQ(mappings.lookup("x"), std::nullopt);
+  // An ambiguous name is still in use.
+  EXPECT_TRUE(mappings.contains({.alias = std::nullopt, .name = "x"}));
 
   // A name that resolved to more than one column resolves to none, whatever
   // order the columns claiming it are added in.
@@ -223,6 +226,7 @@ TEST(NameMappingsTest, markAmbiguous) {
   // An unrelated name is unaffected, and 'reset' clears the mark.
   mappings.add("y", "y_1");
   EXPECT_EQ(mappings.lookup("y"), "y_1");
+  EXPECT_FALSE(mappings.contains({.alias = std::nullopt, .name = "z"}));
 
   mappings.reset();
   mappings.add("x", "x_4");

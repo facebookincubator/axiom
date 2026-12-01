@@ -369,7 +369,7 @@ class PlanBuilder {
   PlanBuilder& filter(const ExprApi& predicate);
 
   /// Adds a Project node that computes new columns, replacing the current
-  /// output. Use 'with' to append columns instead.
+  /// output, hidden columns included. Use 'with' to append columns instead.
   PlanBuilder& project(const std::vector<std::string>& projections) {
     return project(parse(projections));
   }
@@ -383,6 +383,16 @@ class PlanBuilder {
   PlanBuilder& project(std::initializer_list<ExprApi> projections) {
     return project(std::vector<ExprApi>{projections});
   }
+
+  /// Similar to 'project', but the output also has the input's hidden columns,
+  /// after 'projections', so steps above can still refer to them by name. They
+  /// stay hidden. A projection that reads a hidden column as is outputs it as
+  /// a visible column instead. A projection whose name, qualified or not, is
+  /// also a hidden column's name takes precedence: that hidden column is
+  /// dropped. So is a hidden column with no name, such as one whose name two
+  /// joined inputs share.
+  PlanBuilder& projectWithHiddenColumns(
+      const std::vector<ExprApi>& projections);
 
   /// An alias for 'project'.
   PlanBuilder& map(const std::vector<std::string>& projections) {
@@ -1053,6 +1063,12 @@ class PlanBuilder {
       std::vector<std::string>& outputNames,
       std::vector<ExprPtr>& exprs,
       NameMappings& mappings);
+
+  // Adds a Project node computing 'projections', followed by the input's
+  // hidden columns if 'keepHiddenColumns'. See projectWithHiddenColumns.
+  PlanBuilder& addProject(
+      const std::vector<ExprApi>& projections,
+      bool keepHiddenColumns);
 
   void resolveAggregates(
       const std::vector<ExprApi>& aggregates,
