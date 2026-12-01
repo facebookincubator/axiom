@@ -26,7 +26,7 @@
 #include "axiom/logical_plan/Expr.h"
 #include "axiom/logical_plan/NameMappings.h"
 #include "axiom/spark_connect/ArrowIpc.h"
-#include "axiom/spark_connect/SparkVeloxConverter.h"
+#include "axiom/spark_connect/SparkTypes.h"
 #include "axiom/sql/spark/SparkFunctions.h"
 #include "axiom/sql/spark/SparkSqlParser.h"
 #include "velox/common/base/Exceptions.h"
@@ -373,12 +373,32 @@ void SparkToAxiom::visit(
   aliasOutputs_[splitTableName(identifier).back()].push_back(scope_);
 }
 
+namespace {
+
+// Returns the row type of a local relation's schema. The schema is JSON when it
+// is an object, as StructType.json() writes it, and DDL otherwise. A DDL type
+// that is not a struct gives one column named 'value'.
+velox::RowTypePtr toRowType(std::string_view schema) {
+  const std::string_view trimmed = folly::trimWhitespace(schema);
+  if (trimmed.starts_with('{')) {
+    auto type = velox::asRowType(SparkTypes::parseJsonType(trimmed));
+    VELOX_USER_CHECK_NOT_NULL(
+        type, "A JSON schema must be a struct: {}", schema);
+    return type;
+  }
+  auto type = sql::spark::SparkSqlParser::parseSchema(trimmed);
+  if (type->isRow()) {
+    return velox::asRowType(type);
+  }
+  return velox::ROW("value", std::move(type));
+}
+
+} // namespace
+
 void SparkToAxiom::visit(
     const spark::connect::LocalRelation& localRelation,
     SparkPlanVisitorContext& context) {
-  auto type = velox::asRowType(
-      SparkVeloxConverter::parseJsonType(localRelation.schema()));
-  VELOX_USER_CHECK_NOT_NULL(type, "Top-level type must be a of type 'struct'");
+  const auto type = toRowType(localRelation.schema());
 
   auto arrowBuffer = arrow::Buffer::Wrap(
       localRelation.data().data(), localRelation.data().size());
@@ -391,6 +411,27 @@ void SparkToAxiom::visit(
 
   builder_.emplace(newBuilder());
   builder_->values(vectors);
+
+  // The schema decides the names and types of the columns: rows that differ
+  // are renamed and cast to it.
+  const auto& dataType = vectors.front()->type()->asRow();
+  if (dataType != *type) {
+    VELOX_USER_CHECK_EQ(
+        dataType.size(),
+        type->size(),
+        "The rows of a local relation must have as many columns as its schema");
+    const auto columns = columnsOf(*builder_, /*hidden=*/false);
+    std::vector<ExprApi> projections;
+    projections.reserve(type->size());
+    for (uint32_t i = 0; i < type->size(); ++i) {
+      ExprApi column = lp::Col(columns[i].id);
+      if (*dataType.childAt(i) != *type->childAt(i)) {
+        column = lp::Cast(type->childAt(i), column);
+      }
+      projections.push_back(column.as(type->nameOf(i)));
+    }
+    builder_->project(projections);
+  }
   finishRelation(context);
 }
 
@@ -1103,8 +1144,7 @@ void SparkToAxiom::visit(
     const spark::connect::Expression::Literal& literal,
     SparkPlanVisitorContext& /*context*/) {
   expr_ = lp::Lit(
-      *SparkVeloxConverter::toVariant(literal),
-      SparkVeloxConverter::toVeloxType(literal));
+      *SparkTypes::toVariant(literal), SparkTypes::toVeloxType(literal));
 }
 
 namespace {
@@ -1289,7 +1329,7 @@ void SparkToAxiom::visit(
 
   velox::TypePtr targetType;
   if (cast.has_type()) {
-    targetType = SparkVeloxConverter::toVeloxType(cast.type());
+    targetType = SparkTypes::toVeloxType(cast.type());
   } else if (cast.has_type_str()) {
     targetType = sql::spark::SparkSqlParser::parseDataType(cast.type_str());
   } else {
@@ -1338,7 +1378,7 @@ void SparkToAxiom::visit(
               .pythonVersion = udf.python_ver(),
               .deterministic = function.deterministic(),
           }),
-          SparkVeloxConverter::toVeloxType(udf.output_type())});
+          SparkTypes::toVeloxType(udf.output_type())});
   expr_ = lp::Call(std::move(name), args);
 }
 

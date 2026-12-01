@@ -175,6 +175,20 @@ def cases(t: DataFrame, spark: SparkSession) -> None:
         )
     )
 
+    # A return type written as DDL.
+    case(
+        t.select(
+            t.id,
+            F.udf(lambda v: v * 2 if v is not None else None, "int")(t.i).alias("i"),
+            F.udf(lambda v: [v] if v is not None else None, "array<string>")(t.s).alias(
+                "a"
+            ),
+            F.udf(lambda v: (v, 1) if v is not None else None, "s: string, n: int")(
+                t.s
+            ).alias("st"),
+        )
+    )
+
     # A function of several arguments, and one of none.
     concat = F.udf(lambda s, i: f"{s}-{i}", StringType())
     case(

@@ -121,6 +121,45 @@ TEST_F(SparkSqlParserTest, dataTypes) {
       "Decimal precision must be between 1 and 38");
 }
 
+TEST_F(SparkSqlParserTest, schema) {
+  auto expectType = [](std::string_view sql, const TypePtr& expected) {
+    SCOPED_TRACE(sql);
+    VELOX_EXPECT_EQ_TYPES(SparkSqlParser::parseSchema(sql), expected);
+  };
+
+  expectType(
+      "id bigint NOT NULL, `full name` string COMMENT 'x', tags array<int>",
+      ROW({"id", "full name", "tags"},
+          {BIGINT(), VARCHAR(), ARRAY(INTEGER())}));
+  expectType("id int, id string", ROW({"id", "id"}, {INTEGER(), VARCHAR()}));
+
+  // The fields of a struct, with or without 'struct<>' around them.
+  expectType(
+      "struct<a: int NOT NULL COMMENT 'x', b: string>",
+      ROW({"a", "b"}, {INTEGER(), VARCHAR()}));
+  expectType(
+      "a: int NOT NULL COMMENT 'x', b: string",
+      ROW({"a", "b"}, {INTEGER(), VARCHAR()}));
+
+  expectType("array<int>", ARRAY(INTEGER()));
+
+  VELOX_ASSERT_USER_THROW(
+      SparkSqlParser::parseSchema("a decimal(266, 2)"),
+      "Decimal precision must be between 1 and 38");
+  VELOX_ASSERT_USER_THROW(
+      SparkSqlParser::parseSchema("a int,"),
+      "Syntax error at line 1, position 7: mismatched input '<EOF>'");
+  VELOX_ASSERT_USER_THROW(
+      SparkSqlParser::parseSchema("my-col int"),
+      "Unquoted identifier must not contain '-': my-col");
+  VELOX_ASSERT_USER_THROW(
+      SparkSqlParser::parseSchema("a int /* x"),
+      "Syntax error: unclosed bracketed comment");
+  VELOX_ASSERT_USER_THROW(
+      SparkSqlParser::parseSchema("int /* x"),
+      "Syntax error: unclosed bracketed comment");
+}
+
 TEST_F(SparkSqlParserTest, errors) {
   VELOX_ASSERT_USER_THROW(parse("a +"), "Syntax error at line 1, position 4");
   VELOX_ASSERT_THROW(

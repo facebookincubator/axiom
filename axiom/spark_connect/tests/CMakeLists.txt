@@ -12,17 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-add_executable(axiom_spark_velox_converter_test SparkVeloxConverterTest.cpp)
+add_executable(axiom_spark_types_test SparkTypesTest.cpp)
 
 target_link_libraries(
-  axiom_spark_velox_converter_test
+  axiom_spark_types_test
   axiom_spark_connect
   velox_type
   GTest::gtest
   GTest::gtest_main
 )
 
-add_test(NAME axiom_spark_velox_converter_test COMMAND axiom_spark_velox_converter_test)
+add_test(NAME axiom_spark_types_test COMMAND axiom_spark_types_test)
 
 add_executable(axiom_spark_conf_test SparkConfTest.cpp)
 

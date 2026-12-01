@@ -118,3 +118,23 @@ def cases(
 
     # Types inferred from Python values.
     case(spark.createDataFrame([Row(id=1, name="Alice", age=30.5)]))
+
+    # A schema written as DDL names the columns and gives their types.
+    case(spark.createDataFrame([(1, "a")], "id int, name string"))
+    case(spark.createDataFrame([(1, "a")], "id: int, name: string"))
+    case(spark.createDataFrame([(1, "a")], "struct<id: int, name: string>"))
+    case(spark.createDataFrame([(1, "a")], "id int, id string"))
+
+    case(
+        spark.createDataFrame(
+            [(1, ["x"], {"k": 1.5}, (2, "y"))],
+            "id bigint, tags array<string>, scores map<string, double>, "
+            "s struct<n: int, label: string>",
+        )
+    )
+
+    # A single type names the one column 'value'.
+    case(spark.createDataFrame([1, 2], "int"))
+
+    # A None value takes its column's type from the schema.
+    case(spark.createDataFrame([(1, None)], "id int, nothing string"))

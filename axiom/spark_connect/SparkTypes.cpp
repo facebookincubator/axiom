@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "axiom/spark_connect/SparkVeloxConverter.h"
+#include "axiom/spark_connect/SparkTypes.h"
 #include <fmt/format.h>
 #include <folly/String.h>
 #include <folly/json.h>
@@ -26,7 +26,7 @@ using namespace facebook;
 namespace axiom::spark_connect {
 
 // static
-velox::TypePtr SparkVeloxConverter::toVeloxType(
+velox::TypePtr SparkTypes::toVeloxType(
     const spark::connect::DataType& sparkType) {
   static std::unordered_map<int32_t, velox::TypePtr> sparkToVeloxType = {
       {spark::connect::DataType::kNull, velox::UNKNOWN()},
@@ -79,7 +79,7 @@ velox::TypePtr SparkVeloxConverter::toVeloxType(
 
 // Returns the Velox type for a particular Spark literal.
 // static
-velox::TypePtr SparkVeloxConverter::toVeloxType(
+velox::TypePtr SparkTypes::toVeloxType(
     const spark::connect::Expression::Literal& literal) {
   static std::unordered_map<int32_t, velox::TypePtr> literalToType = {
       {spark::connect::Expression::Literal::kNull, velox::UNKNOWN()},
@@ -118,7 +118,7 @@ velox::TypePtr SparkVeloxConverter::toVeloxType(
 }
 
 // static
-std::shared_ptr<velox::Variant> SparkVeloxConverter::toVariant(
+std::shared_ptr<velox::Variant> SparkTypes::toVariant(
     const spark::connect::Expression::Literal& literal) {
   switch (literal.literal_type_case()) {
     case spark::connect::Expression::Literal::kNull:
@@ -247,7 +247,7 @@ velox::TypePtr jsonToVeloxType(const folly::dynamic& obj) {
 } // namespace
 
 // static
-velox::TypePtr SparkVeloxConverter::parseJsonType(std::string_view json) {
+velox::TypePtr SparkTypes::parseJsonType(std::string_view json) {
   try {
     return jsonToVeloxType(folly::parseJson(json));
   } catch (const folly::json::parse_error& e) {
@@ -256,8 +256,7 @@ velox::TypePtr SparkVeloxConverter::parseJsonType(std::string_view json) {
 }
 
 // static
-spark::connect::DataType SparkVeloxConverter::toSparkType(
-    const velox::TypePtr& type) {
+spark::connect::DataType SparkTypes::toSparkType(const velox::TypePtr& type) {
   spark::connect::DataType result;
   if (type->isDate()) {
     result.mutable_date();
@@ -425,8 +424,7 @@ void appendTree(
 } // namespace
 
 // static
-std::string SparkVeloxConverter::toTreeString(
-    const spark::connect::DataType& schema) {
+std::string SparkTypes::toTreeString(const spark::connect::DataType& schema) {
   VELOX_CHECK(schema.has_struct_(), "A schema must be a struct");
   std::string out = "root\n";
   appendTree(schema, " |", out);

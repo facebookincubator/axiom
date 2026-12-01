@@ -23,7 +23,6 @@ runs. A new gap takes the next number.
 | GC3 | Implicit type coercion follows Presto's rules |
 | GC4 | Aggregate and window functions are a mix of Spark's and Presto's |
 | GF5 | `exists()` with a lambda fails |
-| GF6 | `createDataFrame` with a DDL schema string fails |
 | GF7 | Sort and filter on a column a projection dropped fail |
 | GF8 | `explode_outer` and `posexplode_outer` fail |
 | GF9 | A join on USING columns fails |
@@ -45,6 +44,8 @@ runs. A new gap takes the next number.
 | GF27 | Setting a session time zone other than UTC, or case-insensitive column names, fails |
 | GF28 | `df.writeTo` fails for `replace`, `createOrReplace`, `overwrite`, partition transforms other than `bucket`, and table properties |
 | GF29 | Appending to a partition that exists fails |
+| GC30 | Every column is nullable and has no metadata |
+| GC31 | `createDataFrame` casts values that do not fit a DDL schema |
 
 ## Details
 
@@ -85,15 +86,6 @@ Spark returns whether any element satisfies the lambda.
 
 Velox registers Spark's function under the name `exists`, and the Axiom logical
 plan reserves that name for the EXISTS special form.
-
-### GF6: `createDataFrame` with a DDL schema string fails
-
-```python
-spark.createDataFrame([(1, "x")], "a BIGINT, b STRING")
-```
-
-Collagen fails to parse the schema: it reads only the JSON form of a local
-relation's schema. A `StructType` schema or a list of column names works.
 
 ### GF7: Sort and filter on a column a projection dropped fail
 
@@ -336,3 +328,27 @@ df.writeTo("t").append()
 Collagen fails when `df` has rows for a partition `t` already has. It appends
 rows only to new partitions. `overwritePartitions` replaces the rows of the
 partitions it writes.
+
+### GC30: Every column is nullable and has no metadata
+
+```python
+spark.range(1).schema
+spark.createDataFrame([(1, "a")], "id int NOT NULL, name string COMMENT 'x'")
+```
+
+In Collagen's `df.schema`, every field is nullable and has empty metadata.
+Spark derives whether each column can be null, so `range`'s `id` is not
+nullable, and keeps a column's metadata, such as the comment of a table column
+or one a schema declares: `name` has `{"comment": "x"}`. Collagen's plans carry
+only the name and type of each column.
+
+### GC31: `createDataFrame` casts values that do not fit a DDL schema
+
+```python
+spark.createDataFrame([("12",)], "id int")
+spark.createDataFrame([(None,)], "id int NOT NULL")
+```
+
+Collagen casts each value to its column's type and accepts a None in a NOT NULL
+column: it returns 12 and NULL. Spark fails on a value whose type does not fit
+the column, other than a narrower integer, and on a None in a NOT NULL column.
