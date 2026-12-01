@@ -173,6 +173,35 @@ class TestTableLayout : public TableLayout {
 
   std::span<const Column* const> discretePredicateColumns() const override;
 
+  /// Makes co_estimateStats fail with 'message', as a connector whose
+  /// metastore is unreachable would.
+  void setEstimateStatsError(std::string message) {
+    estimateStatsError_ = std::move(message);
+  }
+
+  folly::coro::Task<std::optional<FilteredTableStats>> co_estimateStats(
+      ConnectorSessionPtr session,
+      velox::connector::ConnectorTableHandlePtr tableHandle,
+      velox::core::ExpressionEvaluator& evaluator,
+      std::vector<std::string> columns,
+      const FilterSelectivityEstimator& estimator) const override;
+
+  /// Makes co_summarizeScan return 'summary' for every scan.
+  void setScanSummary(ScanSummary summary) {
+    scanSummary_ = std::move(summary);
+  }
+
+  /// Makes co_summarizeScan fail with 'message'.
+  void setSummarizeScanError(std::string message) {
+    summarizeScanError_ = std::move(message);
+  }
+
+  folly::coro::Task<std::optional<ScanSummary>> co_summarizeScan(
+      ConnectorSessionPtr session,
+      velox::connector::ConnectorTableHandlePtr tableHandle,
+      velox::core::ExpressionEvaluator& evaluator,
+      size_t maxPartitionNames) const override;
+
   std::unique_ptr<DiscretePredicates> discretePredicates(
       const ConnectorSessionPtr& session,
       const std::vector<const Column*>& columns,
@@ -209,6 +238,9 @@ class TestTableLayout : public TableLayout {
   std::vector<const Column*> discreteValueColumns_;
   std::vector<velox::Variant> discreteValues_;
   std::shared_ptr<const PartitionType> partitionType_;
+  std::optional<std::string> estimateStatsError_;
+  std::optional<ScanSummary> scanSummary_;
+  std::optional<std::string> summarizeScanError_;
 };
 
 /// RowVectors are appended using the addData() interface and the vector
@@ -372,6 +404,24 @@ class TestTable : public Table {
       const std::vector<std::string>& columnNames,
       const std::vector<velox::Variant>& values) {
     exportedLayout_->setDiscreteValues(columnNames, values);
+    return *this;
+  }
+
+  /// See TestTableLayout::setEstimateStatsError. Returns this table.
+  TestTable& setEstimateStatsError(std::string message) {
+    exportedLayout_->setEstimateStatsError(std::move(message));
+    return *this;
+  }
+
+  /// See TestTableLayout::setScanSummary. Returns this table.
+  TestTable& setScanSummary(ScanSummary summary) {
+    exportedLayout_->setScanSummary(std::move(summary));
+    return *this;
+  }
+
+  /// See TestTableLayout::setSummarizeScanError. Returns this table.
+  TestTable& setSummarizeScanError(std::string message) {
+    exportedLayout_->setSummarizeScanError(std::move(message));
     return *this;
   }
 

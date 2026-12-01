@@ -668,11 +668,13 @@ class SqlQueryRunner {
           schemaResolver = nullptr,
       const std::vector<facebook::velox::Variant>& placeholderValues = {});
 
-  // Optimizes 'logicalPlan' and renders EXPLAIN (TYPE IO) output. Synchronous
-  // (no execution), so it is kept out of the co_run() coroutine chain.
+  // Optimizes 'logicalPlan' and renders EXPLAIN (TYPE IO) output, with each
+  // input table's connector estimate when 'estimates' is set. Synchronous (no
+  // execution), so it is kept out of the co_run() coroutine chain.
   std::string runExplainIo(
       const presto::SqlStatement& statement,
       const facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
+      bool estimates,
       const RunOptions& options,
       const facebook::axiom::connector::ConnectorContextPtr& context,
       QueryTiming& timing,

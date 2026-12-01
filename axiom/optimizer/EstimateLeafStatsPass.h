@@ -16,6 +16,10 @@
 
 #pragma once
 
+#include <vector>
+
+#include <folly/ExceptionWrapper.h>
+
 #include "axiom/optimizer/Node.h"
 #include "axiom/optimizer/OptimizerSession.h"
 #include "velox/core/QueryCtx.h"
@@ -28,6 +32,35 @@ class Builder;
 /// subtrees.
 class EstimateLeafStatsPass {
  public:
+  /// Outcome of the connector statistics request for one Scan.
+  struct ScanEstimate {
+    ScanCP scan{nullptr};
+
+    /// The error the connector raised. The scan's BaseTable then keeps the
+    /// statistics it had.
+    folly::exception_wrapper error;
+
+    /// True when the connector returned statistics, which are now in the
+    /// scan's BaseTable.
+    bool hasStats{false};
+
+    /// True when metadata proves that the scan reads no rows.
+    bool isKnownEmpty{false};
+  };
+
+  /// For each Scan reachable from 'root', calls
+  /// `TableLayout::co_estimateStats` with the handle its `Scan` points at, all
+  /// concurrently, and writes the result into the scan's `BaseTable` and
+  /// columns as run() describes. Returns the outcome of each request in scan
+  /// order. An error the connector raises is returned for its scan instead of
+  /// thrown, so the other scans' results stay usable; an error preparing the
+  /// requests is thrown. Each Scan must have a read handle, so 'root' must have
+  /// gone through filter pushdown with connector pushdown offered.
+  static std::vector<ScanEstimate> estimateScans(
+      NodeCP root,
+      const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
+      const OptimizerSession& session);
+
   /// For each Scan reachable from 'root', calls
   /// `TableLayout::co_estimateStats` with the handle its `Scan` points at, and
   /// writes the post-filter row count into `BaseTable::filteredCardinality` and

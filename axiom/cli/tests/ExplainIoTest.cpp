@@ -19,6 +19,8 @@
 #include <gtest/gtest.h>
 
 #include "axiom/cli/tests/SqlQueryRunnerTestBase.h"
+#include "velox/common/base/tests/GTestUtils.h"
+#include "velox/exec/tests/utils/TempDirectoryPath.h"
 
 using namespace facebook::velox;
 
@@ -140,6 +142,131 @@ TEST_P(ExplainIoTest, inputAndOutputTables) {
           }
         ]
       })"));
+}
+
+// Estimates are planned by optimizer v2 only. The test connector estimates
+// nothing, so each table's estimate is incomplete and has no counts.
+TEST_P(ExplainIoTest, estimates) {
+  testConnector_->addTpchTables();
+
+  auto explain = [&](std::string_view sql) {
+    auto result = run(sql);
+    VELOX_CHECK(result.message.has_value());
+    return folly::parseJson(result.message.value());
+  };
+
+  const auto query = "SELECT * FROM nation, region";
+  EXPECT_FALSE(explain(fmt::format("EXPLAIN (TYPE IO) {}", query))
+                   .count("totalEstimate"));
+  EXPECT_FALSE(
+      explain(
+          fmt::format("EXPLAIN (TYPE IO WITH (estimates = 'false')) {}", query))
+          .count("totalEstimate"));
+
+  const auto sql =
+      fmt::format("EXPLAIN (TYPE IO WITH (estimates = 'true')) {}", query);
+  if (!useV2_) {
+    VELOX_ASSERT_USER_THROW(
+        run(sql), "EXPLAIN (TYPE IO) estimates require optimizer v2");
+    return;
+  }
+
+  const auto incomplete = folly::parseJson(R"({"complete": false})");
+  auto json = explain(sql);
+  ASSERT_EQ(json["inputTableColumnInfos"].size(), 2);
+  for (const auto& tableInfo : json["inputTableColumnInfos"]) {
+    EXPECT_EQ(tableInfo["estimate"], incomplete);
+  }
+  EXPECT_EQ(json["totalEstimate"], incomplete);
+
+  // A query without tables reads nothing, which is known exactly.
+  EXPECT_EQ(
+      explain("EXPLAIN (TYPE IO WITH (estimates = 'true')) SELECT 1")
+          ["totalEstimate"],
+      folly::parseJson(R"({
+        "outputRowCount": 0,
+        "inputRowCount": 0,
+        "inputSizeInBytes": 0,
+        "totalSizeInBytes": 0,
+        "numSplits": 0,
+        "complete": true
+      })"));
+}
+
+// A connector error leaves the table's estimate incomplete and is reported
+// with it, rather than failing the EXPLAIN.
+TEST_P(ExplainIoTest, estimateError) {
+  testConnector_->addTable("t", ROW({"a"}, {BIGINT()}))
+      ->setEstimateStatsError("Metastore is unavailable");
+
+  const auto sql =
+      "EXPLAIN (TYPE IO WITH (estimates = 'true')) SELECT * FROM t";
+  if (!useV2_) {
+    VELOX_ASSERT_USER_THROW(
+        run(sql), "EXPLAIN (TYPE IO) estimates require optimizer v2");
+    return;
+  }
+
+  auto result = run(sql);
+  ASSERT_TRUE(result.message.has_value());
+  const auto json = folly::parseJson(result.message.value());
+  EXPECT_EQ(json["inputTableColumnInfos"][0]["estimate"], folly::parseJson(R"({
+        "complete": false,
+        "errors": ["Metastore is unavailable"]
+      })"));
+  EXPECT_EQ(json["totalEstimate"], folly::parseJson(R"({"complete": false})"));
+}
+
+// A table whose scan summary fails has unknown partitions, so the total leaves
+// out the partitions of the other tables too.
+TEST_P(ExplainIoTest, summarizeError) {
+  testConnector_->addTable("t", ROW({"a"}, {BIGINT()}))
+      ->setScanSummary({
+          .numPartitions = 2,
+          .partitionNames = {"ds=1", "ds=2"},
+          .totalSizeInBytes = 100,
+      });
+  testConnector_->addTable("u", ROW({"b"}, {BIGINT()}))
+      ->setSummarizeScanError("Metastore is unavailable");
+
+  const auto sql =
+      "EXPLAIN (TYPE IO WITH (estimates = 'true')) SELECT * FROM t, u";
+  if (!useV2_) {
+    VELOX_ASSERT_USER_THROW(
+        run(sql), "EXPLAIN (TYPE IO) estimates require optimizer v2");
+    return;
+  }
+
+  auto result = run(sql);
+  ASSERT_TRUE(result.message.has_value());
+  const auto json = folly::parseJson(result.message.value());
+  ASSERT_EQ(json["inputTableColumnInfos"].size(), 2);
+  EXPECT_EQ(json["inputTableColumnInfos"][0]["estimate"], folly::parseJson(R"({
+        "totalSizeInBytes": 100,
+        "numPartitions": 2,
+        "partitionNames": ["ds=1", "ds=2"],
+        "partitionNamesTruncated": false,
+        "complete": false
+      })"));
+  EXPECT_EQ(json["inputTableColumnInfos"][1]["estimate"], folly::parseJson(R"({
+        "complete": false,
+        "errors": ["Metastore is unavailable"]
+      })"));
+  EXPECT_EQ(json["totalEstimate"], folly::parseJson(R"({"complete": false})"));
+}
+
+TEST_P(ExplainIoTest, invalidSettings) {
+  testConnector_->addTpchTables();
+
+  VELOX_ASSERT_USER_THROW(
+      run("EXPLAIN (TYPE IO WITH (estimate = 'true')) SELECT * FROM nation"),
+      "Unrecognized EXPLAIN setting. Accepted settings: estimates");
+  VELOX_ASSERT_USER_THROW(
+      run("EXPLAIN (TYPE IO WITH (estimates = 'yes')) SELECT * FROM nation"),
+      "Invalid estimates value. Expected: true or false");
+  VELOX_ASSERT_USER_THROW(
+      run("EXPLAIN (TYPE IO WITH (estimates = 'TRUE')) SELECT * FROM nation"),
+      "Invalid estimates value. Expected: true or false");
 }
 
 TEST_P(ExplainIoTest, columnConstraints) {
@@ -939,6 +1066,213 @@ INSTANTIATE_TEST_SUITE_P(
     [](const ::testing::TestParamInfo<bool>& info) {
       return info.param ? "v2" : "v1";
     });
+
+// Estimates over a local Hive connector, which estimates from the row counts it
+// writes with each partition.
+class ExplainIoEstimatesTest : public SqlQueryRunnerTestBase {
+ protected:
+  void SetUp() override {
+    dataPath_ = exec::test::TempDirectoryPath::create();
+    runner_ = makeLocalHiveRunner(dataPath_->getPath());
+
+    // 10 rows in each of the partitions ds=0, ds=1 and ds=2.
+    run("CREATE TABLE t WITH (partitioned_by = ARRAY['ds']) AS "
+        "SELECT x, CAST(x % 3 AS VARCHAR) AS ds "
+        "FROM UNNEST(sequence(1, 30)) AS u(x)");
+  }
+
+  folly::dynamic explain(std::string_view query) {
+    auto result = run(
+        fmt::format("EXPLAIN (TYPE IO WITH (estimates = 'true')) {}", query));
+    VELOX_CHECK(result.message.has_value());
+    return folly::parseJson(result.message.value());
+  }
+
+  std::shared_ptr<exec::test::TempDirectoryPath> dataPath_;
+};
+
+// Each table's estimate covers the partitions its filter selects; the total
+// adds up the tables.
+TEST_F(ExplainIoEstimatesTest, partitions) {
+  // BIGINT 'x' is the only data column: 8 bytes a row.
+  const auto json = explain("SELECT * FROM t WHERE ds IN ('1', '2')");
+  ASSERT_EQ(json["inputTableColumnInfos"].size(), 1);
+  EXPECT_EQ(json["inputTableColumnInfos"][0]["estimate"], folly::parseJson(R"({
+        "outputRowCount": 20,
+        "inputRowCount": 20,
+        "inputSizeInBytes": 160,
+        "totalSizeInBytes": 160,
+        "numSplits": 3,
+        "numPartitions": 2,
+        "partitionNames": ["ds=1", "ds=2"],
+        "partitionNamesTruncated": false,
+        "complete": true
+      })"));
+  EXPECT_EQ(json["totalEstimate"], folly::parseJson(R"({
+        "outputRowCount": 20,
+        "inputRowCount": 20,
+        "inputSizeInBytes": 160,
+        "totalSizeInBytes": 160,
+        "numSplits": 3,
+        "numPartitions": 2,
+        "complete": true
+      })"));
+
+  // A filter on a data column reduces the rows produced, not those read.
+  EXPECT_EQ(
+      explain("SELECT * FROM t WHERE x > 25")["totalEstimate"],
+      folly::parseJson(R"({
+        "outputRowCount": 5,
+        "inputRowCount": 30,
+        "inputSizeInBytes": 240,
+        "totalSizeInBytes": 240,
+        "numSplits": 3,
+        "numPartitions": 3,
+        "complete": true
+      })"));
+}
+
+// A scan that selects no partition reads nothing, which is known exactly, even
+// when a row's size is not.
+TEST_F(ExplainIoEstimatesTest, knownEmpty) {
+  run("CREATE TABLE s WITH (partitioned_by = ARRAY['ds']) AS "
+      "SELECT CAST(x AS VARCHAR) AS name, CAST(x % 3 AS VARCHAR) AS ds "
+      "FROM UNNEST(sequence(1, 30)) AS u(x)");
+  EXPECT_EQ(
+      explain("SELECT * FROM s WHERE ds = '9'")["inputTableColumnInfos"][0]
+                                               ["estimate"],
+      folly::parseJson(R"({
+        "outputRowCount": 0,
+        "inputRowCount": 0,
+        "inputSizeInBytes": 0,
+        "totalSizeInBytes": 0,
+        "numSplits": 0,
+        "numPartitions": 0,
+        "partitionNames": [],
+        "partitionNamesTruncated": false,
+        "complete": true
+      })"));
+
+  // A partitioned table with no partitions selects none.
+  run("CREATE TABLE empty (x BIGINT, ds VARCHAR) "
+      "WITH (partitioned_by = ARRAY['ds'])");
+  const auto estimate =
+      explain("SELECT * FROM empty")["inputTableColumnInfos"][0]["estimate"];
+  EXPECT_EQ(estimate["numPartitions"], 0);
+  EXPECT_EQ(estimate["partitionNames"], folly::dynamic::array());
+}
+
+// Rows and bytes add up over the scans of a table, since each scan reads them;
+// a partition both scans select counts once.
+TEST_F(ExplainIoEstimatesTest, sameTableTwice) {
+  const auto json =
+      explain("SELECT * FROM t a, t b WHERE a.ds = '1' AND b.ds IN ('1', '2')");
+  ASSERT_EQ(json["inputTableColumnInfos"].size(), 1);
+  EXPECT_EQ(json["inputTableColumnInfos"][0]["estimate"], folly::parseJson(R"({
+        "outputRowCount": 30,
+        "inputRowCount": 30,
+        "inputSizeInBytes": 240,
+        "totalSizeInBytes": 240,
+        "numSplits": 6,
+        "numPartitions": 2,
+        "partitionNames": ["ds=1", "ds=2"],
+        "partitionNamesTruncated": false,
+        "complete": true
+      })"));
+}
+
+// TABLESAMPLE SYSTEM reads a share of the splits, so the rows read and
+// produced shrink with it; the partitions it reads from do not.
+TEST_F(ExplainIoEstimatesTest, tableSample) {
+  EXPECT_EQ(
+      explain("SELECT * FROM t TABLESAMPLE SYSTEM (50) WHERE ds = '1'")
+          ["totalEstimate"],
+      folly::parseJson(R"({
+        "outputRowCount": 5,
+        "inputRowCount": 5,
+        "inputSizeInBytes": 40,
+        "totalSizeInBytes": 80,
+        "numSplits": 2,
+        "numPartitions": 1,
+        "complete": true
+      })"));
+}
+
+// Without column sizes, the size of a VARCHAR column is unknown, so the bytes
+// read and the total size are left out and the estimate is incomplete.
+TEST_F(ExplainIoEstimatesTest, partialStats) {
+  run("CREATE TABLE s WITH (partitioned_by = ARRAY['ds']) AS "
+      "SELECT CAST(x AS VARCHAR) AS name, CAST(x % 3 AS VARCHAR) AS ds "
+      "FROM UNNEST(sequence(1, 30)) AS u(x)");
+
+  EXPECT_EQ(
+      explain("SELECT * FROM s WHERE ds = '1'")["inputTableColumnInfos"][0]
+                                               ["estimate"],
+      folly::parseJson(R"({
+        "outputRowCount": 10,
+        "inputRowCount": 10,
+        "numSplits": 3,
+        "numPartitions": 1,
+        "partitionNames": ["ds=1"],
+        "partitionNamesTruncated": false,
+        "complete": false
+      })"));
+}
+
+// The partition names listed per table are capped; the count is not.
+TEST_F(ExplainIoEstimatesTest, partitionNameCap) {
+  // A write creates at most 128 partitions.
+  run("CREATE TABLE many (x BIGINT, p BIGINT) "
+      "WITH (partitioned_by = ARRAY['p'])");
+  for (auto start = 1; start <= 1'001; start += 100) {
+    run(fmt::format(
+        "INSERT INTO many SELECT x, x FROM UNNEST(sequence({}, {})) AS u(x)",
+        start,
+        std::min(start + 99, 1'001)));
+  }
+
+  // Returns the estimate of the only table without its partition names, after
+  // checking that there are 1,000 of them.
+  const auto estimateWithoutNames = [](folly::dynamic json) {
+    auto estimate = json["inputTableColumnInfos"][0]["estimate"];
+    EXPECT_EQ(estimate["partitionNames"].size(), 1'000);
+    estimate.erase("partitionNames");
+    return estimate;
+  };
+
+  EXPECT_EQ(
+      estimateWithoutNames(explain("SELECT * FROM many")), folly::parseJson(R"({
+        "outputRowCount": 1001,
+        "inputRowCount": 1001,
+        "inputSizeInBytes": 8008,
+        "totalSizeInBytes": 8008,
+        "numSplits": 1001,
+        "numPartitions": 1001,
+        "partitionNamesTruncated": true,
+        "complete": true
+      })"));
+
+  // With the names of a scan cut off, the partitions two scans share are
+  // unknown, and so is their distinct count.
+  const auto json = explain("SELECT * FROM many a, many b WHERE b.p <= 10");
+  EXPECT_EQ(estimateWithoutNames(json), folly::parseJson(R"({
+        "outputRowCount": 1011,
+        "inputRowCount": 1011,
+        "inputSizeInBytes": 8088,
+        "totalSizeInBytes": 8088,
+        "numSplits": 2002,
+        "partitionNamesTruncated": true,
+        "complete": false
+      })"));
+  EXPECT_EQ(json["totalEstimate"], folly::parseJson(R"({
+        "outputRowCount": 1011,
+        "inputRowCount": 1011,
+        "inputSizeInBytes": 8088,
+        "totalSizeInBytes": 8088,
+        "numSplits": 2002,
+        "complete": false
+      })"));
+}
 
 } // namespace
 } // namespace axiom::sql

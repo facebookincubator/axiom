@@ -22,10 +22,12 @@
 #include <folly/Random.h>
 #include <folly/String.h>
 #include <folly/json.h>
+#include <folly/lang/CheckedMath.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <array>
 #include <functional>
+#include <limits>
 #include <set>
 #include "axiom/connectors/hive/HiveMetadataConfig.h"
 #include "axiom/connectors/hive/HiveVectorIndex.h"
@@ -37,6 +39,7 @@
 #include "velox/connectors/hive/HiveBucketPruning.h"
 #include "velox/connectors/hive/HiveConnectorSplit.h"
 #include "velox/connectors/hive/HivePartitionName.h"
+#include "velox/dwio/catalog/fbhive/FileUtils.h"
 #include "velox/expression/Expr.h"
 
 namespace facebook::axiom::connector::hive {
@@ -184,6 +187,44 @@ struct PartitionFilter {
   const Column* column;
 };
 
+// Returns the filters on 'partitionColumns' pushed into 'handle'.
+std::vector<PartitionFilter> partitionFiltersOf(
+    const velox::connector::hive::HiveTableHandle& handle,
+    const std::vector<const Column*>& partitionColumns) {
+  std::vector<PartitionFilter> partitionFilters;
+  for (const auto& [subfield, filter] : handle.subfieldFilters()) {
+    const auto it = std::find_if(
+        partitionColumns.begin(),
+        partitionColumns.end(),
+        [&](const auto* column) {
+          return column->name() == subfield.baseName();
+        });
+    if (it != partitionColumns.end()) {
+      partitionFilters.push_back(
+          PartitionFilter{subfield.baseName(), filter.get(), *it});
+    }
+  }
+  return partitionFilters;
+}
+
+// True if 'partition' satisfies every one of 'partitionFilters'.
+bool matchesPartitionFilters(
+    const PartitionStats& partition,
+    const std::vector<PartitionFilter>& partitionFilters) {
+  for (const auto& partitionFilter : partitionFilters) {
+    VELOX_CHECK_NOT_NULL(partitionFilter.column);
+    auto it = partition.partitionKeys.find(partitionFilter.columnName);
+    if (it == partition.partitionKeys.end() ||
+        !testPartitionValue(
+            *partitionFilter.filter,
+            it->second,
+            *partitionFilter.column->type())) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // True if any partition carries statistics for 'columnName'.
 bool hasPartitionStats(
     const std::vector<PartitionStats>& partitionStats,
@@ -209,23 +250,7 @@ FilteredTableStats estimateStatsFromPartitionStats(
   size_t numMatchingPartitions{0};
   PersistedStats merged;
   for (const auto& partition : partitionStats) {
-    bool matched = true;
-    for (const auto& partitionFilter : partitionFilters) {
-      VELOX_CHECK_NOT_NULL(partitionFilter.column);
-      auto it = partition.partitionKeys.find(partitionFilter.columnName);
-      if (it == partition.partitionKeys.end()) {
-        matched = false;
-        break;
-      }
-      if (!testPartitionValue(
-              *partitionFilter.filter,
-              it->second,
-              *partitionFilter.column->type())) {
-        matched = false;
-        break;
-      }
-    }
-    if (!matched) {
+    if (!matchesPartitionFilters(partition, partitionFilters)) {
       continue;
     }
 
@@ -626,6 +651,24 @@ std::pair<int64_t, int64_t> LocalHiveTableLayout::sample(
   return std::pair(scannedRows, passingRows);
 }
 
+namespace {
+
+// Returns the bytes a row of 'columns' takes. Without size statistics, that is
+// known only when all of them are fixed-width.
+std::optional<uint64_t> fixedRowSize(
+    const std::vector<const Column*>& columns) {
+  uint64_t size{0};
+  for (const auto* column : columns) {
+    if (!column->type()->isFixedWidth()) {
+      return std::nullopt;
+    }
+    size += column->type()->cppSizeInBytes();
+  }
+  return size;
+}
+
+} // namespace
+
 folly::coro::Task<std::optional<FilteredTableStats>>
 LocalHiveTableLayout::co_estimateStats(
     ConnectorSessionPtr /*session*/,
@@ -661,17 +704,11 @@ LocalHiveTableLayout::co_estimateStats(
   // Partition-key subfield filters drive the base estimate from partition
   // metadata; the remaining accepted filters are folded in by the shared
   // HiveTableLayout helper below.
-  std::vector<PartitionFilter> partitionFilters;
-  for (const auto& [subfield, filter] : hiveHandle->subfieldFilters()) {
-    auto it = partitionColumnsByName.find(subfield.baseName());
-    if (it != partitionColumnsByName.end()) {
-      partitionFilters.push_back(
-          PartitionFilter{subfield.baseName(), filter.get(), it->second});
-    }
-  }
-
   auto stats = estimateStatsFromPartitionStats(
-      partitionStats_, partitionFilters, statsColumns, numBuckets());
+      partitionStats_,
+      partitionFiltersOf(*hiveHandle, hivePartitionColumns()),
+      statsColumns,
+      numBuckets());
   if (!partitionStats_.empty()) {
     // A table with no partition statistics estimates zero rows; reporting that
     // as the rows read would understate the scan rather than leave it unknown.
@@ -683,8 +720,7 @@ LocalHiveTableLayout::co_estimateStats(
   }
   stats.numSplits = numSplits;
   // The scan reads from files the columns it produces and those only its
-  // filters read. Without size statistics, a row has a known size only when
-  // all of them are fixed-width.
+  // filters read.
   std::vector<const Column*> readColumns;
   for (const auto& name : columns) {
     if (!partitionColumnsByName.contains(name)) {
@@ -697,17 +733,80 @@ LocalHiveTableLayout::co_estimateStats(
       readColumns.push_back(column);
     }
   }
-  stats.numRawInputBytesPerRow = 0;
-  for (const auto* column : readColumns) {
-    if (!column->type()->isFixedWidth()) {
-      stats.numRawInputBytesPerRow = std::nullopt;
-      break;
-    }
-    *stats.numRawInputBytesPerRow += column->type()->cppSizeInBytes();
-  }
+  stats.numRawInputBytesPerRow = fixedRowSize(readColumns);
   foldNonPartitionFilterStats(*hiveHandle, estimator, stats);
   trimColumnStats(stats, columns.size());
   co_return stats;
+}
+
+folly::coro::Task<std::optional<ScanSummary>>
+LocalHiveTableLayout::co_summarizeScan(
+    ConnectorSessionPtr /*session*/,
+    velox::connector::ConnectorTableHandlePtr tableHandle,
+    velox::core::ExpressionEvaluator& /*evaluator*/,
+    size_t maxPartitionNames) const {
+  const auto* hiveHandle =
+      tableHandle->asChecked<velox::connector::hive::HiveTableHandle>();
+  const auto partitionFilters =
+      partitionFiltersOf(*hiveHandle, hivePartitionColumns());
+
+  // A partitioned table loads only when every partition has stats, so
+  // 'partitionStats_' lists all of its partitions.
+  ScanSummary summary;
+  if (!hivePartitionColumns().empty()) {
+    summary.numPartitions = 0;
+  }
+  uint64_t numRows{0};
+  for (const auto& partition : partitionStats_) {
+    if (!matchesPartitionFilters(partition, partitionFilters)) {
+      continue;
+    }
+    numRows += partition.numRows;
+    if (!summary.numPartitions.has_value()) {
+      continue;
+    }
+    ++*summary.numPartitions;
+    if (summary.partitionNames.size() < maxPartitionNames) {
+      std::vector<std::pair<std::string, std::string>> keyValues;
+      for (const auto* column : hivePartitionColumns()) {
+        keyValues.emplace_back(
+            column->name(),
+            partition.partitionKeys.at(column->name())
+                .value_or(
+                    velox::dwio::catalog::fbhive::FileUtils::
+                        kDefaultPartitionValue));
+      }
+      summary.partitionNames.push_back(
+          velox::dwio::catalog::fbhive::FileUtils::makePartName(
+              keyValues, /*partitionPathAsLowerCase=*/false));
+    }
+  }
+
+  // An unpartitioned table without stats has an unknown number of rows.
+  if (partitionStats_.empty() && !summary.numPartitions.has_value()) {
+    co_return summary;
+  }
+  if (numRows == 0) {
+    summary.totalSizeInBytes = 0;
+    co_return summary;
+  }
+  std::vector<const Column*> dataColumns;
+  for (const auto* column : columns()) {
+    if (!column->hidden() &&
+        std::find(
+            hivePartitionColumns().begin(),
+            hivePartitionColumns().end(),
+            column) == hivePartitionColumns().end()) {
+      dataColumns.push_back(column);
+    }
+  }
+  if (const auto rowSize = fixedRowSize(dataColumns)) {
+    uint64_t totalSize{0};
+    summary.totalSizeInBytes = folly::checked_mul(&totalSize, numRows, *rowSize)
+        ? totalSize
+        : std::numeric_limits<uint64_t>::max();
+  }
+  co_return summary;
 }
 
 folly::coro::Task<std::optional<std::vector<MetadataCountGroup>>>

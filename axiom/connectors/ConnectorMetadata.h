@@ -524,6 +524,24 @@ struct FilteredTableStats {
   std::vector<ColumnStatistics> columnStats;
 };
 
+/// What a scan of a table reads, in the connector's storage units. EXPLAIN
+/// (TYPE IO) reports it next to the scan's FilteredTableStats; planning does
+/// not use it.
+struct ScanSummary {
+  /// Number of partitions the accepted filters select. std::nullopt when the
+  /// table is not partitioned.
+  std::optional<uint64_t> numPartitions;
+
+  /// The connector's names for the selected partitions, at most as many as the
+  /// caller asked for.
+  std::vector<std::string> partitionNames;
+
+  /// Uncompressed size in bytes of all columns of the partitions the accepted
+  /// partition filters select, or of the whole table when it is unpartitioned.
+  /// std::nullopt when unknown.
+  std::optional<uint64_t> totalSizeInBytes;
+};
+
 /// Folds, into 'stats', the selectivity and refined column statistics of
 /// 'commonFilters' (single-column filters keyed by column name) and
 /// 'remainingFilter' (a TypedExpr conjunction, may be null), as estimated by
@@ -761,6 +779,26 @@ class TableLayout {
       [[maybe_unused]] velox::core::ExpressionEvaluator& evaluator,
       [[maybe_unused]] std::vector<std::string> columns,
       [[maybe_unused]] const FilterSelectivityEstimator& estimator) const {
+    co_return std::nullopt;
+  }
+
+  /// Summarizes what a scan whose accepted filters are carried in
+  /// 'tableHandle' reads: the partitions it selects and their total size.
+  /// Called for EXPLAIN (TYPE IO) estimates only, after co_estimateStats.
+  ///
+  /// @param session Connector session for the current query.
+  /// @param tableHandle As for co_estimateStats.
+  /// @param evaluator As for co_estimateStats.
+  /// @param maxPartitionNames Most partition names to return. The partition
+  /// count covers all of them.
+  ///
+  /// The default implementation returns std::nullopt, meaning the connector
+  /// does not summarize scans.
+  virtual folly::coro::Task<std::optional<ScanSummary>> co_summarizeScan(
+      [[maybe_unused]] ConnectorSessionPtr session,
+      [[maybe_unused]] velox::connector::ConnectorTableHandlePtr tableHandle,
+      [[maybe_unused]] velox::core::ExpressionEvaluator& evaluator,
+      [[maybe_unused]] size_t maxPartitionNames) const {
     co_return std::nullopt;
   }
 

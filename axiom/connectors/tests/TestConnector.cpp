@@ -1078,6 +1078,30 @@ void TestTableLayout::setDiscreteValues(
   discreteValues_ = values;
 }
 
+folly::coro::Task<std::optional<FilteredTableStats>>
+TestTableLayout::co_estimateStats(
+    ConnectorSessionPtr /*session*/,
+    velox::connector::ConnectorTableHandlePtr /*tableHandle*/,
+    velox::core::ExpressionEvaluator& /*evaluator*/,
+    std::vector<std::string> /*columns*/,
+    const FilterSelectivityEstimator& /*estimator*/) const {
+  if (estimateStatsError_.has_value()) {
+    VELOX_FAIL("{}", *estimateStatsError_);
+  }
+  co_return std::nullopt;
+}
+
+folly::coro::Task<std::optional<ScanSummary>> TestTableLayout::co_summarizeScan(
+    ConnectorSessionPtr /*session*/,
+    velox::connector::ConnectorTableHandlePtr /*tableHandle*/,
+    velox::core::ExpressionEvaluator& /*evaluator*/,
+    size_t /*maxPartitionNames*/) const {
+  if (summarizeScanError_.has_value()) {
+    VELOX_FAIL("{}", *summarizeScanError_);
+  }
+  co_return scanSummary_;
+}
+
 std::span<const Column* const> TestTableLayout::discretePredicateColumns()
     const {
   return discreteValueColumns_;

@@ -55,7 +55,8 @@ std::string explainIo(
     }
     tableFilters.emplace_back(baseTable, std::move(filters));
   }
-  return optimizer::explainIo(tableFilters, std::move(outputTable));
+  return optimizer::explainIo(
+      tableFilters, std::move(outputTable), /*estimates=*/std::nullopt);
 }
 
 } // namespace facebook::axiom::optimizer::v1
