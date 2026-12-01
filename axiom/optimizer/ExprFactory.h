@@ -141,6 +141,11 @@ class ExprFactory {
   /// returns `true` when 'arg' is NULL and `false` otherwise.
   ExprCP makeIsNull(ExprCP arg);
 
+  /// Builds `CAST(fail(message) AS type)`, an expression of 'type' that fails
+  /// with 'message' when evaluated. 'message' must be VARCHAR. Requires the
+  /// dialect to register a 'fail' function.
+  ExprCP makeFail(ExprCP message, TypeCP type);
+
   /// Builds `coalesce(value, fallback)`. Both operands must be of the
   /// same type per Velox's COALESCE rules; the factory does not verify.
   ExprCP makeCoalesce(ExprCP value, ExprCP fallback);

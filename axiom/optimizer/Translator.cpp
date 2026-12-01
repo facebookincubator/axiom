@@ -2169,21 +2169,81 @@ NodeCP Translator::lowerGroupingSets(
   return nodeSimplifier_.materialize(simplifiedAggregate);
 }
 
-std::vector<velox::Variant> Translator::evaluateExprRowsToVariants(
-    const lp::ValuesNode::Exprs& exprRows) {
-  Scope emptyScope;
-  std::vector<velox::Variant> rows;
-  rows.reserve(exprRows.size());
-  for (const auto& exprRow : exprRows) {
-    std::vector<velox::Variant> rowValues;
-    rowValues.reserve(exprRow.size());
-    for (const auto& expr : exprRow) {
-      rowValues.emplace_back(simplifier_.evaluate(
-          translateExpr(*expr, emptyScope, /*liftTarget=*/nullptr)));
+namespace {
+
+// A `VALUES` cell whose evaluation failed with a user error.
+struct FailedCell {
+  size_t row;
+  std::string message;
+};
+
+// Defers the failed cells to execution, so a failed cell's error is raised
+// only when the cell is read. For each column of 'rowType' with a failed cell,
+// adds to each of 'rows' and to 'columns' a VARCHAR column holding the cell's
+// error message, or null, and binds the column's name to
+// `if(is_null(error), <column>, CAST(fail(error) AS <type>))`.
+void deferFailedCells(
+    ExprFactory& exprFactory,
+    const std::vector<std::vector<FailedCell>>& failedCells,
+    const velox::RowType& rowType,
+    std::vector<std::vector<velox::Variant>>& rows,
+    ColumnVector& columns,
+    Translator::Scope& scope) {
+  const TypeCP varchar = toType(velox::VARCHAR());
+  for (size_t column = 0; column < failedCells.size(); ++column) {
+    if (failedCells[column].empty()) {
+      continue;
     }
-    rows.emplace_back(velox::Variant::row(std::move(rowValues)));
+    ColumnCP error = Column::create(
+        "__error", Value(varchar, static_cast<float>(rows.size())));
+    columns.push_back(error);
+    for (auto& rowValues : rows) {
+      rowValues.push_back(velox::Variant::null(velox::TypeKind::VARCHAR));
+    }
+    for (const auto& cell : failedCells[column]) {
+      rows[cell.row].back() = velox::Variant(cell.message);
+    }
+
+    ExprCP& binding = scope.at(rowType.nameOf(column));
+    binding = exprFactory.makeIf(
+        exprFactory.makeIsNull(error),
+        binding,
+        exprFactory.makeFail(error, binding->value().type));
   }
-  return rows;
+}
+
+} // namespace
+
+std::vector<velox::Variant> Translator::evaluateValuesRows(
+    const lp::ValuesNode::Exprs& exprRows,
+    const velox::RowType& rowType,
+    ColumnVector& columns,
+    Scope& scope) {
+  Scope emptyScope;
+  std::vector<std::vector<velox::Variant>> rows(exprRows.size());
+  std::vector<std::vector<FailedCell>> failedCells(rowType.size());
+  for (size_t row = 0; row < exprRows.size(); ++row) {
+    rows[row].reserve(exprRows[row].size());
+    for (size_t column = 0; column < exprRows[row].size(); ++column) {
+      ExprCP expr = translateExpr(
+          *exprRows[row][column], emptyScope, /*liftTarget=*/nullptr);
+      try {
+        rows[row].emplace_back(simplifier_.evaluate(expr));
+      } catch (const velox::VeloxUserError& error) {
+        rows[row].emplace_back(
+            velox::Variant::null(expr->value().type->kind()));
+        failedCells[column].push_back({row, error.message()});
+      }
+    }
+  }
+  deferFailedCells(exprFactory_, failedCells, rowType, rows, columns, scope);
+
+  std::vector<velox::Variant> rowVariants;
+  rowVariants.reserve(rows.size());
+  for (auto& rowValues : rows) {
+    rowVariants.emplace_back(velox::Variant::row(std::move(rowValues)));
+  }
+  return rowVariants;
 }
 
 Translated Translator::translateValues(
@@ -2193,15 +2253,16 @@ Translated Translator::translateValues(
   ColumnVector outputColumns =
       makeOutputColumns(*values.outputType(), values.cardinality(), scope);
 
-  // Evaluate `Exprs` data to a single `Variant::array(rows)` at translate time.
-  // Other data shapes (constant `Variants` / `Vectors`) pass the source
-  // through.
+  // Evaluate `Exprs` data to a single `Variant::array(rows)` at translate time,
+  // deferring cells that fail to execution. Other data shapes (constant
+  // `Variants` / `Vectors`) pass the source through.
   const velox::Variant* evaluatedRows = nullptr;
   if (const auto* exprRows =
           std::get_if<lp::ValuesNode::Exprs>(&values.data())) {
     evaluatedRows = queryCtx()->registerVariant(
         std::make_unique<velox::Variant>(
-            velox::Variant::array(evaluateExprRowsToVariants(*exprRows))));
+            velox::Variant::array(evaluateValuesRows(
+                *exprRows, *values.outputType(), outputColumns, scope))));
   }
 
   const lp::ValuesNode* passthrough =

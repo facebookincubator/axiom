@@ -687,6 +687,7 @@ int main(int argc, char** argv) {
   registerQueryFile<"unionAll">();
   registerQueryFile<"unionAllFlatten">();
   registerQueryFile<"unnest">();
+  registerQueryFile<"values">(/*v2Only=*/true);
   registerQueryFile<"vectorSearch">(/*v2Only=*/true);
   registerQueryFile<"window">();
 

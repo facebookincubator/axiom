@@ -738,9 +738,17 @@ class Translator {
   // Evaluates each expression in 'exprRows' to its value and returns the
   // row-wise `Variant`s. `VALUES` expressions cannot reference input columns,
   // so evaluation runs against an empty scope; each is evaluated exactly once,
-  // so non-deterministic expressions are allowed.
-  std::vector<velox::Variant> evaluateExprRowsToVariants(
-      const logical_plan::ValuesNode::Exprs& exprRows);
+  // so non-deterministic expressions are allowed. A cell whose evaluation
+  // fails with a user error holds a null, and its error is deferred to
+  // execution: each column with such a cell gets an error-message column,
+  // appended to 'columns' and to each row, and its name in 'scope' binds to an
+  // expression that fails with the message when the cell is read. 'rowType'
+  // names the columns of 'exprRows'.
+  std::vector<velox::Variant> evaluateValuesRows(
+      const logical_plan::ValuesNode::Exprs& exprRows,
+      const velox::RowType& rowType,
+      ColumnVector& columns,
+      Scope& scope);
 
   SubqueryContext subqueries_;
   // The values of the plan's placeholders, in order of position.
