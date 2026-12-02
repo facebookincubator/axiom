@@ -137,7 +137,8 @@ class ExplainWriteTest(CollagenTest):
     def test_explain_writes(self) -> None:
         """Each write in the block runs, commits and yields its EXPLAIN ANALYZE
         text, with the counters particular to each operator under VERBOSE.
-        Other commands run unchanged, writes after the block are not explained,
+        Without ANALYZE, a write yields its plan and does not run. Other
+        commands run unchanged, writes after the block are not explained,
         and a block cannot open while another is open on the session."""
         df = self._spark.createDataFrame([(1, "a"), (2, "b")], ["id", "name"])
 
@@ -164,6 +165,19 @@ class ExplainWriteTest(CollagenTest):
         self.assertGreater(
             len(verbose_reports[0].splitlines()), len(reports[0].splitlines())
         )
+
+        # Without ANALYZE, a write is explained with the given options and does
+        # not run.
+        planned = name()
+        with explain_writes(
+            self._spark, type="optimized", analyze=False
+        ) as planned_reports:
+            df.writeTo(planned).create()
+        self.assertEqual(len(planned_reports), 1)
+        self.assertIn("TableWrite", planned_reports[0])
+        self.assertIn("Estimate", planned_reports[0])
+        with self.assertRaises(SparkConnectGrpcException):
+            self._spark.read.table(planned).count()
 
         # A second block on the session fails while one is open, and leaves the
         # open one in place.

@@ -65,15 +65,24 @@ _EXPLAIN_WRITES_MARK = "_axiom_explain_writes"
 
 
 @contextlib.contextmanager
-def explain_writes(spark: SparkSession, verbose: bool = False) -> Iterator[list[str]]:
-    """Within the block, runs each DataFrame write 'spark' sends, from
-    df.writeTo() or df.write, under EXPLAIN ANALYZE, with VERBOSE when 'verbose'
-    is set, and appends the text to the list it yields. Each write runs and
-    commits, and its writer call returns nothing. Other commands, SQL writes
-    included, run unchanged. The block patches the session's client, so it
-    covers writes from every thread that uses the session. Only one block can
-    be open on a session at a time, and blocks on a session must be opened from
-    one thread."""
+def explain_writes(
+    spark: SparkSession,
+    *,
+    type: str = "EXECUTABLE",
+    format: str = "TEXT",
+    analyze: bool = True,
+    settings: dict[str, str] | None = None,
+    verbose: bool = False,
+) -> Iterator[list[str]]:
+    """Within the block, sends each DataFrame write 'spark' sends, from
+    df.writeTo() or df.write, as Axiom's EXPLAIN with the options explain()
+    takes, passed by keyword, and appends the text to the list it yields. With 'analyze', the
+    default, each write runs and commits under EXPLAIN ANALYZE; otherwise it
+    doesn't run. Either way its writer call returns nothing. Other commands,
+    SQL writes included, run unchanged. The block patches the session's client,
+    so it covers writes from every thread that uses the session. Only one block
+    can be open on a session at a time, and blocks on a session must be opened
+    from one thread."""
     client = spark.client
     original_execute_command = client.execute_command
     if getattr(original_execute_command, _EXPLAIN_WRITES_MARK, False):
@@ -92,7 +101,10 @@ def explain_writes(spark: SparkSession, verbose: bool = False) -> Iterator[list[
             return original_execute_command(command, *args, **kwargs)
         message = AxiomExplain(
             plan=proto.Plan(command=command).SerializeToString(),
-            analyze=True,
+            type=type.upper(),
+            format=format.upper(),
+            analyze=analyze,
+            settings=settings or {},
             verbose=verbose,
         )
         reports.append(
