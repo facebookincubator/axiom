@@ -308,6 +308,9 @@ class SparkToAxiom : public SparkPlanVisitor {
   // others.
   static Columns columnsOf(const PlanBuilder& builder, bool hidden);
 
+  // Projects 'builder' onto its visible columns when it has hidden ones.
+  static void dropHiddenColumns(PlanBuilder& builder);
+
   // Visits 'relation' and returns the builder holding its plan.
   PlanBuilder visitInput(
       const spark::connect::Relation& relation,

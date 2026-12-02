@@ -277,6 +277,17 @@ std::vector<SparkToAxiom::ExprApi> SparkToAxiom::visibleColumns() const {
   return columns;
 }
 
+void SparkToAxiom::dropHiddenColumns(PlanBuilder& builder) {
+  if (columnsOf(builder, /*hidden=*/true).empty()) {
+    return;
+  }
+  std::vector<ExprApi> columns;
+  for (const auto& column : columnsOf(builder, /*hidden=*/false)) {
+    columns.push_back(toCol(column));
+  }
+  builder.project(columns);
+}
+
 SparkToAxiom::ExprApi SparkToAxiom::toCol(const Column& column) {
   auto col = lp::Col(column.id);
   return column.name.empty() ? col : col.as(column.name);
@@ -315,10 +326,10 @@ SparkToAxiom::ExprApi SparkToAxiom::toExpr(
 SparkToAxiom::LogicalPlanNodePtr SparkToAxiom::planNode() {
   if (plan_ == nullptr) {
     VELOX_CHECK(builder_.has_value(), "No relation was visited");
-    if (!isWrite_ && !hiddenScope_.empty()) {
+    if (!isWrite_) {
       // The result has the visible columns only. An output node needs any
       // hidden columns after the visible ones, which a join interleaves.
-      builder_->project(visibleColumns());
+      dropHiddenColumns(*builder_);
     }
     plan_ = isWrite_ ? builder_->planNode() : builder_->build();
   }
@@ -1134,9 +1145,13 @@ void SparkToAxiom::visit(
 void SparkToAxiom::visit(
     const spark::connect::SetOperation& setOperation,
     SparkPlanVisitorContext& context) {
+  // A set operation combines the inputs' visible columns. As in Spark, its
+  // output has no hidden columns, such as a table's metadata columns.
   auto left = visitInput(setOperation.left_input(), context);
+  dropHiddenColumns(left);
   const auto leftColumns = columnsOf(left, /*hidden=*/false);
   auto right = visitInput(setOperation.right_input(), context);
+  dropHiddenColumns(right);
   const auto rightColumns = columnsOf(right, /*hidden=*/false);
 
   // unionByName matches the right input's columns to the left input's by name.

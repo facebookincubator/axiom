@@ -120,6 +120,19 @@ def cases(
     # error: Metadata field is not available in the current input: file_path
     case(people.join(people.select("id"), "id").select("id", has_path))
 
+    # A set operation combines the visible columns of its inputs, without the
+    # metadata columns a table read carries, as in Spark.
+    forward = numbers.select(F.col("id").alias("a"), F.col("value").alias("b"))
+    backward = numbers.select(F.col("value").alias("a"), F.col("id").alias("b"))
+    case(forward.unionByName(backward))
+    case(forward.union(backward))
+
+    # error: Metadata field is not available in the current input: file_path
+    case(people.intersect(people).select("id", has_path))
+
+    # error: Metadata field is not available in the current input: file_path
+    case(people.exceptAll(people.filter("id = 1")).select("id", has_path))
+
     # gap: GF26
     case(people.select("_metadata.file_name"))
 
