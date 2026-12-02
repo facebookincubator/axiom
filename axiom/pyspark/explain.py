@@ -12,17 +12,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Axiom's EXPLAIN of a DataFrame that runs on Collagen:
+"""Axiom's EXPLAIN of a DataFrame, or of the writes a block sends, on Collagen:
 
-from axiom.pyspark.explain import explain
+from axiom.pyspark.explain import explain, explain_writes
 
 print(explain(df, type="OPTIMIZED", settings={"last_pass": "PLAN_PHYSICAL"}))
 print(explain(df, analyze=True))
+
+with explain_writes(spark) as reports:
+    df.writeTo("t").create()
+print(reports[0])
 """
+
+import contextlib
+from collections.abc import Callable, Iterator
+from typing import Any
 
 import pyspark.sql.connect.proto as proto
 from axiom.pyspark.explain_pb2 import AxiomExplain
 from pyspark.sql.connect.dataframe import DataFrame
+from pyspark.sql.connect.session import SparkSession
 
 
 def explain(
@@ -48,9 +57,52 @@ def explain(
         settings=settings or {},
         verbose=verbose,
     )
+    return _explain_text(client.execute_command, message)
+
+
+@contextlib.contextmanager
+def explain_writes(spark: SparkSession, verbose: bool = False) -> Iterator[list[str]]:
+    """Within the block, runs each DataFrame write 'spark' sends, from
+    df.writeTo() or df.write, under EXPLAIN ANALYZE, with VERBOSE when 'verbose'
+    is set, and appends the text to the list it yields. Each write runs and
+    commits, and its writer call returns nothing. Other commands, SQL writes
+    included, run unchanged. The block patches the session's client, so it
+    covers every thread that uses the session."""
+    client = spark.client
+    original_execute_command = client.execute_command
+    reports: list[str] = []
+
+    def execute_with_explain(
+        command: proto.Command, *args: Any, **kwargs: Any
+    ) -> tuple[Any, dict[str, Any]]:
+        if not (
+            command.HasField("write_operation")
+            or command.HasField("write_operation_v2")
+        ):
+            return original_execute_command(command, *args, **kwargs)
+        message = AxiomExplain(
+            plan=proto.Plan(command=command).SerializeToString(),
+            analyze=True,
+            verbose=verbose,
+        )
+        reports.append(_explain_text(original_execute_command, message))
+        return None, {}
+
+    client.execute_command = execute_with_explain
+    try:
+        yield reports
+    finally:
+        client.execute_command = original_execute_command
+
+
+def _explain_text(
+    execute_command: Callable[[proto.Command], tuple[Any, dict[str, Any]]],
+    message: AxiomExplain,
+) -> str:
+    """Sends 'message' and returns the EXPLAIN text Collagen returns."""
     command = proto.Command()
     command.extension.Pack(message)
-    result, _ = client.execute_command(command)
+    result, _ = execute_command(command)
     if result is None:
         raise RuntimeError("Collagen returned no EXPLAIN text")
     return str(result.iloc[0, 0])

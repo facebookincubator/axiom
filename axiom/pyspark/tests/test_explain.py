@@ -17,9 +17,10 @@ import contextlib
 import io
 import json
 import re
+import uuid
 from typing import Any
 
-from axiom.pyspark.explain import explain
+from axiom.pyspark.explain import explain, explain_writes
 from pyspark.errors.exceptions.connect import SparkConnectGrpcException
 
 from .collagen_test_base import CollagenTest
@@ -127,3 +128,38 @@ class ExplainTest(CollagenTest):
             with self.subTest(**kwargs):
                 with self.assertRaisesRegex(SparkConnectGrpcException, message):
                     explain(self._df, **kwargs)
+
+
+class ExplainWriteTest(CollagenTest):
+    def options(self) -> dict[str, str | int]:
+        return {"catalog": "local-hive", "schema": "default"}
+
+    def test_explain_writes(self) -> None:
+        """Each write in the block runs, commits and yields its EXPLAIN ANALYZE
+        text. Other commands run unchanged, and writes after the block are not
+        explained."""
+        df = self._spark.createDataFrame([(1, "a"), (2, "b")], ["id", "name"])
+
+        def name() -> str:
+            return f"t_{uuid.uuid4().hex[:8]}"
+
+        tables = [name(), name()]
+        with explain_writes(self._spark) as reports:
+            df.writeTo(tables[0]).create()
+            df.write.saveAsTable(tables[1])
+            self.assertIn("Fragment", explain(df))
+        df.writeTo(name()).create()
+
+        self.assertEqual(len(reports), 2)
+        for report in reports:
+            self.assertIn("TableWrite", report)
+            self.assertIn("Output: 2 rows", report)
+        for table in tables:
+            self.assertEqual(self._spark.read.table(table).count(), 2)
+
+        # VERBOSE adds the counters particular to each operator.
+        with explain_writes(self._spark, verbose=True) as verbose_reports:
+            df.writeTo(name()).create()
+        self.assertGreater(
+            len(verbose_reports[0].splitlines()), len(reports[0].splitlines())
+        )
