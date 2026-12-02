@@ -15,6 +15,7 @@
  */
 
 #include "axiom/spark_connect/SparkConf.h"
+#include "axiom/spark_connect/SparkConfDefaults.h"
 
 #include <algorithm>
 
@@ -26,6 +27,28 @@
 
 namespace axiom::spark_connect {
 namespace {
+
+// Returns Spark's default for config 'key', or nullopt for a config without
+// one.
+std::optional<std::string_view> sparkDefault(std::string_view key) {
+  static const folly::F14FastMap<std::string_view, std::string_view> kDefaults{
+      kSparkConfDefaults.begin(), kSparkConfDefaults.end()};
+  if (auto it = kDefaults.find(key); it != kDefaults.end()) {
+    return it->second;
+  }
+  return std::nullopt;
+}
+
+// Returns the config a default of the form "<value of KEY>" names, or nullopt
+// for any other default.
+std::optional<std::string> referencedConfig(std::string_view defaultValue) {
+  constexpr std::string_view kPrefix{"<value of "};
+  if (defaultValue.starts_with(kPrefix) && defaultValue.ends_with('>')) {
+    return std::string(defaultValue.substr(
+        kPrefix.size(), defaultValue.size() - kPrefix.size() - 1));
+  }
+  return std::nullopt;
+}
 
 // Adds 'key' to 'response', with 'value' if it has one.
 void addPair(
@@ -124,6 +147,12 @@ std::optional<std::string> SparkConf::value(const std::string& key) const {
   }
   if (const auto name = axiomName(key); name && registry_->contains(*name)) {
     return session_.effectiveValue(*name);
+  }
+  if (const auto defaultValue = sparkDefault(key)) {
+    if (const auto referenced = referencedConfig(*defaultValue)) {
+      return value(*referenced);
+    }
+    return std::string(*defaultValue);
   }
   return std::nullopt;
 }
