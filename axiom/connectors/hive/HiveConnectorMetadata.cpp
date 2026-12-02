@@ -445,6 +445,19 @@ ColumnStatistics HiveTableLayout::bucketColumnStats(
 }
 
 // static
+ColumnStatistics HiveTableLayout::pathColumnStats(
+    int64_t numFiles,
+    uint64_t numRows) {
+  VELOX_CHECK_GT(numFiles, 0);
+  ColumnStatistics stats;
+  stats.name = HiveTable::kPath;
+  stats.nonNull = true;
+  stats.numDistinct = numFiles;
+  stats.numValues = numRows;
+  return stats;
+}
+
+// static
 velox::Variant HiveTableLayout::partitionValueToVariant(
     std::string_view value,
     const velox::Type& type) {
@@ -679,75 +692,112 @@ ColumnStatistics* findColumnStats(
   return it == stats.columnStats.end() ? nullptr : &*it;
 }
 
-// Applies bucket selection when it can refine the bucketing key's NDV.
-// Returns true if the filter was applied.
-bool applyBucketFilter(
+// Estimates 'filter' over a population of 'domainSize' values of 'name', each
+// appearing once, between 'min' and 'max' when set. Its selectivity is the
+// fraction of those values the filter keeps.
+FilterEstimate estimateOverDomain(
+    const FilterSelectivityEstimator& estimator,
+    const velox::common::Filter& filter,
+    const std::string& name,
+    const velox::TypePtr& type,
+    int64_t domainSize,
+    std::optional<velox::Variant> min,
+    std::optional<velox::Variant> max) {
+  ColumnStatistics domainStats;
+  domainStats.name = name;
+  domainStats.nonNull = true;
+  domainStats.min = std::move(min);
+  domainStats.max = std::move(max);
+  domainStats.numDistinct = domainSize;
+  domainStats.numValues = domainSize;
+  return estimator.estimate(
+      {{name, &filter}}, {{name, {type.get(), domainStats}}});
+}
+
+// Returns the fraction of files a filter on "$bucket" keeps: of the files of
+// bucketed partitions, the fraction of bucket identities it keeps; of the
+// files of unbucketed partitions, whose "$bucket" is null, all or none. Refines
+// the statistics of "$bucket" and, for a single bucketing key with a known
+// distinct count, the key's, assuming uniform hashing.
+double applyBucketFilter(
     const HiveTableLayout& layout,
     const velox::common::Filter& filter,
+    int32_t numBuckets,
     const FilterSelectivityEstimator& estimator,
     FilteredTableStats& stats) {
-  // Hive's partitionColumns() lists bucketing keys. Each value of a single key
-  // maps to one bucket; with multiple keys, this applies to the full tuple.
-  const auto& bucketingKeys = layout.partitionColumns();
-  const auto numBuckets = layout.numBuckets();
-  if (bucketingKeys.size() != 1 || !numBuckets.has_value()) {
-    return false;
-  }
-
-  auto* keyStats = findColumnStats(stats, bucketingKeys[0]->name());
-  if (keyStats == nullptr || !keyStats->numDistinct.has_value()) {
-    return false;
-  }
+  const auto estimate = estimateOverDomain(
+      estimator,
+      filter,
+      HiveTable::kBucket,
+      velox::INTEGER(),
+      numBuckets,
+      velox::Variant(int32_t{0}),
+      velox::Variant(numBuckets - 1));
+  const double bucketedFraction = estimate.selectivity;
 
   auto* bucketStats = findColumnStats(stats, HiveTable::kBucket);
-  // Null bucket IDs indicate unbucketed files whose key NDV is not separate.
-  if (bucketStats == nullptr || bucketStats->nullPct != 0) {
-    return false;
+  const double unbucketedShare =
+      bucketStats != nullptr ? bucketStats->nullPct / 100.0 : 0.0;
+  const double keptNullShare = filter.testNull() ? unbucketedShare : 0.0;
+  const double fraction =
+      (1 - unbucketedShare) * bucketedFraction + keptNullShare;
+  const auto scaleDistinct = [bucketedFraction](int64_t& numDistinct) {
+    numDistinct =
+        static_cast<int64_t>(std::ceil(numDistinct * bucketedFraction));
+  };
+  if (bucketStats != nullptr) {
+    const auto it = estimate.columnStats.find(HiveTable::kBucket);
+    if (it != estimate.columnStats.end()) {
+      bucketStats->min = it->second.min;
+      bucketStats->max = it->second.max;
+    }
+    if (bucketStats->numDistinct.has_value()) {
+      scaleDistinct(*bucketStats->numDistinct);
+    }
+    bucketStats->numValues = static_cast<int64_t>(
+        std::llround(bucketStats->numValues * bucketedFraction));
+    bucketStats->nullPct = fraction > 0
+        ? static_cast<float>(100 * keptNullShare / fraction)
+        : 0.0f;
+    bucketStats->nonNull = bucketStats->nonNull || !filter.testNull();
   }
 
-  // Model one occurrence of each possible bucket ID, including empty buckets.
-  // A filter's selectivity over this synthetic population equals the fraction
-  // of bucket IDs it accepts. Assume uniform hashing when applying that
-  // fraction to both rows and distinct keys.
-  const auto estimate = [&]() {
-    ColumnStatistics domainStats;
-    domainStats.name = HiveTable::kBucket;
-    domainStats.nonNull = true;
-    domainStats.min = velox::Variant(int32_t{0});
-    domainStats.max = velox::Variant(*numBuckets - 1);
-    domainStats.numDistinct = *numBuckets;
-    domainStats.numValues = *numBuckets;
-    const velox::TypePtr bucketType = velox::INTEGER();
-    return estimator.estimate(
-        {{HiveTable::kBucket, &filter}},
-        {{HiveTable::kBucket, {bucketType.get(), domainStats}}});
-  }();
-
-  const auto it = estimate.columnStats.find(HiveTable::kBucket);
-  if (it != estimate.columnStats.end()) {
-    bucketStats->min = it->second.min;
-    bucketStats->max = it->second.max;
+  // Hive's partitionColumns() lists bucketing keys. Each value of a single key
+  // maps to one bucket; with multiple keys, this applies to the full tuple.
+  // Unbucketed files hold keys of every bucket.
+  const auto& bucketingKeys = layout.partitionColumns();
+  if (bucketingKeys.size() == 1 && unbucketedShare == 0) {
+    auto* keyStats = findColumnStats(stats, bucketingKeys[0]->name());
+    if (keyStats != nullptr && keyStats->numDistinct.has_value()) {
+      scaleDistinct(*keyStats->numDistinct);
+    }
   }
 
-  const auto fraction = estimate.selectivity;
-  if (fraction < 1.0) {
-    const auto scaleDistinct = [fraction](int64_t& numDistinct) {
-      numDistinct = static_cast<int64_t>(std::ceil(numDistinct * fraction));
-    };
-    scaleDistinct(*bucketStats->numDistinct);
-    scaleDistinct(*keyStats->numDistinct);
-  }
+  return fraction;
+}
 
-  bucketStats->nonNull = bucketStats->nonNull || !filter.testNull();
-  stats.numRows = static_cast<uint64_t>(std::llround(stats.numRows * fraction));
-  return true;
+// Returns the fraction of 'numFiles' files a filter on "$path" keeps.
+double pathFilterFraction(
+    const velox::common::Filter& filter,
+    int64_t numFiles,
+    const FilterSelectivityEstimator& estimator) {
+  return estimateOverDomain(
+             estimator,
+             filter,
+             HiveTable::kPath,
+             velox::VARCHAR(),
+             numFiles,
+             /*min=*/std::nullopt,
+             /*max=*/std::nullopt)
+      .selectivity;
 }
 
 } // namespace
 
-void HiveTableLayout::foldNonPartitionFilterStats(
+double HiveTableLayout::foldNonPartitionFilterStats(
     const velox::connector::hive::HiveTableHandle& handle,
     const FilterSelectivityEstimator& estimator,
+    std::optional<int64_t> numFiles,
     FilteredTableStats& stats) const {
   folly::F14FastSet<std::string> partitionColumnNames;
   for (const auto* column : hivePartitionColumns_) {
@@ -765,14 +815,41 @@ void HiveTableLayout::foldNonPartitionFilterStats(
     }
   }
 
-  const auto it = dataFilters.find(HiveTable::kBucket);
-  if (it != dataFilters.end() &&
-      applyBucketFilter(*this, *it->second, estimator, stats)) {
-    dataFilters.erase(it);
+  // A file's "$path" determines its "$bucket", so the filters are not
+  // independent: the files the narrower one keeps are assumed to lie within
+  // the wider one's.
+  double filesRead = 1.0;
+  if (const auto bucket = dataFilters.find(HiveTable::kBucket);
+      bucket != dataFilters.end() && numBuckets().has_value()) {
+    filesRead = std::min(
+        filesRead,
+        applyBucketFilter(
+            *this, *bucket->second, *numBuckets(), estimator, stats));
+    dataFilters.erase(bucket);
+  }
+  if (const auto path = dataFilters.find(HiveTable::kPath);
+      path != dataFilters.end() && numFiles.has_value()) {
+    filesRead = std::min(
+        filesRead, pathFilterFraction(*path->second, *numFiles, estimator));
+    dataFilters.erase(path);
+  }
+  if (filesRead < 1.0) {
+    if (auto* pathStats = findColumnStats(stats, HiveTable::kPath);
+        pathStats != nullptr && numFiles.has_value()) {
+      pathStats->numDistinct =
+          static_cast<int64_t>(std::ceil(*numFiles * filesRead));
+    }
+    stats.numRows =
+        static_cast<uint64_t>(std::llround(stats.numRows * filesRead));
+    if (stats.numRawInputRows.has_value()) {
+      stats.numRawInputRows = static_cast<uint64_t>(
+          std::llround(*stats.numRawInputRows * filesRead));
+    }
   }
 
   applyFilterEstimates(
       dataFilters, handle.remainingFilter(), columns(), estimator, stats);
+  return filesRead;
 }
 
 std::string HiveDeleteWriteHandle::toString() const {

@@ -268,6 +268,11 @@ class HiveTableLayout : public TableLayout {
       std::optional<int32_t> numBuckets,
       uint64_t numRows);
 
+  /// Statistics for "$path" over 'numFiles' data files holding 'numRows' rows.
+  /// Each file has one path, so "$path" has 'numFiles' distinct values and no
+  /// nulls.
+  static ColumnStatistics pathColumnStats(int64_t numFiles, uint64_t numRows);
+
   std::shared_ptr<const PartitionType> partitionType() const override {
     return partitionType_;
   }
@@ -301,16 +306,26 @@ class HiveTableLayout : public TableLayout {
   // Folds, into 'stats', the selectivity and refined column statistics of the
   // accepted filters not already reflected in partition-level statistics: the
   // single-column subfield filters on non-partition columns and the TypedExpr
-  // remaining filter, both read from 'handle'. Uses 'estimator' over the base
-  // column statistics already in 'stats'; a no-op when 'stats' has no column
-  // statistics. Shared by connectors that derive a base estimate from partition
-  // metadata (e.g. LocalHive, Prism) and own the remaining filters.
-  // For a single bucketing key with known NDV and non-null bucket identities,
-  // applies bucket selection to rows and distinct counts before estimating the
-  // other filters. Otherwise, estimates all filters together.
-  void foldNonPartitionFilterStats(
+  // remaining filter, both read from 'handle'. Shared by connectors that derive
+  // a base estimate from partition metadata (e.g. LocalHive, Prism) and own
+  // the remaining filters.
+  //
+  // A filter on "$bucket", when the table is bucketed, or on "$path", when
+  // 'numFiles' (the number of files the scan's partitions hold) is set, keeps
+  // a fraction of the bucket identities or of the files: a fraction of the
+  // files. With both, a file's path determines its bucket, so the smaller
+  // fraction is used. The rows and raw input rows are scaled by it, with or
+  // without column statistics, assuming files of equal size, and it is
+  // returned for a caller that also counts the files' splits. Filters on other
+  // columns with one value per file, such as "$file_size", are estimated like
+  // filters on data columns.
+  //
+  // The other filters are estimated together over the column statistics in
+  // 'stats', and reduce only the rows; a no-op without column statistics.
+  double foldNonPartitionFilterStats(
       const velox::connector::hive::HiveTableHandle& handle,
       const FilterSelectivityEstimator& estimator,
+      std::optional<int64_t> numFiles,
       FilteredTableStats& stats) const;
 
   // Returns the non-partition columns the filters in 'handle' read. Their

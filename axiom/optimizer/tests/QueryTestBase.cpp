@@ -321,6 +321,21 @@ TestResult QueryTestBase::runFragmentedPlan(PlannedQuery& query) {
   return result;
 }
 
+QueryTestBase::ScopedQueryGraphContext::ScopedQueryGraphContext(
+    velox::memory::MemoryPool& pool,
+    std::shared_ptr<optimizer::FunctionRegistry> functionRegistry)
+    : allocator_{&pool},
+      context_{
+          allocator_,
+          OptimizerOptions::kMaxPlanObjectsDefault,
+          std::move(functionRegistry)} {
+  optimizer::queryCtx() = &context_;
+}
+
+QueryTestBase::ScopedQueryGraphContext::~ScopedQueryGraphContext() {
+  optimizer::queryCtx() = nullptr;
+}
+
 std::shared_ptr<core::QueryCtx> QueryTestBase::newQueryCtx() {
   return makeQueryCtx(fmt::format("q{}", ++gQueryCounter));
 }
@@ -330,13 +345,7 @@ v1::PlanCost QueryTestBase::optimizationCost(
     const MultiFragmentPlan::Options& options,
     const std::optional<OptimizerOptions>& optimizerOptions) {
   auto queryCtx = newQueryCtx();
-  auto allocator = std::make_unique<HashStringAllocator>(optimizerPool_.get());
-  auto context = std::make_unique<optimizer::QueryGraphContext>(
-      *allocator, OptimizerOptions::kMaxPlanObjectsDefault, functionRegistry_);
-  optimizer::queryCtx() = context.get();
-  SCOPE_EXIT {
-    optimizer::queryCtx() = nullptr;
-  };
+  const auto context = scopedQueryGraphContext();
   exec::SimpleExpressionEvaluator evaluator(
       queryCtx.get(), optimizerPool_.get());
   connector::SchemaResolver schemaResolver{
@@ -364,13 +373,7 @@ void QueryTestBase::verifyOptimization(
     const std::optional<OptimizerOptions>& optimizerOptions) {
   auto veloxQueryCtx = newQueryCtx();
 
-  HashStringAllocator allocator(optimizerPool_.get());
-  auto context = std::make_unique<optimizer::QueryGraphContext>(
-      allocator, OptimizerOptions::kMaxPlanObjectsDefault, functionRegistry_);
-  optimizer::queryCtx() = context.get();
-  SCOPE_EXIT {
-    optimizer::queryCtx() = nullptr;
-  };
+  const auto context = scopedQueryGraphContext();
 
   exec::SimpleExpressionEvaluator evaluator(
       veloxQueryCtx.get(), optimizerPool_.get());
@@ -406,13 +409,7 @@ void QueryTestBase::verifyOptimization(
     const std::optional<OptimizerOptions>& optimizerOptions) {
   auto veloxQueryCtx = newQueryCtx();
 
-  HashStringAllocator allocator(optimizerPool_.get());
-  auto context = std::make_unique<optimizer::QueryGraphContext>(
-      allocator, OptimizerOptions::kMaxPlanObjectsDefault, functionRegistry_);
-  optimizer::queryCtx() = context.get();
-  SCOPE_EXIT {
-    optimizer::queryCtx() = nullptr;
-  };
+  const auto context = scopedQueryGraphContext();
 
   exec::SimpleExpressionEvaluator evaluator(
       veloxQueryCtx.get(), optimizerPool_.get());
@@ -494,13 +491,7 @@ PlannedQuery QueryTestBase::planVelox(
   auto queryOptions = options;
   queryOptions.queryId = queryCtx->queryId();
 
-  auto allocator = std::make_unique<HashStringAllocator>(optimizerPool_.get());
-  auto context = std::make_unique<optimizer::QueryGraphContext>(
-      *allocator, OptimizerOptions::kMaxPlanObjectsDefault, functionRegistry_);
-  optimizer::queryCtx() = context.get();
-  SCOPE_EXIT {
-    optimizer::queryCtx() = nullptr;
-  };
+  const auto context = scopedQueryGraphContext();
   exec::SimpleExpressionEvaluator evaluator(
       queryCtx.get(), optimizerPool_.get());
 

@@ -237,6 +237,9 @@ std::optional<Selectivity> commonFilterSelectivity(
 
     case FilterKind::kBytesRange: {
       const auto& range = static_cast<const BytesRange&>(filter);
+      if (range.isSingleValue()) {
+        return valuesFilter(value, 1, refined);
+      }
       VariantCP lower = range.lowerUnbounded()
           ? nullptr
           : registerVariant(velox::Variant(range.lower()));

@@ -767,6 +767,20 @@ TEST_F(FiltersTest, inListSelectivity) {
       });
 }
 
+// A range holding one string value keeps that value's share of the distinct
+// values, as an IN list of one does.
+TEST_F(FiltersTest, singleStringValue) {
+  withContext([&]() {
+    const auto value = makeValue<std::string>(100, "a", "z");
+    const velox::common::BytesRange single{
+        "m", false, false, "m", false, false, /*nullAllowed=*/false};
+    verifyPushedDownFilter(
+        value, single, [&](double selectivity, const Value&) {
+          EXPECT_NEAR(selectivity, 1.0 / 100, kTolerance);
+        });
+  });
+}
+
 TEST_F(FiltersTest, integerFilterEdgeCases) {
   constexpr int64_t kMin = 10;
   // Integers above 2^53 cannot all be represented exactly as double.
