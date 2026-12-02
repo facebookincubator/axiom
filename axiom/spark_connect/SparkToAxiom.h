@@ -54,11 +54,13 @@ class SparkToAxiom : public SparkPlanVisitor {
   /// @param pythonEnvironmentUri URI of the Python environment Python UDFs run
   /// in, such as file:///usr/bin/python3. Empty if Python UDFs are not
   /// supported.
+  /// 'ansiEnabled' selects Spark's ANSI coercion rules over its legacy ones.
   SparkToAxiom(
       std::string catalog,
       std::string schema,
       MemoryPool* pool,
-      std::string pythonEnvironmentUri);
+      std::string pythonEnvironmentUri,
+      bool ansiEnabled);
 
   void visit(
       const spark::connect::Read_NamedTable& namedTable,

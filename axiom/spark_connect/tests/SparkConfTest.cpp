@@ -145,6 +145,24 @@ TEST_F(SparkConfTest, operations) {
   VELOX_ASSERT_USER_THROW(apply(Operation{}), "Config operation is not set");
 }
 
+TEST_F(SparkConfTest, ansiEnabled) {
+  // Unset, ANSI rules are off. A set value is a boolean in any capitalization,
+  // as in Spark.
+  EXPECT_FALSE(conf_.ansiEnabled());
+  for (const auto& [value, expected] :
+       std::vector<std::pair<std::string, bool>>{
+           {"true", true},
+           {"TRUE", true},
+           {"True", true},
+           {"false", false},
+           {"FALSE", false},
+       }) {
+    SCOPED_TRACE(value);
+    set("spark.sql.ansi.enabled", value);
+    EXPECT_EQ(conf_.ansiEnabled(), expected);
+  }
+}
+
 TEST_F(SparkConfTest, sessionProperties) {
   // Each kind of Spark setting that names a session property sets it, without
   // a warning.
