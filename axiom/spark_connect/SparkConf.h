@@ -51,7 +51,8 @@ namespace axiom::spark_connect {
 /// zone is UTC, whichever setting names it.
 ///
 /// Any other setting is kept and read back, with a warning that it has no
-/// effect.
+/// effect. A Spark SQL config the session didn't set reads back as Spark's
+/// default (SparkConfDefaults.h).
 ///
 ///   SparkConf conf{registry, "optimizer", "execution", "spark"};
 ///   conf.apply(request.operation(), response);  // spark.conf.set(...)

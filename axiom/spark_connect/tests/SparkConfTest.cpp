@@ -145,6 +145,31 @@ TEST_F(SparkConfTest, operations) {
   VELOX_ASSERT_USER_THROW(apply(Operation{}), "Config operation is not set");
 }
 
+// A Spark SQL config the session didn't set reads back as Spark's default.
+TEST_F(SparkConfTest, sparkDefaults) {
+  const std::string partitions{"spark.sql.shuffle.partitions"};
+  EXPECT_THAT(
+      apply(get({partitions})), testing::ElementsAre(Pair{partitions, "200"}));
+  set(partitions, "8");
+  EXPECT_THAT(
+      apply(get({partitions})), testing::ElementsAre(Pair{partitions, "8"}));
+  apply(unset(partitions));
+  Operation option;
+  option.mutable_get_option()->add_keys(partitions);
+  EXPECT_THAT(apply(option), testing::ElementsAre(Pair{partitions, "200"}));
+
+  // A default that names another config is that config's value.
+  const std::string arrow{"spark.sql.execution.arrow.pyspark.enabled"};
+  EXPECT_THAT(apply(get({arrow})), testing::ElementsAre(Pair{arrow, "false"}));
+  set("spark.sql.execution.arrow.enabled", "true");
+  EXPECT_THAT(apply(get({arrow})), testing::ElementsAre(Pair{arrow, "true"}));
+
+  // A config without a default fails, as in Spark.
+  VELOX_ASSERT_USER_THROW(
+      apply(get({"spark.sql.extensions"})),
+      "Config is not set: spark.sql.extensions");
+}
+
 TEST_F(SparkConfTest, ansiEnabled) {
   // Unset, ANSI rules are off. A set value is a boolean in any capitalization,
   // as in Spark.
