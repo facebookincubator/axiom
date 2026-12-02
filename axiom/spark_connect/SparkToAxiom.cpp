@@ -33,7 +33,7 @@
 #include "velox/common/base/Exceptions.h"
 #include "velox/connectors/hive/HiveConfig.h"
 #include "velox/expression/ExprConstants.h"
-#include "velox/functions/prestosql/coercion/PrestoCoercions.h"
+#include "velox/functions/sparksql/coercion/SparkCoercions.h"
 #include "velox/type/tz/TimeZoneMap.h"
 #include "velox/vector/FlatVector.h"
 
@@ -209,7 +209,8 @@ SparkToAxiom::SparkToAxiom(
     std::string catalog,
     std::string schema,
     MemoryPool* pool,
-    std::string pythonEnvironmentUri)
+    std::string pythonEnvironmentUri,
+    bool ansiEnabled)
     : catalog_(std::move(catalog)),
       schema_(std::move(schema)),
       pool_(pool),
@@ -229,7 +230,7 @@ SparkToAxiom::SparkToAxiom(
             return resolveSubscript(name, args);
           },
           std::make_shared<lp::ThrowingSqlExpressionsParser>(),
-          &velox::functions::prestosql::typeCoercer()} {
+          &velox::functions::sparksql::typeCoercer(ansiEnabled)} {
   builderContext_.columnsById = true;
   builderContext_.equalityFunction = sql::spark::SparkFunctions::equality();
   builderContext_.connectorContext = std::make_shared<
