@@ -306,7 +306,7 @@ class SparkPlanVisitor {
       default:
         VELOX_NYI(
             "Relation type not supported yet: {}",
-            fmt::underlying(relation.rel_type_case()));
+            fieldName(relation, relation.rel_type_case()));
     }
   }
 
@@ -327,7 +327,7 @@ class SparkPlanVisitor {
       default:
         VELOX_NYI(
             "Plan type not implemented: {}",
-            fmt::underlying(plan.op_type_case()));
+            fieldName(plan, plan.op_type_case()));
     }
   }
 
@@ -348,7 +348,7 @@ class SparkPlanVisitor {
       default:
         VELOX_NYI(
             "Command type not implemented: {}",
-            fmt::underlying(command.command_type_case()));
+            fieldName(command, command.command_type_case()));
     }
   }
 
@@ -515,6 +515,19 @@ class SparkPlanVisitor {
     for (const auto& argument : function.arguments()) {
       visit(argument, context);
     }
+  }
+
+ protected:
+  // Returns the name and number of field 'fieldNumber' of 'message', as in
+  // "sql_command (5)", for an error about the case of a oneof.
+  static std::string fieldName(
+      const google::protobuf::Message& message,
+      int fieldNumber) {
+    const auto* field = message.GetDescriptor()->FindFieldByNumber(fieldNumber);
+    return fmt::format(
+        "{} ({})",
+        field != nullptr ? std::string(field->name()) : "not set",
+        fieldNumber);
   }
 };
 
