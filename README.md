@@ -340,7 +340,7 @@ Axiom integrates Velox as a Git submodule, referencing a specific commit of the
 Velox repository. The Velox badge at the top of this README shows the current
 commit and how far behind it is from Velox main.
 
-[See what changed since the current Velox commit.](https://github.com/facebookincubator/velox/compare/baaf717c17cb3adf0c9a001aa09dc85e22c28ad5...main)
+[See what changed since the current Velox commit.](https://github.com/facebookincubator/velox/compare/f477a6e65925c4b460d802a1761f6df6916a67e1...main)
 <!-- pre-commit check-velox-readme validates the SHA above matches the submodule -->
 
 Advance Velox when your changes depend on code in Velox that
