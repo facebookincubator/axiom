@@ -24,6 +24,7 @@
 #include <folly/json.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <set>
@@ -198,6 +199,26 @@ bool hasPartitionStats(
   return false;
 }
 
+// True when the partition with 'partitionKeys' passes every filter in
+// 'partitionFilters'.
+bool matchesPartitionFilters(
+    const folly::F14FastMap<std::string, std::optional<std::string>>&
+        partitionKeys,
+    const std::vector<PartitionFilter>& partitionFilters) {
+  for (const auto& partitionFilter : partitionFilters) {
+    VELOX_CHECK_NOT_NULL(partitionFilter.column);
+    auto it = partitionKeys.find(partitionFilter.columnName);
+    if (it == partitionKeys.end() ||
+        !testPartitionValue(
+            *partitionFilter.filter,
+            it->second,
+            *partitionFilter.column->type())) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Estimates table stats from persisted partition-level stats. Matches
 // partitions against the partition-key filters, merges matching partitions'
 // column stats, and returns them aligned 1:1 with 'requestedColumns'.
@@ -209,23 +230,7 @@ FilteredTableStats estimateStatsFromPartitionStats(
   size_t numMatchingPartitions{0};
   PersistedStats merged;
   for (const auto& partition : partitionStats) {
-    bool matched = true;
-    for (const auto& partitionFilter : partitionFilters) {
-      VELOX_CHECK_NOT_NULL(partitionFilter.column);
-      auto it = partition.partitionKeys.find(partitionFilter.columnName);
-      if (it == partition.partitionKeys.end()) {
-        matched = false;
-        break;
-      }
-      if (!testPartitionValue(
-              *partitionFilter.filter,
-              it->second,
-              *partitionFilter.column->type())) {
-        matched = false;
-        break;
-      }
-    }
-    if (!matched) {
+    if (!matchesPartitionFilters(partition.partitionKeys, partitionFilters)) {
       continue;
     }
 
@@ -705,7 +710,13 @@ LocalHiveTableLayout::co_estimateStats(
     }
     *stats.numRawInputBytesPerRow += column->type()->cppSizeInBytes();
   }
-  foldNonPartitionFilterStats(*hiveHandle, estimator, stats);
+  const auto numFiles = std::ranges::count_if(files_, [&](const auto& file) {
+    return matchesPartitionFilters(file->partitionKeys, partitionFilters);
+  });
+  const auto knownNumFiles =
+      numFiles > 0 ? std::optional<int64_t>{numFiles} : std::nullopt;
+  // The splits above are counted from the files the filters keep.
+  foldNonPartitionFilterStats(*hiveHandle, estimator, knownNumFiles, stats);
   trimColumnStats(stats, columns.size());
   co_return stats;
 }

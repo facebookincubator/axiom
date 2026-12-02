@@ -22,6 +22,7 @@
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/Optimize.h"
 #include "axiom/optimizer/OptimizerSession.h"
+#include "axiom/optimizer/QueryGraphContext.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
 #include "axiom/optimizer/v1/RelationOp.h"
 #include "axiom/optimizer/v1/VeloxHistory.h"
@@ -302,6 +303,30 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
 
   velox::memory::MemoryPool& optimizerPool() const {
     return *optimizerPool_;
+  }
+
+  /// A query graph context, current from construction to destruction, for
+  /// running optimizer components such as the filter selectivity estimator.
+  class ScopedQueryGraphContext {
+   public:
+    ScopedQueryGraphContext(
+        velox::memory::MemoryPool& pool,
+        std::shared_ptr<optimizer::FunctionRegistry> functionRegistry);
+
+    ~ScopedQueryGraphContext();
+
+    ScopedQueryGraphContext(const ScopedQueryGraphContext&) = delete;
+    ScopedQueryGraphContext& operator=(const ScopedQueryGraphContext&) = delete;
+
+   private:
+    velox::HashStringAllocator allocator_;
+    optimizer::QueryGraphContext context_;
+  };
+
+  /// Makes a query graph context current until the returned object is
+  /// destroyed.
+  ScopedQueryGraphContext scopedQueryGraphContext() const {
+    return {*optimizerPool_, functionRegistry_};
   }
 
   /// Returns the function semantics the suite plans with: Presto functions,

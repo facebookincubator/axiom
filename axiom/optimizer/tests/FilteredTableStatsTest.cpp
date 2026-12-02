@@ -277,6 +277,40 @@ TEST_P(FilteredTableStatsTest, partitionFilter) {
       kCardinalityTolerance);
 }
 
+// A filter on "$path" selects whole files: the scan's rows and the rows it
+// reads are those of the files the filter keeps.
+TEST_P(FilteredTableStatsTest, pathFilter) {
+  if (!useV2_) {
+    return;
+  }
+  const auto numFiles = runVelox(parseSelect(
+                                     "SELECT count(DISTINCT \"$path\") FROM t",
+                                     velox::exec::test::kHiveConnectorId))
+                            .getOnlyResult<int64_t>();
+  ASSERT_GT(numFiles, 2);
+
+  for (const auto& [condition, numPaths] :
+       std::vector<std::pair<std::string, int>>{
+           {"\"$path\" IN ('a', 'b')", 2},
+           {"\"$path\" = 'a'", 1},
+       }) {
+    SCOPED_TRACE(condition);
+    auto planAndStats =
+        plan(fmt::format("SELECT a FROM t WHERE {}", condition));
+    bool foundScan = false;
+    for (const auto& [id, prediction] : planAndStats.prediction) {
+      if (!prediction.numRawInputRows.has_value()) {
+        continue;
+      }
+      foundScan = true;
+      const double expected = 25.0 * numPaths / numFiles;
+      EXPECT_NEAR(prediction.cardinality, expected, kCardinalityTolerance);
+      EXPECT_NEAR(*prediction.numRawInputRows, expected, kCardinalityTolerance);
+    }
+    EXPECT_TRUE(foundScan);
+  }
+}
+
 // A partition filter that matches no partitions eliminates scans while
 // preserving each parent operator's empty-input semantics.
 TEST_P(FilteredTableStatsTest, emptyPartition) {
