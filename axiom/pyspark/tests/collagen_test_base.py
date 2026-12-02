@@ -106,9 +106,9 @@ class CollagenServer:
             port = detect_server_port(self._process.pid)
         except TimeoutError as e:
             raise TimeoutError(f"{e}. Output: {self.stop()}") from e
-        self.spark: SparkSession = SparkSession.builder.remote(
-            f"sc://localhost:{port}"
-        ).getOrCreate()
+        # The server's Spark Connect URL; each connection is a new session.
+        self.url: str = f"sc://localhost:{port}"
+        self.spark: SparkSession = SparkSession.builder.remote(self.url).getOrCreate()
 
     def stop(self) -> str:
         """Stops the server and returns its output."""

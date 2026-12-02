@@ -38,6 +38,18 @@ class SparkPlanVisitorContext {
 
 class SparkPlanVisitor {
  public:
+  /// Returns the name and number of field 'fieldNumber' of 'message', as in
+  /// "sql_command (5)", for an error about the case of a oneof.
+  static std::string fieldName(
+      const google::protobuf::Message& message,
+      int fieldNumber) {
+    const auto* field = message.GetDescriptor()->FindFieldByNumber(fieldNumber);
+    return fmt::format(
+        "{} ({})",
+        field != nullptr ? std::string(field->name()) : "not set",
+        fieldNumber);
+  }
+
   virtual ~SparkPlanVisitor() = default;
 
   // 'Relation' visitor methods:
@@ -515,19 +527,6 @@ class SparkPlanVisitor {
     for (const auto& argument : function.arguments()) {
       visit(argument, context);
     }
-  }
-
- protected:
-  // Returns the name and number of field 'fieldNumber' of 'message', as in
-  // "sql_command (5)", for an error about the case of a oneof.
-  static std::string fieldName(
-      const google::protobuf::Message& message,
-      int fieldNumber) {
-    const auto* field = message.GetDescriptor()->FindFieldByNumber(fieldNumber);
-    return fmt::format(
-        "{} ({})",
-        field != nullptr ? std::string(field->name()) : "not set",
-        fieldNumber);
   }
 };
 
