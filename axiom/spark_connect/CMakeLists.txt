@@ -38,7 +38,7 @@ target_link_libraries(
   axiom_sql_spark
   velox_hive_config
   velox_arrow_bridge
-  velox_presto_coercions
+  velox_spark_coercions
   velox_memory
   velox_type
   velox_vector

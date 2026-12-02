@@ -110,6 +110,11 @@ std::optional<std::string> SparkConf::axiomName(std::string_view key) const {
   return std::nullopt;
 }
 
+bool SparkConf::ansiEnabled() const {
+  // The session stores a boolean property in lowercase.
+  return session_.effectiveValue(ansiEnabledProperty_) == "true";
+}
+
 std::optional<std::string> SparkConf::value(const std::string& key) const {
   if (auto it = settings_.find(key); it != settings_.end()) {
     return it->second;

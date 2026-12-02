@@ -85,6 +85,24 @@ def cases(people: DataFrame, numbers: DataFrame, spark: SparkSession) -> None:
 
     case(numbers.select("id", F.coalesce("a", "b", "c").alias("first")))
 
+    # Spark casts arguments to a function's declared types: a string to
+    # binary, and each float to a string.
+    case(people.select(F.md5(people.name).alias("hash")))
+
+    case(
+        numbers.select(
+            "id",
+            F.array_join(
+                F.array(numbers.a.cast("float"), F.lit(2.5).cast("float")), ","
+            ).alias("joined"),
+        )
+    )
+
+    # A string and a number unify to a string.
+    case(numbers.select("id", F.coalesce(numbers.a, F.lit("none")).alias("a")))
+
+    case(people.select("name").union(numbers.select("id")))
+
     case(numbers.filter(numbers.a.isNull()))
 
     case(numbers.filter(numbers.a.isNotNull()))
@@ -94,6 +112,9 @@ def cases(people: DataFrame, numbers: DataFrame, spark: SparkSession) -> None:
     strings = spark.createDataFrame([(1, "100"), (2, "-5"), (3, "0")], ["id", "s"])
 
     case(strings.select("id", strings.s.cast("int").alias("i")))
+
+    # A function that takes any number casts a string to DOUBLE.
+    case(strings.select("id", F.abs(strings.s).alias("abs")))
 
     n = strings.select("id", strings.s.cast("int").alias("n"))
 

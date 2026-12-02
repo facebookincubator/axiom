@@ -20,7 +20,7 @@ runs. A new gap takes the next number.
 | ID | Gap |
 | --- | --- |
 | GC2 | `*` is supported only in `count(*)` |
-| GC3 | Implicit type coercion follows Presto's rules |
+| GC3 | Some of Spark's implicit casts are missing |
 | GC4 | Aggregate and window functions are a mix of Spark's and Presto's |
 | GF5 | `exists()` with a lambda fails |
 | GF7 | Sort and filter on a column a projection dropped fail |
@@ -62,11 +62,21 @@ df.select("*")
 Collagen translates `*` as a TRUE constant, so this returns one boolean column.
 Spark returns all of the input's columns.
 
-### GC3: Implicit type coercion follows Presto's rules
+### GC3: Some of Spark's implicit casts are missing
 
-Collagen coerces function arguments and set operation inputs with Presto's
-rules. Spark's rules differ in places, so a call Spark coerces may fail in
-Collagen, or the other way around. Velox has no Spark coercer.
+```python
+spark.conf.set("spark.sql.ansi.enabled", "true")
+spark.range(1).select(F.coalesce(F.lit("1"), F.lit(1.5).cast("decimal(2,1)")))
+```
+
+Collagen coerces with Spark's rules, legacy or ANSI by
+`spark.sql.ansi.enabled`, except:
+- A decimal unifies with another type only by precision and scale, so a string
+  and a decimal under ANSI, which Spark unifies to DOUBLE, fail.
+- A function that rejects mismatched types in Spark, instead of casting them,
+  casts them in Collagen.
+- A comparison of a string with a number casts the string as for any other
+  function; Spark compares in the number's type, or as DOUBLE for a decimal.
 
 ### GC4: Aggregate and window functions are a mix of Spark's and Presto's
 
@@ -167,8 +177,9 @@ spark.range(5, 6).select(F.col("id") / 2)
 ```
 
 Collagen returns DECIMAL(30, 11). Spark casts both sides to DOUBLE and returns
-DOUBLE. Collagen coerces the arguments with Presto's rules (GC3) and picks
-Spark's DECIMAL signature of divide.
+DOUBLE, by a rule of its own for division. Collagen picks Spark's DECIMAL
+signature of divide, since BIGINT widens to DECIMAL(20, 0) at a lower cost than
+to DOUBLE.
 
 ### GC16: A generator's columns come last in a select
 
