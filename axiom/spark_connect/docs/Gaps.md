@@ -246,6 +246,10 @@ Collagen fails with `<lambda> result must be INTEGER: str 'x'`. Spark returns
 NULL for each row. Collagen checks each result against the UDF's return type,
 so a function that returns the wrong type fails instead of losing data.
 
+For a string return type, Spark stores any value's Java `toString`: `1.0E10`
+for a float, `true` for a bool. Collagen converts only an `int`, to its decimal
+digits, as Spark does, and fails on other values.
+
 ### GF23: A Python UDF under CASE WHEN or COALESCE fails
 
 ```python
