@@ -134,9 +134,15 @@ CollagenService::CollagenService(
 }
 
 CollagenService::Translation CollagenService::translate(
-    const spark::connect::Plan& plan) const {
+    const spark::connect::Plan& plan,
+    const std::string& sessionId) const {
+  const bool ansiEnabled = sessions_.withRLock([&](const auto& sessions) {
+    auto it = sessions.find(sessionId);
+    return it == sessions.end() ? defaultSparkConf_.ansiEnabled()
+                                : it->second.ansiEnabled();
+  });
   spark_connect::SparkToAxiom converter(
-      catalog_, schema_, pool_.get(), pythonEnvironment_);
+      catalog_, schema_, pool_.get(), pythonEnvironment_, ansiEnabled);
   spark_connect::SparkPlanVisitorContext context;
   converter.visit(plan, context);
   return {
@@ -243,7 +249,7 @@ grpc::Status CollagenService::ExecutePlan(
   velox::RowTypePtr outputType;
   PlanAndStats planAndStats;
   try {
-    const auto translation = translate(request->plan());
+    const auto translation = translate(request->plan(), request->session_id());
     query = startQuery(
         request->session_id(),
         request->user_context().user_id(),
@@ -298,7 +304,7 @@ grpc::Status CollagenService::AnalyzePlan(
   // Returns the Spark schema of the output of 'plan'.
   auto sparkSchema = [&](const spark::connect::Plan& plan) {
     return spark_connect::SparkTypes::toSparkType(
-        translate(plan).plan->outputType());
+        translate(plan, request->session_id()).plan->outputType());
   };
 
   try {
@@ -368,7 +374,8 @@ std::string CollagenService::explainText(
       VELOX_NYI("Explain mode is not supported: {}", static_cast<int>(mode));
   }
 
-  const auto translation = translate(request.explain().plan());
+  const auto translation =
+      translate(request.explain().plan(), request.session_id());
   const auto query = startQuery(
       request.session_id(),
       request.user_context().user_id(),
@@ -451,7 +458,7 @@ std::string CollagenService::axiomExplainText(
       options.type);
   Explain::check(options);
 
-  const auto translation = translate(plan);
+  const auto translation = translate(plan, request.session_id());
   const auto query = startQuery(
       request.session_id(),
       request.user_context().user_id(),

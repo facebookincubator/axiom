@@ -105,6 +105,9 @@ class SparkConf {
     return session_;
   }
 
+  /// Returns whether spark.sql.ansi.enabled is true.
+  bool ansiEnabled() const;
+
  private:
   // Returns the Axiom session property Spark setting 'key' names, if any.
   std::optional<std::string> axiomName(std::string_view key) const;

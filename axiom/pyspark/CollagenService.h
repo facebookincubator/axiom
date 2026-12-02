@@ -113,8 +113,11 @@ class CollagenService final
       const facebook::axiom::connector::ConnectorProperties&
           connectorProperties);
 
-  // Translates Spark Connect 'plan' to an Axiom logical plan.
-  Translation translate(const spark::connect::Plan& plan) const;
+  // Translates Spark Connect 'plan' to an Axiom logical plan, with the
+  // settings of session 'sessionId'.
+  Translation translate(
+      const spark::connect::Plan& plan,
+      const std::string& sessionId) const;
 
   // Returns the planner of 'translation' for 'query'.
   QueryPlanner planner(const Translation& translation, const Query& query)
