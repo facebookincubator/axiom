@@ -123,26 +123,36 @@ CollagenService::CollagenService(
         functionRegistry)
     : runnerFactory_(std::move(runnerFactory)),
       catalog_(std::move(catalog)),
-      schema_(std::move(schema)),
       pythonEnvironment_(std::move(pythonEnvironment)),
       configRegistry_(makeConfigRegistry()),
-      defaultSparkConf_(newSparkConf(configRegistry_)),
+      defaultSession_{
+          .conf = newSparkConf(configRegistry_),
+          .schema = std::move(schema),
+      },
       functionRegistry_(std::move(functionRegistry)) {
   if (rootPool_->reclaimer() == nullptr) {
     rootPool_->setReclaimer(velox::memory::MemoryReclaimer::create());
   }
 }
 
+template <typename TRead>
+auto CollagenService::readSession(const std::string& sessionId, TRead read)
+    const {
+  return sessions_.withRLock([&](const auto& sessions) {
+    auto it = sessions.find(sessionId);
+    return read(it == sessions.end() ? defaultSession_ : it->second);
+  });
+}
+
 CollagenService::Translation CollagenService::translate(
     const spark::connect::Plan& plan,
     const std::string& sessionId) const {
-  const bool ansiEnabled = sessions_.withRLock([&](const auto& sessions) {
-    auto it = sessions.find(sessionId);
-    return it == sessions.end() ? defaultSparkConf_.ansiEnabled()
-                                : it->second.ansiEnabled();
-  });
+  const auto [schema, ansiEnabled] =
+      readSession(sessionId, [](const Session& session) {
+        return std::pair(session.schema, session.conf.ansiEnabled());
+      });
   spark_connect::SparkToAxiom converter(
-      catalog_, schema_, pool_.get(), pythonEnvironment_, ansiEnabled);
+      catalog_, schema, pool_.get(), pythonEnvironment_, ansiEnabled);
   spark_connect::SparkPlanVisitorContext context;
   converter.visit(plan, context);
   return {
@@ -168,33 +178,50 @@ QueryPlanner CollagenService::planner(
       query.connectorContext);
 }
 
+namespace {
+
+// Returns the connector properties of a query in a session with settings
+// 'session', with 'overrides' over them.
+facebook::axiom::connector::ConnectorProperties queryConnectorProperties(
+    const facebook::axiom::SessionConfig& session,
+    const facebook::axiom::connector::ConnectorProperties& overrides) {
+  auto properties =
+      facebook::axiom::application::SessionProperties::connectorProperties(
+          session,
+          facebook::axiom::connector::ConnectorMetadataRegistry::global()
+              .ids());
+  for (const auto& [connectorId, values] : overrides) {
+    for (const auto& [name, value] : values) {
+      properties[connectorId][name] = value;
+    }
+  }
+  return properties;
+}
+
+} // namespace
+
+facebook::axiom::connector::ConnectorContextPtr
+CollagenService::newConnectorContext(
+    const std::string& user,
+    facebook::axiom::connector::ConnectorProperties properties) {
+  return std::make_shared<facebook::axiom::connector::ConnectorContext>(
+      queryIdGenerator_.createNextQueryId(),
+      user,
+      std::move(properties),
+      facebook::axiom::connector::ConnectorContext::noopStatWriterProvider(),
+      facebook::axiom::connector::ConnectorMetadataRegistry::global());
+}
+
 CollagenService::Query CollagenService::startQuery(
     const std::string& sessionId,
     const std::string& user,
     const facebook::axiom::connector::ConnectorProperties&
         connectorProperties) {
-  const facebook::axiom::SessionConfig session =
-      sessions_.withRLock([&](const auto& sessions) {
-        auto it = sessions.find(sessionId);
-        return it == sessions.end() ? defaultSparkConf_.session()
-                                    : it->second.session();
-      });
+  const auto session = readSession(
+      sessionId, [](const Session& state) { return state.conf.session(); });
+  auto properties = queryConnectorProperties(session, connectorProperties);
+  auto connectorContext = newConnectorContext(user, properties);
   using facebook::axiom::application::SessionProperties;
-  auto properties = SessionProperties::connectorProperties(
-      session,
-      facebook::axiom::connector::ConnectorMetadataRegistry::global().ids());
-  for (const auto& [connectorId, values] : connectorProperties) {
-    for (const auto& [name, value] : values) {
-      properties[connectorId][name] = value;
-    }
-  }
-  auto connectorContext = std::make_shared<
-      facebook::axiom::connector::ConnectorContext>(
-      queryIdGenerator_.createNextQueryId(),
-      user,
-      properties,
-      facebook::axiom::connector::ConnectorContext::noopStatWriterProvider(),
-      facebook::axiom::connector::ConnectorMetadataRegistry::global());
   auto runner = runnerFactory_.makeRunner(
       connectorContext,
       SessionProperties::queryConfig(
@@ -234,6 +261,15 @@ grpc::Status CollagenService::ExecutePlan(
   auto failed = [&](const std::exception& e) {
     return context->IsCancelled() ? grpc::Status::CANCELLED : toStatus(e);
   };
+
+  if (request->plan().has_root() && request->plan().root().has_catalog()) {
+    try {
+      write({catalogResult(*request)});
+      return grpc::Status::OK;
+    } catch (const std::exception& e) {
+      return failed(e);
+    }
+  }
 
   if (request->plan().has_command() &&
       request->plan().command().has_extension()) {
@@ -477,6 +513,51 @@ std::string CollagenService::axiomExplainText(
   return queryPlanner.explain(options);
 }
 
+CollagenService::Session& CollagenService::sessionOf(
+    folly::F14FastMap<std::string, Session>& sessions,
+    const std::string& sessionId) const {
+  return sessions.try_emplace(sessionId, defaultSession_).first->second;
+}
+
+velox::RowVectorPtr CollagenService::catalogResult(
+    const spark::connect::ExecutePlanRequest& request) {
+  const auto& catalog = request.plan().root().catalog();
+  const auto& sessionId = request.session_id();
+  switch (catalog.cat_type_case()) {
+    case spark::connect::Catalog::kSetCurrentDatabase: {
+      const auto metadata =
+          facebook::axiom::connector::ConnectorMetadataRegistry::get(catalog_);
+      const auto name = metadata->normalizeIdentifier(
+          catalog.set_current_database().db_name());
+      const auto session = readSession(
+          sessionId, [](const Session& state) { return state.conf.session(); });
+      const auto context = newConnectorContext(
+          request.user_context().user_id(),
+          queryConnectorProperties(session, {}));
+      VELOX_USER_CHECK(
+          metadata->schemaExists(context->sessionFor(catalog_), name),
+          "Database does not exist: {}",
+          name);
+      sessions_.withWLock([&](auto& sessions) {
+        sessionOf(sessions, sessionId).schema = name;
+      });
+      // As in Spark, the result has no columns.
+      return velox::RowVector::createEmpty(velox::ROW({}, {}), pool_.get());
+    }
+    case spark::connect::Catalog::kCurrentDatabase:
+      return makeText(
+          "current_database",
+          readSession(
+              sessionId, [](const Session& state) { return state.schema; }),
+          pool_.get());
+    default:
+      VELOX_NYI(
+          "spark.catalog request is not supported: {}",
+          spark_connect::SparkPlanVisitor::fieldName(
+              catalog, catalog.cat_type_case()));
+  }
+}
+
 grpc::Status CollagenService::Config(
     grpc::ServerContext* context,
     const spark::connect::ConfigRequest* request,
@@ -484,13 +565,8 @@ grpc::Status CollagenService::Config(
   response->set_session_id(request->session_id());
   try {
     sessions_.withWLock([&](auto& sessions) {
-      auto it = sessions.find(request->session_id());
-      if (it == sessions.end()) {
-        it = sessions
-                 .emplace(request->session_id(), newSparkConf(configRegistry_))
-                 .first;
-      }
-      it->second.apply(request->operation(), *response);
+      sessionOf(sessions, request->session_id())
+          .conf.apply(request->operation(), *response);
     });
     return grpc::Status::OK;
   } catch (const std::exception& e) {

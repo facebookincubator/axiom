@@ -93,6 +93,15 @@ class CollagenService final
     std::unique_ptr<runner::Runner> runner;
   };
 
+  // A Spark session's state.
+  struct Session {
+    // The session's settings.
+    spark_connect::SparkConf conf;
+    // The database unqualified table names resolve in. Starts as the server's
+    // schema; spark.catalog.setCurrentDatabase changes it.
+    std::string schema;
+  };
+
   // An Axiom logical plan translated from Spark Connect, and the table and
   // connector settings of its write, if it writes.
   struct Translation {
@@ -113,6 +122,12 @@ class CollagenService final
       const facebook::axiom::connector::ConnectorProperties&
           connectorProperties);
 
+  // Returns a new connector context for a query of 'user' with connector
+  // properties 'properties'.
+  facebook::axiom::connector::ConnectorContextPtr newConnectorContext(
+      const std::string& user,
+      facebook::axiom::connector::ConnectorProperties properties);
+
   // Translates Spark Connect 'plan' to an Axiom logical plan, with the
   // settings of session 'sessionId'.
   Translation translate(
@@ -131,12 +146,27 @@ class CollagenService final
   std::string axiomExplainText(
       const spark::connect::ExecutePlanRequest& request);
 
+  // Answers 'request', whose plan is a spark.catalog request:
+  // setCurrentDatabase or currentDatabase. Fails on any other request, and on
+  // a database the catalog does not have.
+  facebook::velox::RowVectorPtr catalogResult(
+      const spark::connect::ExecutePlanRequest& request);
+
+  // Returns 'read' of the state of session 'sessionId', or of the default
+  // state if the session has none.
+  template <typename TRead>
+  auto readSession(const std::string& sessionId, TRead read) const;
+
+  // Returns session 'sessionId' of 'sessions', adding it with the default
+  // state if it has none.
+  Session& sessionOf(
+      folly::F14FastMap<std::string, Session>& sessions,
+      const std::string& sessionId) const;
+
   // Makes each query's runner.
   const runner::RunnerFactory runnerFactory_;
   // Catalog name (e.g., "tpch", "local-hive", "test").
   const std::string catalog_;
-  // Schema to prepend to table names (e.g., "tiny" for TPCH).
-  const std::string schema_;
   // URI of the Python environment Python UDFs run in. Empty fails a plan with
   // a Python UDF.
   const std::string pythonEnvironment_;
@@ -145,17 +175,17 @@ class CollagenService final
   // and each connector.
   const std::shared_ptr<const facebook::axiom::ConfigRegistry> configRegistry_;
 
-  // The settings of a session that has set none.
-  const spark_connect::SparkConf defaultSparkConf_;
+  // The state of a new session: Spark's default settings, and the server's
+  // schema (e.g., "tiny" for TPCH) as its current database.
+  const Session defaultSession_;
 
   // Names each query.
   facebook::axiom::application::QueryIdGenerator queryIdGenerator_;
 
-  // The settings of each Spark session, by session ID.
-  // TODO: Remove a session's settings when the session ends. Spark Connect
-  // 3.4 has no request that ends a session, so they accumulate.
-  folly::Synchronized<folly::F14FastMap<std::string, spark_connect::SparkConf>>
-      sessions_;
+  // The state of each Spark session, by session ID.
+  // TODO: Remove a session's state when the session ends. Spark Connect 3.4
+  // has no request that ends a session, so they accumulate.
+  folly::Synchronized<folly::F14FastMap<std::string, Session>> sessions_;
 
   // Function semantics the optimizer plans with.
   const std::shared_ptr<const facebook::axiom::optimizer::FunctionRegistry>
