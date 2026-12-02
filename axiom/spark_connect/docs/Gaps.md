@@ -272,9 +272,9 @@ spark.udf.register("double_it", lambda v: v * 2, IntegerType())
 df.select(F.expr("double_it(i)"))
 ```
 
-Collagen fails with `Command type not implemented: 1`, the command that
-registers the function. Spark keeps the function for the session, and SQL text
-in `F.expr` or `spark.sql` can call it by name.
+Collagen fails with `Command type not implemented: register_function (1)`,
+the command that registers the function. Spark keeps the function for the
+session, and SQL text in `F.expr` or `spark.sql` can call it by name.
 
 ### GF25: `createDataFrame` with a decimal column fails
 
