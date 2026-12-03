@@ -484,6 +484,50 @@ TEST_F(VectorSearchTest, centroids) {
       matchNearestAcrossCodecs(/*codecFilter=*/std::nullopt,
                                core::JoinType::kLeft,
                                {"ds = products_ds"}));
+
+  {
+    // The query returns the row the build constructs, so the row keeps every
+    // field, although the search condition reads only one.
+    lp::PlanBuilder plan(makeContext());
+    auto logicalPlan = plan.tableScan("queries")
+                           .as("q")
+                           .vectorSearch(
+                               plan.newPlan()
+                                   .tableScan("products$pi$centroids")
+                                   .as("p")
+                                   .project(
+                                       {"ds",
+                                        "centroid",
+                                        "row_constructor(ds, codec_id) AS r"}),
+                               "q.ds = p.ds AND r[2] = 7",
+                               lp::JoinType::kLeft,
+                               {
+                                   .probeEmbedding = "embedding",
+                                   .buildEmbedding = "centroid",
+                                   .k = 1,
+                                   .scoreName = "score",
+                               })
+                           .project({"name", "r"})
+                           .build();
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("queries")
+            .vectorSearchJoin(
+                matchScan("products__pi__codecs")
+                    .aliases({"codec", "products_ds", "codec_id"})
+                    .filter("codec_id = 7")
+                    .project(
+                        {"codec",
+                         "row_constructor(products_ds, 7) as r",
+                         "products_ds"}),
+                core::JoinType::kLeft,
+                {"ds = products_ds"},
+                "embedding",
+                "codec",
+                1)
+            .aliases({"name", "r"})
+            .build());
+  }
 }
 
 // A deterministic filter on the queries' columns applies to the queries before

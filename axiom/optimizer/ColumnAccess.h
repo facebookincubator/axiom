@@ -22,8 +22,9 @@
 
 namespace facebook::axiom::optimizer {
 
-/// Records which parts of each column a query reads, so that a scan can ask
-/// its connector for those parts alone.
+/// Records which parts of each column a query reads. A scan asks its connector
+/// for those parts alone, and a constructed row keeps only the fields its
+/// readers take.
 ///
 /// `PushdownAndPrunePass` fills one of these as it descends and reads it at
 /// each Scan:
@@ -99,10 +100,25 @@ class ColumnAccess {
   /// choose, which is the safe direction.
   void addSubtree(const Node& node);
 
-  /// The paths read from 'column', reduced to the shortest set that covers
-  /// them. Empty means the whole column is read, which is also what an
-  /// unrecorded column reports.
+  /// The paths read from 'column', in the form a connector takes. A connector
+  /// addresses struct fields by name, so a path ends before its first field
+  /// read by position, together with any every-entry steps just before it. A
+  /// path covered by another is dropped (best effort). Empty means the whole
+  /// column is read, which is also what an unrecorded column reports.
   PathSet subfieldsOf(ColumnCP column) const;
+
+  /// The paths recorded on 'column', as recorded. Returns nothing for an
+  /// unrecorded column, which is read whole. A whole read records the empty
+  /// path, so a returned set is never empty.
+  std::optional<PathSet> recordedPaths(ColumnCP column) const;
+
+  /// Groups 'paths', read from a row of 'rowType', by the field each starts
+  /// with. Each field index maps to the paths read below that field. Returns
+  /// nothing if a path reads the whole row, that is, it has no steps or starts
+  /// with a step that is not a field.
+  static std::optional<folly::F14FastMap<int32_t, PathSet>> pathsByField(
+      const PathSet& paths,
+      const velox::RowType& rowType);
 
  private:
   // Records the paths reaching 'expr', where 'steps' holds the path from the
