@@ -1847,8 +1847,9 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
 
   // Chooses the build side of inner, left, and right joins. In a loop's step,
   // a loop-invariant input goes on the build side (see
-  // `Join::loopInvariantSide`). Otherwise the smaller input does when both
-  // inputs have point estimates, and the written orientation stays when not. A
+  // `Join::loopInvariantSide`). Next, the single-row input of an inner join
+  // without keys does. Otherwise the smaller input does when both inputs have
+  // point estimates, and the written orientation stays when not. A
   // distributed keyless left or right join instead puts its non-preserved input
   // on the build side so that input can be broadcast.
   Join::Key chooseBuildSide(Join::Key join) {
@@ -1876,6 +1877,10 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
       return join;
     }
 
+    if (buildOnSingleRowInput(join)) {
+      return join;
+    }
+
     if (join.joinType != velox::core::JoinType::kInner &&
         join.joinType != velox::core::JoinType::kLeft &&
         join.joinType != velox::core::JoinType::kRight) {
@@ -1886,6 +1891,17 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
       join.swapInputs();
     }
     return join;
+  }
+
+  // Puts the single-row input of 'join' on the build side. Returns whether
+  // 'join' has one.
+  static bool buildOnSingleRowInput(Join::Key& join) {
+    const Join::Sides side = Join::singleRowBuildSide(
+        join.joinType, !join.leftKeys.empty(), join.left, join.right);
+    if (side.left) {
+      join.swapInputs();
+    }
+    return side.left || side.right;
   }
 
   // Returns true if 'node' is estimated to output fewer bytes than 'other'.
@@ -2210,9 +2226,12 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
 
   NodeCP rewriteJoin(const Join* node, NoContext& context) override {
     // Syntactic mode keeps every join in query order, including its input
-    // orientation.
+    // orientation, except that the single-row input of an inner join without
+    // keys goes on the build side.
     if (options_.syntacticJoinOrder) {
-      return makePhysicalJoin(rewriteJoinInputs(node, context));
+      Join::Key join = rewriteJoinInputs(node, context);
+      buildOnSingleRowInput(join);
+      return makePhysicalJoin(std::move(join));
     }
     return planJoins(node, /*filter=*/nullptr, context);
   }

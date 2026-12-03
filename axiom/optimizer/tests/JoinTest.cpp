@@ -2265,6 +2265,171 @@ TEST_P(JoinTest, crossJoin) {
   }
 }
 
+// In cost-based order, the single-row input of an inner join without keys goes
+// on the build side before estimates are compared. When cross products combine
+// planned components, the components of at most one row join last, as builds.
+TEST_P(JoinTest, singleRowBuild) {
+  optimizerOptions_.sampleJoins = false;
+  using core::JoinType;
+  addTableWithStats("t", {"a", "b"}, 1'000);
+  addTableWithStats("u", {"a"}, 1, {{"a", 1}});
+  addTableWithStats("v", {"a"}, 1, {{"a", 1}});
+  addTableWithStats("r", {"a", "b"}, 1'000);
+  testConnector_->addTable("d", ROW({"a", "b"}, BIGINT()));
+  auto definition =
+      connector::TableDefinition::create(ROW({"a", "b", "d"}, BIGINT()), {});
+  definition.primaryKey = {"a"};
+  testConnector_->addTable("w", std::move(definition))
+      ->setStats(10, {{"a", {.numDistinct = 1}}, {"b", {.numDistinct = 10}}});
+
+  // The component {l, r}: u joined with v, each estimated at one row.
+  auto pair = [] {
+    return matchScan("u").aliases({"ua"}).hashJoinInner(
+        matchScan("v").aliases({"va"}), {.keys = {{"ua = va"}}});
+  };
+  auto count = [] {
+    return matchScan("t").singleAggregation({}, {"count(*) as c"});
+  };
+
+  {
+    SCOPED_TRACE("first combine");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(
+            "SELECT s.c, l.a "
+            "FROM (SELECT count(*) AS c FROM t) s "
+            "CROSS JOIN u l "
+            "JOIN v r ON l.a = r.a"),
+        pair()
+            .nestedLoopJoin(count(), JoinType::kInner, "")
+            .project({"c", "ua"})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("two single-row components");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(
+            "SELECT s.c, q.m, l.a "
+            "FROM (SELECT count(*) AS c FROM t) s "
+            "CROSS JOIN (SELECT max(b) AS m FROM t) q "
+            "CROSS JOIN u l "
+            "JOIN v r ON l.a = r.a"),
+        pair()
+            .nestedLoopJoin(count(), JoinType::kInner, "")
+            .nestedLoopJoin(
+                matchScan("t").aliases({"tb"}).singleAggregation(
+                    {}, {"max(tb) as m"}),
+                JoinType::kInner,
+                "")
+            .project({"c", "m", "ua"})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("two single-row inputs, one of unknown size");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(
+            "SELECT s.c, q.v "
+            "FROM (SELECT sum(b) AS c FROM t) s "
+            "CROSS JOIN (SELECT array_agg(b) AS v FROM t) q "
+            "JOIN (SELECT max(b) AS c FROM t) z ON s.c = z.c"),
+        matchScan("t")
+            .singleAggregation({}, {"sum(b) as c"})
+            .hashJoinInner(
+                matchScan("t").aliases({"zb"}).singleAggregation(
+                    {}, {"max(zb) as zc"}),
+                {.keys = {{"c = zc"}}})
+            .nestedLoopJoin(
+                matchScan("t").aliases({"qb"}).singleAggregation(
+                    {}, {"array_agg(qb) as v"}),
+                JoinType::kInner,
+                "")
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("unknown size");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(
+            "SELECT s.v, l.a "
+            "FROM (SELECT array_agg(b) AS v FROM t) s "
+            "CROSS JOIN u l "
+            "JOIN v r ON l.a = r.a"),
+        pair()
+            .nestedLoopJoin(
+                matchScan("t").singleAggregation({}, {"array_agg(b) as v"}),
+                JoinType::kInner,
+                "")
+            .project({"v", "ua"})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("single-row scan estimated at 10 rows");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(
+            "SELECT s.b, l.a "
+            "FROM (SELECT b FROM w WHERE a = 1) s "
+            "CROSS JOIN u l "
+            "JOIN v r ON l.a = r.a"),
+        pair()
+            .nestedLoopJoin(
+                matchScan("w").filter("a = 1").project({"b"}),
+                JoinType::kInner,
+                "")
+            .project({"b", "ua"})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("single row after a component without statistics");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(
+            "SELECT count(*) "
+            "FROM (SELECT max(b) AS m FROM t) s "
+            "CROSS JOIN d "
+            "CROSS JOIN t x "
+            "JOIN t y ON x.a = y.a AND y.b > s.m"),
+        matchScan("t")
+            .aliases({"ya", "yb"})
+            .hashJoinInner(
+                matchScan("t").aliases({"xa"}), {.keys = {{"ya = xa"}}})
+            .nestedLoopJoin(matchScan("d"), JoinType::kInner, "")
+            .nestedLoopJoin(
+                matchScan("t").singleAggregation({}, {"max(b) as m"}),
+                JoinType::kInner,
+                "m < yb")
+            .singleAggregation({}, {"count(*)"})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("single row estimated larger than the probe");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(
+            "SELECT r.a, s.c1, s.c2, s.c3, s.c4 "
+            "FROM r "
+            "CROSS JOIN ("
+            "  SELECT count(*) AS c1, sum(a) AS c2, max(a) AS c3, min(a) AS c4 "
+            "  FROM t"
+            ") s "
+            "WHERE r.b = 150"),
+        matchScan("r")
+            .filter("b = 150")
+            .project({"a"})
+            .nestedLoopJoin(
+                matchScan("t").aliases({"ta"}).singleAggregation(
+                    {},
+                    {"count(*) as c1",
+                     "sum(ta) as c2",
+                     "max(ta) as c3",
+                     "min(ta) as c4"}),
+                JoinType::kInner,
+                "")
+            .build());
+  }
+}
+
 TEST_P(JoinTest, unusedSingleRowAggregateCrossJoin) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()));

@@ -930,11 +930,17 @@ NodeCP JoinTreeEmitter::emitComponents(
     emitted.push_back(emitOp(root, state));
   }
 
-  // Largest component drives as the bottom-left probe; the rest join as
-  // builds in ascending cardinality.
+  // Components fold in descending cardinality, each joining the result so
+  // far as its build. Components of at most one row fold last, so their row
+  // is copied to the tasks of the components that may have more rows.
   std::vector<size_t> order(componentRoots.size());
   std::iota(order.begin(), order.end(), 0);
   std::sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs) {
+    const bool lhsOneRow = emitted[lhs].node->atMostOneRow();
+    const bool rhsOneRow = emitted[rhs].node->atMostOneRow();
+    if (lhsOneRow != rhsOneRow) {
+      return rhsOneRow;
+    }
     // Descending by cardinality. A known cardinality sorts before an unknown
     // one (an unknown is never the larger); ties — including two unknowns —
     // break deterministically on the component index.
