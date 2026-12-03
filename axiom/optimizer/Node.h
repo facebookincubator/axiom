@@ -76,6 +76,8 @@ enum class NodeType : uint8_t {
   kTableWrite,
   kFixedPoint,
   kWorkingTable,
+  kInvariantTable,
+  kInvariantHashJoin,
   kRepeat,
   kVectorSearch,
 };
@@ -109,7 +111,8 @@ using NodeVector = QGVector<NodeCP>;
 /// What a subtree's reads of one recursive state present: the state's columns,
 /// which are the enclosing fixed point's output columns, and how the state is
 /// placed across workers, over those columns. Every read of one state presents
-/// the same.
+/// the same. Also what a subtree's use of one loop input presents: the input's
+/// columns it uses and how the input is placed across workers.
 struct StateRead {
   ColumnVector columns;
   Partitioning partitioning;
@@ -124,10 +127,17 @@ struct StateRead {
 /// rejected by the enclosing `FixedPoint`.
 using RequiredStates = QGF14FastMap<Name, StateRead>;
 
+/// The loop inputs a subtree uses, as carried by `Node::requiredInputs()`:
+/// input name to the input's columns the use reads and the input's placement
+/// it relies on. Each input is used once, through an `InvariantTable` or an
+/// `InvariantHashJoin`.
+using RequiredInputs = QGF14FastMap<Name, StateRead>;
+
 /// Base class for tree-IR operator nodes. Immutable: every member describing
-/// the node is const and initialized via the constructor. The one exception is
-/// `requiredStates()`, a pure function of those members that `Builder::make`
-/// fills in once construction is complete.
+/// the node is const and initialized via the constructor. The exceptions are
+/// `requiredStates()`, `requiredInputs()` and `hasInlineLeaf()`, pure functions
+/// of those members that `Builder::make` fills in once construction is
+/// complete.
 /// Abstract — instantiate via a subclass.
 ///
 /// Cross-node references — predicates, join/grouping/sort keys, expression
@@ -200,6 +210,10 @@ class Node : public PlanObject {
   /// The one kind of properties a node carries.
   using Properties = std::variant<RelationalProperties, PhysicalProperties>;
 
+  /// Returns the `Placement` with the given properties: on one task when
+  /// 'oneTask', and on one driver per task when 'oneDriverPerTask'.
+  static Placement toPlacement(bool oneTask, bool oneDriverPerTask);
+
   /// True when PlanPhysical placed this node: it carries
   /// `physicalProperties()`. Otherwise it carries `relationalProperties()`.
   bool placed() const {
@@ -269,11 +283,27 @@ class Node : public PlanObject {
     return *requiredStates_;
   }
 
-  /// Computes and caches `requiredStates()`. Called by `Builder::make` once the
-  /// node is fully constructed, so the set allocates in the same
-  /// `QueryGraphContext` as the rest of the node.
-  void primeRequiredStates() const {
+  /// Loop inputs this subtree uses through an `InvariantTable` or an
+  /// `InvariantHashJoin`, each mapped to what the use reads. An enclosing
+  /// `FixedPoint` provides them. Primed by `Builder::make`.
+  const RequiredInputs& requiredInputs() const {
+    return *requiredInputs_;
+  }
+
+  /// True when the subtree has a leaf that reads neither recursive state nor a
+  /// loop input and is not an empty `Values`. Primed by `Builder::make`.
+  bool hasInlineLeaf() const {
+    return *hasInlineLeaf_;
+  }
+
+  /// Computes and caches `requiredStates()`, `requiredInputs()` and
+  /// `hasInlineLeaf()`. Called by `Builder::make` once the node is fully
+  /// constructed, so the sets allocate in the same `QueryGraphContext` as the
+  /// rest of the node.
+  void primeLoopReads() const {
     requiredStates_ = deriveRequiredStates();
+    requiredInputs_ = deriveRequiredInputs();
+    hasInlineLeaf_ = deriveHasInlineLeaf();
   }
 
   std::string toString() const override;
@@ -286,15 +316,30 @@ class Node : public PlanObject {
   // satisfies the one it binds.
   virtual RequiredStates deriveRequiredStates() const;
 
+  // Unions the inputs' entries, rejecting two uses of one input.
+  // `InvariantTable` and `InvariantHashJoin` require the input they use and
+  // `FixedPoint` satisfies its own.
+  virtual RequiredInputs deriveRequiredInputs() const;
+
+  // A leaf other than a `WorkingTable`, an `InvariantTable` or an empty
+  // `Values` is inline; any other node has one when an input does. A
+  // `FixedPoint` has one when its anchor does: its step and convergence have
+  // none, and it provides its own inputs.
+  virtual bool deriveHasInlineLeaf() const;
+
  private:
   const NodeType nodeType_;
   const ColumnVector outputColumns_;
   const Properties properties_;
-  // Set by `primeRequiredStates()`. Mutable because that runs after
+  // Set by `primeLoopReads()`. Mutable because that runs after
   // construction, from `Builder::make` on an already-const node; safe under the
   // single-threaded planning assumption (see `QueryGraphContext`). A pure
   // function of the node's structure, so interning cannot make it stale.
   mutable std::optional<RequiredStates> requiredStates_;
+  // Set by `primeLoopReads()`, as `requiredStates_` is, and so is
+  // `hasInlineLeaf_`.
+  mutable std::optional<RequiredInputs> requiredInputs_;
+  mutable std::optional<bool> hasInlineLeaf_;
 };
 
 /// Reads rows from a connector-backed table (`BaseTable`).
@@ -1461,17 +1506,6 @@ class Join : public Node {
     /// Input columns supplying `outputColumns`, positionally aligned. Empty is
     /// shorthand for `outputColumns` when every output passes through.
     ColumnVector sourceColumns;
-    /// True when the right input is loop-invariant: it reads no state of the
-    /// enclosing loop, so its hash table is built once before the first
-    /// iteration and every iteration probes it. Requires
-    /// `canBuildLoopInvariant`. Set by physical planning.
-    ///
-    /// Stands in for modeling loop-invariant inputs explicitly: the
-    /// `FixedPoint` would list them, and the step would read them through a
-    /// node, as it reads the loop's state through `WorkingTable`. Move to that
-    /// model when a loop-invariant input needs more than a join's build side,
-    /// such as a second reader or a join type other than inner.
-    bool buildIsLoopInvariant{false};
 
     /// Returns the explicit sources, or the outputs for a pass-through schema.
     const ColumnVector& effectiveSourceColumns() const {
@@ -1589,7 +1623,7 @@ class Join : public Node {
   static bool canSwapInputs(velox::core::JoinType joinType);
 
   /// Returns the input of a join in a loop's step that can be loop-invariant
-  /// (see `Key::buildIsLoopInvariant`): in an inner join with keys that treats
+  /// (see `InvariantHashJoin`): in an inner join with keys that treats
   /// no NULL keys as equal, the input that reads no loop state when the other
   /// one does. `readsState` says which inputs read a loop's state. At most one
   /// side is set.
@@ -1602,9 +1636,10 @@ class Join : public Node {
       bool nullAsValue,
       Sides readsState);
 
-  /// Returns whether a join can have `Key::buildIsLoopInvariant`: its right
-  /// input is the side `loopInvariantSide` sets, and its right keys are
-  /// distinct columns, as a hash table's keys are.
+  /// Returns whether a join can probe a hash table of its right input built
+  /// once for a loop (see `InvariantHashJoin`): its right input is the side
+  /// `loopInvariantSide` sets, and its right keys are distinct columns, as a
+  /// hash table's keys are.
   static bool canBuildLoopInvariant(
       velox::core::JoinType joinType,
       const ExprVector& rightKeys,
@@ -1736,11 +1771,6 @@ class Join : public Node {
     return nullAsValue_;
   }
 
-  /// See `Key::buildIsLoopInvariant`.
-  bool buildIsLoopInvariant() const {
-    return buildIsLoopInvariant_;
-  }
-
   std::span<const NodeCP> inputs() const override {
     return inputs_;
   }
@@ -1760,7 +1790,6 @@ class Join : public Node {
   const ExprVector filter_;
   const bool nullAware_;
   const bool nullAsValue_;
-  const bool buildIsLoopInvariant_;
   const ColumnVector sourceColumns_;
 };
 
@@ -3278,6 +3307,234 @@ class WorkingTable : public Node {
 
 using WorkingTableCP = const WorkingTable*;
 
+/// Reads the rows of one of the enclosing `FixedPoint`'s inputs inside its
+/// step or convergence. The input runs once, before the first iteration, and
+/// every iteration reads its rows on any of its drivers.
+///
+///     FixedPoint[name=r]
+///       step:   CrossJoin(InvariantTable[name=r_in0], WorkingTable[r])
+///       inputs: r_in0 = Limit(OrderBy(Scan t))
+///
+/// `outputColumns` are columns of the input. The input's columns are visible
+/// only to its one use, so the read presents them as they are.
+///
+/// `partitioning` says where the input lives across workers: the placement of
+/// the input's plan. Across drivers the read delivers rows spread arbitrarily.
+///
+/// Requires:
+/// - `name` is non-null and names an input of the enclosing `FixedPoint`.
+/// - `outputColumns` are among that input's output columns.
+/// - The keys of `partitioning` are among `outputColumns`.
+class InvariantTable : public Node {
+ public:
+  struct Key {
+    /// Names the input of the enclosing `FixedPoint`.
+    Name name{nullptr};
+    /// Columns of the input this read presents.
+    ColumnVector outputColumns;
+    /// Where the input lives across workers. Set by physical planning.
+    Partitioning partitioning;
+    /// Where PlanPhysical placed this read. Part of its identity.
+    Placement placement{Placement::kUnplaced};
+  };
+
+  /// Transparent hasher for interning `InvariantTable`s by identity.
+  struct KeyHash {
+    using is_transparent = void;
+    size_t operator()(const InvariantTable* node) const;
+    size_t operator()(const Key& key) const;
+  };
+
+  /// Transparent equality for interning `InvariantTable`s by identity.
+  struct KeyEq {
+    using is_transparent = void;
+    bool operator()(const InvariantTable* left, const InvariantTable* right)
+        const;
+    bool operator()(const Key& key, const InvariantTable* node) const;
+    bool operator()(const InvariantTable* node, const Key& key) const;
+  };
+
+  explicit InvariantTable(const Key& key);
+
+  /// Returns the partitioning a read of an input placed as 'placement' claims,
+  /// over 'columns', the input's columns the read presents: 'placement' when
+  /// every key is one of 'columns', unspecified otherwise.
+  static Partitioning claimedPartitioning(
+      const Partitioning& placement,
+      const ColumnVector& columns);
+
+  Name name() const {
+    return name_;
+  }
+
+  /// Where the input lives across workers.
+  const Partitioning& partitioning() const {
+    return partitioning_;
+  }
+
+  /// See `Key::placement`.
+  Placement placement() const {
+    return placement_;
+  }
+
+  std::span<const NodeCP> inputs() const override {
+    return {};
+  }
+
+  Partitioning globalPartition(
+      std::span<const Partitioning> inputPartitions,
+      Builder& builder) const override;
+
+  void accept(const NodeVisitor& visitor, NodeVisitorContext& context)
+      const override;
+
+ protected:
+  RequiredInputs deriveRequiredInputs() const override;
+
+ private:
+  const Name name_;
+  const Partitioning partitioning_;
+  const Placement placement_;
+};
+
+using InvariantTableCP = const InvariantTable*;
+
+/// Inner-joins the rows of `probe` with one of the enclosing `FixedPoint`'s
+/// inputs, the build side, on equal keys. The input runs once, before the
+/// first iteration, into a hash table that every driver of a task probes
+/// whole. The input is named and is no input of this node. Only physical
+/// planning creates it.
+///
+///     InvariantHashJoin[labels_in1] n.vertex = e.src
+///       probe:  Filter n.changed <- WorkingTable[labels] n
+///       inputs: labels_in1 = Exchange hash(src) <- Scan edges
+///
+/// `outputColumns` are positionally aligned with `sourceColumns`, which are
+/// columns of `probe` or `buildColumns`.
+///
+/// Requires:
+/// - `probe` and `name` are non-null; `name` names an input of the enclosing
+///   `FixedPoint`.
+/// - `probeKeys` read only `probe`'s columns, and are as many as `buildKeys`.
+/// - `buildKeys` are distinct and among `buildColumns`, which are among the
+///   input's output columns.
+/// - `filter` reads only `probe`'s columns and `buildColumns`.
+/// - `buildPartitioning`, over `buildColumns`, gives every probe row its
+///   matches on its task (see `findsMatches`).
+class InvariantHashJoin : public Node {
+ public:
+  struct Key {
+    /// Rows that look up their matches in the hash table.
+    NodeCP probe{nullptr};
+    /// Names the input of the enclosing `FixedPoint`.
+    Name name{nullptr};
+    /// Expressions over `probe`'s columns, aligned with `buildKeys`.
+    ExprVector probeKeys;
+    /// Input columns the hash table is keyed on, aligned with `probeKeys`.
+    ColumnVector buildKeys;
+    /// Input columns the join reads.
+    ColumnVector buildColumns;
+    /// Conjuncts a matching pair must satisfy, over `probe`'s columns and
+    /// `buildColumns`.
+    ExprVector filter;
+    /// Output schema, pruned to what consumers need.
+    ColumnVector outputColumns;
+    /// Columns of `probe` or `buildColumns` supplying `outputColumns`.
+    ColumnVector sourceColumns;
+    /// Where the input lives across workers, over `buildColumns`.
+    Partitioning buildPartitioning;
+  };
+
+  /// Transparent hasher for interning `InvariantHashJoin`s by identity.
+  struct KeyHash {
+    using is_transparent = void;
+    size_t operator()(const InvariantHashJoin* node) const;
+    size_t operator()(const Key& key) const;
+  };
+
+  /// Transparent equality for interning `InvariantHashJoin`s by identity.
+  struct KeyEq {
+    using is_transparent = void;
+    bool operator()(
+        const InvariantHashJoin* left,
+        const InvariantHashJoin* right) const;
+    bool operator()(const Key& key, const InvariantHashJoin* node) const;
+    bool operator()(const InvariantHashJoin* node, const Key& key) const;
+  };
+
+  InvariantHashJoin(Key key, Builder& builder);
+
+  /// Returns whether a hash table of an input placed as 'build', keyed on
+  /// 'buildKeys', gives every probe row placed as 'probe' its matches on its
+  /// own task, each once across tasks: the input is whole on each task, the
+  /// probe side is replicated on every task, or the two sides are partitioned
+  /// on matching pairs of 'probeKeys' and 'buildKeys' (see
+  /// `JoinPartitioning`).
+  static bool findsMatches(
+      const Partitioning& probe,
+      const ExprVector& probeKeys,
+      const Partitioning& build,
+      const ColumnVector& buildKeys);
+
+  NodeCP probe() const {
+    return probe_;
+  }
+
+  Name name() const {
+    return name_;
+  }
+
+  const ExprVector& probeKeys() const {
+    return probeKeys_;
+  }
+
+  const ColumnVector& buildKeys() const {
+    return buildKeys_;
+  }
+
+  const ColumnVector& buildColumns() const {
+    return buildColumns_;
+  }
+
+  const ExprVector& filter() const {
+    return filter_;
+  }
+
+  const ColumnVector& sourceColumns() const {
+    return sourceColumns_;
+  }
+
+  const Partitioning& buildPartitioning() const {
+    return buildPartitioning_;
+  }
+
+  std::span<const NodeCP> inputs() const override {
+    return {&probe_, 1};
+  }
+
+  Partitioning globalPartition(
+      std::span<const Partitioning> inputPartitions,
+      Builder& builder) const override;
+
+  void accept(const NodeVisitor& visitor, NodeVisitorContext& context)
+      const override;
+
+ protected:
+  RequiredInputs deriveRequiredInputs() const override;
+
+ private:
+  const NodeCP probe_;
+  const Name name_;
+  const ExprVector probeKeys_;
+  const ColumnVector buildKeys_;
+  const ColumnVector buildColumns_;
+  const ExprVector filter_;
+  const ColumnVector sourceColumns_;
+  const Partitioning buildPartitioning_;
+};
+
+using InvariantHashJoinCP = const InvariantHashJoin*;
+
 /// What a `FixedPoint` returns.
 enum class FixedPointMode : uint8_t {
   /// The anchor's rows and every iteration's rows, as a recursive CTE does.
@@ -3343,6 +3600,15 @@ AXIOM_DECLARE_ENUM_NAME(FixedPointMode);
 /// produces one BOOLEAN row. A partitioned loop needs it: its workers stop
 /// together, on one answer computed from every worker's delta.
 ///
+/// `invariantInputs` are named subtrees that read no recursive state. They run
+/// once, before the first iteration, as the anchor does. The step and the
+/// convergence use each through an `InvariantTable`, which reads its rows, or
+/// an `InvariantHashJoin`, which probes it as a hash table.
+/// `withInvariantInputs` draws the boundary: every leaf of the step and the
+/// convergence reads the state or an input, or is an empty `Values`, so
+/// physical planning sees loop-invariant rows only through reads that say how
+/// they arrive.
+///
 /// Requires:
 /// - `anchor`, `step`, and `name` are non-null.
 /// - `outputColumns` is non-empty.
@@ -3365,8 +3631,25 @@ AXIOM_DECLARE_ENUM_NAME(FixedPointMode);
 ///   `WorkingTable`.
 /// - A step with an `Exchange` on its path from a `WorkingTable` has a
 ///   `convergence`.
+/// - Every leaf of `step` and `convergence` is a `WorkingTable`, an
+///   `InvariantTable` or an empty `Values`.
+/// - `step` and `convergence` contain no `FixedPoint`.
+/// - The step and the convergence use only `invariantInputs`, each at most
+///   once across both, and only columns the input outputs. A placed use relies
+///   on the input's placement or on none.
+/// - `invariantInputs` have distinct names and read no recursive state and no
+///   input.
 class FixedPoint : public Node {
  public:
+  /// A named subtree the step and the convergence read without reading the
+  /// state.
+  struct InvariantInput {
+    Name name{nullptr};
+    NodeCP node{nullptr};
+
+    bool operator==(const InvariantInput&) const = default;
+  };
+
   struct Key {
     /// Runs once to seed the working table.
     NodeCP anchor;
@@ -3389,6 +3672,8 @@ class FixedPoint : public Node {
     /// Decides after each iteration whether the loop stops; null to stop once
     /// an iteration produces no rows.
     NodeCP convergence{nullptr};
+    /// Subtrees the step and the convergence use without reading the state.
+    QGVector<InvariantInput> invariantInputs{};
   };
 
   /// Transparent hasher for interning `FixedPoint`s by identity.
@@ -3418,8 +3703,27 @@ class FixedPoint : public Node {
 
   /// Null when the loop stops once an iteration adds no rows.
   NodeCP convergence() const {
-    return inputs_.size() > 2 ? inputs_[2] : nullptr;
+    return hasConvergence_ ? inputs_[2] : nullptr;
   }
+
+  /// The subtrees the step and the convergence use without reading the state.
+  const QGVector<InvariantInput>& invariantInputs() const {
+    return invariantInputs_;
+  }
+
+  /// Returns the input named 'name'. Throws when there is none.
+  NodeCP invariantInput(Name name) const;
+
+  /// Returns 'key' with every maximal subtree of its step and convergence that
+  /// reads no state made an input, read through an `InvariantTable` in its
+  /// place. A subtree that reads inputs takes them in, each in place of its
+  /// read, and the inputs it takes in are dropped. Inside the body of an
+  /// `Apply`, which may reference the columns of the row it is evaluated for,
+  /// only leaves are made inputs.
+  static Key withInvariantInputs(Key key, Builder& builder);
+
+  /// The key this loop was built from.
+  Key key() const;
 
   Name name() const {
     return name_;
@@ -3464,9 +3768,16 @@ class FixedPoint : public Node {
  protected:
   RequiredStates deriveRequiredStates() const override;
 
+  RequiredInputs deriveRequiredInputs() const override;
+
+  bool deriveHasInlineLeaf() const override;
+
  private:
-  // The anchor, the step, and the convergence when set.
+  // The anchor, the step, the convergence when set, then the nodes of
+  // `invariantInputs_`.
   const NodeVector inputs_;
+  const bool hasConvergence_;
+  const QGVector<InvariantInput> invariantInputs_;
   const Name name_;
   const ColumnVector sourceColumns_;
   const int32_t maxIterations_;

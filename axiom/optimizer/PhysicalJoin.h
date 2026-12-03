@@ -41,9 +41,7 @@ class PhysicalJoin {
   /// pair the join matches. Each side's projection goes below the side's
   /// exchange, if it has one, and outputs only what the exchange and the join
   /// read. Below an exchange it is also added to drop a column the join does
-  /// not read, so that column stops below the exchange. In a loop's step, marks
-  /// the build loop-invariant when it can be (see
-  /// `Join::Key::buildIsLoopInvariant`).
+  /// not read, so that column stops below the exchange.
   static NodeCP makeJoin(
       Join::Key key,
       Join::Sides filterInputs,

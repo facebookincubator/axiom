@@ -502,6 +502,18 @@ class Collector : public NodeVisitor {
     }
   }
 
+  // A read presents its input's columns as they are.
+  void visit(const InvariantTable& /*node*/, NodeVisitorContext& /*context*/)
+      const override {}
+
+  void visit(const InvariantHashJoin& node, NodeVisitorContext& context)
+      const override {
+    composeOutputs(context, node.sourceColumns(), node.outputColumns());
+    addAll(context, node.probeKeys());
+    addAll(context, toExprs(node.buildKeys()));
+    addAll(context, node.filter());
+  }
+
   void visit(const FixedPoint& node, NodeVisitorContext& context)
       const override {}
 

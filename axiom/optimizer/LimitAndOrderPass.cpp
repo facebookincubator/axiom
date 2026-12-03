@@ -256,6 +256,9 @@ class LimitAndOrderRewriter : public NodeRewriter<LimitContext> {
   LIMIT_BARRIER(TopNRowNumber, rewriteTopNRowNumber, false)
   LIMIT_BARRIER(Exchange, rewriteExchange, false)
   LIMIT_BARRIER(WorkingTable, rewriteWorkingTable, true)
+  // A read hands the input's rows to any driver, in no order.
+  LIMIT_BARRIER(InvariantTable, rewriteInvariantTable, false)
+  LIMIT_BARRIER(InvariantHashJoin, rewriteInvariantHashJoin, false)
   LIMIT_BARRIER(FixedPoint, rewriteFixedPoint, false)
   LIMIT_BARRIER(Repeat, rewriteRepeat, false)
   // A probe row gives up to 'k' rows per matching index, and none for an inner

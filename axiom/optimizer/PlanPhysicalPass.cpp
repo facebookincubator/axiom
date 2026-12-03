@@ -370,23 +370,15 @@ class ClusterCollector {
   // `separatesJoins`, and vary independently: the first collection dissolves
   // cross joins with nothing opaque, and the re-collect that stops dissolving
   // them may still have nothing opaque.
-  // `stopAtStateFree` keeps each subtree that reads no recursive state a
-  // single leaf, so a fixed point's step can replicate it whole.
   ClusterCollector(
       JoinCluster& cluster,
       bool dissolveCrossJoins,
-      const folly::F14FastSet<const Join*>& opaqueJoins,
-      bool stopAtStateFree)
+      const folly::F14FastSet<const Join*>& opaqueJoins)
       : cluster_{cluster},
         dissolveCrossJoins_{dissolveCrossJoins},
-        opaqueJoins_{opaqueJoins},
-        stopAtStateFree_{stopAtStateFree} {}
+        opaqueJoins_{opaqueJoins} {}
 
   void collect(NodeCP node, bool preserved, bool unnestMovable) {
-    if (stopAtStateFree_ && node->requiredStates().empty()) {
-      cluster_.leaves.push_back(node);
-      return;
-    }
     switch (node->nodeType()) {
       case NodeType::kJoin:
         if (collectJoin(node->as<Join>(), preserved, unnestMovable)) {
@@ -480,7 +472,6 @@ class ClusterCollector {
   JoinCluster& cluster_;
   const bool dissolveCrossJoins_;
   const folly::F14FastSet<const Join*>& opaqueJoins_;
-  const bool stopAtStateFree_;
 };
 
 // Removes Unnests whose placement is unconstrained from the graph relation
@@ -579,12 +570,11 @@ CollectedJoinCluster collectJoinCluster(
     JoinCP root,
     FilterCP filter,
     bool dissolveCrossJoins,
-    const folly::F14FastSet<const Join*>& opaqueJoins,
-    bool stopAtStateFree) {
+    const folly::F14FastSet<const Join*>& opaqueJoins) {
   JoinCluster cluster;
   cluster.root = root;
-  ClusterCollector{cluster, dissolveCrossJoins, opaqueJoins, stopAtStateFree}
-      .collect(root, /*preserved=*/true, /*unnestMovable=*/true);
+  ClusterCollector{cluster, dissolveCrossJoins, opaqueJoins}.collect(
+      root, /*preserved=*/true, /*unnestMovable=*/true);
   std::vector<UnnestCP> freeUnnests = takeFreeUnnests(cluster);
   if (filter != nullptr && absorbs(cluster, filter->predicates())) {
     cluster.absorbedPredicates = filter->predicates();
@@ -826,15 +816,6 @@ bool satisfies(
   VELOX_UNREACHABLE();
 }
 
-// How rows run on one task or several, with one driver per task or several.
-Placement placementOf(bool oneTask, bool oneDriverPerTask) {
-  if (oneTask) {
-    return oneDriverPerTask ? Placement::kSingleThread : Placement::kSingleTask;
-  }
-  return oneDriverPerTask ? Placement::kOneDriverPerTask
-                          : Placement::kDistributed;
-}
-
 // The cluster join planning orders under a join, and the joins it keeps as
 // leaves because the cluster reads values they produce.
 struct PlannedCluster {
@@ -845,12 +826,8 @@ struct PlannedCluster {
 // Returns the cluster join planning orders under 'join', or nullopt when it
 // plans 'join' with its inputs in written order. The cluster takes in the
 // predicates of 'filter', the Filter directly above 'join', when it can.
-// 'stopAtStateFree' carries the meaning it has in `ClusterCollector`.
-std::optional<PlannedCluster> planCluster(
-    const Join* join,
-    FilterCP filter,
-    bool syntacticJoinOrder,
-    bool stopAtStateFree) {
+std::optional<PlannedCluster>
+planCluster(const Join* join, FilterCP filter, bool syntacticJoinOrder) {
   if (syntacticJoinOrder || !isClusterable(join)) {
     return std::nullopt;
   }
@@ -858,8 +835,7 @@ std::optional<PlannedCluster> planCluster(
       join,
       filter,
       /*dissolveCrossJoins=*/true,
-      /*opaqueJoins=*/{},
-      stopAtStateFree);
+      /*opaqueJoins=*/{});
   if (collected.cluster.joins.empty()) {
     return std::nullopt;
   }
@@ -870,8 +846,7 @@ std::optional<PlannedCluster> planCluster(
         join,
         filter,
         /*dissolveCrossJoins=*/true,
-        opaqueJoins,
-        stopAtStateFree);
+        opaqueJoins);
   }
   // A RelationSet holds `kMaxRelations` relations, so a larger cluster has no
   // hypergraph to enumerate over. Join planning keeps the join tree and plans
@@ -982,19 +957,16 @@ bool hasFewerRows(
 // which parts move, and moves only those that do not widen the data.
 class SmallRelationExpressions {
  public:
-  // 'syntacticJoinOrder' and 'stopAtStateFree' are what join planning plans
-  // with.
+  // 'syntacticJoinOrder' is what join planning plans with.
   SmallRelationExpressions(
       Builder& builder,
       ExprSimplifier& simplifier,
       EstimateProvider& estimateProvider,
-      bool syntacticJoinOrder,
-      bool stopAtStateFree)
+      bool syntacticJoinOrder)
       : builder_{builder},
         simplifier_{simplifier},
         estimateProvider_{estimateProvider},
-        syntacticJoinOrder_{syntacticJoinOrder},
-        stopAtStateFree_{stopAtStateFree} {}
+        syntacticJoinOrder_{syntacticJoinOrder} {}
 
   // Returns 'input' with the parts of 'exprs' that read only a small relation
   // computed at that relation, and every node above it passing on what the
@@ -1063,8 +1035,7 @@ class SmallRelationExpressions {
   // Appends to 'relations' the relations join planning plans 'node' with, and
   // adds to 'path_' each node between 'node' and them.
   void collectRelations(NodeCP node, std::vector<NodeCP>& relations) {
-    if ((stopAtStateFree_ && node->requiredStates().empty()) ||
-        !startsJoins(node)) {
+    if (!startsJoins(node)) {
       relations.push_back(node);
       return;
     }
@@ -1074,8 +1045,8 @@ class SmallRelationExpressions {
       return;
     }
     const auto* join = node->as<Join>();
-    std::optional<PlannedCluster> planned = planCluster(
-        join, /*filter=*/nullptr, syntacticJoinOrder_, stopAtStateFree_);
+    std::optional<PlannedCluster> planned =
+        planCluster(join, /*filter=*/nullptr, syntacticJoinOrder_);
     if (!planned.has_value()) {
       for (NodeCP side : {join->left(), join->right()}) {
         if (entersSide(*join, side)) {
@@ -1208,7 +1179,6 @@ class SmallRelationExpressions {
         .nullAsValue = join->nullAsValue(),
         .outputColumns = std::move(outputColumns),
         .sourceColumns = std::move(sourceColumns),
-        .buildIsLoopInvariant = join->buildIsLoopInvariant(),
     });
   }
 
@@ -1258,7 +1228,6 @@ class SmallRelationExpressions {
   ExprSimplifier& simplifier_;
   EstimateProvider& estimateProvider_;
   const bool syntacticJoinOrder_;
-  const bool stopAtStateFree_;
   // The nodes between the consumer's input and the relations, which pass the
   // moved parts on.
   folly::F14FastSet<NodeCP> path_;
@@ -1268,13 +1237,13 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
  public:
   // 'oneTask' says whether the plan runs on one task. A fixed point's step
   // plans within a task, so its 'numWorkers' is 1 whatever the plan's task
-  // count; its leaves run on 'numDrivers' drivers per task. 'replicate', when
-  // set, plans each subtree that reads no recursive state: a fixed point's
-  // step uses it to place such inputs where the loop needs them.
-  // 'statePartitioning' says where a fixed point's state lives, which every
-  // read of the state in its step carries. 'gatherOntoOneDriver' puts the rows
-  // of each gather between workers on one driver: the gather starts the last
-  // plan of a fixed point's convergence, which Velox runs on one driver.
+  // count; its leaves run on 'numDrivers' drivers per task. 'loopInputs' are
+  // the placed inputs of the fixed point whose step or convergence this plans,
+  // which its reads claim the placement of. 'statePartitioning' says where a
+  // fixed point's state lives, which every read of the state in its step
+  // carries. 'gatherOntoOneDriver' puts the rows of each gather between workers
+  // on one driver: the gather starts the last plan of a fixed point's
+  // convergence, which Velox runs on one driver.
   PhysicalPlanRewriter(
       Builder& builder,
       ExprSimplifier& simplifier,
@@ -1284,7 +1253,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
       int32_t numWorkers,
       int32_t numDrivers,
       bool oneTask,
-      std::function<NodeCP(NodeCP)> replicate = nullptr,
+      const QGVector<FixedPoint::InvariantInput>* loopInputs = nullptr,
       Partitioning statePartitioning = {},
       bool gatherOntoOneDriver = false)
       : NodeRewriter(builder),
@@ -1293,7 +1262,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         numWorkers_{numWorkers},
         numDrivers_{numDrivers},
         oneTask_{oneTask},
-        replicate_{std::move(replicate)},
+        loopInputs_{loopInputs},
         statePartitioning_{std::move(statePartitioning)},
         gatherOntoOneDriver_{gatherOntoOneDriver},
         exprFactory_{builder},
@@ -1310,9 +1279,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
     if (it != rewrittenNodes_.end()) {
       return it->second;
     }
-    NodeCP rewritten = replicate_ != nullptr && node->requiredStates().empty()
-        ? replicate_(node)
-        : NodeRewriter<>::rewrite(node, context);
+    NodeCP rewritten = NodeRewriter<>::rewrite(node, context);
     rewrittenNodes_.emplace(node, rewritten);
     return rewritten;
   }
@@ -1324,8 +1291,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
             builder(),
             simplifier_,
             estimateProvider_,
-            options_.syntacticJoinOrder,
-            /*stopAtStateFree=*/replicate_ != nullptr}
+            options_.syntacticJoinOrder}
             .rewrite(node->input(), node->exprs(), moved);
     NodeCP input = rewrite(logicalInput, context);
     if (input == node->input()) {
@@ -1351,7 +1317,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
          .outputColumns = node->outputColumns(),
          .scanHandle = node->scanHandle(),
          .groupedPartitionType = node->groupedPartitionType(),
-         .placement = placementOf(
+         .placement = Node::toPlacement(
              oneTask_ || node->baseTable()->layout()->runsOnCoordinator(),
              numDrivers_ == 1)});
   }
@@ -1362,7 +1328,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
          .rows = node->rows(),
          .outputColumns = node->outputColumns(),
          .channels = node->channels(),
-         .placement = placementOf(/*oneTask=*/true, numDrivers_ == 1)});
+         .placement = Node::toPlacement(/*oneTask=*/true, numDrivers_ == 1)});
   }
 
   NodeCP rewriteWorkingTable(const WorkingTable* node, NoContext& /*context*/)
@@ -1373,23 +1339,44 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
          .outputColumns = node->outputColumns(),
          .readMode = node->readMode(),
          .partitioning = statePartitioning_,
-         .placement = placementOf(
+         .placement = Node::toPlacement(
              oneTask_ || statePartitioning_.is(PartitionKind::kGather),
              numDrivers_ == 1)});
   }
 
+  // A read claims the placement of its input's plan across workers, and rows
+  // spread arbitrarily across drivers.
+  NodeCP rewriteInvariantTable(
+      const InvariantTable* node,
+      NoContext& /*context*/) override {
+    VELOX_CHECK_NOT_NULL(loopInputs_, "Read outside a loop's step");
+    const auto it = std::ranges::find(
+        *loopInputs_, node->name(), &FixedPoint::InvariantInput::name);
+    VELOX_CHECK(
+        it != loopInputs_->end(), "Read of a missing input: {}", node->name());
+    const Partitioning& inputPartition =
+        it->node->physicalProperties().globalPartition;
+    const bool oneTask = oneTask_ || inputPartition.is(PartitionKind::kGather);
+    return builder().make<InvariantTable>(
+        {.name = node->name(),
+         .outputColumns = node->outputColumns(),
+         .partitioning = oneTask ? Partitioning::gather(PropertyScope::kGlobal)
+                                 : InvariantTable::claimedPartitioning(
+                                       inputPartition, node->outputColumns()),
+         .placement = Node::toPlacement(oneTask, numDrivers_ == 1)});
+  }
+
   // With several workers, the loop is one partitioned loop when it cannot run
-  // as independent loops or its step joins the state with a subtree too large
+  // as independent loops or its step joins the state with an input too large
   // to broadcast, and the state has keys to partition on (see
   // `planPartitionedLoop`).
   //
   // Otherwise each task that runs the anchor loops over its own anchor rows,
-  // with every subtree of the step that reads no recursive state placed whole
-  // on each of those tasks. Each loop stops when its own delta is empty, so the
-  // loops together compute the fixed point when each row of the step derives
-  // from one row of the loop state and the loop has no convergence, which
-  // decides on the whole state; otherwise the anchor is gathered and the loop
-  // runs on one task.
+  // with every input of the loop placed whole on each of those tasks. Each loop
+  // stops when its own delta is empty, so the loops together compute the fixed
+  // point when each row of the step derives from one row of the loop state and
+  // the loop has no convergence, which decides on the whole state; otherwise
+  // the anchor is gathered and the loop runs on one task.
   NodeCP rewriteFixedPoint(const FixedPoint* node, NoContext& context)
       override {
     NodeCP anchor = rewrite(node->anchor(), context);
@@ -1410,10 +1397,15 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
       for (const auto& [readColumn, stateColumn] : readToState) {
         readColumns.add(readColumn);
       }
+      // A loop over all workers runs its body on every worker, so an input
+      // that ends on one task is spread over them.
+      const auto inputs = placeInputs(*node, [&](NodeCP planned) {
+        return isGathered(planned) ? arbitrary(planned) : planned;
+      });
       NodeCP partitionedLoop = nullptr;
       if (auto keys = firstStateKeys(node->step(), readColumns)) {
         partitionedLoop = planPartitionedLoop(
-            node, anchor, exprFactory_.replace(*keys, readToState));
+            node, anchor, exprFactory_.replace(*keys, readToState), inputs);
       }
       // The state must fit `broadcast_size_limit` only when the loop has
       // another way to use several workers: a partitioned loop, or independent
@@ -1421,34 +1413,39 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
       const bool limitReplicaSize =
           partitionedLoop != nullptr || runsIndependentLoops(*node, anchor);
       NodeCP replicatedLoop =
-          planReplicatedLoop(node, anchor, limitReplicaSize);
+          planReplicatedLoop(node, anchor, limitReplicaSize, inputs);
       if (partitionedLoop != nullptr && replicatedLoop != nullptr) {
         const auto partitionedBytes = bytesPerIteration(partitionedLoop);
         const auto replicatedBytes = bytesPerIteration(replicatedLoop);
-        return partitionedBytes.has_value() && replicatedBytes.has_value() &&
-                *replicatedBytes < *partitionedBytes
-            ? replicatedLoop
-            : partitionedLoop;
+        return finishLoop(
+            partitionedBytes.has_value() && replicatedBytes.has_value() &&
+                    *replicatedBytes < *partitionedBytes
+                ? replicatedLoop
+                : partitionedLoop);
       }
       if (partitionedLoop != nullptr) {
-        return partitionedLoop;
+        return finishLoop(partitionedLoop);
       }
       if (replicatedLoop != nullptr) {
-        return replicatedLoop;
+        return finishLoop(replicatedLoop);
       }
     }
 
-    std::function<NodeCP(NodeCP)> replicate;
+    return finishLoop(planLoopPerTask(node, anchor));
+  }
+
+  // Plans 'node' as loops within tasks: independent loops, each over the
+  // anchor rows of the task it runs on, or one loop on one task. Each loop
+  // reads every input whole, on its task.
+  NodeCP planLoopPerTask(const FixedPoint* node, NodeCP anchor) {
     Partitioning statePartitioning;
+    QGVector<FixedPoint::InvariantInput> inputs;
     if (numWorkers_ > 1) {
       if (!runsIndependentLoops(*node, anchor)) {
         anchor = ensureGathered(anchor);
       }
       const bool gathered = isGathered(anchor);
-      replicate = [this, gathered](NodeCP input) {
-        NodeCP planned = rewrite(input);
-        // Inlined into the step, the input runs on the step's drivers but is
-        // placed for this plan's, which states less than is true.
+      inputs = placeInputs(*node, [&](NodeCP planned) {
         if (gathered && isGathered(planned)) {
           return planned;
         }
@@ -1456,10 +1453,12 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
             {planned,
              gathered ? Partitioning::gather(PropertyScope::kGlobal)
                       : Partitioning::globalBroadcast()});
-      };
+      });
       if (gathered) {
         statePartitioning = Partitioning::gather(PropertyScope::kGlobal);
       }
+    } else {
+      inputs = placeInputs(*node, [](NodeCP planned) { return planned; });
     }
 
     PhysicalPlanRewriter taskLocal{
@@ -1471,7 +1470,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         /*numWorkers=*/1,
         numDrivers_,
         oneTask_,
-        replicate,
+        &inputs,
         statePartitioning};
     NodeCP step = taskLocal.rewrite(node->step());
     NodeCP convergence = nullptr;
@@ -1487,13 +1486,9 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
           /*numWorkers=*/1,
           /*numDrivers=*/1,
           oneTask_,
-          std::move(replicate),
-          std::move(statePartitioning)};
+          &inputs,
+          statePartitioning};
       convergence = oneDriver.rewrite(node->convergence());
-    }
-    if (anchor == node->anchor() && step == node->step() &&
-        convergence == node->convergence()) {
-      return node;
     }
     return builder().make<FixedPoint>({
         .anchor = anchor,
@@ -1505,8 +1500,99 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         .failAtBound = node->failAtBound(),
         .mode = node->mode(),
         .convergence = convergence,
+        .invariantInputs = std::move(inputs),
     });
   }
+
+  // Returns the inputs of 'node' planned for this plan, each then placed by
+  // 'place' as the loop needs.
+  QGVector<FixedPoint::InvariantInput> placeInputs(
+      const FixedPoint& node,
+      const std::function<NodeCP(NodeCP)>& place) {
+    QGVector<FixedPoint::InvariantInput> inputs;
+    for (const auto& input : node.invariantInputs()) {
+      inputs.push_back({input.name, place(rewrite(input.node))});
+    }
+    return inputs;
+  }
+
+  // Finishes 'loop', a placed fixed point. Each exchange between workers its
+  // step puts over a read, and each join of two reads, runs once in an input,
+  // and each join that can probe a hash table built once becomes an
+  // `InvariantHashJoin`.
+  NodeCP finishLoop(NodeCP loop) {
+    FixedPoint::Key key = FixedPoint::withInvariantInputs(
+        loop->as<FixedPoint>()->key(), builder());
+    InvariantHashJoins hashJoins{builder()};
+    key.step = hashJoins.rewrite(key.step);
+    if (key.convergence != nullptr) {
+      key.convergence = hashJoins.rewrite(key.convergence);
+    }
+    return builder().make<FixedPoint>(std::move(key));
+  }
+
+  // Makes each join that `Join::canBuildLoopInvariant` accepts, whose right
+  // input is a read whose placement gives every probe row its matches, an
+  // `InvariantHashJoin` that probes the read's input.
+  class InvariantHashJoins : public NodeRewriter<> {
+   public:
+    explicit InvariantHashJoins(Builder& builder) : NodeRewriter<>(builder) {}
+
+    using NodeRewriter<>::rewrite;
+
+   protected:
+    NodeCP rewriteJoin(const Join* node, NoContext& context) override {
+      if (!node->right()->is(NodeType::kInvariantTable) ||
+          !Join::canBuildLoopInvariant(
+              node->joinType(),
+              node->rightKeys(),
+              node->nullAsValue(),
+              node->left(),
+              node->right())) {
+        return NodeRewriter<>::rewriteJoin(node, context);
+      }
+      NodeCP probe = rewrite(node->left(), context);
+      const auto* read = node->right()->as<InvariantTable>();
+      const ColumnVector buildKeys = toColumns(node->rightKeys());
+      if (!InvariantHashJoin::findsMatches(
+              probe->physicalProperties().globalPartition,
+              node->leftKeys(),
+              read->partitioning(),
+              buildKeys)) {
+        return withLeft(*node, probe);
+      }
+      return builder().make<InvariantHashJoin>({
+          .probe = probe,
+          .name = read->name(),
+          .probeKeys = node->leftKeys(),
+          .buildKeys = buildKeys,
+          .buildColumns = read->outputColumns(),
+          .filter = node->filter(),
+          .outputColumns = node->outputColumns(),
+          .sourceColumns = node->sourceColumns(),
+          .buildPartitioning = read->partitioning(),
+      });
+    }
+
+   private:
+    // Returns 'join' with 'left' in place of its left input.
+    NodeCP withLeft(const Join& join, NodeCP left) {
+      if (left == join.left()) {
+        return &join;
+      }
+      return builder().make<Join>(
+          {left,
+           join.right(),
+           join.joinType(),
+           join.leftKeys(),
+           join.rightKeys(),
+           join.filter(),
+           join.nullAware(),
+           join.nullAsValue(),
+           join.outputColumns(),
+           join.sourceColumns()});
+    }
+  };
 
   // Plans 'node' as one loop over all workers, whose step is planned with the
   // query's workers. 'keys' are the step's first keys, expressions over the
@@ -1520,7 +1606,8 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   NodeCP planPartitionedLoop(
       const FixedPoint* node,
       NodeCP anchor,
-      const ExprVector& keys) {
+      const ExprVector& keys,
+      const QGVector<FixedPoint::InvariantInput>& inputs) {
     // Rewrites the keys over the columns of a branch whose columns line up
     // with the state's.
     const auto keysOver = [&](const ColumnVector& branchColumns) {
@@ -1546,7 +1633,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         numWorkers_,
         numDrivers_,
         oneTask_,
-        [this](NodeCP input) { return rewrite(input); },
+        &inputs,
         statePartitioning};
     NodeCP step = partitioned.rewrite(node->step());
     if (keyedState) {
@@ -1567,7 +1654,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         numWorkers_,
         numDrivers_,
         oneTask_,
-        [this](NodeCP input) { return rewrite(input); },
+        &inputs,
         statePartitioning,
         /*gatherOntoOneDriver=*/true};
     NodeCP convergence =
@@ -1585,6 +1672,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         .failAtBound = node->failAtBound(),
         .mode = node->mode(),
         .convergence = convergence,
+        .invariantInputs = inputs,
     });
   }
 
@@ -1598,8 +1686,11 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // repeat the same work, or the convergence moves the state. With
   // 'limitSize', also returns null when the state or another input the step
   // broadcasts does not fit `broadcast_size_limit`.
-  NodeCP
-  planReplicatedLoop(const FixedPoint* node, NodeCP anchor, bool limitSize) {
+  NodeCP planReplicatedLoop(
+      const FixedPoint* node,
+      NodeCP anchor,
+      bool limitSize,
+      const QGVector<FixedPoint::InvariantInput>& inputs) {
     if (node->mode() != FixedPointMode::kReplace ||
         (limitSize && !broadcastFits(node))) {
       return nullptr;
@@ -1615,7 +1706,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         numWorkers_,
         numDrivers_,
         oneTask_,
-        [this](NodeCP input) { return rewrite(input); },
+        &inputs,
         Partitioning::globalBroadcast()};
     NodeCP step = replicated.rewrite(node->step());
     if (!step->physicalProperties().globalPartition.is(
@@ -1633,7 +1724,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         numWorkers_,
         /*numDrivers=*/1,
         oneTask_,
-        [this](NodeCP input) { return rewrite(input); },
+        &inputs,
         Partitioning::globalBroadcast()};
     NodeCP convergence = oneDriver.rewrite(
         node->convergence() != nullptr ? node->convergence()
@@ -1653,6 +1744,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         .failAtBound = node->failAtBound(),
         .mode = node->mode(),
         .convergence = convergence,
+        .invariantInputs = inputs,
     });
   }
 
@@ -1802,13 +1894,12 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
     return *keys;
   }
 
-  // True when 'node' joins the recursive state with a subtree that reads no
-  // state and does not fit the broadcast limit, as this plan places that
-  // subtree.
+  // True when 'node' joins the recursive state with a loop input that does not
+  // fit the broadcast limit.
   bool joinsInputTooLargeToBroadcast(NodeCP node) {
     for (NodeCP input : node->inputs()) {
       if (input->requiredStates().empty()) {
-        if (node->is(NodeType::kJoin) && !broadcastFits(rewrite(input))) {
+        if (node->is(NodeType::kJoin) && !broadcastFits(input)) {
           return true;
         }
       } else if (joinsInputTooLargeToBroadcast(input)) {
@@ -2221,7 +2312,6 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // directly above 'node', the cluster places the Filter's predicates when it
   // can take them in, and the Filter stays on top otherwise.
   NodeCP planJoins(const Join* node, const Filter* filter, NoContext& context) {
-    const bool stopAtStateFree = replicate_ != nullptr;
     auto withFilter = [&](NodeCP joins) {
       return filter == nullptr
           ? joins
@@ -2231,8 +2321,8 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
     auto fallback = [&]() {
       return withFilter(rewriteFallbackJoin(node, context));
     };
-    std::optional<PlannedCluster> planned = planCluster(
-        node, filter, /*syntacticJoinOrder=*/false, stopAtStateFree);
+    std::optional<PlannedCluster> planned =
+        planCluster(node, filter, /*syntacticJoinOrder=*/false);
     if (!planned.has_value()) {
       return fallback();
     }
@@ -2262,8 +2352,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
           node,
           filter,
           /*dissolveCrossJoins=*/false,
-          opaqueJoins,
-          stopAtStateFree);
+          opaqueJoins);
       if (!collected.fitsRelationSet()) {
         return fallback();
       }
@@ -2680,8 +2769,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
             builder(),
             simplifier_,
             estimateProvider_,
-            options_.syntacticJoinOrder,
-            /*stopAtStateFree=*/replicate_ != nullptr}
+            options_.syntacticJoinOrder}
             .rewrite(node->input(), aggregateExpressions(*node), moved);
     if (moved.empty()) {
       return distributeAggregate(node, rewrite(node->input(), context));
@@ -3651,7 +3739,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   const int32_t numDrivers_;
   // True when the plan runs on one task.
   const bool oneTask_;
-  const std::function<NodeCP(NodeCP)> replicate_;
+  const QGVector<FixedPoint::InvariantInput>* const loopInputs_;
   const Partitioning statePartitioning_;
   // True when a gather between workers starts a plan that runs on one driver.
   const bool gatherOntoOneDriver_;

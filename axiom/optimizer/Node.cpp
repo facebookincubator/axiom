@@ -27,7 +27,9 @@
 #include "axiom/optimizer/Builder.h"
 #include "axiom/optimizer/ExprFactory.h"
 #include "axiom/optimizer/JoinCondition.h"
+#include "axiom/optimizer/JoinPartitioning.h"
 #include "axiom/optimizer/NodePrinter.h"
+#include "axiom/optimizer/NodeRewriter.h"
 #include "axiom/optimizer/NodeVisitor.h"
 #include "axiom/optimizer/Schema.h"
 #include "axiom/optimizer/TableAccessHandle.h"
@@ -65,6 +67,8 @@ const auto& nodeTypeNames() {
       {NodeType::kTableWrite, "TableWrite"},
       {NodeType::kFixedPoint, "FixedPoint"},
       {NodeType::kWorkingTable, "WorkingTable"},
+      {NodeType::kInvariantTable, "InvariantTable"},
+      {NodeType::kInvariantHashJoin, "InvariantHashJoin"},
       {NodeType::kRepeat, "Repeat"},
       {NodeType::kVectorSearch, "VectorSearch"},
   };
@@ -262,6 +266,38 @@ RequiredStates Node::deriveRequiredStates() const {
     }
   }
   return states;
+}
+
+// static
+Placement Node::toPlacement(bool oneTask, bool oneDriverPerTask) {
+  if (oneTask) {
+    return oneDriverPerTask ? Placement::kSingleThread : Placement::kSingleTask;
+  }
+  return oneDriverPerTask ? Placement::kOneDriverPerTask
+                          : Placement::kDistributed;
+}
+
+RequiredInputs Node::deriveRequiredInputs() const {
+  RequiredInputs uses;
+  for (NodeCP input : inputs()) {
+    for (const auto& [name, use] : input->requiredInputs()) {
+      VELOX_CHECK(
+          uses.emplace(name, use).second,
+          "A loop input must be used once: {}",
+          name);
+    }
+  }
+  return uses;
+}
+
+bool Node::deriveHasInlineLeaf() const {
+  const auto nodeInputs = inputs();
+  if (nodeInputs.empty()) {
+    return !is(NodeType::kWorkingTable) && !is(NodeType::kInvariantTable) &&
+        !(is(NodeType::kValues) && as<Values>()->cardinality() == 0);
+  }
+  return std::ranges::any_of(
+      nodeInputs, [](NodeCP input) { return input->hasInlineLeaf(); });
 }
 
 namespace {
@@ -2437,16 +2473,10 @@ Join::Join(Key key, Builder& builder)
       filter_(std::move(key.filter)),
       nullAware_(key.nullAware),
       nullAsValue_(key.nullAsValue),
-      buildIsLoopInvariant_(key.buildIsLoopInvariant),
       sourceColumns_(key.effectiveSourceColumns()) {
   VELOX_CHECK_NOT_NULL(inputs_[0]);
   VELOX_CHECK_NOT_NULL(inputs_[1]);
   VELOX_CHECK_EQ(leftKeys_.size(), rightKeys_.size());
-  VELOX_CHECK(
-      !buildIsLoopInvariant_ ||
-          canBuildLoopInvariant(
-              joinType_, rightKeys_, nullAsValue_, inputs_[0], inputs_[1]),
-      "Join build cannot be loop-invariant");
   if (placed()) {
     // An input replicated on every worker joins one that is not only when each
     // output row is tied to a row of the other input.
@@ -3390,8 +3420,7 @@ size_t Join::KeyHash::operator()(const Join* node) const {
       node->outputColumns(),
       node->sourceColumns(),
       node->nullAware(),
-      node->nullAsValue(),
-      node->buildIsLoopInvariant());
+      node->nullAsValue());
 }
 
 size_t Join::KeyHash::operator()(const Key& key) const {
@@ -3405,8 +3434,7 @@ size_t Join::KeyHash::operator()(const Key& key) const {
       key.outputColumns,
       key.effectiveSourceColumns(),
       key.nullAware,
-      key.nullAsValue,
-      key.buildIsLoopInvariant);
+      key.nullAsValue);
 }
 
 bool Join::KeyEq::operator()(const Join* left, const Join* right) const {
@@ -3417,7 +3445,6 @@ bool Join::KeyEq::operator()(const Join* left, const Join* right) const {
       left->filter() == right->filter() &&
       left->nullAware() == right->nullAware() &&
       left->nullAsValue() == right->nullAsValue() &&
-      left->buildIsLoopInvariant() == right->buildIsLoopInvariant() &&
       left->outputColumns() == right->outputColumns() &&
       left->sourceColumns() == right->sourceColumns();
 }
@@ -3428,7 +3455,6 @@ bool Join::KeyEq::operator()(const Key& key, const Join* node) const {
       key.rightKeys == node->rightKeys() && key.filter == node->filter() &&
       key.nullAware == node->nullAware() &&
       key.nullAsValue == node->nullAsValue() &&
-      key.buildIsLoopInvariant == node->buildIsLoopInvariant() &&
       key.outputColumns == node->outputColumns() &&
       key.effectiveSourceColumns() == node->sourceColumns();
 }
@@ -4776,7 +4802,7 @@ Partitioning readPartitioning(
   for (ExprCP key : partitioning.keys) {
     VELOX_CHECK(
         key->is(PlanType::kColumnExpr),
-        "WorkingTable partition keys must be among its state columns: {}",
+        "A read's partition keys must be among the columns it reads: {}",
         key->toString());
     keys.push_back(key->as<Column>());
   }
@@ -4908,6 +4934,301 @@ bool WorkingTable::KeyEq::operator()(const WorkingTable* node, const Key& key)
 
 namespace {
 
+// Returns where the read is placed, over the columns it presents.
+Partitioning readPartitioning(const InvariantTable::Key& key) {
+  return readPartitioning(
+      key.partitioning, key.outputColumns, key.outputColumns);
+}
+
+} // namespace
+
+Partitioning InvariantTable::globalPartition(
+    std::span<const Partitioning> /*inputPartitions*/,
+    Builder& /*builder*/) const {
+  return physicalProperties().globalPartition;
+}
+
+InvariantTable::InvariantTable(const Key& key)
+    : Node(
+          NodeType::kInvariantTable,
+          ColumnVector{key.outputColumns},
+          leafProperties(
+              key.placement,
+              [&] {
+                return PhysicalProperties{
+                    .globalPartition = readPartitioning(key)};
+              },
+              {})),
+      name_(key.name),
+      partitioning_(key.partitioning),
+      placement_(key.placement) {
+  VELOX_CHECK_NOT_NULL(name_);
+}
+
+// static
+Partitioning InvariantTable::claimedPartitioning(
+    const Partitioning& placement,
+    const ColumnVector& columns) {
+  const auto columnSet = PlanObjectSet::fromObjects(columns);
+  const bool keysPresented =
+      std::ranges::all_of(placement.keys, [&](ExprCP key) {
+        return key->is(PlanType::kColumnExpr) && columnSet.contains(key);
+      });
+  return keysPresented ? placement
+                       : Partitioning::unspecified(PropertyScope::kGlobal);
+}
+
+RequiredInputs InvariantTable::deriveRequiredInputs() const {
+  return {{name_, {.columns = outputColumns(), .partitioning = partitioning_}}};
+}
+
+size_t InvariantTable::KeyHash::operator()(const InvariantTable* node) const {
+  return hashOf(
+      node->name(),
+      node->outputColumns(),
+      node->partitioning().kind,
+      node->partitioning().keys,
+      node->placement());
+}
+
+size_t InvariantTable::KeyHash::operator()(const Key& key) const {
+  return hashOf(
+      key.name,
+      key.outputColumns,
+      key.partitioning.kind,
+      key.partitioning.keys,
+      key.placement);
+}
+
+bool InvariantTable::KeyEq::operator()(
+    const InvariantTable* left,
+    const InvariantTable* right) const {
+  return left->name() == right->name() &&
+      left->outputColumns() == right->outputColumns() &&
+      left->partitioning() == right->partitioning() &&
+      left->placement() == right->placement();
+}
+
+bool InvariantTable::KeyEq::operator()(
+    const Key& key,
+    const InvariantTable* node) const {
+  return key.name == node->name() &&
+      key.outputColumns == node->outputColumns() &&
+      key.partitioning == node->partitioning() &&
+      key.placement == node->placement();
+}
+
+bool InvariantTable::KeyEq::operator()(
+    const InvariantTable* node,
+    const Key& key) const {
+  return (*this)(key, node);
+}
+
+// static
+bool InvariantHashJoin::findsMatches(
+    const Partitioning& probe,
+    const ExprVector& probeKeys,
+    const Partitioning& build,
+    const ColumnVector& buildKeys) {
+  // Every task holds every input row, or every probe row; a probe row then
+  // finds each match on the one task that holds both.
+  if (build.is(PartitionKind::kBroadcast) ||
+      probe.is(PartitionKind::kBroadcast)) {
+    return true;
+  }
+  if (build.is(PartitionKind::kGather)) {
+    return probe.is(PartitionKind::kGather);
+  }
+  ExprVector buildKeyExprs;
+  appendAll(buildKeyExprs, buildKeys);
+  const auto probeSide = JoinPartitioning::from(probe, probeKeys);
+  const auto buildSide = JoinPartitioning::from(build, buildKeyExprs);
+  return probeSide.has_value() && buildSide.has_value() &&
+      probeSide->coPartitionsWith(*buildSide);
+}
+
+Partitioning InvariantHashJoin::globalPartition(
+    std::span<const Partitioning> inputPartitions,
+    Builder& builder) const {
+  return Join::outputPartitioning(
+      velox::core::JoinType::kInner,
+      inputPartitions[0],
+      buildPartitioning_,
+      probeKeys_,
+      toExprs(buildKeys_),
+      PlanObjectSet::fromObjects(outputColumns()),
+      outputColumns(),
+      sourceColumns_,
+      builder);
+}
+
+InvariantHashJoin::InvariantHashJoin(Key key, Builder& builder)
+    : Node(
+          NodeType::kInvariantHashJoin,
+          ColumnVector{key.outputColumns},
+          derivedProperties(
+              {key.probe},
+              [&] {
+                const auto outputColumns =
+                    PlanObjectSet::fromObjects(key.outputColumns);
+                const auto buildKeys = toExprs(key.buildKeys);
+                const auto& probe = key.probe->physicalProperties();
+                return PhysicalProperties{
+                    .globalPartition = Join::outputPartitioning(
+                        velox::core::JoinType::kInner,
+                        probe.globalPartition,
+                        key.buildPartitioning,
+                        key.probeKeys,
+                        buildKeys,
+                        outputColumns,
+                        key.outputColumns,
+                        key.sourceColumns,
+                        builder),
+                    .driverPartition = Join::outputPartitioning(
+                        velox::core::JoinType::kInner,
+                        probe.driverPartition,
+                        Partitioning::unspecified(PropertyScope::kDriver),
+                        key.probeKeys,
+                        buildKeys,
+                        outputColumns,
+                        key.outputColumns,
+                        key.sourceColumns,
+                        builder)};
+              },
+              [] { return RelationalProperties{}; })),
+      probe_(key.probe),
+      name_(key.name),
+      probeKeys_(std::move(key.probeKeys)),
+      buildKeys_(std::move(key.buildKeys)),
+      buildColumns_(std::move(key.buildColumns)),
+      filter_(std::move(key.filter)),
+      sourceColumns_(std::move(key.sourceColumns)),
+      buildPartitioning_(std::move(key.buildPartitioning)) {
+  VELOX_CHECK_NOT_NULL(probe_);
+  VELOX_CHECK_NOT_NULL(name_);
+  VELOX_CHECK(!probeKeys_.empty(), "InvariantHashJoin must have keys");
+  VELOX_CHECK_EQ(probeKeys_.size(), buildKeys_.size());
+  VELOX_CHECK_EQ(sourceColumns_.size(), outputColumns().size());
+
+  const auto probeColumns = PlanObjectSet::fromObjects(probe_->outputColumns());
+  const auto buildColumns = PlanObjectSet::fromObjects(buildColumns_);
+  PlanObjectSet keys;
+  for (size_t i = 0; i < probeKeys_.size(); ++i) {
+    VELOX_CHECK(
+        probeKeys_[i]->columns().isSubset(probeColumns),
+        "InvariantHashJoin probe key must read the probe side: {}",
+        probeKeys_[i]->toString());
+    VELOX_CHECK(
+        buildColumns.contains(buildKeys_[i]),
+        "InvariantHashJoin build key must be a column it reads: {}",
+        buildKeys_[i]->toString());
+    VELOX_CHECK(
+        !keys.contains(buildKeys_[i]),
+        "InvariantHashJoin build keys must be distinct: {}",
+        buildKeys_[i]->toString());
+    keys.add(buildKeys_[i]);
+  }
+  PlanObjectSet available{probeColumns};
+  available.unionSet(buildColumns);
+  for (ExprCP conjunct : filter_) {
+    VELOX_CHECK(
+        conjunct->columns().isSubset(available),
+        "InvariantHashJoin filter must read only its probe and build columns: {}",
+        conjunct->toString());
+  }
+  for (ColumnCP source : sourceColumns_) {
+    VELOX_CHECK(
+        available.contains(source),
+        "InvariantHashJoin source must be a probe or build column: {}",
+        source->toString());
+  }
+  if (placed()) {
+    VELOX_CHECK(
+        findsMatches(
+            probe_->physicalProperties().globalPartition,
+            probeKeys_,
+            buildPartitioning_,
+            buildKeys_),
+        "InvariantHashJoin input must be placed where every probe row finds its matches");
+  }
+}
+
+RequiredInputs InvariantHashJoin::deriveRequiredInputs() const {
+  RequiredInputs uses = Node::deriveRequiredInputs();
+  VELOX_CHECK(
+      uses.emplace(
+              name_,
+              StateRead{
+                  .columns = buildColumns_, .partitioning = buildPartitioning_})
+          .second,
+      "A loop input must be used once: {}",
+      name_);
+  return uses;
+}
+
+size_t InvariantHashJoin::KeyHash::operator()(
+    const InvariantHashJoin* node) const {
+  return hashOf(
+      node->probe(),
+      node->name(),
+      node->probeKeys(),
+      node->buildKeys(),
+      node->buildColumns(),
+      node->filter(),
+      node->outputColumns(),
+      node->sourceColumns(),
+      node->buildPartitioning().kind,
+      node->buildPartitioning().keys);
+}
+
+size_t InvariantHashJoin::KeyHash::operator()(const Key& key) const {
+  return hashOf(
+      key.probe,
+      key.name,
+      key.probeKeys,
+      key.buildKeys,
+      key.buildColumns,
+      key.filter,
+      key.outputColumns,
+      key.sourceColumns,
+      key.buildPartitioning.kind,
+      key.buildPartitioning.keys);
+}
+
+bool InvariantHashJoin::KeyEq::operator()(
+    const InvariantHashJoin* left,
+    const InvariantHashJoin* right) const {
+  return left->probe() == right->probe() && left->name() == right->name() &&
+      left->probeKeys() == right->probeKeys() &&
+      left->buildKeys() == right->buildKeys() &&
+      left->buildColumns() == right->buildColumns() &&
+      left->filter() == right->filter() &&
+      left->outputColumns() == right->outputColumns() &&
+      left->sourceColumns() == right->sourceColumns() &&
+      left->buildPartitioning() == right->buildPartitioning();
+}
+
+bool InvariantHashJoin::KeyEq::operator()(
+    const Key& key,
+    const InvariantHashJoin* node) const {
+  return key.probe == node->probe() && key.name == node->name() &&
+      key.probeKeys == node->probeKeys() &&
+      key.buildKeys == node->buildKeys() &&
+      key.buildColumns == node->buildColumns() &&
+      key.filter == node->filter() &&
+      key.outputColumns == node->outputColumns() &&
+      key.sourceColumns == node->sourceColumns() &&
+      key.buildPartitioning == node->buildPartitioning();
+}
+
+bool InvariantHashJoin::KeyEq::operator()(
+    const InvariantHashJoin* node,
+    const Key& key) const {
+  return (*this)(key, node);
+}
+
+namespace {
+
 // The branch reads the fixed point's state, presents the columns the fixed
 // point outputs, and reads no other state.
 // Returns where the state the branch reads lives.
@@ -4920,16 +5241,16 @@ const Partitioning& checkBranchReadsState(
   auto it = states.find(name);
   VELOX_CHECK(
       it != states.end(),
-      "FixedPoint {} must read its working table",
+      "FixedPoint branch must read its working table: {}",
       branchName);
   VELOX_CHECK(
       it->second.columns == stateColumns,
-      "FixedPoint {} WorkingTable state columns must match the fixed-point output by pointer identity",
+      "FixedPoint branch WorkingTable state columns must match the fixed-point output by pointer identity: {}",
       branchName);
   VELOX_CHECK_EQ(
       states.size(),
       1,
-      "FixedPoint {} must read only the state this fixed point binds, but reads {} states",
+      "FixedPoint branch must read only the state this fixed point binds: {}, {} states",
       branchName,
       states.size());
   return it->second.partitioning;
@@ -4949,7 +5270,58 @@ NodeVector fixedPointInputs(const FixedPoint::Key& key) {
   if (key.convergence != nullptr) {
     inputs.push_back(key.convergence);
   }
+  for (const auto& input : key.invariantInputs) {
+    inputs.push_back(input.node);
+  }
   return inputs;
+}
+
+bool containsFixedPoint(NodeCP node) {
+  return node->is(NodeType::kFixedPoint) ||
+      std::ranges::any_of(node->inputs(), containsFixedPoint);
+}
+
+// The branch's leaves read the state, an input or nothing, and every input it
+// uses is one of 'inputs', read for columns the input outputs. A placed use
+// relies on the input's placement or on none.
+void checkBranchUsesInputs(
+    NodeCP branch,
+    const QGVector<FixedPoint::InvariantInput>& inputs,
+    std::string_view branchName) {
+  VELOX_CHECK(
+      !branch->hasInlineLeaf(),
+      "FixedPoint branch must read loop-invariant rows through its inputs: {}",
+      branchName);
+  VELOX_CHECK(
+      !containsFixedPoint(branch),
+      "FixedPoint branch must run a nested loop as an input: {}",
+      branchName);
+  for (const auto& [name, use] : branch->requiredInputs()) {
+    const auto it =
+        std::ranges::find(inputs, name, &FixedPoint::InvariantInput::name);
+    VELOX_CHECK(
+        it != inputs.end(),
+        "FixedPoint branch uses an input the loop does not have: {}, {}",
+        branchName,
+        name);
+    const auto columns = PlanObjectSet::fromObjects(it->node->outputColumns());
+    for (ColumnCP column : use.columns) {
+      VELOX_CHECK(
+          columns.contains(column),
+          "FixedPoint branch reads a column its input does not output: {}, {}",
+          branchName,
+          column->toString());
+    }
+    if (it->node->placed()) {
+      VELOX_CHECK(
+          use.partitioning.is(PartitionKind::kUnspecified) ||
+              use.partitioning ==
+                  it->node->physicalProperties().globalPartition,
+          "FixedPoint branch relies on a placement its input does not have: {}, {}",
+          branchName,
+          name);
+    }
+  }
 }
 
 // The loop's output is the anchor's rows and the step's, so it is partitioned
@@ -4984,7 +5356,7 @@ void checkPlacedLikeState(
   if (state.is(PartitionKind::kGather)) {
     VELOX_CHECK(
         placement.is(PartitionKind::kGather),
-        "FixedPoint {} must be gathered like its state",
+        "FixedPoint branch must be gathered like its state: {}",
         branchName);
   } else if (state.is(PartitionKind::kPartitioned)) {
     ColumnVector keys;
@@ -4996,12 +5368,12 @@ void checkPlacedLikeState(
             Partitioning::hash(
                 PropertyScope::kGlobal,
                 toExprs(alignedColumns(keys, stateColumns, branchColumns)))),
-        "FixedPoint {} must be partitioned like its state",
+        "FixedPoint branch must be partitioned like its state: {}",
         branchName);
   } else if (state.is(PartitionKind::kBroadcast)) {
     VELOX_CHECK(
         placement.is(PartitionKind::kBroadcast),
-        "FixedPoint {} must be replicated like its state",
+        "FixedPoint branch must be replicated like its state: {}",
         branchName);
   }
 }
@@ -5058,12 +5430,10 @@ Partitioning fixedPointPartition(const FixedPoint::Key& key) {
 // position.
 Node::Properties fixedPointProperties(const FixedPoint::Key& key) {
   checkColumns(key);
-  return derivedProperties(
-      {key.anchor, key.step, key.convergence},
-      [&] {
-        return PhysicalProperties{.globalPartition = fixedPointPartition(key)};
-      },
-      [] { return RelationalProperties{}; });
+  if (placedInputs(fixedPointInputs(key))) {
+    return PhysicalProperties{.globalPartition = fixedPointPartition(key)};
+  }
+  return RelationalProperties{};
 }
 
 } // namespace
@@ -5085,6 +5455,8 @@ FixedPoint::FixedPoint(const Key& key)
           ColumnVector{key.outputColumns},
           fixedPointProperties(key)),
       inputs_{fixedPointInputs(key)},
+      hasConvergence_(key.convergence != nullptr),
+      invariantInputs_(key.invariantInputs),
       name_(key.name),
       sourceColumns_(key.sourceColumns),
       maxIterations_(key.maxIterations),
@@ -5139,6 +5511,233 @@ FixedPoint::FixedPoint(const Key& key)
   VELOX_CHECK(
       convergence() != nullptr || !movesState(inputs_[1]),
       "FixedPoint whose step repartitions the state needs a convergence");
+
+  for (const auto& input : invariantInputs_) {
+    VELOX_CHECK_NOT_NULL(input.name);
+    VELOX_CHECK_NOT_NULL(input.node);
+    VELOX_CHECK_EQ(
+        std::ranges::count(invariantInputs_, input.name, &InvariantInput::name),
+        1,
+        "FixedPoint input names must be distinct: {}",
+        input.name);
+    VELOX_CHECK(
+        input.node->requiredStates().empty() &&
+            input.node->requiredInputs().empty(),
+        "FixedPoint input must read no state and no input: {}",
+        input.name);
+  }
+  checkBranchUsesInputs(inputs_[1], invariantInputs_, "step");
+  if (convergence() != nullptr) {
+    checkBranchUsesInputs(convergence(), invariantInputs_, "convergence");
+  }
+}
+
+namespace {
+
+// Makes subtrees of a loop's step and convergence inputs of the loop (see
+// `FixedPoint::withInvariantInputs`).
+class InvariantInputHoister : public NodeRewriter<> {
+ public:
+  InvariantInputHoister(
+      Builder& builder,
+      Name loopName,
+      QGVector<FixedPoint::InvariantInput> inputs)
+      : NodeRewriter<>(builder),
+        loopName_{loopName},
+        inputs_{std::move(inputs)} {}
+
+  using NodeRewriter<>::rewrite;
+
+  NodeCP rewrite(NodeCP node, NoContext& context) override {
+    if (node->requiredStates().empty() && hoistable(node)) {
+      return hoist(node);
+    }
+    return NodeRewriter<>::rewrite(node, context);
+  }
+
+  // Rewrites 'branch', the step or the convergence of the loop. A placed
+  // branch runs on one driver per task when its reads of the state do.
+  NodeCP rewriteBranch(NodeCP branch) {
+    oneDriverPerTask_ = false;
+    WorkingTable::forEachRead(branch, loopName_, [&](const WorkingTable& read) {
+      oneDriverPerTask_ = onOneDriverPerTask(read.placement());
+    });
+    return rewrite(branch);
+  }
+
+  // The inputs the rewritten branches use.
+  QGVector<FixedPoint::InvariantInput> usedInputs(
+      std::initializer_list<NodeCP> branches) const {
+    QGVector<FixedPoint::InvariantInput> used;
+    for (const auto& input : inputs_) {
+      if (std::ranges::any_of(branches, [&](NodeCP branch) {
+            return branch != nullptr &&
+                branch->requiredInputs().contains(input.name);
+          })) {
+        used.push_back(input);
+      }
+    }
+    return used;
+  }
+
+ protected:
+  NodeCP rewriteApply(const Apply* node, NoContext& context) override {
+    ++applyDepth_;
+    SCOPE_EXIT {
+      --applyDepth_;
+    };
+    return NodeRewriter<>::rewriteApply(node, context);
+  }
+
+ private:
+  // A placed subtree moves into an input only when it delivers its rows across
+  // drivers as the read that replaces it claims: on one driver in a branch
+  // that runs one driver per task, spread arbitrarily otherwise.
+  bool hoistable(NodeCP node) const {
+    if (applyDepth_ > 0 && !node->inputs().empty()) {
+      return false;
+    }
+    if (!node->placed() || oneDriverPerTask_) {
+      return true;
+    }
+    const auto& drivers = node->physicalProperties().driverPartition;
+    return drivers.is(PartitionKind::kUnspecified) ||
+        drivers.is(PartitionKind::kArbitrary);
+  }
+
+  NodeCP hoist(NodeCP node) {
+    if (node->is(NodeType::kInvariantTable) ||
+        (node->is(NodeType::kValues) &&
+         node->as<Values>()->cardinality() == 0)) {
+      return node;
+    }
+    InputReplacer replacer{builder(), *this};
+    NodeCP input = replacer.rewrite(node);
+    const Name name = queryCtx()->newName(fmt::format("{}_in", loopName_));
+    inputs_.push_back({name, input});
+    Placement placement{Placement::kUnplaced};
+    Partitioning partitioning;
+    if (node->placed()) {
+      const auto& inputPartition = node->physicalProperties().globalPartition;
+      partitioning = InvariantTable::claimedPartitioning(
+          inputPartition, node->outputColumns());
+      placement = Node::toPlacement(
+          inputPartition.is(PartitionKind::kGather), oneDriverPerTask_);
+    }
+    return builder().make<InvariantTable>(
+        {.name = name,
+         .outputColumns = node->outputColumns(),
+         .partitioning = std::move(partitioning),
+         .placement = placement});
+  }
+
+  // Replaces each read in a subtree with the input it reads, and drops those
+  // inputs from the loop.
+  class InputReplacer : public NodeRewriter<> {
+   public:
+    InputReplacer(Builder& builder, InvariantInputHoister& hoister)
+        : NodeRewriter<>(builder), hoister_{hoister} {}
+
+    using NodeRewriter<>::rewrite;
+
+    NodeCP rewrite(NodeCP node, NoContext& context) override {
+      if (node->requiredInputs().empty()) {
+        return node;
+      }
+      VELOX_CHECK(
+          !node->is(NodeType::kInvariantHashJoin),
+          "A hash join of a loop input cannot move into another input");
+      if (node->is(NodeType::kInvariantTable)) {
+        return hoister_.takeIn(*node->as<InvariantTable>());
+      }
+      if (node->is(NodeType::kExchange)) {
+        const auto* exchange = node->as<Exchange>();
+        if (!exchange->partitioning().isDriver() &&
+            exchange->input()->is(NodeType::kInvariantTable)) {
+          NodeCP input =
+              hoister_.takeIn(*exchange->input()->as<InvariantTable>());
+          // The exchange replaces an arbitrary exchange that spread the input.
+          if (input->is(NodeType::kExchange) &&
+              input->as<Exchange>()->partitioning().is(
+                  PartitionKind::kArbitrary)) {
+            input = input->as<Exchange>()->input();
+          }
+          return builder().make<Exchange>(
+              {input, exchange->partitioning(), exchange->placement()});
+        }
+      }
+      return NodeRewriter<>::rewrite(node, context);
+    }
+
+   private:
+    InvariantInputHoister& hoister_;
+  };
+
+  // Returns the input 'read' reads, and drops it from the loop's inputs.
+  NodeCP takeIn(const InvariantTable& read) {
+    const auto it = std::ranges::find(
+        inputs_, read.name(), &FixedPoint::InvariantInput::name);
+    VELOX_CHECK(
+        it != inputs_.end(), "Read of a missing input: {}", read.name());
+    NodeCP input = it->node;
+    inputs_.erase(it);
+    return input;
+  }
+
+  const Name loopName_;
+  QGVector<FixedPoint::InvariantInput> inputs_;
+  // The number of `Apply` bodies enclosing the node being rewritten.
+  int32_t applyDepth_{0};
+  // Whether the branch being rewritten runs on one driver per task.
+  bool oneDriverPerTask_{false};
+};
+
+} // namespace
+
+// static
+FixedPoint::Key FixedPoint::withInvariantInputs(Key key, Builder& builder) {
+  InvariantInputHoister hoister{builder, key.name, key.invariantInputs};
+  key.step = hoister.rewriteBranch(key.step);
+  if (key.convergence != nullptr) {
+    key.convergence = hoister.rewriteBranch(key.convergence);
+  }
+  key.invariantInputs = hoister.usedInputs({key.step, key.convergence});
+  return key;
+}
+
+FixedPoint::Key FixedPoint::key() const {
+  return {
+      .anchor = anchor(),
+      .step = step(),
+      .name = name_,
+      .outputColumns = outputColumns(),
+      .sourceColumns = sourceColumns_,
+      .maxIterations = maxIterations_,
+      .failAtBound = failAtBound_,
+      .mode = mode_,
+      .convergence = convergence(),
+      .invariantInputs = invariantInputs_,
+  };
+}
+
+NodeCP FixedPoint::invariantInput(Name name) const {
+  const auto it =
+      std::ranges::find(invariantInputs_, name, &InvariantInput::name);
+  VELOX_CHECK(
+      it != invariantInputs_.end(), "FixedPoint has no input: {}", name);
+  return it->node;
+}
+
+RequiredInputs FixedPoint::deriveRequiredInputs() const {
+  RequiredInputs uses = Node::deriveRequiredInputs();
+  for (const auto& input : invariantInputs_) {
+    uses.erase(input.name);
+  }
+  return uses;
+}
+
+bool FixedPoint::deriveHasInlineLeaf() const {
+  return anchor()->hasInlineLeaf();
 }
 
 bool FixedPoint::replicatesState() const {
@@ -5176,7 +5775,8 @@ size_t FixedPoint::KeyHash::operator()(const FixedPoint* node) const {
       node->maxIterations(),
       node->failAtBound(),
       node->mode(),
-      node->convergence());
+      node->convergence(),
+      node->invariantInputs().size());
 }
 
 size_t FixedPoint::KeyHash::operator()(const Key& key) const {
@@ -5189,7 +5789,8 @@ size_t FixedPoint::KeyHash::operator()(const Key& key) const {
       key.maxIterations,
       key.failAtBound,
       key.mode,
-      key.convergence);
+      key.convergence,
+      key.invariantInputs.size());
 }
 
 bool FixedPoint::KeyEq::operator()(
@@ -5202,7 +5803,8 @@ bool FixedPoint::KeyEq::operator()(
       left->maxIterations() == right->maxIterations() &&
       left->failAtBound() == right->failAtBound() &&
       left->mode() == right->mode() &&
-      left->convergence() == right->convergence();
+      left->convergence() == right->convergence() &&
+      left->invariantInputs() == right->invariantInputs();
 }
 
 bool FixedPoint::KeyEq::operator()(const Key& key, const FixedPoint* node)
@@ -5212,7 +5814,8 @@ bool FixedPoint::KeyEq::operator()(const Key& key, const FixedPoint* node)
       key.sourceColumns == node->sourceColumns() &&
       key.maxIterations == node->maxIterations() &&
       key.failAtBound == node->failAtBound() && key.mode == node->mode() &&
-      key.convergence == node->convergence();
+      key.convergence == node->convergence() &&
+      key.invariantInputs == node->invariantInputs();
 }
 
 bool FixedPoint::KeyEq::operator()(const FixedPoint* node, const Key& key)
@@ -5429,6 +6032,8 @@ V2_DEFINE_ACCEPT(EnforceDistinct)
 V2_DEFINE_ACCEPT(Exchange)
 V2_DEFINE_ACCEPT(TableWrite)
 V2_DEFINE_ACCEPT(WorkingTable)
+V2_DEFINE_ACCEPT(InvariantTable)
+V2_DEFINE_ACCEPT(InvariantHashJoin)
 V2_DEFINE_ACCEPT(FixedPoint)
 V2_DEFINE_ACCEPT(Repeat)
 V2_DEFINE_ACCEPT(VectorSearch)

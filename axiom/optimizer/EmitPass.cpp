@@ -245,9 +245,6 @@ class Emitter {
   }
 
   velox::core::PlanNodePtr emit(NodeCP node) {
-    if (fixedPoint_ != nullptr && node->requiredStates().empty()) {
-      return emitStepState(node);
-    }
     auto plan = emitNode(node);
     recordPrediction(node, plan);
     return plan;
@@ -311,6 +308,10 @@ class Emitter {
         return emitFixedPoint(*node->as<FixedPoint>());
       case NodeType::kWorkingTable:
         return emitWorkingTable(*node->as<WorkingTable>());
+      case NodeType::kInvariantTable:
+        return emitInvariantTable(*node->as<InvariantTable>());
+      case NodeType::kInvariantHashJoin:
+        return emitInvariantHashJoin(*node->as<InvariantHashJoin>());
       case NodeType::kRepeat:
         VELOX_UNREACHABLE("Repeat is lowered before Emit");
     }
@@ -437,9 +438,19 @@ class Emitter {
   velox::core::PlanNodePtr emitMarkDistinct(const MarkDistinct& markDistinct);
   velox::core::PlanNodePtr emitJoin(const Join& join);
 
-  // Emits a join whose build is loop-invariant as a probe against a hash
-  // table built once for the whole loop. Returns null for any other join.
-  velox::core::PlanNodePtr emitStateHashJoin(const Join& join);
+  // Emits 'input', a loop input, as an initial plan presenting 'columns', its
+  // output columns in that order.
+  velox::core::PlanNodePtr emitLoopInput(
+      NodeCP input,
+      const ColumnVector& columns);
+
+  // Emits a read of a loop input as a vector state whose initial plan is the
+  // input, read by a StateSourceNode.
+  velox::core::PlanNodePtr emitInvariantTable(const InvariantTable& read);
+
+  // Emits a hash join of a loop input as a hash table state whose initial plan
+  // is the input, probed by a StateHashJoinNode.
+  velox::core::PlanNodePtr emitInvariantHashJoin(const InvariantHashJoin& join);
 
   // Declares a hash table over 'build', emitted once, with rows laid out as
   // 'columns', whose first 'numKeys' are the keys. Returns the state's name.
@@ -452,16 +463,10 @@ class Emitter {
   // table's. The table's keys are not in the probe's output, so a reference
   // to one reads the probe key 'probeKeyOf' maps it to.
   velox::core::PlanNodePtr finishStateHashJoin(
-      const Join& join,
+      const InvariantHashJoin& join,
       velox::core::PlanNodePtr probe,
       const ColumnVector& columns,
       folly::F14FastMap<ColumnCP, ExprCP> probeKeyOf);
-
-  // Inside a fixed point's step, emits 'node', which reads no recursive state,
-  // once as a state's initial plan, and returns a read of that state. The loop
-  // feeds splits only to initial plans, and the rows are the same every
-  // iteration.
-  velox::core::PlanNodePtr emitStepState(NodeCP node);
 
   // Emits 'node' as an initial plan of the fixed point whose step is being
   // emitted. It runs once, before the first iteration.
@@ -621,6 +626,7 @@ class Emitter {
   // The fixed point whose step or convergence is being emitted, with the
   // states that hold their parts that read no recursive state.
   struct FixedPointEmission {
+    const FixedPoint* loop{nullptr};
     std::string stateName;
     std::vector<velox::core::StateDeclarationPtr> states;
     // Producer stages cut so far from the step or convergence. Each ends in
@@ -1437,33 +1443,54 @@ velox::core::PlanNodePtr Emitter::emitMarkDistinct(
       std::move(input));
 }
 
-velox::core::PlanNodePtr Emitter::emitStateHashJoin(const Join& join) {
-  if (!join.buildIsLoopInvariant()) {
-    return nullptr;
+velox::core::PlanNodePtr Emitter::emitLoopInput(
+    NodeCP input,
+    const ColumnVector& columns) {
+  auto plan = emitInitialPlan(input);
+  const auto names = namesOf(columns);
+  if (plan->outputType()->names() != names) {
+    plan = wrapWithRenameProject(std::move(plan), columns, names);
   }
+  return plan;
+}
 
-  NodeCP probe = join.left();
-  NodeCP build = join.right();
-  const auto& probeKeys = join.leftKeys();
-  const auto& buildKeys = join.rightKeys();
+velox::core::PlanNodePtr Emitter::emitInvariantTable(
+    const InvariantTable& read) {
+  auto plan = emitLoopInput(
+      fixedPoint_->loop->invariantInput(read.name()), read.outputColumns());
+  auto schema = plan->outputType();
+  auto stateName = fixedPoint_->nextStateName();
+  fixedPoint_->states.push_back(
+      std::make_shared<velox::core::VectorStateDeclaration>(
+          stateName, schema, std::move(plan), /*append=*/false));
+  return std::make_shared<velox::core::StateSourceNode>(
+      nextId(), std::move(stateName), std::move(schema), /*delta=*/false);
+}
+
+velox::core::PlanNodePtr Emitter::emitInvariantHashJoin(
+    const InvariantHashJoin& join) {
+  const auto& probeKeys = join.probeKeys();
+  const auto& buildKeys = join.buildKeys();
 
   // The table's rows are its keys followed by the build side's other columns.
   ColumnVector buildColumns;
   folly::F14FastMap<ColumnCP, ExprCP> probeKeyOf;
   for (size_t i = 0; i < buildKeys.size(); ++i) {
-    const auto* key = buildKeys[i]->as<Column>();
-    probeKeyOf.emplace(key, probeKeys[i]);
-    buildColumns.push_back(key);
+    probeKeyOf.emplace(buildKeys[i], probeKeys[i]);
+    buildColumns.push_back(buildKeys[i]);
   }
-  for (ColumnCP column : build->outputColumns()) {
+  for (ColumnCP column : join.buildColumns()) {
     if (!probeKeyOf.contains(column)) {
       buildColumns.push_back(column);
     }
   }
 
-  auto stateName = declareHashTable(build, buildColumns, buildKeys.size());
+  auto stateName = declareHashTable(
+      fixedPoint_->loop->invariantInput(join.name()),
+      buildColumns,
+      buildKeys.size());
 
-  auto probePlan = emit(probe);
+  auto probePlan = emit(join.probe());
   auto names = probePlan->outputType()->names();
   auto types = probePlan->outputType()->children();
   for (size_t i = buildKeys.size(); i < buildColumns.size(); ++i) {
@@ -1481,7 +1508,7 @@ velox::core::PlanNodePtr Emitter::emitStateHashJoin(const Join& join) {
       velox::ROW(std::move(names), std::move(types)),
       std::move(probePlan));
 
-  ColumnVector columns = probe->outputColumns();
+  ColumnVector columns = join.probe()->outputColumns();
   columns.insert(columns.end(), buildColumns.begin(), buildColumns.end());
   return finishStateHashJoin(
       join, std::move(plan), columns, std::move(probeKeyOf));
@@ -1491,11 +1518,8 @@ std::string Emitter::declareHashTable(
     NodeCP build,
     const ColumnVector& columns,
     size_t numKeys) {
-  auto plan = emitInitialPlan(build);
+  auto plan = emitLoopInput(build, columns);
   const auto names = namesOf(columns);
-  if (plan->outputType()->names() != names) {
-    plan = wrapWithRenameProject(std::move(plan), columns, names);
-  }
   auto stateName = fixedPoint_->nextStateName();
   fixedPoint_->states.push_back(
       velox::core::HashTableState(
@@ -1507,7 +1531,7 @@ std::string Emitter::declareHashTable(
 }
 
 velox::core::PlanNodePtr Emitter::finishStateHashJoin(
-    const Join& join,
+    const InvariantHashJoin& join,
     velox::core::PlanNodePtr probe,
     const ColumnVector& columns,
     folly::F14FastMap<ColumnCP, ExprCP> probeKeyOf) {
@@ -1550,21 +1574,7 @@ velox::core::PlanNodePtr Emitter::emitInitialPlan(NodeCP node) {
   return emit(node);
 }
 
-velox::core::PlanNodePtr Emitter::emitStepState(NodeCP node) {
-  auto initialPlan = emitInitialPlan(node);
-  auto schema = initialPlan->outputType();
-  auto stateName = fixedPoint_->nextStateName();
-  fixedPoint_->states.push_back(
-      std::make_shared<velox::core::VectorStateDeclaration>(
-          stateName, schema, std::move(initialPlan), /*append=*/false));
-  return std::make_shared<velox::core::StateSourceNode>(
-      nextId(), std::move(stateName), std::move(schema), /*delta=*/false);
-}
-
 velox::core::PlanNodePtr Emitter::emitJoin(const Join& join) {
-  if (auto plan = emitStateHashJoin(join)) {
-    return plan;
-  }
   velox::core::PlanNodePtr left = emit(join.left());
   velox::core::PlanNodePtr right = emit(join.right());
 
@@ -2882,7 +2892,7 @@ velox::core::PlanNodePtr Emitter::emitFixedPoint(const FixedPoint& fixedPoint) {
   auto anchorPlan = emit(fixedPoint.anchor());
 
   const std::string stateName{fixedPoint.name()};
-  FixedPointEmission emission{.stateName = stateName};
+  FixedPointEmission emission{.loop = &fixedPoint, .stateName = stateName};
   std::vector<velox::core::Stage> bodyStages;
   std::vector<velox::core::Stage> convergenceStages;
   {

@@ -75,6 +75,15 @@ class NodeSimplifier {
         : builder_.makeEmptyValues(result.originalColumns);
   }
 
+  /// Returns the node of 'result' presenting exactly 'columns', which are
+  /// among the columns of its original layout.
+  NodeCP restoreLayout(
+      const SimplifiedNode& result,
+      const ColumnVector& columns) {
+    return restoreExactLayout(
+        materialize(result), columns, result.substitutions);
+  }
+
   /// Builds Values, returning empty for zero rows and reporting every column
   /// of a single-row input as a literal.
   SimplifiedNode make(Values::Key key);

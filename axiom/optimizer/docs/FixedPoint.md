@@ -1,8 +1,9 @@
 # Fixed Point
 
 *Loops: recursive queries and repeated graph paths, from the logical plan to
-Velox; the `FixedPoint` / `WorkingTable` IR nodes, the invariants each pass must
-preserve, and what is rejected.*
+Velox; the `FixedPoint` / `WorkingTable` / `InvariantTable` /
+`InvariantHashJoin` IR nodes, the invariants each pass must preserve, and what
+is rejected.*
 
 **Status:** recursive queries, repeated graph patterns and iterative
 algorithms plan and run on one or more workers — see [Use cases](#use-cases)
@@ -213,8 +214,8 @@ iterations and is seeded from the anchor.
 | Logical plan | Optimizer IR | Velox plan |
 | --- | --- | --- |
 | `RecursiveReferenceNode[counter]` | `WorkingTable[counter, latestDelta]` | `StateSourceNode(counter, delta=true)` |
-| — | inner equi-join in the step, build side without a `WorkingTable` | `HashTableStateDeclaration` + `StateHashJoinNode` |
-| — | other subtree of the step without a `WorkingTable` | `VectorStateDeclaration` + `StateSourceNode(delta=false)` |
+| — | `InvariantHashJoin` probing an input | `HashTableStateDeclaration` + `StateHashJoinNode` |
+| — | `InvariantTable` reading an input | `VectorStateDeclaration` + `StateSourceNode(delta=false)` |
 | anchor branch | anchor branch | `VectorStateDeclaration(counter, append=true)` |
 | — | `FixedPoint` without `convergence` | `ConvergenceConfig::whenDeltaEmpty(maxIterations)` |
 | — | `convergence` with a gather `Exchange` | `ConvergenceConfig::converging` over the convergence's stages, whose last stage, after the gather, runs on worker 0 (the task with destination 0) and shares its verdict |
@@ -289,6 +290,32 @@ inferred.
    `convergence`: workers that repartition rows must stop together. In a loop
    that replaces its state, the latest delta is the state.
 
+8. **Loop-invariant rows arrive through inputs.** A subtree of the step or the
+   convergence that reads no recursive state runs once, before the first
+   iteration. The `FixedPoint` lists such subtrees as named
+   `invariantInputs`, children after the anchor, the step and the
+   convergence. The step and the convergence use each input once, through an
+   `InvariantTable`, which reads its rows, or an `InvariantHashJoin`, which
+   probes it as a hash table. Every leaf of the step and the convergence is a
+   `WorkingTable`, an `InvariantTable` or an empty `Values`, so physical
+   planning sees loop-invariant rows only through reads, and a read claims
+   what Velox delivers: across workers, the placement of its input's plan;
+   across drivers, rows spread arbitrarily. `Node::requiredInputs()` carries,
+   per node, the inputs its subtree uses, with the columns and the placement
+   each use relies on, and `Node::hasInlineLeaf()` says whether it has a leaf
+   of another kind.
+
+   A nested loop reads no recursive state of the loop around it: a query
+   cannot nest recursion, and a graph pattern cannot read names from outside
+   it. So the step and the convergence contain no `FixedPoint`; a nested loop
+   runs once, as an input.
+
+9. **A hash table finds every match.** An `InvariantHashJoin`'s input is
+   placed so that each probe row finds its matches on its own task, each once
+   across tasks: the input is whole on each task, the probe side is
+   replicated on every task, or the two sides are partitioned on matching
+   pairs of the join keys.
+
 ## What each pass does with a fixed point
 
 In pipeline order:
@@ -296,11 +323,19 @@ In pipeline order:
 - **Translate** — lowers a recursive CTE into `FixedPoint(anchor, step)`, and
   each recursive reference into a latest-delta `WorkingTable` with fresh
   columns. A loop that replaces its state carries its mode, its convergence,
-  and what reaching its bound does. It lowers a graph pattern's
-  fixed-length parts into joins and each repeated subpath into a `Repeat`.
+  and what reaching its bound does. It makes every maximal subtree of the step
+  and the convergence that reads no state an input (invariant 8). Inside a
+  subquery's body, which can reference the columns of the row it is evaluated
+  for, only leaves become inputs. It lowers a graph pattern's fixed-length
+  parts into joins and each repeated subpath into a `Repeat`.
 
-- **LimitAndOrder** — treats `FixedPoint` and `WorkingTable` as limit
-  barriers: a `LIMIT` or an ordering above the loop stays above it.
+- **Decorrelate** — turns each subquery into joins, and then makes the
+  subtrees of a loop's branches that now read no state and reference nothing
+  outside them inputs of the loop, so they run once.
+
+- **LimitAndOrder** — treats `FixedPoint`, `WorkingTable`, `InvariantTable`
+  and `InvariantHashJoin` as limit barriers: a `LIMIT` or an ordering above the
+  loop stays above it. An input is optimized as any subtree is.
 
 - **PushdownAndPrune** — keeps a filter above the loop above it, since a filter
   on the seed rows can drop rows they lead to that the filter accepts (first
@@ -311,7 +346,9 @@ In pipeline order:
   null-padded seed row whose descendants become non-null through `coalesce`.
   Here and in Translate and EstimateLeafStats, a step or a convergence that
   simplification leaves reading no state fails the query: it is a mistake in
-  the plan.
+  the plan. A deterministic filter above an `InvariantTable` moves into the
+  input it reads, so it runs once, and each input produces only the columns
+  its use reads.
 
 - **EstimateLeafStats** — `FixedPoint` and `WorkingTable` report unknown
   cardinality, so a join cluster that reads a loop keeps its written join shape
@@ -319,7 +356,8 @@ In pipeline order:
 
 - **LowerRepeat** — after `EstimateLeafStats`, turns each `Repeat` into a
   `FixedPoint` that starts from the side with fewer estimated rows
-  ([GraphTable-repetition.md](GraphTable-repetition.md)).
+  ([GraphTable-repetition.md](GraphTable-repetition.md)), with the walk's edges
+  as an input.
 
 - **PlanPhysical** — plans the anchor with the query's workers, and the step
   with the query's drivers per task. A step's driver-level planning adds the
@@ -334,6 +372,18 @@ In pipeline order:
   gets `count(*) = 0` over the latest delta: each worker counts its rows, and
   the counts are gathered and added up on one task. A query whose function
   registry lacks `count` or equality fails.
+
+  PlanPhysical places the inputs before it plans the step, as the loop runs:
+  gathered for a loop on one task, whole on each task for independent loops,
+  and as planned for a partitioned loop or a replicated state, spread over the
+  loop's tasks when the plan ends on fewer. The step's reads claim those
+  placements. Each exchange between workers the step puts over a read, such
+  as a partitioned loop's repartition of a join input on its key or a
+  broadcast of a small one, and each join of two reads, then moves into an
+  input, so it runs once: the read in its place claims what it delivered, and
+  the plan above stays valid. Last, a join that
+  `Join::canBuildLoopInvariant` accepts, whose right input is a read placed as
+  invariant 9 requires, becomes an `InvariantHashJoin`.
 
 - **Emit** — emits `ConvergenceConfig::whenDeltaEmpty(maxIterations)` for a
   fixed point without `convergence`: Velox stops on the row count of the delta
@@ -362,20 +412,20 @@ In pipeline order:
   - a fixed-width fragment when the anchor is repartitioned.
 
   Velox delivers splits to a fixed point's initial plans and to the nodes above
-  the loop, so every part of the step that reads no recursive state becomes an
-  initial plan, run once before the first iteration. An inner equi-join's build
-  side becomes a `HashTableStateDeclaration`, probed by a `StateHashJoinNode`.
-  Any other such subtree becomes a `VectorStateDeclaration`, read by a
-  `StateSourceNode`.
+  the loop, and each input becomes a state's initial plan, run once before the
+  first iteration. Emit translates each use of an input: an `InvariantTable`
+  into a `VectorStateDeclaration` read by a `StateSourceNode`, and an
+  `InvariantHashJoin` into a `HashTableStateDeclaration` probed by a
+  `StateHashJoinNode`.
 
 ## Distributed execution
 
 With several workers, PlanPhysical places a fixed point in one of three ways.
 
 - **Independent loops.** The loop runs on the tasks that run its anchor, each
-  over its own anchor rows. Every subtree of the step that reads no recursive
-  state is placed whole on each of those tasks: broadcast when the anchor is
-  spread over several tasks, gathered when it is on one. Each loop runs on its
+  over its own anchor rows. Every input of the loop is placed whole on each of
+  those tasks: broadcast when the anchor is spread over several tasks,
+  gathered when it is on one. Each loop runs on its
   own and stops when its own delta is empty. The state read is gathered when
   the anchor is, and unspecified otherwise. This is correct when the loop has
   no `convergence`, which decides on the whole state, and each row of the step
@@ -404,7 +454,7 @@ With several workers, PlanPhysical places a fixed point in one of three ways.
 
 PlanPhysical partitions the loop when it cannot run as independent loops,
 because its step is not row-local or it has a `convergence`, or when its step
-joins the state with a subtree that does not fit `broadcast_size_limit`, the
+joins the state with an input that does not fit `broadcast_size_limit`, the
 limit a join's build side must fit to be broadcast. The loop is placed by the
 keys the step first needs: the state's keys in its first join, or the grouping
 keys of its first aggregation, which must read only the state's columns.
@@ -419,8 +469,8 @@ keys of its first aggregation, which must read only the state's columns.
 - Otherwise, as for a key like `r.n + 1`, the `WorkingTable` claims no
   partitioning, and the step repartitions the delta on the key it computes.
 
-Either way, the usual rules repartition only what the step's operations need: a
-state-free join input on its key, for one. PlanPhysical keeps independent
+Either way, the usual rules repartition only what the step's operations need:
+an input on a join's key, for one, which then moves into the input. PlanPhysical keeps independent
 loops, or gathers the anchor for a step that is not row-local, when:
 
 - the step has no such keys; or
@@ -494,6 +544,14 @@ Each of these is rejected with a specific error.
 
 ## Follow-ups
 
+- **Spreading an input over a loop's tasks.** A loop over all workers runs its
+  body on every one of its tasks, so PlanPhysical spreads an input whose plan
+  ends on one task with an arbitrary exchange before it plans the step. When
+  the step then repartitions or broadcasts the read, that exchange moves into
+  the input and replaces the spread. Join planning has no rule that a leaf
+  run on the tasks of its stage, which is why the spread is placed ahead of
+  the step's need. With that rule, a read on fewer tasks than its stage would
+  get an exchange only where nothing above it asks for a specific one.
 - **Estimates for loops.** `FixedPoint` and `WorkingTable` report unknown
   cardinality, so joins above a loop keep their written order. A loop's size
   can be estimated from its step: each iteration's rows times the step's join

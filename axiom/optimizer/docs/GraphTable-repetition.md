@@ -231,13 +231,13 @@ For `(a IS Person) -[IS Knows]->{1,2} (b IS Person)`, the Velox plan is:
 
 Velox delivers table splits to a fixed point's initial plans, which run once
 before the first iteration, and to the nodes above the loop, never to the step.
-Emit therefore computes each part of the step that reads no recursive state
-once, as an initial plan, and the step reads the result from loop state:
+The walk's edges are an input of the loop ([FixedPoint.md](FixedPoint.md),
+invariant 8), which Emit makes an initial plan, run once, and the step reads
+the result from loop state:
 
-- An inner equi-join's build side becomes a `HashTableStateDeclaration`,
-  probed by a `StateHashJoinNode`. The hop's hash table is built once for the
-  whole loop.
-- Any other such part becomes a `VectorStateDeclaration`, read by a
+- An `InvariantHashJoin` becomes a `HashTableStateDeclaration`, probed by a
+  `StateHashJoinNode`. The hop's hash table is built once for the whole loop.
+- An `InvariantTable` becomes a `VectorStateDeclaration`, read by a
   `StateSourceNode`.
 
 A join that does not qualify, such as one whose build side repeats a key,

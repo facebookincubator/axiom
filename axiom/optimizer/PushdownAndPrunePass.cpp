@@ -590,6 +590,8 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       case NodeType::kIndexLookupJoin:
       case NodeType::kVectorSearch:
       case NodeType::kWorkingTable:
+      case NodeType::kInvariantTable:
+      case NodeType::kInvariantHashJoin:
         return;
       case NodeType::kValues:
         collectFromValues(*node->as<Values>(), context);
@@ -3021,23 +3023,53 @@ class Pushdown : public NodeRewriter<PushdownContext> {
           std::move(convergenceContext.outputSubstitutions)};
     }
 
+    FixedPoint::Key key = node->key();
+    // A filter that lands above a read reads no state either, so it becomes
+    // part of the input and runs once.
+    FixedPoint::Key withInputs = key;
+    withInputs.step = newStep;
+    withInputs.convergence =
+        node->convergence() != nullptr ? newConvergence.node : nullptr;
+    withInputs =
+        FixedPoint::withInvariantInputs(std::move(withInputs), builder());
+    newConvergence.node = withInputs.convergence;
+    key.invariantInputs = pruneInputs(withInputs);
+
     auto simplified = nodeSimplifier_.make(
-        FixedPoint::Key{
-            .anchor = node->anchor(),
-            .step = node->step(),
-            .name = node->name(),
-            .outputColumns = node->outputColumns(),
-            .sourceColumns = node->sourceColumns(),
-            .maxIterations = node->maxIterations(),
-            .failAtBound = node->failAtBound(),
-            .mode = node->mode(),
-            .convergence = node->convergence(),
-        },
+        key,
         {newAnchor, std::move(anchorContext.outputSubstitutions)},
-        {newStep, std::move(stepContext.outputSubstitutions)},
+        {withInputs.step, std::move(stepContext.outputSubstitutions)},
         std::move(newConvergence));
     return finishSimplifiedNode(
         std::move(simplified), std::move(context.pending), context);
+  }
+
+  // Returns the inputs of 'loop', each producing only the columns its use in
+  // the step or the convergence reads.
+  QGVector<FixedPoint::InvariantInput> pruneInputs(
+      const FixedPoint::Key& loop) {
+    QGVector<FixedPoint::InvariantInput> inputs;
+    for (const auto& input : loop.invariantInputs) {
+      const StateRead* use = nullptr;
+      for (NodeCP branch : {loop.step, loop.convergence}) {
+        if (branch != nullptr) {
+          const auto& uses = branch->requiredInputs();
+          if (const auto it = uses.find(input.name); it != uses.end()) {
+            use = &it->second;
+          }
+        }
+      }
+      PushdownContext inputContext;
+      inputContext.required.unionObjects(use->columns);
+      inputContext.requiredAbove = inputContext.required;
+      NodeCP pruned = rewrite(input.node, inputContext);
+      inputs.push_back(
+          {input.name,
+           nodeSimplifier_.restoreLayout(
+               {pruned, std::move(inputContext.outputSubstitutions), {}},
+               use->columns)});
+    }
+    return inputs;
   }
 
   // A Repeat row carries its start row's and end row's columns unchanged, so a
@@ -3152,6 +3184,29 @@ class Pushdown : public NodeRewriter<PushdownContext> {
   NodeCP rewriteWorkingTable(const WorkingTable* node, PushdownContext& context)
       override {
     return maybeWrapFilter(node, std::move(context.pending));
+  }
+
+  // A conjunct over the read's columns lands above it. The read keeps the
+  // columns that consumers above it and the conjuncts read.
+  NodeCP rewriteInvariantTable(
+      const InvariantTable* node,
+      PushdownContext& context) override {
+    PlanObjectSet required = context.requiredAbove;
+    required.unionColumns(context.pending);
+    ColumnVector columns;
+    for (ColumnCP column : node->outputColumns()) {
+      if (required.contains(column)) {
+        columns.push_back(column);
+      }
+    }
+    NodeCP read = columns.size() == node->outputColumns().size()
+        ? node
+        : builder().make<InvariantTable>(
+              {.name = node->name(),
+               .outputColumns = std::move(columns),
+               .partitioning = node->partitioning(),
+               .placement = node->placement()});
+    return maybeWrapFilter(read, std::move(context.pending));
   }
 
  private:

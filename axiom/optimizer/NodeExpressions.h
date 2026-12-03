@@ -135,6 +135,19 @@ void forEachExpressionInNode(NodeCP node, Visit&& visit) {
       }
       break;
     }
+    case NodeType::kInvariantHashJoin: {
+      const auto* join = node->as<InvariantHashJoin>();
+      for (ExprCP key : join->probeKeys()) {
+        visit(key);
+      }
+      for (ColumnCP key : join->buildKeys()) {
+        visit(key);
+      }
+      for (ExprCP conjunct : join->filter()) {
+        visit(conjunct);
+      }
+      break;
+    }
     case NodeType::kApply: {
       const Apply* apply = node->as<Apply>();
       for (ExprCP conjunct : apply->filter()) {
@@ -258,6 +271,7 @@ void forEachExpressionInNode(NodeCP node, Visit&& visit) {
     case NodeType::kAssignUniqueId:
     case NodeType::kFixedPoint:
     case NodeType::kWorkingTable:
+    case NodeType::kInvariantTable:
       // No expressions on these nodes.
       break;
   }

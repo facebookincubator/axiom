@@ -172,8 +172,6 @@ NodeCP PhysicalJoin::makeJoin(
 
   key.left = std::move(left).node(builder);
   key.right = std::move(right).node(builder);
-  key.buildIsLoopInvariant = Join::canBuildLoopInvariant(
-      key.joinType, key.rightKeys, key.nullAsValue, key.left, key.right);
   return builder.make<Join>(std::move(key));
 }
 
