@@ -90,13 +90,25 @@ struct NormalizedAndDefault {
   }
 };
 
+// Resolves 'qualifiedName'. Throws if it is not found or is fixed.
+ConfigRegistry::Resolution resolveOverridable(
+    const ConfigRegistry& registry,
+    std::string_view qualifiedName) {
+  auto resolved = registry.resolve(qualifiedName);
+  VELOX_USER_CHECK(
+      !resolved.property.fixed,
+      "Fixed session property cannot be changed: {}",
+      qualifiedName);
+  return resolved;
+}
+
 // Resolves 'qualifiedName' and normalizes 'value'.
-// Throws if 'qualifiedName' is not found or 'value' is invalid.
+// Throws if 'qualifiedName' is not found or fixed, or 'value' is invalid.
 NormalizedAndDefault resolveAndNormalize(
     const ConfigRegistry& registry,
     std::string_view qualifiedName,
     std::string_view value) {
-  auto resolved = registry.resolve(qualifiedName);
+  auto resolved = resolveOverridable(registry, qualifiedName);
   auto normalized = normalizeType(qualifiedName, resolved.property.type, value);
   normalized = resolved.provider->normalize(resolved.property.name, normalized);
   return {std::move(normalized), std::move(resolved.property.defaultValue)};
@@ -137,8 +149,7 @@ bool SessionConfig::set(
 }
 
 bool SessionConfig::reset(std::string_view qualifiedName) {
-  // Verify property exists.
-  registry_->resolve(qualifiedName);
+  resolveOverridable(*registry_, qualifiedName);
   return overrides_.erase(qualifiedName) > 0;
 }
 
@@ -149,7 +160,7 @@ void SessionConfig::validate(
 }
 
 void SessionConfig::validate(std::string_view qualifiedName) const {
-  registry_->resolve(qualifiedName);
+  resolveOverridable(*registry_, qualifiedName);
 }
 
 std::optional<std::string> SessionConfig::effectiveValue(
@@ -183,6 +194,9 @@ folly::F14FastMap<std::string, std::string> SessionConfig::effectiveValues(
 std::vector<SessionConfig::Entry> SessionConfig::all() const {
   std::vector<Entry> result;
   for (const auto& registryEntry : registry_->all()) {
+    if (registryEntry.property.fixed) {
+      continue;
+    }
     auto qualifiedName =
         registryEntry.prefix + "." + registryEntry.property.name;
     auto it = overrides_.find(qualifiedName);

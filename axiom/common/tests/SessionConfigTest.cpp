@@ -22,6 +22,7 @@
 // - SessionConfig: set, get, reset, getAll, type validation, all()
 
 #include "axiom/common/SessionConfig.h"
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include "velox/common/base/Exceptions.h"
 #include "velox/common/base/tests/GTestUtils.h"
@@ -39,6 +40,11 @@ class TestConfigProvider : public ConfigProvider {
         {"count", ConfigPropertyType::kInteger, "10", "An integer count."},
         {"ratio", ConfigPropertyType::kDouble, "0.5", "A double ratio."},
         {"label", ConfigPropertyType::kString, std::nullopt, "A string label."},
+        {"fixed_flag",
+         ConfigPropertyType::kBoolean,
+         "true",
+         "A fixed flag.",
+         /*fixed=*/true},
     };
   }
 
@@ -145,11 +151,37 @@ TEST_F(SessionConfigTest, effective) {
 
 TEST_F(SessionConfigTest, allEntries) {
   config_->set("test.count", "42");
-  EXPECT_EQ(config_->all().size(), 4);
+  std::vector<std::string> names;
+  for (const auto& entry : config_->all()) {
+    names.push_back(entry.property.name);
+  }
+  // fixed_flag is fixed, so all() leaves it out.
+  EXPECT_THAT(
+      names,
+      testing::UnorderedElementsAre("flag_a", "count", "ratio", "label"));
 
   auto entry = findEntry("count");
   EXPECT_EQ(entry.currentValue, "42");
   EXPECT_TRUE(entry.isOverridden);
+}
+
+TEST_F(SessionConfigTest, fixedProperty) {
+  constexpr std::string_view kFixedError =
+      "Fixed session property cannot be changed: test.fixed_flag";
+
+  EXPECT_EQ(config_->effectiveValue("test.fixed_flag"), "true");
+  EXPECT_EQ(config_->effectiveValues("test").at("fixed_flag"), "true");
+
+  VELOX_ASSERT_USER_THROW(
+      config_->set("test.fixed_flag", "false"), kFixedError);
+  VELOX_ASSERT_USER_THROW(config_->reset("test.fixed_flag"), kFixedError);
+  VELOX_ASSERT_USER_THROW(
+      config_->validate("test.fixed_flag", "false"), kFixedError);
+  VELOX_ASSERT_USER_THROW(config_->validate("test.fixed_flag"), kFixedError);
+
+  // The failed set and reset leave the fixed value in place.
+  EXPECT_EQ(config_->effectiveValue("test.fixed_flag"), "true");
+  EXPECT_EQ(config_->effectiveValues("test").at("fixed_flag"), "true");
 }
 
 TEST_F(SessionConfigTest, normalize) {

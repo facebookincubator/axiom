@@ -32,7 +32,7 @@ class SessionConfig {
 
   /// Sets a property by prefix-qualified name. Validates type and
   /// delegates to provider for domain validation. Returns true if
-  /// the value changed.
+  /// the value changed. Throws if the property is fixed.
   bool set(std::string_view qualifiedName, std::string_view value);
 
   /// Convenience overload: set("prefix", "name", "value") is equivalent to
@@ -41,15 +41,17 @@ class SessionConfig {
   set(std::string_view prefix, std::string_view name, std::string_view value);
 
   /// Resets a property to its default. Returns true if the value
-  /// changed.
+  /// changed. Throws if the property is fixed.
   bool reset(std::string_view qualifiedName);
 
-  /// Validates that 'qualifiedName' names a known property and that 'value' is
-  /// a valid value for it (type and domain validation). Throws on failure.
+  /// Validates that 'qualifiedName' names a known property that is not fixed
+  /// and that 'value' is a valid value for it (type and domain validation).
+  /// Throws on failure.
   /// Does not modify the session.
   void validate(std::string_view qualifiedName, std::string_view value) const;
 
-  /// Validates that 'qualifiedName' names a known property. Throws on failure.
+  /// Validates that 'qualifiedName' names a known property that is not fixed.
+  /// Throws on failure.
   /// Does not modify the session.
   void validate(std::string_view qualifiedName) const;
 
@@ -76,7 +78,7 @@ class SessionConfig {
     bool isOverridden;
   };
 
-  /// Returns all properties with current values.
+  /// Returns the properties that are not fixed, with current values.
   std::vector<Entry> all() const;
 
  private:
