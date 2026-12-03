@@ -17,7 +17,7 @@
 #include <folly/json.h>
 #include <gtest/gtest.h>
 
-#include "axiom/cli/tests/SqlQueryRunnerTestBase.h"
+#include "axiom/cli/tests/PrestoSqlQueryRunnerTestBase.h"
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/exec/tests/utils/TempDirectoryPath.h"
 
@@ -28,7 +28,7 @@ using namespace facebook::velox;
 
 // Drives DELETE end to end through the CLI over a Hive connector backed by a
 // temporary directory. Hive removes the rows by dropping partitions.
-class DeleteTest : public SqlQueryRunnerTestBase {
+class DeleteTest : public PrestoSqlQueryRunnerTestBase {
  protected:
   void SetUp() override {
     dataPath_ = exec::test::TempDirectoryPath::create();

@@ -22,7 +22,7 @@ add_library(
   Console.cpp
   LiveProgressDisplay.cpp
   QueryInterruptHandler.cpp
-  SqlQueryRunner.cpp
+  PrestoSqlQueryRunner.cpp
   SystemUser.cpp
   ResultPrinter.cpp
   StdinReader.cpp

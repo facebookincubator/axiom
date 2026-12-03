@@ -18,7 +18,7 @@
 #include <folly/json.h>
 #include <gtest/gtest.h>
 
-#include "axiom/cli/tests/SqlQueryRunnerTestBase.h"
+#include "axiom/cli/tests/PrestoSqlQueryRunnerTestBase.h"
 
 using namespace facebook::velox;
 
@@ -27,12 +27,12 @@ namespace {
 
 // Runs the EXPLAIN (TYPE IO) cases under both optimizer v1 and v2 (the bool
 // parameter), which must produce identical IO JSON.
-class ExplainIoTest : public SqlQueryRunnerTestBase,
+class ExplainIoTest : public PrestoSqlQueryRunnerTestBase,
                       public ::testing::WithParamInterface<bool> {
  protected:
   void SetUp() override {
     useV2_ = GetParam();
-    SqlQueryRunnerTestBase::SetUp();
+    PrestoSqlQueryRunnerTestBase::SetUp();
   }
 };
 
@@ -933,7 +933,7 @@ TEST_P(ExplainIoTest, columnConstraints) {
 }
 
 INSTANTIATE_TEST_SUITE_P(
-    SqlQueryRunner,
+    PrestoSqlQueryRunner,
     ExplainIoTest,
     ::testing::Values(false, true),
     [](const ::testing::TestParamInfo<bool>& info) {

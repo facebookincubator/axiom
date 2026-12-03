@@ -56,7 +56,7 @@ int main(int argc, char** argv) {
   facebook::axiom::Connectors connectors{*connectorRegistry, *metadataRegistry};
   // Progress-polling scheduler for the console's live progress bar.
   folly::FunctionScheduler progressScheduler;
-  axiom::sql::SqlQueryRunner runner{
+  axiom::sql::PrestoSqlQueryRunner runner{
       axiom::sql::SystemUser::resolve(),
       *connectorRegistry,
       *metadataRegistry,

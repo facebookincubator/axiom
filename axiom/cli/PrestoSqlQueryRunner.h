@@ -192,7 +192,7 @@ using QueryStartCallback = std::function<void(const QueryStartInfo&)>;
 using QueryCompletionCallback = std::function<void(const QueryCompletionInfo&)>;
 
 /// Executes Presto SQL queries.
-class SqlQueryRunner {
+class PrestoSqlQueryRunner {
  public:
   /// Prefix for optimizer session properties (e.g., "optimizer.sample_joins").
   static constexpr const char* kOptimizerPrefix = "optimizer";
@@ -225,7 +225,7 @@ class SqlQueryRunner {
   /// fail if the scheduler is null.
   /// @param useOptimizerV2 Routes all queries through the v2 optimizer by
   /// default. `EXPLAIN (TYPE GRAPH)` is supported only under v1.
-  SqlQueryRunner(
+  PrestoSqlQueryRunner(
       std::string user,
       facebook::velox::connector::ConnectorRegistry::Registry&
           connectorRegistry,
@@ -236,7 +236,7 @@ class SqlQueryRunner {
       folly::FunctionScheduler* progressScheduler = nullptr,
       bool useOptimizerV2 = true);
 
-  virtual ~SqlQueryRunner() = default;
+  virtual ~PrestoSqlQueryRunner() = default;
 
   /// Identity of the user running queries. Used as the table owner in DDL and
   /// for the SQL `CURRENT_USER` function.

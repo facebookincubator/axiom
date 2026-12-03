@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "axiom/cli/tests/SqlQueryRunnerTestBase.h"
+#include "axiom/cli/tests/PrestoSqlQueryRunnerTestBase.h"
 
 #include "velox/dwio/common/Options.h"
 
@@ -22,18 +22,18 @@ using namespace facebook::velox;
 
 namespace axiom::sql {
 
-const std::string SqlQueryRunnerTestBase::kDefaultSchema{
+const std::string PrestoSqlQueryRunnerTestBase::kDefaultSchema{
     facebook::axiom::connector::TestConnector::kDefaultSchema};
 
-void SqlQueryRunnerTestBase::SetUpTestCase() {
+void PrestoSqlQueryRunnerTestBase::SetUpTestCase() {
   memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
 }
 
-void SqlQueryRunnerTestBase::SetUp() {
+void PrestoSqlQueryRunnerTestBase::SetUp() {
   runner_ = makeRunner();
 }
 
-SqlQueryRunnerTestHandle<> SqlQueryRunnerTestBase::makeRunner(
+PrestoSqlQueryRunnerTestHandle<> PrestoSqlQueryRunnerTestBase::makeRunner(
     const std::string& connectorId,
     std::function<std::string()> queryIdGenerator,
     PermissionCheck permissionCheck,
@@ -52,13 +52,13 @@ SqlQueryRunnerTestHandle<> SqlQueryRunnerTestBase::makeRunner(
       std::move(logicalPlanCheck));
 }
 
-SqlQueryRunnerTestHandle<> SqlQueryRunnerTestBase::makeRunner(
+PrestoSqlQueryRunnerTestHandle<> PrestoSqlQueryRunnerTestBase::makeRunner(
     const std::function<std::pair<std::string, std::string>(
         facebook::axiom::Connectors&)>& initializeConnectors,
     std::function<std::string()> queryIdGenerator,
     PermissionCheck permissionCheck,
     LogicalPlanCheck logicalPlanCheck) {
-  SqlQueryRunnerTestHandle runner{
+  PrestoSqlQueryRunnerTestHandle runner{
       "test_user", vectorIndexCodecTrainer_, &progressScheduler_, useV2_};
   auto& connectors = runner.connectors();
 
@@ -71,8 +71,8 @@ SqlQueryRunnerTestHandle<> SqlQueryRunnerTestBase::makeRunner(
   return runner;
 }
 
-SqlQueryRunnerTestHandle<> SqlQueryRunnerTestBase::makeLocalHiveRunner(
-    const std::string& dataPath) {
+PrestoSqlQueryRunnerTestHandle<>
+PrestoSqlQueryRunnerTestBase::makeLocalHiveRunner(const std::string& dataPath) {
   return makeRunner([&](facebook::axiom::Connectors& connectors) {
     connectors.registerLocalHiveConnector(
         dataPath,
@@ -84,13 +84,14 @@ SqlQueryRunnerTestHandle<> SqlQueryRunnerTestBase::makeLocalHiveRunner(
   });
 }
 
-SqlQueryRunner::SqlResult SqlQueryRunnerTestBase::run(std::string_view sql) {
+PrestoSqlQueryRunner::SqlResult PrestoSqlQueryRunnerTestBase::run(
+    std::string_view sql) {
   return runner_->run(sql, {});
 }
 
-RowVectorPtr SqlQueryRunnerTestBase::fetchSingleRow(
+RowVectorPtr PrestoSqlQueryRunnerTestBase::fetchSingleRow(
     std::string_view sql,
-    const SqlQueryRunner::RunOptions& options) {
+    const PrestoSqlQueryRunner::RunOptions& options) {
   auto result = runner_->run(sql, options);
   VELOX_CHECK(!result.message.has_value(), "Query failed: {}", *result.message);
   VELOX_CHECK_EQ(1, result.results.size());

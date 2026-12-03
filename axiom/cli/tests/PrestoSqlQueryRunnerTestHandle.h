@@ -21,7 +21,7 @@
 #include <string>
 
 #include "axiom/cli/Connectors.h"
-#include "axiom/cli/SqlQueryRunner.h"
+#include "axiom/cli/PrestoSqlQueryRunner.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "velox/connectors/ConnectorRegistry.h"
 
@@ -31,7 +31,7 @@ namespace axiom::sql {
 ///
 /// Register catalogs through `connectors()` before running queries:
 /// @code
-/// SqlQueryRunnerTestHandle runner{"test_user"};
+/// PrestoSqlQueryRunnerTestHandle runner{"test_user"};
 /// auto& connectors = runner.connectors();
 /// runner->initialize([&] {
 ///   auto connector = connectors.registerTestConnector();
@@ -39,15 +39,15 @@ namespace axiom::sql {
 /// });
 /// @endcode
 ///
-/// `RunnerT` must derive from SqlQueryRunner and accept its registry
+/// `RunnerT` must derive from PrestoSqlQueryRunner and accept its registry
 /// constructor arguments.
-template <typename RunnerT = SqlQueryRunner>
-class SqlQueryRunnerTestHandle {
+template <typename RunnerT = PrestoSqlQueryRunner>
+class PrestoSqlQueryRunnerTestHandle {
  public:
   /// Creates an empty handle for fixture members. Assign a runner before use.
-  SqlQueryRunnerTestHandle() = default;
+  PrestoSqlQueryRunnerTestHandle() = default;
 
-  explicit SqlQueryRunnerTestHandle(
+  explicit PrestoSqlQueryRunnerTestHandle(
       std::string user,
       std::shared_ptr<const presto::VectorIndexCodecTrainer>
           vectorIndexCodecTrainer = nullptr,
@@ -59,10 +59,13 @@ class SqlQueryRunnerTestHandle {
             progressScheduler,
             useOptimizerV2)} {}
 
-  SqlQueryRunnerTestHandle(const SqlQueryRunnerTestHandle&) = delete;
-  SqlQueryRunnerTestHandle& operator=(const SqlQueryRunnerTestHandle&) = delete;
-  SqlQueryRunnerTestHandle(SqlQueryRunnerTestHandle&&) = default;
-  SqlQueryRunnerTestHandle& operator=(SqlQueryRunnerTestHandle&&) = default;
+  PrestoSqlQueryRunnerTestHandle(const PrestoSqlQueryRunnerTestHandle&) =
+      delete;
+  PrestoSqlQueryRunnerTestHandle& operator=(
+      const PrestoSqlQueryRunnerTestHandle&) = delete;
+  PrestoSqlQueryRunnerTestHandle(PrestoSqlQueryRunnerTestHandle&&) = default;
+  PrestoSqlQueryRunnerTestHandle& operator=(PrestoSqlQueryRunnerTestHandle&&) =
+      default;
 
   RunnerT* operator->() const {
     return state_->runner.get();

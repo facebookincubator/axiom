@@ -128,7 +128,7 @@ std::optional<std::string> getHistoryFilePath() {
 
 namespace axiom::sql {
 
-Console::Console(SqlQueryRunner& runner) : runner_{runner} {}
+Console::Console(PrestoSqlQueryRunner& runner) : runner_{runner} {}
 
 void Console::initialize() {
   gflags::SetUsageMessage(
@@ -142,7 +142,7 @@ void Console::initialize() {
 namespace {
 // Tells the user how to reach tables when the session opened without a default
 // schema. Interactive only: scripted runs emit query output and nothing else.
-void printMissingSchemaHint(const SqlQueryRunner& runner) {
+void printMissingSchemaHint(const PrestoSqlQueryRunner& runner) {
   if (!runner.defaultSchema().empty()) {
     return;
   }
@@ -255,7 +255,7 @@ Console::Outcome
 Console::runOnce(std::string_view sql, bool printTiming, bool showProgress) {
   QueryCompletionInfo completionInfo;
 
-  SqlQueryRunner::RunOptions options{
+  PrestoSqlQueryRunner::RunOptions options{
       .numWorkers = FLAGS_num_workers,
       .numDrivers = FLAGS_num_drivers,
       .debugMode = FLAGS_debug,
@@ -290,7 +290,7 @@ Console::runOnce(std::string_view sql, bool printTiming, bool showProgress) {
 
   cli::Timing cpuTiming;
   try {
-    auto result = cli::time<SqlQueryRunner::SqlResult>(
+    auto result = cli::time<PrestoSqlQueryRunner::SqlResult>(
         [&]() { return runner_.run(sql, options); }, cpuTiming);
 
     if (progress) {
@@ -322,8 +322,8 @@ Console::runOnce(std::string_view sql, bool printTiming, bool showProgress) {
     if (progress) {
       progress->clear();
     }
-    // run() sets errorInfo before throwing (see SqlQueryRunner), so the deref
-    // is safe; a violation should surface here, not be masked.
+    // run() sets errorInfo before throwing (see PrestoSqlQueryRunner), so the
+    // deref is safe; a violation should surface here, not be masked.
     std::cerr << "Query failed: " << completionInfo.errorInfo->message
               << std::endl;
     if (printTiming) {

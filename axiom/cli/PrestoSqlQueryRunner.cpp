@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "axiom/cli/SqlQueryRunner.h"
+#include "axiom/cli/PrestoSqlQueryRunner.h"
 #include <fmt/ranges.h>
 #include <folly/CancellationToken.h>
 #include <folly/OperationCancelled.h>
@@ -223,31 +223,33 @@ std::optional<CatalogSchemaTableName> explainIoOutputTable(
 
 namespace axiom::sql {
 
-SqlQueryRunner::SqlResultChunk::SqlResultChunk(std::string message)
+PrestoSqlQueryRunner::SqlResultChunk::SqlResultChunk(std::string message)
     : message{std::move(message)} {}
 
-SqlQueryRunner::SqlResultChunk::SqlResultChunk(velox::RowVectorPtr batch)
+PrestoSqlQueryRunner::SqlResultChunk::SqlResultChunk(velox::RowVectorPtr batch)
     : batch{std::move(batch)} {
   VELOX_CHECK_NOT_NULL(this->batch);
   batchType = this->batch->rowType();
 }
 
-SqlQueryRunner::SqlResultChunk::SqlResultChunk(velox::RowTypePtr batchType)
+PrestoSqlQueryRunner::SqlResultChunk::SqlResultChunk(
+    velox::RowTypePtr batchType)
     : batchType{std::move(batchType)} {
   VELOX_CHECK_NOT_NULL(this->batchType);
 }
 
-SqlQueryRunner::SqlResult::SqlResult(std::string message)
+PrestoSqlQueryRunner::SqlResult::SqlResult(std::string message)
     : message{std::move(message)} {}
 
-SqlQueryRunner::SqlResult::SqlResult(std::vector<velox::RowVectorPtr> results)
+PrestoSqlQueryRunner::SqlResult::SqlResult(
+    std::vector<velox::RowVectorPtr> results)
     : results{std::move(results)} {
   VELOX_CHECK_GT(this->results.size(), 0);
   VELOX_CHECK_NOT_NULL(this->results.front());
   resultType = this->results.front()->rowType();
 }
 
-SqlQueryRunner::SqlResult::SqlResult(velox::RowTypePtr resultType)
+PrestoSqlQueryRunner::SqlResult::SqlResult(velox::RowTypePtr resultType)
     : resultType{std::move(resultType)} {
   VELOX_CHECK_NOT_NULL(this->resultType);
 }
@@ -289,7 +291,7 @@ class SessionConfigPropertiesProvider
 
 } // namespace
 
-SqlQueryRunner::SqlQueryRunner(
+PrestoSqlQueryRunner::PrestoSqlQueryRunner(
     std::string user,
     velox::connector::ConnectorRegistry::Registry& connectorRegistry,
     connector::ConnectorMetadataRegistry::Registry& metadataRegistry,
@@ -305,10 +307,11 @@ SqlQueryRunner::SqlQueryRunner(
       progressScheduler_{progressScheduler},
       connectorRegistry_{connectorRegistry},
       metadataRegistry_{metadataRegistry} {
-  VELOX_USER_CHECK(!user_.empty(), "SqlQueryRunner user must be non-empty");
+  VELOX_USER_CHECK(
+      !user_.empty(), "PrestoSqlQueryRunner user must be non-empty");
 }
 
-void SqlQueryRunner::initialize(
+void PrestoSqlQueryRunner::initialize(
     const std::function<std::pair<std::string, std::string>()>&
         initializeConnectors,
     PermissionCheck permissionCheck,
@@ -317,7 +320,8 @@ void SqlQueryRunner::initialize(
   // registerSystemCatalog() reports the session this creates, so a second
   // call would leave it reporting a replaced one.
   VELOX_CHECK_NULL(
-      sessionConfig_, "SqlQueryRunner::initialize() must be called only once");
+      sessionConfig_,
+      "PrestoSqlQueryRunner::initialize() must be called only once");
 
   static folly::once_flag kInitialized;
 
@@ -402,10 +406,10 @@ void SqlQueryRunner::initialize(
       "true");
 }
 
-void SqlQueryRunner::registerSystemCatalog() {
+void PrestoSqlQueryRunner::registerSystemCatalog() {
   VELOX_CHECK_NOT_NULL(
       sessionConfig_,
-      "SqlQueryRunner::initialize() must be called before "
+      "PrestoSqlQueryRunner::initialize() must be called before "
       "registerSystemCatalog()");
   VELOX_USER_CHECK_NULL(
       metadataRegistry_.find(kSystemCatalog),
@@ -435,7 +439,7 @@ namespace {
 
 // Fires the start callback if set, swallowing exceptions.
 void onStart(
-    const sql::SqlQueryRunner::RunOptions& options,
+    const sql::PrestoSqlQueryRunner::RunOptions& options,
     sql::QueryCompletionInfo& completionInfo) {
   if (options.onStart) {
     velox::MicrosecondTimer t(&completionInfo.timing.onStart);
@@ -449,7 +453,7 @@ void onStart(
 
 // Fires the completion callback if set, swallowing exceptions.
 void onComplete(
-    const sql::SqlQueryRunner::RunOptions& options,
+    const sql::PrestoSqlQueryRunner::RunOptions& options,
     const sql::QueryCompletionInfo& completionInfo) {
   if (options.onComplete) {
     try {
@@ -465,7 +469,7 @@ void onComplete(
 
 } // namespace
 
-folly::coro::Task<connector::TablePtr> SqlQueryRunner::co_createTable(
+folly::coro::Task<connector::TablePtr> PrestoSqlQueryRunner::co_createTable(
     const facebook::axiom::connector::ConnectorContextPtr& context,
     const presto::CreateTableStatement& statement,
     bool explain) {
@@ -491,7 +495,7 @@ folly::coro::Task<connector::TablePtr> SqlQueryRunner::co_createTable(
   co_return table;
 }
 
-folly::coro::Task<connector::TablePtr> SqlQueryRunner::co_createTable(
+folly::coro::Task<connector::TablePtr> PrestoSqlQueryRunner::co_createTable(
     const facebook::axiom::connector::ConnectorContextPtr& context,
     const presto::CreateTableAsSelectStatement& statement,
     bool explain) {
@@ -508,7 +512,7 @@ folly::coro::Task<connector::TablePtr> SqlQueryRunner::co_createTable(
   co_return table;
 }
 
-folly::coro::Task<std::string> SqlQueryRunner::co_addVectorIndex(
+folly::coro::Task<std::string> PrestoSqlQueryRunner::co_addVectorIndex(
     const facebook::axiom::connector::ConnectorContextPtr& context,
     const presto::AddVectorIndexStatement& statement,
     bool explain) {
@@ -538,7 +542,7 @@ folly::coro::Task<std::string> SqlQueryRunner::co_addVectorIndex(
       "Added vector index '{}' to {}", name, statement.tableName());
 }
 
-std::string SqlQueryRunner::dropVectorIndex(
+std::string PrestoSqlQueryRunner::dropVectorIndex(
     const facebook::axiom::connector::ConnectorContextPtr& context,
     const presto::DropVectorIndexStatement& statement,
     bool explain) {
@@ -568,7 +572,7 @@ std::string SqlQueryRunner::dropVectorIndex(
       statement.tableName());
 }
 
-std::string SqlQueryRunner::dropTable(
+std::string PrestoSqlQueryRunner::dropTable(
     const facebook::axiom::connector::ConnectorContextPtr& context,
     const presto::DropTableStatement& statement) {
   auto metadata = context->metadataRegistry().get(statement.connectorId());
@@ -588,7 +592,7 @@ std::string SqlQueryRunner::dropTable(
   }
 }
 
-folly::coro::Task<std::string> SqlQueryRunner::co_call(
+folly::coro::Task<std::string> PrestoSqlQueryRunner::co_call(
     const facebook::axiom::connector::ConnectorContextPtr& context,
     const presto::CallStatement& statement) {
   // Fold each bound argument expression to a value.
@@ -610,7 +614,7 @@ folly::coro::Task<std::string> SqlQueryRunner::co_call(
   co_return "CALL";
 }
 
-folly::coro::Task<std::string> SqlQueryRunner::co_addColumn(
+folly::coro::Task<std::string> PrestoSqlQueryRunner::co_addColumn(
     const facebook::axiom::connector::ConnectorContextPtr& context,
     const presto::AddColumnStatement& statement,
     bool explain) {
@@ -643,7 +647,7 @@ folly::coro::Task<std::string> SqlQueryRunner::co_addColumn(
       statement.tableName());
 }
 
-std::string SqlQueryRunner::createSchema(
+std::string PrestoSqlQueryRunner::createSchema(
     const facebook::axiom::connector::ConnectorContextPtr& context,
     const presto::CreateSchemaStatement& statement) {
   auto metadata = context->metadataRegistry().get(statement.connectorId());
@@ -659,7 +663,7 @@ std::string SqlQueryRunner::createSchema(
   return fmt::format("Created schema: {}", statement.schemaName());
 }
 
-std::string SqlQueryRunner::dropSchema(
+std::string PrestoSqlQueryRunner::dropSchema(
     const facebook::axiom::connector::ConnectorContextPtr& context,
     const presto::DropSchemaStatement& statement) {
   auto metadata = context->metadataRegistry().get(statement.connectorId());
@@ -694,7 +698,7 @@ namespace {
 class QueryFinalizer {
  public:
   QueryFinalizer(
-      SqlQueryRunner::RunOptions options,
+      PrestoSqlQueryRunner::RunOptions options,
       QueryCompletionInfo completionInfo)
       : options_{std::move(options)},
         completionInfo_{std::move(completionInfo)} {}
@@ -705,7 +709,7 @@ class QueryFinalizer {
   QueryFinalizer& operator=(QueryFinalizer&&) = delete;
   ~QueryFinalizer() = default;
 
-  SqlQueryRunner::RunOptions& options() {
+  PrestoSqlQueryRunner::RunOptions& options() {
     return options_;
   }
 
@@ -784,7 +788,7 @@ class QueryFinalizer {
   }
 
   // Owns lifecycle callbacks through asynchronous cleanup.
-  SqlQueryRunner::RunOptions options_;
+  PrestoSqlQueryRunner::RunOptions options_;
 
   // Accumulates metadata reported to the completion callback.
   QueryCompletionInfo completionInfo_;
@@ -844,8 +848,8 @@ logical_plan::LogicalPlanNodePtr showSessionPlan(
   return builder.build();
 }
 
-folly::coro::Task<SqlQueryRunner::SqlResult> materializeResult(
-    folly::coro::CleanableAsyncGenerator<SqlQueryRunner::SqlResultChunk>
+folly::coro::Task<PrestoSqlQueryRunner::SqlResult> materializeResult(
+    folly::coro::CleanableAsyncGenerator<PrestoSqlQueryRunner::SqlResultChunk>
         resultGenerator) {
   auto&& [generator] = co_await folly::coro::co_scope_exit(
       folly::coro::co_cleanup, std::move(resultGenerator));
@@ -864,17 +868,17 @@ folly::coro::Task<SqlQueryRunner::SqlResult> materializeResult(
   }
 
   if (message.has_value()) {
-    co_return SqlQueryRunner::SqlResult{std::move(*message)};
+    co_return PrestoSqlQueryRunner::SqlResult{std::move(*message)};
   }
   if (!results.empty()) {
-    co_return SqlQueryRunner::SqlResult{std::move(results)};
+    co_return PrestoSqlQueryRunner::SqlResult{std::move(results)};
   }
-  co_return SqlQueryRunner::SqlResult{std::move(emptyResultType)};
+  co_return PrestoSqlQueryRunner::SqlResult{std::move(emptyResultType)};
 }
 
 } // namespace
 
-SqlQueryRunner::SqlResult SqlQueryRunner::run(
+PrestoSqlQueryRunner::SqlResult PrestoSqlQueryRunner::run(
     std::string_view sql,
     const RunOptions& options) {
   // Compose the caller's cancellation token onto the drain so tripping it stops
@@ -888,8 +892,8 @@ SqlQueryRunner::SqlResult SqlQueryRunner::run(
           })));
 }
 
-folly::coro::CleanableAsyncGenerator<SqlQueryRunner::SqlResultChunk>
-SqlQueryRunner::co_run(std::string sql, RunOptions options) {
+folly::coro::CleanableAsyncGenerator<PrestoSqlQueryRunner::SqlResultChunk>
+PrestoSqlQueryRunner::co_run(std::string sql, RunOptions options) {
   auto initialRunOptions = std::move(options);
   initialRunOptions.queryId =
       initialRunOptions.queryId.value_or(queryIdGenerator_());
@@ -980,12 +984,12 @@ SqlQueryRunner::co_run(std::string sql, RunOptions options) {
   }
 }
 
-std::string SqlQueryRunner::toLogicalPlanDot(std::string_view sql) {
+std::string PrestoSqlQueryRunner::toLogicalPlanDot(std::string_view sql) {
   return application::Explain::logical(
       *toLogicalPlan(sql), ExplainOptions::Format::kGraphviz);
 }
 
-std::string SqlQueryRunner::toMultiFragmentPlanDot(
+std::string PrestoSqlQueryRunner::toMultiFragmentPlanDot(
     std::string_view sql,
     int32_t numWorkers,
     int32_t numDrivers) {
@@ -1005,7 +1009,7 @@ std::string SqlQueryRunner::toMultiFragmentPlanDot(
   return out.str();
 }
 
-logical_plan::LogicalPlanNodePtr SqlQueryRunner::toLogicalPlan(
+logical_plan::LogicalPlanNodePtr PrestoSqlQueryRunner::toLogicalPlan(
     std::string_view sql) {
   RunOptions options;
   auto statements = parseMultiple(sql, options, /*context=*/nullptr);
@@ -1024,12 +1028,12 @@ logical_plan::LogicalPlanNodePtr SqlQueryRunner::toLogicalPlan(
   return statement->as<presto::SelectStatement>()->plan();
 }
 
-std::vector<std::string_view> SqlQueryRunner::splitStatements(
+std::vector<std::string_view> PrestoSqlQueryRunner::splitStatements(
     std::string_view sql) {
   return presto::PrestoParser::splitStatements(sql);
 }
 
-std::vector<presto::SqlStatementPtr> SqlQueryRunner::parseMultiple(
+std::vector<presto::SqlStatementPtr> PrestoSqlQueryRunner::parseMultiple(
     std::string_view sql,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context) {
@@ -1052,7 +1056,7 @@ std::vector<presto::SqlStatementPtr> SqlQueryRunner::parseMultiple(
   return prestoParser->parseMultiple(sql, /*enableTracing=*/false);
 }
 
-presto::SqlStatementPtr SqlQueryRunner::parseSingle(
+presto::SqlStatementPtr PrestoSqlQueryRunner::parseSingle(
     std::string_view sql,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context) {
@@ -1066,7 +1070,7 @@ presto::SqlStatementPtr SqlQueryRunner::parseSingle(
   return statements.front();
 }
 
-SqlQueryRunner::SqlResult SqlQueryRunner::runUnchecked(
+PrestoSqlQueryRunner::SqlResult PrestoSqlQueryRunner::runUnchecked(
     const presto::SqlStatement& sqlStatement,
     const RunOptions& options) {
   QueryTiming timing;
@@ -1081,8 +1085,8 @@ SqlQueryRunner::SqlResult SqlQueryRunner::runUnchecked(
       }));
 }
 
-folly::coro::AsyncGenerator<SqlQueryRunner::SqlResultChunk>
-SqlQueryRunner::co_runExplainStatement(
+folly::coro::AsyncGenerator<PrestoSqlQueryRunner::SqlResultChunk>
+PrestoSqlQueryRunner::co_runExplainStatement(
     const presto::ExplainStatement& explain,
     std::string_view queryId,
     const RunOptions& options,
@@ -1315,8 +1319,8 @@ SqlQueryRunner::co_runExplainStatement(
       schemaResolver)};
 }
 
-folly::coro::CleanableAsyncGenerator<SqlQueryRunner::SqlResultChunk>
-SqlQueryRunner::co_runPlanStatement(
+folly::coro::CleanableAsyncGenerator<PrestoSqlQueryRunner::SqlResultChunk>
+PrestoSqlQueryRunner::co_runPlanStatement(
     const presto::SqlStatement& sqlStatement,
     std::string_view queryId,
     const RunOptions& options,
@@ -1373,7 +1377,8 @@ SqlQueryRunner::co_runPlanStatement(
   }
 }
 
-folly::coro::Task<std::string> SqlQueryRunner::co_runDataDefinitionStatement(
+folly::coro::Task<std::string>
+PrestoSqlQueryRunner::co_runDataDefinitionStatement(
     const presto::SqlStatement& sqlStatement,
     const facebook::axiom::connector::ConnectorContextPtr& context) {
   if (sqlStatement.isCreateTable()) {
@@ -1426,8 +1431,8 @@ folly::coro::Task<std::string> SqlQueryRunner::co_runDataDefinitionStatement(
       "Unexpected data definition statement: {}", sqlStatement.kindName());
 }
 
-folly::coro::CleanableAsyncGenerator<SqlQueryRunner::SqlResultChunk>
-SqlQueryRunner::co_runSessionStatement(
+folly::coro::CleanableAsyncGenerator<PrestoSqlQueryRunner::SqlResultChunk>
+PrestoSqlQueryRunner::co_runSessionStatement(
     const presto::SqlStatement& sqlStatement,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
@@ -1485,7 +1490,8 @@ SqlQueryRunner::co_runSessionStatement(
       "Unexpected session statement: {}", sqlStatement.kindName());
 }
 
-folly::coro::Task<velox::RowVectorPtr> SqlQueryRunner::co_runRefreshVectorIndex(
+folly::coro::Task<velox::RowVectorPtr>
+PrestoSqlQueryRunner::co_runRefreshVectorIndex(
     const presto::RefreshVectorIndexStatement& refresh,
     std::string_view queryId,
     const RunOptions& options,
@@ -1576,8 +1582,8 @@ folly::coro::Task<velox::RowVectorPtr> SqlQueryRunner::co_runRefreshVectorIndex(
           optimizerPool_.get()));
 }
 
-folly::coro::CleanableAsyncGenerator<SqlQueryRunner::SqlResultChunk>
-SqlQueryRunner::co_runUnchecked(
+folly::coro::CleanableAsyncGenerator<PrestoSqlQueryRunner::SqlResultChunk>
+PrestoSqlQueryRunner::co_runUnchecked(
     const presto::SqlStatement& sqlStatement,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
@@ -1672,7 +1678,7 @@ SqlQueryRunner::co_runUnchecked(
   }
 }
 
-std::shared_ptr<velox::core::QueryCtx> SqlQueryRunner::newQuery(
+std::shared_ptr<velox::core::QueryCtx> PrestoSqlQueryRunner::newQuery(
     const RunOptions& options) {
   const auto queryId =
       options.queryId.value_or(fmt::format("query_{}", ++queryCounter_));
@@ -1722,7 +1728,7 @@ std::shared_ptr<velox::core::QueryCtx> SqlQueryRunner::newQuery(
 }
 
 template <typename Operation>
-auto SqlQueryRunner::withOptimizerV2(
+auto PrestoSqlQueryRunner::withOptimizerV2(
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
     const logical_plan::LogicalPlanNode& logicalPlan,
@@ -1746,7 +1752,7 @@ auto SqlQueryRunner::withOptimizerV2(
   return operation(optimizer);
 }
 
-std::string SqlQueryRunner::runExplainIo(
+std::string PrestoSqlQueryRunner::runExplainIo(
     const presto::SqlStatement& statement,
     const logical_plan::LogicalPlanNodePtr& logicalPlan,
     const RunOptions& options,
@@ -1791,7 +1797,7 @@ std::string SqlQueryRunner::runExplainIo(
   return text;
 }
 
-std::string SqlQueryRunner::runExplain(
+std::string PrestoSqlQueryRunner::runExplain(
     const logical_plan::LogicalPlanNodePtr& logicalPlan,
     const ExplainOptions& explainOptions,
     const RunOptions& options,
@@ -1946,7 +1952,7 @@ std::string SqlQueryRunner::runExplain(
 }
 
 std::shared_ptr<facebook::axiom::runner::LocalRunner>
-SqlQueryRunner::executeSelectOrInsert(
+PrestoSqlQueryRunner::executeSelectOrInsert(
     const presto::SqlStatement& statement,
     const RunOptions& options) {
   logical_plan::LogicalPlanNodePtr logicalPlan;
@@ -2093,7 +2099,7 @@ folly::coro::CleanableAsyncGenerator<velox::RowVectorPtr> co_drainQuery(
 
 } // namespace
 
-connector::ConnectorContextPtr SqlQueryRunner::makeConnectorContext(
+connector::ConnectorContextPtr PrestoSqlQueryRunner::makeConnectorContext(
     std::string_view queryId,
     const RunOptions& options) const {
   return std::make_shared<connector::ConnectorContext>(
@@ -2105,7 +2111,7 @@ connector::ConnectorContextPtr SqlQueryRunner::makeConnectorContext(
       metadataRegistry_);
 }
 
-connector::ConnectorContextPtr SqlQueryRunner::makeStatementContext(
+connector::ConnectorContextPtr PrestoSqlQueryRunner::makeStatementContext(
     std::string_view queryId,
     const RunOptions& options,
     connector::QueryKind queryKind) const {
@@ -2117,14 +2123,15 @@ connector::ConnectorContextPtr SqlQueryRunner::makeStatementContext(
   return context;
 }
 
-connector::ConnectorSessionPtr SqlQueryRunner::makeConnectorSession(
+connector::ConnectorSessionPtr PrestoSqlQueryRunner::makeConnectorSession(
     const connector::ConnectorContextPtr& context,
     std::string_view connectorId) const {
   VELOX_CHECK_NOT_NULL(context);
   return context->sessionFor(connectorId);
 }
 
-std::unique_ptr<runner::ProgressReporter> SqlQueryRunner::startProgressReporter(
+std::unique_ptr<runner::ProgressReporter>
+PrestoSqlQueryRunner::startProgressReporter(
     runner::Runner& runner,
     std::string_view queryId,
     const RunOptions& options) {
@@ -2133,7 +2140,7 @@ std::unique_ptr<runner::ProgressReporter> SqlQueryRunner::startProgressReporter(
   }
   VELOX_USER_CHECK_NOT_NULL(
       progressScheduler_,
-      "onProgress requires a scheduler supplied to SqlQueryRunner");
+      "onProgress requires a scheduler supplied to PrestoSqlQueryRunner");
   progressScheduler_->start();
   return std::make_unique<runner::ProgressReporter>(
       runner,
@@ -2143,7 +2150,7 @@ std::unique_ptr<runner::ProgressReporter> SqlQueryRunner::startProgressReporter(
       options.progressReportIntervalMs);
 }
 
-folly::coro::Task<std::string> SqlQueryRunner::co_runExplainAnalyze(
+folly::coro::Task<std::string> PrestoSqlQueryRunner::co_runExplainAnalyze(
     const logical_plan::LogicalPlanNodePtr& logicalPlan,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
@@ -2196,7 +2203,7 @@ folly::coro::Task<std::string> SqlQueryRunner::co_runExplainAnalyze(
 }
 
 std::shared_ptr<optimizer::OptimizerSession>
-SqlQueryRunner::makeOptimizerSession(
+PrestoSqlQueryRunner::makeOptimizerSession(
     connector::ConnectorContextPtr context,
     bool explain,
     std::shared_ptr<velox::BaseRuntimeStatWriter> statsWriter) {
@@ -2211,7 +2218,7 @@ SqlQueryRunner::makeOptimizerSession(
       std::move(optimizerOptions));
 }
 
-void SqlQueryRunner::checkLogicalPlan(
+void PrestoSqlQueryRunner::checkLogicalPlan(
     const logical_plan::LogicalPlanNode& logicalPlan) const {
   if (logicalPlanCheck_) {
     logicalPlanCheck_(logicalPlan);
@@ -2219,7 +2226,7 @@ void SqlQueryRunner::checkLogicalPlan(
 }
 
 folly::coro::Task<std::shared_ptr<connector::SchemaResolver>>
-SqlQueryRunner::co_createTargetTable(
+PrestoSqlQueryRunner::co_createTargetTable(
     const facebook::axiom::connector::ConnectorContextPtr& context,
     const presto::CreateTableAsSelectStatement& ctas,
     bool explain) {
@@ -2230,7 +2237,7 @@ SqlQueryRunner::co_createTargetTable(
   co_return schemaResolver;
 }
 
-optimizer::PlanAndStats SqlQueryRunner::optimize(
+optimizer::PlanAndStats PrestoSqlQueryRunner::optimize(
     const logical_plan::LogicalPlanNodePtr& logicalPlan,
     const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
     const RunOptions& options,
@@ -2303,7 +2310,7 @@ optimizer::PlanAndStats SqlQueryRunner::optimize(
   return optimization.toVeloxPlan(best->op);
 }
 
-std::shared_ptr<runner::LocalRunner> SqlQueryRunner::makeLocalRunner(
+std::shared_ptr<runner::LocalRunner> PrestoSqlQueryRunner::makeLocalRunner(
     optimizer::PlanAndStats& planAndStats,
     const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
     const RunOptions& options,
@@ -2323,8 +2330,8 @@ std::shared_ptr<runner::LocalRunner> SqlQueryRunner::makeLocalRunner(
       /*baseSpillDirectory=*/"");
 }
 
-folly::coro::CleanableAsyncGenerator<SqlQueryRunner::SqlResultChunk>
-SqlQueryRunner::co_showSession(
+folly::coro::CleanableAsyncGenerator<PrestoSqlQueryRunner::SqlResultChunk>
+PrestoSqlQueryRunner::co_showSession(
     const presto::ShowSessionStatement& statement,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
@@ -2359,7 +2366,7 @@ SqlQueryRunner::co_showSession(
 }
 
 folly::coro::CleanableAsyncGenerator<velox::RowVectorPtr>
-SqlQueryRunner::co_runLogicalPlan(
+PrestoSqlQueryRunner::co_runLogicalPlan(
     const logical_plan::LogicalPlanNodePtr& logicalPlan,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
@@ -2427,7 +2434,7 @@ std::optional<int64_t> roundEstimate(std::optional<float> estimate) {
 }
 } // namespace
 
-std::vector<velox::RowVectorPtr> SqlQueryRunner::runShowStatsForQuery(
+std::vector<velox::RowVectorPtr> PrestoSqlQueryRunner::runShowStatsForQuery(
     const presto::SqlStatement& sqlStatement,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context) {
@@ -2502,7 +2509,7 @@ std::vector<velox::RowVectorPtr> SqlQueryRunner::runShowStatsForQuery(
 }
 
 std::shared_ptr<velox::filesystems::TokenProvider>
-SqlQueryRunner::checkPermission(
+PrestoSqlQueryRunner::checkPermission(
     const RunOptions& options,
     QueryCompletionInfo& completionInfo,
     const presto::ViewMap& views,

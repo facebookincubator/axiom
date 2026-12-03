@@ -26,7 +26,7 @@
 #include <chrono>
 #include <optional>
 #include <thread>
-#include "axiom/cli/tests/SqlQueryRunnerTestHandle.h"
+#include "axiom/cli/tests/PrestoSqlQueryRunnerTestHandle.h"
 #include "axiom/connectors/tests/TestConnector.h"
 #include "velox/vector/tests/utils/VectorTestBase.h"
 
@@ -37,15 +37,15 @@ using namespace facebook::velox;
 namespace axiom::sql {
 namespace {
 
-// A SqlQueryRunner whose co_run() blocks until cancellation, then reports it
-// exactly as the real co_run() does. Lets the Console cancellation path be
+// A PrestoSqlQueryRunner whose co_run() blocks until cancellation, then reports
+// it exactly as the real co_run() does. Lets the Console cancellation path be
 // tested deterministically: the test waits for co_run() to be entered (the
 // query's source is armed by runOnce beforehand), delivers one SIGINT, and the
 // fake observes the resulting cancellation -- no query executes and no
 // signal-retry loop is needed.
-class FakeCancelRunner : public SqlQueryRunner {
+class FakeCancelRunner : public PrestoSqlQueryRunner {
  public:
-  using SqlQueryRunner::SqlQueryRunner;
+  using PrestoSqlQueryRunner::PrestoSqlQueryRunner;
 
   // Posted once co_run() has been entered and the cancellation source is armed.
   folly::Baton<>& entered() {
@@ -95,10 +95,10 @@ class ConsoleTest : public ::testing::Test, public test::VectorTestBase {
     FLAGS_query = "";
   }
 
-  template <typename RunnerT = SqlQueryRunner>
-  SqlQueryRunnerTestHandle<RunnerT> makeRunner(
+  template <typename RunnerT = PrestoSqlQueryRunner>
+  PrestoSqlQueryRunnerTestHandle<RunnerT> makeRunner(
       PermissionCheck permissionCheck = {}) {
-    SqlQueryRunnerTestHandle<RunnerT> runner{"test_user"};
+    PrestoSqlQueryRunnerTestHandle<RunnerT> runner{"test_user"};
     auto& connectors = runner.connectors();
 
     runner->initialize(
