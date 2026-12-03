@@ -462,10 +462,13 @@ void QueryGraphContext::populateFunctionNames() {
   }
 
   if (auto prefix = registry.internalPrefix()) {
-    internalFunctionNames_.bigintAdd = this->toName(*prefix + "bigint_add");
-    internalFunctionNames_.arrayAppend = this->toName(*prefix + "array_append");
-    internalFunctionNames_.arrayPrepend =
-        this->toName(*prefix + "array_prepend");
+    internalFunctionNames_ = InternalFunctionNames{
+        .bigintAdd = this->toName(*prefix + "bigint_add"),
+        .arrayAppend = this->toName(*prefix + "array_append"),
+        .arrayPrepend = this->toName(*prefix + "array_prepend"),
+        .arrayContains = this->toName(*prefix + "array_contains"),
+        .arraysOverlap = this->toName(*prefix + "arrays_overlap"),
+    };
   }
 
   if (auto lt = registry.lessThan()) {

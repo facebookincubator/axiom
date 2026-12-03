@@ -28,6 +28,8 @@ namespace {
 // A Repeat as seen from the side its walks leave from.
 struct Walk {
   NodeCP from;
+  // The Repeat's hop, without the rows that repeat an element within the hop.
+  NodeCP hop;
   ExprVector fromKeys;
   // Hop keys of the vertex a hop leaves from and the vertex it reaches, in
   // the direction of the walk.
@@ -74,15 +76,20 @@ struct HopColumns {
 };
 
 // The walks' columns: the carried columns, the current vertex, the values of
-// the hop columns the result reads, the arrays it collects, and the hop count,
-// in that order. Walks of at most one hop count their hops only when the
-// result reads the count; walks that loop read no hop values.
+// the hop columns the result reads, the arrays it collects, the identity of the
+// vertex the walk left from and the identities it visited when the Repeat has
+// a distinct of vertices, the visited identities alone for a distinct of
+// edges, and the hop count, in that order. Walks of at most one hop count their
+// hops only when the result reads the count; walks that loop read no hop
+// values.
 struct WalkState {
   ColumnVector columns;
   ColumnVector carried;
   ColumnVector vertex;
   ColumnVector hopValues;
   ColumnVector arrays;
+  ColumnCP start{nullptr};
+  ColumnCP visited{nullptr};
   ColumnCP hops{nullptr};
 
   static WalkState of(
@@ -90,7 +97,9 @@ struct WalkState {
       size_t numCarried,
       size_t numKeys,
       size_t numHopValues,
-      size_t numArrays) {
+      size_t numArrays,
+      bool hasStart,
+      bool hasVisited) {
     WalkState state;
     auto it = columns.begin();
     state.carried.assign(it, it + numCarried);
@@ -101,6 +110,12 @@ struct WalkState {
     it += numHopValues;
     state.arrays.assign(it, it + numArrays);
     it += numArrays;
+    if (hasStart) {
+      state.start = *it++;
+    }
+    if (hasVisited) {
+      state.visited = *it++;
+    }
     if (it != columns.end()) {
       state.hops = *it;
     }
@@ -116,8 +131,19 @@ struct WalkState {
         carried.size(),
         vertex.size(),
         hopValues.size(),
-        arrays.size());
+        arrays.size(),
+        start != nullptr,
+        visited != nullptr);
   }
+};
+
+// The distinct part of the walks a step extends: the identity of the vertex
+// they left from, for a distinct of vertices, the identities they visited, and
+// their current vertex's identity, null when they have no hops yet.
+struct VisitedState {
+  ExprCP start{nullptr};
+  ExprCP visited{nullptr};
+  ExprCP current{nullptr};
 };
 
 // Appends the columns 'exprs' read that 'columns' does not hold yet.
@@ -167,6 +193,7 @@ class Lowering : public NodeRewriter<NoContext> {
     if (fromEnd) {
       return {
           .from = repeat.end(),
+          .hop = distinctHops(repeat),
           .fromKeys = repeat.endKeys(),
           .hopFrom = repeat.hopDestinationKeys(),
           .hopTo = repeat.hopSourceKeys(),
@@ -177,6 +204,7 @@ class Lowering : public NodeRewriter<NoContext> {
     }
     return {
         .from = repeat.start(),
+        .hop = distinctHops(repeat),
         .fromKeys = repeat.startKeys(),
         .hopFrom = repeat.hopSourceKeys(),
         .hopTo = repeat.hopDestinationKeys(),
@@ -199,6 +227,38 @@ class Lowering : public NodeRewriter<NoContext> {
     return arrays;
   }
 
+  // Returns 'repeat's hop without the rows that repeat an element within the
+  // hop. The hop stays the same on every iteration, so this filters it once.
+  // A walk that closes may leave from and reach one vertex in its first hop.
+  NodeCP distinctHops(const Repeat& repeat) {
+    const auto& distinct = repeat.distinct();
+    if (!distinct.has_value()) {
+      return repeat.hop();
+    }
+    ExprVector identities;
+    if (distinct->kind == Repeat::Distinct::Kind::kVertices) {
+      identities.push_back(exprs_.makeComposite(repeat.hopSourceKeys()));
+    }
+    appendAll(identities, distinct->hopElements);
+    if (distinct->kind == Repeat::Distinct::Kind::kVertices) {
+      identities.push_back(exprs_.makeComposite(repeat.hopDestinationKeys()));
+    }
+    ExprVector conjuncts;
+    for (size_t i = 0; i < identities.size(); ++i) {
+      for (size_t j = i + 1; j < identities.size(); ++j) {
+        if (distinct->closes && i == 0 && j == identities.size() - 1) {
+          continue;
+        }
+        conjuncts.push_back(
+            exprs_.makeNot(exprs_.makeEq(identities[i], identities[j])));
+      }
+    }
+    if (conjuncts.empty()) {
+      return repeat.hop();
+    }
+    return builder().make<Filter>({repeat.hop(), std::move(conjuncts)});
+  }
+
   // Returns the FixedPoint over 'walk' and the walks it accumulates, filtered
   // and shaped as 'repeat's output.
   NodeCP lower(const Repeat& repeat, const Walk& walk) {
@@ -214,7 +274,11 @@ class Lowering : public NodeRewriter<NoContext> {
     const size_t numKeys = walk.fromKeys.size();
     const bool loops = !repeat.maxHops().has_value() || *repeat.maxHops() > 1;
     const bool counts = loops || repeat.hopCount() != nullptr;
-    NodeCP anchor = makeAnchor(walk, carried, hops, counts);
+    const auto& distinct = repeat.distinct();
+    const bool hasStart = distinct.has_value() &&
+        distinct->kind == Repeat::Distinct::Kind::kVertices;
+    const bool hasVisited = distinct.has_value();
+    NodeCP anchor = makeAnchor(repeat, walk, carried, hops, counts);
     const auto& anchorColumns = anchor->outputColumns();
 
     WalkState state;
@@ -225,7 +289,9 @@ class Lowering : public NodeRewriter<NoContext> {
           carried.size(),
           numKeys,
           /*numHopValues=*/0,
-          hops.collected.size());
+          hops.collected.size(),
+          hasStart,
+          hasVisited);
       walks = makeFixedPoint(repeat, walk, anchor, anchorColumns, state, hops);
     } else {
       auto [node, columns] = makeShortWalks(
@@ -236,15 +302,19 @@ class Lowering : public NodeRewriter<NoContext> {
           carried.size(),
           numKeys,
           hops.values.size(),
-          hops.collected.size());
+          hops.collected.size(),
+          hasStart,
+          hasVisited);
     }
     return makeResult(repeat, walk, walks, state, carried, hops);
   }
 
   // Returns the walks of zero hops: 'carried', the vertex 'from' leaves from,
   // NULL for each of 'hops.values', an empty array for each of
-  // 'hops.collected', and, when 'counts', a hop count of 0.
+  // 'hops.collected', for a distinct the start vertex's identity and no
+  // visited identities, and, when 'counts', a hop count of 0.
   NodeCP makeAnchor(
+      const Repeat& repeat,
       const Walk& walk,
       const ColumnVector& carried,
       const HopColumns& hops,
@@ -262,6 +332,15 @@ class Lowering : public NodeRewriter<NoContext> {
     for (ExprCP array : emptyArrays(hops)) {
       exprs.push_back(array);
       columns.push_back(Column::create("walk_array", array->value()));
+    }
+    const auto start = startVisited(repeat, walk);
+    if (start.start != nullptr) {
+      exprs.push_back(start.start);
+      columns.push_back(Column::create("walk_start", start.start->value()));
+    }
+    if (start.visited != nullptr) {
+      exprs.push_back(start.visited);
+      columns.push_back(Column::create("walk_visited", start.visited->value()));
     }
     if (counts) {
       exprs.push_back(bigint(0));
@@ -314,6 +393,9 @@ class Lowering : public NodeRewriter<NoContext> {
       if (repeat.hopCount() != nullptr) {
         joined.push_back(state.hops);
       }
+      if (visitedOutput(repeat) != nullptr) {
+        joined.push_back(state.visited);
+      }
       appendAll(joined, walk.to->outputsAmong(repeat.effectiveSourceColumns()));
       walks = builder().make<Join>({
           .left = walks,
@@ -328,9 +410,13 @@ class Lowering : public NodeRewriter<NoContext> {
     ExprVector outputExprs;
     outputExprs.reserve(repeat.outputColumns().size());
     for (ColumnCP source : repeat.effectiveSourceColumns()) {
-      outputExprs.push_back(
-          source == repeat.hopCount() ? state.hops
-                                      : toState.apply(source, exprs_));
+      if (source == repeat.hopCount()) {
+        outputExprs.push_back(state.hops);
+      } else if (source == visitedOutput(repeat)) {
+        outputExprs.push_back(state.visited);
+      } else {
+        outputExprs.push_back(toState.apply(source, exprs_));
+      }
     }
     return builder().make<Project>(
         {walks, std::move(outputExprs), repeat.outputColumns()});
@@ -355,8 +441,8 @@ class Lowering : public NodeRewriter<NoContext> {
             .sourceColumns = anchorColumns,
             // The step adds no rows once every walk has 'maxHops' hops, which
             // the loop sees one iteration later. Without 'maxHops', the step
-            // drops walks the selection does not need, which empties it; the
-            // recursion limit guards the loop.
+            // drops walks the selection does not need, or walks that repeat an
+            // element, which empties it; the recursion limit guards the loop.
             .maxIterations = repeat.maxHops().has_value()
                 ? *repeat.maxHops() + 1
                 : recursionLimit_,
@@ -387,6 +473,7 @@ class Lowering : public NodeRewriter<NoContext> {
           hops.values,
           hops.collected,
           emptyArrays(hops),
+          startVisited(repeat, walk),
           counts ? bigint(0) : nullptr,
           anchorColumns);
       legs.push_back(hopped);
@@ -418,20 +505,37 @@ class Lowering : public NodeRewriter<NoContext> {
         .outputColumns = read.columns,
         .readMode = WorkingTableReadMode::kLatestDelta,
     });
-    NodeCP extensible = repeat.maxHops().has_value()
-        ? builder().make<Filter>(
-              {latest,
-               {exprs_.makeLessThan(read.hops, bigint(*repeat.maxHops()))}})
-        : latest;
+    ExprVector extensible;
+    if (repeat.maxHops().has_value()) {
+      extensible.push_back(
+          exprs_.makeLessThan(read.hops, bigint(*repeat.maxHops())));
+    }
+    VisitedState visited;
+    if (const auto& distinct = repeat.distinct()) {
+      visited.start = read.start;
+      visited.visited = read.visited;
+      if (distinct->kind == Repeat::Distinct::Kind::kVertices) {
+        visited.current = exprs_.makeComposite(toExprs(read.vertex));
+      }
+      // A walk that has returned to its start ends there.
+      if (distinct->closes) {
+        extensible.push_back(exprs_.makeOr(
+            exprs_.makeEq(read.hops, bigint(0)),
+            exprs_.makeNot(exprs_.makeEq(visited.current, read.start))));
+      }
+    }
     NodeCP extended = extendByOneHop(
         repeat,
         walk,
-        extensible,
+        extensible.empty()
+            ? latest
+            : builder().make<Filter>({latest, std::move(extensible)}),
         toExprs(read.vertex),
         read.carried,
         /*hopValues=*/{},
         hops.collected,
         toExprs(read.arrays),
+        visited,
         read.hops,
         anchorColumns);
     if (!repeat.selection().has_value()) {
@@ -642,12 +746,95 @@ class Lowering : public NodeRewriter<NoContext> {
     });
   }
 
+  // Returns the walks of zero hops' part of the state for 'repeat's distinct:
+  // the identity of the vertex they leave from and no visited identities.
+  VisitedState startVisited(const Repeat& repeat, const Walk& walk) {
+    const auto& distinct = repeat.distinct();
+    if (!distinct.has_value()) {
+      return {};
+    }
+    return {
+        .start = distinct->kind == Repeat::Distinct::Kind::kVertices
+            ? exprs_.makeComposite(walk.fromKeys)
+            : nullptr,
+        .visited = builder().makeEmptyArray(toType(
+            velox::ARRAY(toTypePtr(distinct->identityType(walk.fromKeys))))),
+    };
+  }
+
+  // Returns the output that holds 'repeat's visited identities, or null.
+  static ColumnCP visitedOutput(const Repeat& repeat) {
+    return repeat.distinct().has_value() ? repeat.distinct()->visited : nullptr;
+  }
+
+  // Returns the conditions for a hop to extend walks whose distinct part is
+  // 'visited': the identities the hop adds are not among those the walks
+  // visited, and differ from the vertex they left from, which only the vertex
+  // a walk that closes reaches may equal. Within the hop, they differ already
+  // (see distinctHops).
+  ExprVector extensionChecks(
+      const Repeat::Distinct& distinct,
+      const Walk& walk,
+      const VisitedState& visited) {
+    ExprVector checks;
+    const auto notVisited = [&](ExprCP identity) {
+      checks.push_back(
+          exprs_.makeNot(exprs_.makeArrayContains(visited.visited, identity)));
+    };
+    const auto notStart = [&](ExprCP identity) {
+      return exprs_.makeNot(exprs_.makeEq(identity, visited.start));
+    };
+    for (ExprCP element : distinct.hopElements) {
+      notVisited(element);
+      if (distinct.kind == Repeat::Distinct::Kind::kVertices) {
+        checks.push_back(notStart(element));
+      }
+    }
+    if (distinct.kind == Repeat::Distinct::Kind::kEdges) {
+      return checks;
+    }
+    ExprCP destination = exprs_.makeComposite(walk.hopTo);
+    notVisited(destination);
+    if (distinct.closes) {
+      // Reaches the start, or a vertex other than the current one.
+      checks.push_back(exprs_.makeOr(
+          exprs_.makeEq(destination, visited.start),
+          exprs_.makeNot(
+              exprs_.makeEq(destination, exprs_.makeComposite(walk.hopFrom)))));
+    } else {
+      checks.push_back(notStart(destination));
+    }
+    return checks;
+  }
+
+  // Returns the identities walks whose distinct part is 'visited' have
+  // visited after one more hop: their current vertex unless they have no hops
+  // yet, and the identities the hop adds other than its two vertices.
+  ExprCP extendVisited(
+      const Repeat::Distinct& distinct,
+      const VisitedState& visited,
+      ExprCP hops) {
+    ExprCP result = visited.visited;
+    if (visited.current != nullptr) {
+      result = exprs_.makeIf(
+          exprs_.makeGreaterThanOrEqual(hops, bigint(1)),
+          exprs_.makeArrayAppend(result, visited.current),
+          result);
+    }
+    for (ExprCP element : distinct.hopElements) {
+      result = exprs_.makeArrayAppend(result, element);
+    }
+    return result;
+  }
+
   // Joins 'walks' with the hop on 'vertex' and the hop's source, keeping all of
-  // the walks' columns so the join's input needs no projection. Returns the
+  // the walks' columns so the join's input needs no projection, and for a
+  // distinct, keeps the joined rows that repeat no element. Returns the
   // walks' 'carried' columns, the hop's destination as the current vertex,
   // 'hopValues', 'arrays' extended by the hop's value of each of
-  // 'collected', and 'hops' plus one when set, as new columns named like
-  // 'anchorColumns'.
+  // 'collected', the distinct part of the state after the hop, and 'hops' plus
+  // one when set, as new columns named like 'anchorColumns'. 'visited' is the
+  // walks' distinct part.
   NodeCP extendByOneHop(
       const Repeat& repeat,
       const Walk& walk,
@@ -657,20 +844,36 @@ class Lowering : public NodeRewriter<NoContext> {
       const ColumnVector& hopValues,
       const ColumnVector& collected,
       const ExprVector& arrays,
+      const VisitedState& visited,
       ExprCP hops,
       const ColumnVector& anchorColumns) {
+    const auto& distinct = repeat.distinct();
+    ExprVector checks;
+    ExprCP extendedVisited{nullptr};
+    if (distinct.has_value()) {
+      checks = extensionChecks(*distinct, walk, visited);
+      extendedVisited = extendVisited(*distinct, visited, hops);
+    }
+
     ColumnVector joined = walks->outputColumns();
     appendColumnsRead(walk.hopTo, joined);
     appendColumnsRead(toExprs(hopValues), joined);
     appendColumnsRead(toExprs(collected), joined);
+    appendColumnsRead(checks, joined);
+    if (extendedVisited != nullptr) {
+      appendColumnsRead({extendedVisited}, joined);
+    }
     NodeCP extended = builder().make<Join>({
         .left = walks,
-        .right = repeat.hop(),
+        .right = walk.hop,
         .joinType = velox::core::JoinType::kInner,
         .leftKeys = std::move(vertex),
         .rightKeys = walk.hopFrom,
         .outputColumns = std::move(joined),
     });
+    if (!checks.empty()) {
+      extended = builder().make<Filter>({extended, std::move(checks)});
+    }
 
     ExprVector exprs = toExprs(carried);
     appendAll(exprs, walk.hopTo);
@@ -680,6 +883,12 @@ class Lowering : public NodeRewriter<NoContext> {
       exprs.push_back(
           walk.fromEnd ? exprs_.makeArrayPrepend(collected[i], arrays[i])
                        : exprs_.makeArrayAppend(arrays[i], collected[i]));
+    }
+    if (visited.start != nullptr) {
+      exprs.push_back(visited.start);
+    }
+    if (extendedVisited != nullptr) {
+      exprs.push_back(extendedVisited);
     }
     if (hops != nullptr) {
       exprs.push_back(exprs_.makeBigintAdd(hops, bigint(1)));

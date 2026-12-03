@@ -111,6 +111,15 @@ const auto& repeatSelectionKindNames() {
       };
   return kNames;
 }
+
+const auto& repeatDistinctKindNames() {
+  static const folly::F14FastMap<Repeat::Distinct::Kind, std::string_view>
+      kNames = {
+          {Repeat::Distinct::Kind::kEdges, "edges"},
+          {Repeat::Distinct::Kind::kVertices, "vertices"},
+      };
+  return kNames;
+}
 } // namespace
 
 AXIOM_DEFINE_ENUM_NAME(NodeType, nodeTypeNames);
@@ -118,6 +127,10 @@ AXIOM_DEFINE_EMBEDDED_ENUM_NAME(
     Repeat::Selection,
     Kind,
     repeatSelectionKindNames);
+AXIOM_DEFINE_EMBEDDED_ENUM_NAME(
+    Repeat::Distinct,
+    Kind,
+    repeatDistinctKindNames);
 AXIOM_DEFINE_ENUM_NAME(WorkingTableReadMode, workingTableReadModeNames);
 AXIOM_DEFINE_ENUM_NAME(FixedPointMode, fixedPointModeNames);
 AXIOM_DEFINE_ENUM_NAME(Placement, placementNames);
@@ -938,6 +951,7 @@ size_t hashOne(const T& value);
 // `hashOne<Frame>` template hits the catch-all static_assert.
 size_t hashOne(const Frame& frame);
 size_t hashOne(const Repeat::Selection& selection);
+size_t hashOne(const Repeat::Distinct& distinct);
 
 template <typename T>
 constexpr bool isOptional = false;
@@ -964,6 +978,11 @@ size_t hashOne(const Frame& frame) {
 
 size_t hashOne(const Repeat::Selection& selection) {
   return hashOf(selection.kind, selection.count);
+}
+
+size_t hashOne(const Repeat::Distinct& distinct) {
+  return hashOf(
+      distinct.kind, distinct.hopElements, distinct.closes, distinct.visited);
 }
 
 template <typename T>
@@ -5863,6 +5882,30 @@ void checkKeysRead(
   }
 }
 
+// Checks that 'distinct's identities, in its hop elements and visited
+// output, all have one type: a vertex's identity of 'keys' for vertices.
+void checkDistinctTypes(
+    const Repeat::Distinct& distinct,
+    const ExprVector& keys) {
+  const auto& identityType = *distinct.identityType(keys);
+  const auto isIdentity = [&](const velox::Type& type) {
+    return type.equivalent(identityType);
+  };
+  for (ExprCP element : distinct.hopElements) {
+    VELOX_CHECK(
+        isIdentity(*element->value().type),
+        "Repeat hop elements must have the identity type: {}",
+        element->toString());
+  }
+  if (distinct.visited != nullptr) {
+    const auto& type = *distinct.visited->value().type;
+    VELOX_CHECK(
+        type.kind() == velox::TypeKind::ARRAY && isIdentity(*type.childAt(0)),
+        "Repeat visited must be an array of the identity type: {}",
+        distinct.visited->toString());
+  }
+}
+
 NodeVector repeatInputs(const Repeat::Key& key) {
   NodeVector inputs{key.start, key.hop};
   if (key.end != nullptr) {
@@ -5893,7 +5936,8 @@ Repeat::Repeat(const Key& key)
       maxHops_(key.maxHops),
       sourceColumns_(key.sourceColumns),
       hopCount_(key.hopCount),
-      selection_(key.selection) {
+      selection_(key.selection),
+      distinct_(key.distinct) {
   VELOX_CHECK_NOT_NULL(start());
   VELOX_CHECK_NOT_NULL(hop());
   VELOX_CHECK(!startKeys_.empty(), "Repeat needs an identity");
@@ -5908,11 +5952,28 @@ Repeat::Repeat(const Key& key)
         minHops_ != 1 || *maxHops_ != 1, "Repeat of exactly one hop is a join");
   } else {
     VELOX_CHECK(
-        selection_.has_value(), "Repeat without maxHops must have a selection");
+        selection_.has_value() || distinct_.has_value(),
+        "Repeat without maxHops must have a selection or a distinct");
   }
   if (selection_.has_value()) {
     VELOX_CHECK_GT(
         selection_->count, 0, "Repeat selection count must be positive");
+    VELOX_CHECK(
+        !distinct_.has_value(),
+        "Repeat must not have both a selection and a distinct");
+  }
+  ColumnCP visited{nullptr};
+  if (distinct_.has_value()) {
+    checkKeysRead(distinct_->hopElements, hop(), "hop element");
+    VELOX_CHECK(
+        distinct_->kind == Distinct::Kind::kVertices ||
+            !distinct_->hopElements.empty(),
+        "Repeat distinct edges must have hop elements");
+    VELOX_CHECK(
+        !distinct_->closes || distinct_->kind == Distinct::Kind::kVertices,
+        "Repeat closes only a walk of distinct vertices");
+    checkDistinctTypes(*distinct_, startKeys_);
+    visited = distinct_->visited;
   }
   checkKeysRead(startKeys_, start(), "start key");
   checkKeysRead(hopSourceKeys_, hop(), "hop source key");
@@ -5928,15 +5989,11 @@ Repeat::Repeat(const Key& key)
   VELOX_CHECK_EQ(sources.size(), outputColumns().size());
   for (size_t i = 0; i < sources.size(); ++i) {
     ColumnCP output = outputColumns()[i];
-    if (output == hopCount_) {
+    if (output == hopCount_ || (visited != nullptr && output == visited)) {
       VELOX_CHECK(
           sources[i] == output,
-          "Repeat hop count must supply itself: {}",
+          "Repeat hop count or visited must supply itself: {}",
           output->toString());
-      VELOX_CHECK_EQ(
-          output->value().type->kind(),
-          velox::TypeKind::BIGINT,
-          "Repeat hop count must be a BIGINT");
       continue;
     }
     if (available.contains(sources[i])) {
@@ -5968,12 +6025,43 @@ Repeat::Repeat(const Key& key)
         *maxHops_, 1, "Repeat outputs a hop column's value only for one hop");
   }
   if (hopCount_ != nullptr) {
-    VELOX_CHECK(
-        std::find(outputColumns().begin(), outputColumns().end(), hopCount_) !=
-            outputColumns().end(),
-        "Repeat hop count must be an output: {}",
-        hopCount_->toString());
+    VELOX_CHECK_EQ(
+        hopCount_->value().type->kind(),
+        velox::TypeKind::BIGINT,
+        "Repeat hop count must be a BIGINT");
   }
+  for (ColumnCP self : {hopCount_, visited}) {
+    VELOX_CHECK(
+        self == nullptr ||
+            std::find(outputColumns().begin(), outputColumns().end(), self) !=
+                outputColumns().end(),
+        "Repeat hop count or visited must be an output: {}",
+        self->toString());
+  }
+}
+
+Repeat::Key Repeat::key() const {
+  return {
+      .start = start(),
+      .hop = hop(),
+      .end = end(),
+      .startKeys = startKeys_,
+      .hopSourceKeys = hopSourceKeys_,
+      .hopDestinationKeys = hopDestinationKeys_,
+      .endKeys = endKeys_,
+      .minHops = minHops_,
+      .maxHops = maxHops_,
+      .outputColumns = outputColumns(),
+      .sourceColumns = sourceColumns_,
+      .hopCount = hopCount_,
+      .selection = selection_,
+      .distinct = distinct_,
+  };
+}
+
+TypeCP Repeat::Distinct::identityType(const ExprVector& keys) const {
+  return kind == Kind::kEdges ? hopElements.front()->value().type
+                              : ExprFactory::compositeType(keys);
 }
 
 size_t Repeat::KeyHash::operator()(const Repeat* node) const {
@@ -5990,7 +6078,8 @@ size_t Repeat::KeyHash::operator()(const Repeat* node) const {
       node->outputColumns(),
       node->sourceColumns(),
       node->hopCount(),
-      node->selection());
+      node->selection(),
+      node->distinct());
 }
 
 size_t Repeat::KeyHash::operator()(const Key& key) const {
@@ -6007,7 +6096,8 @@ size_t Repeat::KeyHash::operator()(const Key& key) const {
       key.outputColumns,
       key.sourceColumns,
       key.hopCount,
-      key.selection);
+      key.selection,
+      key.distinct);
 }
 
 bool Repeat::KeyEq::operator()(const Repeat* left, const Repeat* right) const {
@@ -6021,7 +6111,8 @@ bool Repeat::KeyEq::operator()(const Repeat* left, const Repeat* right) const {
       left->outputColumns() == right->outputColumns() &&
       left->sourceColumns() == right->sourceColumns() &&
       left->hopCount() == right->hopCount() &&
-      left->selection() == right->selection();
+      left->selection() == right->selection() &&
+      left->distinct() == right->distinct();
 }
 
 bool Repeat::KeyEq::operator()(const Key& key, const Repeat* node) const {
@@ -6033,7 +6124,8 @@ bool Repeat::KeyEq::operator()(const Key& key, const Repeat* node) const {
       key.maxHops == node->maxHops() &&
       key.outputColumns == node->outputColumns() &&
       key.sourceColumns == node->sourceColumns() &&
-      key.hopCount == node->hopCount() && key.selection == node->selection();
+      key.hopCount == node->hopCount() && key.selection == node->selection() &&
+      key.distinct == node->distinct();
 }
 
 bool Repeat::KeyEq::operator()(const Repeat* node, const Key& key) const {
