@@ -315,6 +315,12 @@ class GraphPatternTerm {
       const std::vector<GraphPatternTermPtr>& terms,
       folly::F14FastSet<std::string>& names);
 
+  /// Adds the names of the vertex and edge patterns in 'terms' that are under
+  /// a repetition to 'names'. Each binds once per repetition.
+  static void collectGroupNames(
+      const std::vector<GraphPatternTermPtr>& terms,
+      folly::F14FastSet<std::string>& names);
+
   /// Caller must ensure this kind is correct.
   template <typename T>
   const T* as() const {

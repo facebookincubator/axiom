@@ -181,6 +181,10 @@ class PropertyGraph {
   static velox::RowTypePtr properties(
       const std::vector<const ElementTable*>& tables);
 
+  /// Returns 'properties' as a pattern under a repetition reads them: an array
+  /// of each, with one value per repetition.
+  static velox::RowTypePtr repeatedProperties(const velox::RowType& properties);
+
   bool operator==(const PropertyGraph& other) const;
 
   folly::dynamic serialize() const;

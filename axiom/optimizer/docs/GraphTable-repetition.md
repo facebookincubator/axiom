@@ -127,8 +127,10 @@ COLUMNS (b.name AS b, m.name AS path)
 ```
 
 returns whom Alice reaches and the people the walk passes through, such as
-`('Dave', ['Bob', 'Carol', 'Dave'])`. The `Repeat` outputs an array for each
-property the outputs read.
+`('Dave', ['Bob', 'Carol', 'Dave'])`. The match's `WHERE` reads the name the
+same way, as a ROW of arrays: `WHERE cardinality(m.name) = 2` keeps the walks
+of two hops. The `Repeat` outputs an array for each property the outputs and
+the match's `WHERE` read.
 
 `path_length(p)` adds to the edges outside repetitions the edges on each walk's
 hops: the walk's hop count times the edges in one hop. Each `Repeat` outputs

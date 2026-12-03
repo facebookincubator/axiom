@@ -445,6 +445,21 @@ void GraphPatternTerm::collectElementNames(
   }
 }
 
+void GraphPatternTerm::collectGroupNames(
+    const std::vector<GraphPatternTermPtr>& terms,
+    folly::F14FastSet<std::string>& names) {
+  for (const auto& term : terms) {
+    const bool repeated = term->repetition().has_value();
+    if (term->is(Kind::kSubpath)) {
+      const auto& inner = term->as<GraphSubpathPattern>()->terms();
+      repeated ? collectElementNames(inner, names)
+               : collectGroupNames(inner, names);
+    } else if (repeated && !term->name().empty()) {
+      names.insert(term->name());
+    }
+  }
+}
+
 GraphPatternTerm::GraphPatternTerm(
     Kind kind,
     std::string name,

@@ -155,22 +155,6 @@ bool hasUnboundedRepetition(const std::vector<lp::GraphPatternTermPtr>& terms) {
   });
 }
 
-// Adds to 'names' the names of the patterns in 'terms' under a repetition.
-void collectGroupNames(
-    const std::vector<lp::GraphPatternTermPtr>& terms,
-    folly::F14FastSet<std::string>& names) {
-  for (const auto& term : terms) {
-    const bool repeated = term->repetition().has_value();
-    if (term->is(lp::GraphPatternTerm::Kind::kSubpath)) {
-      const auto& inner = term->as<lp::GraphSubpathPattern>()->terms();
-      repeated ? lp::GraphPatternTerm::collectElementNames(inner, names)
-               : collectGroupNames(inner, names);
-    } else if (repeated && !term->name().empty()) {
-      names.insert(term->name());
-    }
-  }
-}
-
 [[noreturn]] void failGroupRead(std::string_view name) {
   VELOX_NYI(
       "Reading a repeated graph pattern outside its own pattern is not "
@@ -272,6 +256,31 @@ void Translator::GraphMatchLowering::recordPropertyReads(
           output.as<lp::GraphPropertyOutput>()->property());
     }
   }
+  if (match_.predicate() != nullptr) {
+    recordPredicateReads(*match_.predicate());
+  }
+}
+
+void Translator::GraphMatchLowering::recordPredicateReads(
+    const lp::Expr& expr) {
+  if (expr.isSpecialForm() &&
+      expr.as<lp::SpecialFormExpr>()->form() == lp::SpecialForm::kDereference &&
+      expr.inputAt(0)->isInputReference()) {
+    const auto& pattern = *expr.inputAt(0)->as<lp::InputReferenceExpr>();
+    const auto& field = expr.inputAt(1)->as<lp::ConstantExpr>()->value();
+    const auto& row = pattern.type()->asRow();
+    propertyReads_[pattern.name()].insert(
+        field->kind() == velox::TypeKind::VARCHAR
+            ? field->value<velox::TypeKind::VARCHAR>()
+            : row.nameOf(field->value<velox::TypeKind::INTEGER>()));
+    return;
+  }
+  for (const auto& input : expr.inputs()) {
+    recordPredicateReads(*input);
+  }
+  if (expr.isLambda()) {
+    recordPredicateReads(*expr.as<lp::LambdaExpr>()->body());
+  }
 }
 
 void Translator::GraphMatchLowering::recordPathLengths() {
@@ -291,15 +300,13 @@ void Translator::GraphMatchLowering::recordPathLengths() {
 void Translator::GraphMatchLowering::checkGroupReads() const {
   folly::F14FastSet<std::string> names;
   for (const auto& path : match_.paths()) {
-    collectGroupNames(path.terms, names);
+    lp::GraphPatternTerm::collectGroupNames(path.terms, names);
   }
   if (names.empty()) {
     return;
   }
-  if (match_.predicate() != nullptr) {
-    checkNoGroupReads(*match_.predicate(), names);
-  }
-  // A repeated pattern's own predicates read its names once per repetition.
+  // A repeated pattern's own predicates read its names once per repetition,
+  // and the match predicate reads them as arrays.
   std::function<void(const std::vector<lp::GraphPatternTermPtr>&)> checkTerms =
       [&](const auto& terms) {
         for (const auto& term : terms) {
@@ -1416,12 +1423,16 @@ void Translator::GraphMatchLowering::bindPatternNames() {
     if (element.name.empty() || properties->size() == 0) {
       continue;
     }
+    // A repeated pattern that walks zero hops reads each property as an empty
+    // array, so the ROW takes the types of its fields.
     ExprVector fields;
+    std::vector<velox::TypePtr> types;
     for (size_t i = 0; i < properties->size(); ++i) {
       fields.push_back(element.scope.at(properties->nameOf(i)));
+      types.push_back(toTypePtr(fields.back()->value().type));
     }
     element.row = translator_.exprFactory_.makeRowConstructor(
-        std::move(fields), toType(properties));
+        std::move(fields), toType(velox::ROW(properties->names(), types)));
   }
 }
 
@@ -1926,9 +1937,24 @@ void Translator::GraphMatchLowering::addHopLists(
       outputColumns.push_back(output);
       element.scope[name] = output;
     }
-    // Predicates cannot read the name as a whole, so it has no ROW.
-    element.row = nullptr;
+    element.row = groupRow(element, reads->second);
   }
+}
+
+ExprCP Translator::GraphMatchLowering::groupRow(
+    const Element& element,
+    const folly::F14FastSet<std::string>& reads) const {
+  const auto type = lp::PropertyGraph::repeatedProperties(*element.properties);
+  ExprVector fields;
+  for (size_t i = 0; i < type->size(); ++i) {
+    // A property nothing reads stays a column of the hop: NULL fills it.
+    fields.push_back(
+        reads.contains(type->nameOf(i))
+            ? element.scope.at(type->nameOf(i))
+            : translator_.builder_.makeNull(toType(type->childAt(i))));
+  }
+  return translator_.exprFactory_.makeRowConstructor(
+      std::move(fields), toType(type));
 }
 
 ExprCP Translator::GraphMatchLowering::pathLength(const PathLength& length) {

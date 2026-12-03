@@ -63,6 +63,23 @@ SELECT * FROM GRAPH_TABLE (g
   MATCH (a IS Person WHERE a.name = 'Alice') -[IS Knows]->{2,3} (b IS Person)
   COLUMNS (b.name AS b))
 ----
+-- The match's WHERE reads a repeated pattern as an array of its values on the
+-- walk's hops: whom Alice reaches in exactly two hops.
+-- duckdb: VALUES ('Alice'), ('Carol')
+WITH ${graph}
+SELECT * FROM GRAPH_TABLE (g
+  MATCH (a IS Person WHERE a.name = 'Alice') -[k IS Knows]->{1,3} (b IS Person)
+  WHERE cardinality(k.since) = 2
+  COLUMNS (b.name AS b))
+----
+-- A walk of zero hops reads a repeated pattern as empty arrays.
+-- duckdb: VALUES ('Alice')
+WITH ${graph}
+SELECT * FROM GRAPH_TABLE (g
+  MATCH (a IS Person WHERE a.name = 'Alice') -[k IS Knows]->{0,0} (b IS Person)
+  WHERE cardinality(k.since) = 0
+  COLUMNS (b.name AS b))
+----
 -- Whom Alice reaches in up to three hops over edges since 2010: each hop
 -- satisfies the edge pattern's condition, so Dave's edge to himself is never
 -- taken.
@@ -437,6 +454,16 @@ SELECT * FROM GRAPH_TABLE (r
 WITH ${roads}
 SELECT * FROM GRAPH_TABLE (r
   MATCH p = ALL SHORTEST (a IS Place WHERE a.id = 1) -[IS Road]->+ (b IS Place)
+  COLUMNS (b.id AS b, path_length(p) AS n))
+----
+-- The match's WHERE applies to the walks the selector keeps: the shortest walk
+-- to B or C is one road, which it drops, rather than keep a longer one.
+-- duckdb: VALUES (4, 2), (1, 3), (5, 3)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = ANY SHORTEST (a IS Place WHERE a.id = 1)
+    -[t IS Road]->+ (b IS Place)
+  WHERE cardinality(t.dst) > 1
   COLUMNS (b.id AS b, path_length(p) AS n))
 ----
 -- The two shortest walks from A to B: the direct road, and one of the two

@@ -140,8 +140,9 @@ GraphMatchBuilder& GraphMatchBuilder::vertex(
     std::optional<ExprApi> predicate) {
   flush();
   addElement(name, label, /*edge=*/false);
-  auto resolved =
-      predicate.has_value() ? resolve(predicate.value(), {name}) : nullptr;
+  auto resolved = predicate.has_value()
+      ? resolve(predicate.value(), {name}, /*groups=*/{})
+      : nullptr;
   pending_ = PendingTerm{
       .kind = GraphPatternTerm::Kind::kVertex,
       .name = std::move(name),
@@ -192,8 +193,9 @@ GraphMatchBuilder& GraphMatchBuilder::addEdge(
     GraphEdgePattern::Direction direction) {
   flush();
   addElement(name, label, /*edge=*/true);
-  auto resolved =
-      predicate.has_value() ? resolve(predicate.value(), {name}) : nullptr;
+  auto resolved = predicate.has_value()
+      ? resolve(predicate.value(), {name}, /*groups=*/{})
+      : nullptr;
   pending_ = PendingTerm{
       .kind = GraphPatternTerm::Kind::kEdge,
       .name = std::move(name),
@@ -354,7 +356,7 @@ GraphMatchBuilder& GraphMatchBuilder::endSubpath(
       .kind = GraphPatternTerm::Kind::kSubpath,
       .name = std::move(subpath.name),
       .predicate = predicate.has_value()
-          ? resolve(predicate.value(), subpath.names)
+          ? resolve(predicate.value(), subpath.names, /*groups=*/{})
           : nullptr,
       .mode = subpath.mode,
       .terms = std::move(subpath.terms),
@@ -373,7 +375,11 @@ GraphMatchBuilder& GraphMatchBuilder::filter(const ExprApi& predicate) {
   for (const auto& [name, _] : elementNames_) {
     names.insert(name);
   }
-  predicate_ = resolve(predicate, names);
+  folly::F14FastSet<std::string> groups;
+  for (const auto& path : paths_) {
+    GraphPatternTerm::collectGroupNames(path.terms, groups);
+  }
+  predicate_ = resolve(predicate, names, groups);
   return *this;
 }
 
@@ -410,7 +416,8 @@ std::optional<ExprApi> GraphMatchBuilder::parse(std::string_view sql) const {
 
 ExprPtr GraphMatchBuilder::resolve(
     const ExprApi& expr,
-    const folly::F14FastSet<std::string>& names) const {
+    const folly::F14FastSet<std::string>& names,
+    const folly::F14FastSet<std::string>& groups) const {
   return builder_.resolver_.resolveScalarTypes(
       expr.expr(),
       [&](const std::optional<std::string>& alias,
@@ -423,8 +430,13 @@ ExprPtr GraphMatchBuilder::resolve(
             names.contains(name),
             "Pattern predicate reads a name it cannot see: {}",
             name);
+        auto properties =
+            PropertyGraph::properties(elementNames_.at(name).tables);
+        if (groups.contains(name)) {
+          properties = PropertyGraph::repeatedProperties(*properties);
+        }
         return std::make_shared<InputReferenceExpr>(
-            PropertyGraph::properties(elementNames_.at(name).tables), name);
+            std::move(properties), name);
       });
 }
 

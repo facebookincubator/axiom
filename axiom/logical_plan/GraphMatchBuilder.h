@@ -253,10 +253,12 @@ class PlanBuilder::GraphMatchBuilder {
   void flush();
 
   // Resolves 'expr', in which each name in 'names' is a vertex or edge
-  // pattern.
+  // pattern. A name in 'groups' is under a repetition and reads as a ROW of
+  // arrays, one value per repetition.
   ExprPtr resolve(
       const ExprApi& expr,
-      const folly::F14FastSet<std::string>& names) const;
+      const folly::F14FastSet<std::string>& names,
+      const folly::F14FastSet<std::string>& groups) const;
 
   std::optional<ExprApi> parse(std::string_view sql) const;
 
