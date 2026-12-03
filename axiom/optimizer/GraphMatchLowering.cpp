@@ -1716,6 +1716,29 @@ ExprCP Translator::GraphMatchLowering::modeIdentity(
       identityOf(element, withTableId));
 }
 
+bool Translator::GraphMatchLowering::selectsUnderMode(
+    const Repetition& repetition) const {
+  const auto& path = paths_[repetition.path];
+  const auto selection = selectionOf(path.selector);
+  if (!selection.has_value() || selection->count != 1 ||
+      repetition.minHops > 1 || repetition.edgesPerHop != 1) {
+    return false;
+  }
+  // The walk is the whole path, so the selector's groups are the walk's.
+  if (repetition.verticesBegin != 1 ||
+      repetition.verticesEnd + 1 != path.vertices.size()) {
+    return false;
+  }
+  // A simple path's walk may close, and a trail's hop must lead one way.
+  if (path.comparesVertices()) {
+    return path.mode == lp::GraphPathMode::kAcyclic;
+  }
+  const auto edge = repetition.edge.has_value()
+      ? *repetition.edge
+      : path.edges[repetition.edgesBegin];
+  return !std::get<EdgeState>(elements_[edge].state).undirected;
+}
+
 std::optional<Repeat::Distinct> Translator::GraphMatchLowering::distinctOf(
     const Repetition& repetition) const {
   const auto& path = paths_[repetition.path];
@@ -2047,11 +2070,9 @@ Translator::GraphMatchLowering::walk(size_t index, NodeCP start, NodeCP end) {
       .outputColumns = std::move(outputColumns),
       .sourceColumns = std::move(sourceColumns),
       .hopCount = hopCount,
-      // A walk's mode drops walks that a selection keeps, so the selection
-      // applies to the path's matches only.
-      .selection = distinct.has_value()
-          ? std::nullopt
-          : selectionOf(paths_[repetition.path].selector),
+      .selection = !distinct.has_value() || selectsUnderMode(repetition)
+          ? selectionOf(paths_[repetition.path].selector)
+          : std::nullopt,
       .distinct = std::move(distinct),
   });
 }

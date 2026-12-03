@@ -5958,9 +5958,17 @@ Repeat::Repeat(const Key& key)
   if (selection_.has_value()) {
     VELOX_CHECK_GT(
         selection_->count, 0, "Repeat selection count must be positive");
-    VELOX_CHECK(
-        !distinct_.has_value(),
-        "Repeat must not have both a selection and a distinct");
+    if (distinct_.has_value()) {
+      VELOX_CHECK_EQ(
+          selection_->count,
+          1,
+          "Repeat with a distinct must select one walk or length");
+      VELOX_CHECK(!distinct_->closes, "Repeat with a selection must not close");
+      VELOX_CHECK_EQ(
+          distinct_->hopElements.size(),
+          distinct_->kind == Distinct::Kind::kEdges ? 1 : 0,
+          "Repeat with a selection and a distinct must cross one edge per hop");
+    }
   }
   ColumnCP visited{nullptr};
   if (distinct_.has_value()) {

@@ -253,10 +253,17 @@ Under `SIMPLE`, a walk that spans the whole path may reach the vertex it left
 from, and ends there: the step does not extend a walk with hops that is back
 at its start.
 
-A walk under a mode has no `selection`. Two walks with one search state can
-extend differently, since the one that visited more elements has fewer ways to
-go, so the pruning in [Selectors](#selectors) would drop walks the selector
-needs. The selector ranks the path's matches instead.
+A walk under a mode keeps its `selection` in one case: the walk is the whole
+path, each hop crosses one edge that leads one way, `minHops` is at most 1,
+the selector keeps one walk or one length per pair of endpoints, and the mode
+is `TRAIL` or `ACYCLIC`. Cutting a cycle out of a walk then gives a shorter
+walk between the same ends that repeats nothing, so each prefix of a shortest
+walk that repeats nothing reaches its search state first, and the pruning in
+[Selectors](#selectors) keeps it. In any other case, two walks with one search
+state can extend differently: the one that visited more elements has fewer
+ways to go. The walk then has no `selection`, and the selector ranks the
+path's matches. For example, an undirected trail can return to its start only
+along a walk that the pruning drops.
 
 ## Rules before the lowering
 
@@ -378,10 +385,6 @@ lists every graph query that fails.
 
 ## Follow-ups
 
-- **Selectors over a mode that adds nothing.** A shortest walk between two
-  vertices never repeats a vertex, so `ANY SHORTEST` or `ALL SHORTEST` over a
-  path that is one repetition between its endpoints, with `minHops` of at most
-  1, could keep the walk's selection under `TRAIL` or `ACYCLIC`.
 - **Stopping walks at the path's other elements.** A walk could start with
   the path's earlier elements in `visited`, and stop at them rather than be
   filtered after.
