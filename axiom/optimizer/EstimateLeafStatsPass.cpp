@@ -526,24 +526,7 @@ class EmptyScanSimplifier : public NodeRewriter<SimplifiedNodeContext> {
     return setResult(
         node,
         simplifier_.make(
-            Repeat::Key{
-                .start = node->start(),
-                .hop = node->hop(),
-                .end = node->end(),
-                .startKeys = node->startKeys(),
-                .hopSourceKeys = node->hopSourceKeys(),
-                .hopDestinationKeys = node->hopDestinationKeys(),
-                .endKeys = node->endKeys(),
-                .minHops = node->minHops(),
-                .maxHops = node->maxHops(),
-                .outputColumns = node->outputColumns(),
-                .sourceColumns = node->sourceColumns(),
-                .hopCount = node->hopCount(),
-                .selection = node->selection(),
-            },
-            std::move(start),
-            std::move(hop),
-            std::move(end)),
+            node->key(), std::move(start), std::move(hop), std::move(end)),
         context);
   }
 

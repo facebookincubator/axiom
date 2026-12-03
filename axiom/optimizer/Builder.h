@@ -213,10 +213,9 @@ class Builder {
   }
 
   /// Interned `Name`s of the internal functions, snapshotted like
-  /// `functionNames()`.
-  const InternalFunctionNames& internalFunctionNames() const {
-    return internalFunctionNames_;
-  }
+  /// `functionNames()`. Fails when the process registered no internal
+  /// function prefix.
+  const InternalFunctionNames& internalFunctionNames() const;
 
   /// Takes ownership of 'handle' and returns a stable pointer to it, for a
   /// `Scan` to point at. Handles are not interned: each one is a separate
@@ -320,7 +319,7 @@ class Builder {
   }
 
   const FunctionNames functionNames_;
-  const InternalFunctionNames internalFunctionNames_;
+  const std::optional<InternalFunctionNames> internalFunctionNames_;
 
   // Maps a reversible binary function name to its reverse name.
   // Symmetric reversibles (e.g. `eq`) map to themselves; asymmetric

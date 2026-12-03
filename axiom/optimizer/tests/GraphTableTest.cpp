@@ -308,6 +308,45 @@ TEST_F(GraphTableTest, shortestPath) {
   }
 }
 
+// An acyclic path's walk carries the vertex it left from and the vertices it
+// visited between its ends. The edges that loop are dropped once, and each
+// step keeps the hops that reach neither a visited vertex nor the start, then
+// adds the vertex the walk was at to the visited ones.
+TEST_F(GraphTableTest, acyclicRepetition) {
+  auto plan = toSingleNodePlan(parseGraphQuery(
+      kPeopleGraph,
+      "MATCH ACYCLIC (a IS Person) -[IS Knows]->+ (b IS Person) "
+      "COLUMNS (a.name AS a, b.name AS b)"));
+  auto matcher =
+      matchFixedPoint(
+          startFixedPoint("walk")
+              .outputState(
+                  /*append=*/true,
+                  matchPerson().project({"name", "id", "id", "array[]", "0"}))
+              .hashTableState(matchScan("knows").filter("not(eq(src, dst))"))
+              .plan(matchDelta(
+                        "walk", {"name", "vertex", "start", "visited", "hops"})
+                        .stateHashJoin({"vertex"})
+                        .filter(
+                            "not(axiom_array_contains(visited, dst)) "
+                            "AND not(eq(dst, start))")
+                        .project(
+                            {"name",
+                             "dst",
+                             "start",
+                             "if(hops >= 1, "
+                             "axiom_array_append(visited, vertex), visited)",
+                             "axiom_bigint_add(hops, 1)"}))
+              .convergeOnEmpty({.maxIterations = 1'000}))
+          .aliases({"name", "vertex", "start", "visited", "hops"})
+          .filter("hops >= 1")
+          .hashJoinInner(
+              matchPerson({"id", "b_name"}), {.keys = {{"vertex = id"}}})
+          .project({"name", "b_name"})
+          .build();
+  AXIOM_ASSERT_PLAN(plan, matcher);
+}
+
 // With several workers and edges too large to broadcast, the walks run as one
 // loop spread over the workers by the vertex each walk has reached: the edges
 // are repartitioned on their source, and each step repartitions the walks on
