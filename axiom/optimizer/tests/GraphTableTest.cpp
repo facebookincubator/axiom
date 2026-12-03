@@ -347,6 +347,78 @@ TEST_F(GraphTableTest, acyclicRepetition) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
+// ANY SHORTEST over an acyclic walk that is the whole path keeps both the
+// walk's checks and the shortest-walk pruning: a shortest walk that repeats no
+// vertex reaches each search state first.
+TEST_F(GraphTableTest, acyclicShortestPath) {
+  auto plan = toSingleNodePlan(parseGraphQuery(
+      kPeopleGraph,
+      "MATCH ANY SHORTEST ACYCLIC (a IS Person) -[IS Knows]->+ (b IS Person) "
+      "COLUMNS (a.name AS a, b.name AS b)"));
+  auto earlierStates =
+      velox::core::PlanMatcherBuilder()
+          .stateSource("walk", /*delta=*/false)
+          .aliases(
+              {"s_id", "s_name", "s_vertex", "s_start", "s_visited", "s_hops"})
+          .project(
+              {"s_id",
+               "s_name",
+               "s_vertex",
+               "if(s_hops < 1, s_hops, 1) AS s_depth",
+               "s_hops"});
+  auto step =
+      matchDelta("walk", {"id", "name", "vertex", "start", "visited", "hops"})
+          .stateHashJoin({"vertex"})
+          .filter(
+              "not(axiom_array_contains(visited, dst)) "
+              "AND not(eq(dst, start))")
+          .project(
+              {"id",
+               "name",
+               "dst AS reached",
+               "start",
+               "if(hops >= 1, axiom_array_append(visited, vertex), visited) "
+               "AS reached_visited",
+               "axiom_bigint_add(hops, 1) AS reached_hops",
+               "if(axiom_bigint_add(hops, 1) < 1, "
+               "axiom_bigint_add(hops, 1), 1) AS depth"})
+          .hashJoinAnti(
+              std::move(earlierStates),
+              {.keys =
+                   std::vector<std::string>{
+                       "id = s_id",
+                       "name = s_name",
+                       "reached = s_vertex",
+                       "depth = s_depth"}})
+          .rowNumber({"id", "name", "reached", "depth"}, 1)
+          .project(
+              {"id",
+               "name",
+               "reached",
+               "start",
+               "reached_visited",
+               "reached_hops"});
+  auto matcher =
+      matchFixedPoint(
+          startFixedPoint("walk")
+              .outputState(
+                  /*append=*/true,
+                  matchPerson().project(
+                      {"id", "name", "id", "id", "array[]", "0"}))
+              .hashTableState(matchScan("knows").filter("not(eq(src, dst))"))
+              .plan(std::move(step))
+              .convergeOnEmpty({.maxIterations = 1'000}))
+          .aliases({"id", "name", "vertex", "start", "visited", "hops"})
+          .filter("hops >= 1")
+          .hashJoinInner(
+              matchPerson({"b_id", "b_name"}), {.keys = {{"vertex = b_id"}}})
+          .project({"id", "name", "b_id", "b_name", "hops"})
+          .topNRowNumber({"id", "b_id"}, {"hops"}, 1, /*rankColumn=*/false)
+          .project({"name", "b_name"})
+          .build();
+  AXIOM_ASSERT_PLAN(plan, matcher);
+}
+
 // With several workers and edges too large to broadcast, the walks run as one
 // loop spread over the workers by the vertex each walk has reached: the edges
 // are repartitioned on their source, and each step repartitions the walks on

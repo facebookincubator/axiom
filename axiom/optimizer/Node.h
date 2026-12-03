@@ -3822,14 +3822,21 @@ using FixedPointCP = const FixedPoint*;
 /// - `hopCount`, when set, is an output that supplies itself: the walk's number
 ///   of hops, a BIGINT.
 /// - `selection.count`, when set, is positive.
-/// - `selection` and `distinct` are not both set.
+/// - `selection` and `distinct` are both set only when `selection.count` is 1,
+///   `distinct` does not close, and its hop elements are one edge, or no
+///   vertices. The producer also guarantees that no hop crosses an edge another
+///   hop crosses the other way, which would let the walk the pruning drops be
+///   the only one that reaches a group.
 /// - `distinct.visited`, when set, is an output that supplies itself.
 /// - `distinct`'s hop elements and the entries of `visited` have one identity
 ///   type: for vertices, that of the keys (see `Distinct`).
 ///
 /// With a `selection`, a `Repeat` returns a subset of these walks; see
 /// `Selection`. With a `distinct`, it returns only the walks that repeat no
-/// edge, or no vertex; see `Distinct`.
+/// edge, or no vertex; see `Distinct`. With both, it returns at least the
+/// selected walks among those that repeat nothing: cutting a cycle out of a
+/// walk between two vertices gives a shorter walk between them that repeats
+/// nothing, so each prefix of a shortest one reaches its search state first.
 class Repeat : public Node {
  public:
   /// Which walks a `Repeat` must return. Walks that output the same values of
