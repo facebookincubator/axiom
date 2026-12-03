@@ -3137,10 +3137,18 @@ class Pushdown : public NodeRewriter<PushdownContext> {
         node->hopCount() != nullptr && read.contains(node->hopCount())
         ? node->hopCount()
         : nullptr;
+    auto distinct = node->distinct();
+    if (distinct.has_value() && distinct->visited != nullptr &&
+        !read.contains(distinct->visited)) {
+      distinct->visited = nullptr;
+    }
 
     PushdownContext hopContext;
     hopContext.required.unionColumns(node->hopSourceKeys());
     hopContext.required.unionColumns(node->hopDestinationKeys());
+    if (distinct.has_value()) {
+      hopContext.required.unionColumns(distinct->hopElements);
+    }
     const auto hopColumns =
         PlanObjectSet::fromObjects(node->hop()->outputColumns());
     for (ColumnCP source : sourceColumns) {
@@ -3159,22 +3167,13 @@ class Pushdown : public NodeRewriter<PushdownContext> {
           newEnd, std::move(endContext.outputSubstitutions)};
     }
 
+    auto key = node->key();
+    key.outputColumns = std::move(outputColumns);
+    key.sourceColumns = std::move(sourceColumns);
+    key.hopCount = hopCount;
+    key.distinct = std::move(distinct);
     auto simplified = nodeSimplifier_.make(
-        Repeat::Key{
-            .start = node->start(),
-            .hop = node->hop(),
-            .end = node->end(),
-            .startKeys = node->startKeys(),
-            .hopSourceKeys = node->hopSourceKeys(),
-            .hopDestinationKeys = node->hopDestinationKeys(),
-            .endKeys = node->endKeys(),
-            .minHops = node->minHops(),
-            .maxHops = node->maxHops(),
-            .outputColumns = std::move(outputColumns),
-            .sourceColumns = std::move(sourceColumns),
-            .hopCount = hopCount,
-            .selection = node->selection(),
-        },
+        std::move(key),
         {newStart, std::move(startContext.outputSubstitutions)},
         {newHop, std::move(hopContext.outputSubstitutions)},
         std::move(end));

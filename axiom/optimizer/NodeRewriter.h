@@ -544,21 +544,11 @@ class NodeRewriter {
         newEnd == node->end()) {
       return node;
     }
-    return builder_.template make<Repeat>({
-        .start = newStart,
-        .hop = newHop,
-        .end = newEnd,
-        .startKeys = node->startKeys(),
-        .hopSourceKeys = node->hopSourceKeys(),
-        .hopDestinationKeys = node->hopDestinationKeys(),
-        .endKeys = node->endKeys(),
-        .minHops = node->minHops(),
-        .maxHops = node->maxHops(),
-        .outputColumns = node->outputColumns(),
-        .sourceColumns = node->sourceColumns(),
-        .hopCount = node->hopCount(),
-        .selection = node->selection(),
-    });
+    auto key = node->key();
+    key.start = newStart;
+    key.hop = newHop;
+    key.end = newEnd;
+    return builder_.template make<Repeat>(key);
   }
 
   Builder& builder() {

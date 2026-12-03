@@ -386,12 +386,14 @@ struct FunctionNames {
 /// Names of the internal functions: those the optimizer adds to plans to
 /// compute values during execution, as opposed to the functions in
 /// FunctionNames, which it interprets to derive facts. They are the internal
-/// prefix followed by the function's name, and null when the process registered
-/// no prefix.
+/// prefix followed by the function's name. They exist only when the process
+/// registered the prefix, and then all are set.
 struct InternalFunctionNames {
   Name bigintAdd{nullptr};
   Name arrayAppend{nullptr};
   Name arrayPrepend{nullptr};
+  Name arrayContains{nullptr};
+  Name arraysOverlap{nullptr};
 };
 
 /// Context for making a query plan. Owns all memory associated to
@@ -506,8 +508,9 @@ class QueryGraphContext {
     return functionNames_;
   }
 
-  /// Returns the names of the internal functions.
-  const InternalFunctionNames& internalFunctionNames() const {
+  /// Returns the names of the internal functions, or nullopt when the process
+  /// registered no internal prefix.
+  const std::optional<InternalFunctionNames>& internalFunctionNames() const {
     return internalFunctionNames_;
   }
 
@@ -626,7 +629,7 @@ class QueryGraphContext {
   v1::Optimization* optimization_{nullptr};
   bool cnamesInExpr_{true};
   FunctionNames functionNames_;
-  InternalFunctionNames internalFunctionNames_;
+  std::optional<InternalFunctionNames> internalFunctionNames_;
 
   std::vector<std::unique_ptr<velox::Variant>> allVariants_;
 

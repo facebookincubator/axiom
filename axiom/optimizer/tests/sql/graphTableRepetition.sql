@@ -411,10 +411,146 @@ SELECT * FROM GRAPH_TABLE (g
     ((x IS Person) -[IS Knows]-> (m IS Person))? (b IS Person)
   COLUMNS (b.name AS b, path_length(p) AS n))
 ----
--- error: Graph path mode on a path with repetition is not supported yet: TRAIL
+-- Every trail from A, with no upper bound on its length although the roads
+-- form cycles: a trail crosses no road twice, so each ends. Through B or C
+-- first, a trail reaches D, then A or E, then the other of B and C or E again
+-- by its loop, then D again, then E and E's loop.
+-- duckdb: VALUES (2, 1), (4, 2), (1, 3), (5, 3), (3, 4), (5, 4), (4, 5), (5, 6), (5, 7), (3, 1), (4, 2), (1, 3), (5, 3), (2, 4), (5, 4), (4, 5), (5, 6), (5, 7)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = TRAIL (a IS Place WHERE a.id = 1) -[IS Road]->+ (b IS Place)
+  COLUMNS (b.id AS b, path_length(p) AS n))
+----
+-- Every acyclic path from A, including the one of no roads: no path returns
+-- to A or takes E's loop.
+-- duckdb: VALUES (1, 0), (2, 1), (3, 1), (4, 2), (4, 2), (5, 3), (5, 3)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = ACYCLIC (a IS Place WHERE a.id = 1) -[IS Road]->* (b IS Place)
+  COLUMNS (b.id AS b, path_length(p) AS n))
+----
+-- Every simple path from A: the acyclic ones, and those that return to A
+-- through B or C and end there.
+-- duckdb: VALUES (2, 1), (3, 1), (4, 2), (4, 2), (5, 3), (5, 3), (1, 3), (1, 3)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = SIMPLE (a IS Place WHERE a.id = 1) -[IS Road]->+ (b IS Place)
+  COLUMNS (b.id AS b, path_length(p) AS n))
+----
+-- Every simple cycle: each place on the cycles through D has one per way
+-- around, and E has its loop.
+-- duckdb: VALUES (1, 3), (1, 3), (2, 3), (3, 3), (4, 3), (4, 3), (5, 1)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = SIMPLE (a IS Place) -[IS Road]->+ (a)
+  COLUMNS (a.id AS a, path_length(p) AS n))
+----
+-- A trail's repetition crosses no road the rest of the trail crosses: after
+-- the road from A to B, the trails from B do not take it again from A.
+-- duckdb: VALUES (4, 2), (1, 3), (5, 3), (3, 4), (5, 4), (4, 5), (5, 6), (5, 7)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = TRAIL (a IS Place WHERE a.id = 1)
+    -[IS Road]-> (b IS Place WHERE b.id = 2)
+    -[IS Road]->+ (c IS Place)
+  COLUMNS (c.id AS c, path_length(p) AS n))
+----
+-- An acyclic path's repetition visits no vertex the rest of the path does:
+-- after A and B, the paths from B do not go on through A.
+-- duckdb: VALUES (4, 2), (5, 3)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = ACYCLIC (a IS Place WHERE a.id = 1)
+    -[IS Road]-> (b IS Place WHERE b.id = 2)
+    -[IS Road]->+ (c IS Place)
+  COLUMNS (c.id AS c, path_length(p) AS n))
+----
+-- Two repetitions of a trail cross no common road: from A to D, then around
+-- back to D, each way to D pairs with the way around through the other of B
+-- and C.
+-- duckdb: VALUES (2, 3), (3, 2)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH TRAIL (a IS Place WHERE a.id = 1)
+    -[s IS Road]->+ (b IS Place WHERE b.id = 4)
+    -[t IS Road]->+ (c IS Place WHERE c.id = 4)
+  COLUMNS (element_at(s.dst, 1) AS x, element_at(t.dst, 2) AS y))
+----
+-- The shortest trail from A to each place.
+-- duckdb: VALUES (2, 1), (3, 1), (4, 2), (1, 3), (5, 3)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = ANY SHORTEST TRAIL (a IS Place WHERE a.id = 1)
+    -[IS Road]->+ (b IS Place)
+  COLUMNS (b.id AS b, path_length(p) AS n))
+----
+-- An acyclic path of two-road hops from A: each reaches D through B or C, and
+-- no hop from D goes on, since one would pass A again and the other E twice.
+-- duckdb: VALUES (2, 4), (3, 4)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = ACYCLIC (a IS Place WHERE a.id = 1)
+    ((x IS Place) -[IS Road]-> (m IS Place) -[IS Road]-> (y IS Place))+
+    (b IS Place)
+  COLUMNS (element_at(m.id, 1) AS m, b.id AS b))
+----
+-- A trail of two-road hops from A crosses no road twice, inside a hop or
+-- across hops: E's loop cannot make a hop by itself twice, and from D each
+-- way back through A takes the road the trail has not crossed.
+-- duckdb: VALUES (4, 2), (3, 4), (5, 4), (5, 6), (4, 2), (2, 4), (5, 4), (5, 6)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = TRAIL (a IS Place WHERE a.id = 1)
+    ((x IS Place) -[IS Road]-> (m IS Place) -[IS Road]-> (y IS Place))+
+    (b IS Place)
+  COLUMNS (b.id AS b, path_length(p) AS n))
+----
+-- An acyclic path with an optional subpath: from E, the road that loops back
+-- to E repeats it, so only the path of no roads remains.
+-- duckdb: VALUES (5, 0)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = ACYCLIC (a IS Place WHERE a.id = 5)
+    ((x IS Place) -[IS Road]-> (y IS Place))? (b IS Place)
+  COLUMNS (b.id AS b, path_length(p) AS n))
+----
+-- Two repetitions of no roads each leave an acyclic path of one vertex: A,
+-- which both ends of the path are. With roads, either would pass A twice.
+-- duckdb: VALUES (1, 1)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH ACYCLIC (a IS Place WHERE a.id = 1)
+    -[IS Road]->* (b IS Place)
+    -[IS Road]->* (c IS Place WHERE c.id = 1)
+  COLUMNS (b.id AS b, c.id AS c))
+----
+-- People and companies share key values, so the vertices an acyclic path
+-- compares differ by table as well: Dave's walk passes Bob, whose key is
+-- Globex's, and still reaches Globex.
+-- duckdb: VALUES ('Carol', 'Acme'), ('Dave', 'Globex')
 WITH ${graph}
 SELECT * FROM GRAPH_TABLE (g
-  MATCH TRAIL (a IS Person) -[IS Knows]->{1,2} (b IS Person)
+  MATCH ACYCLIC (a IS Person WHERE a.name = 'Alice')
+    -[IS Knows]->+ (b IS Person)
+    -[IS WorksAt]-> (c IS Company)
+  COLUMNS (b.name AS b, c.name AS c))
+----
+-- Cities have keys of another type than people, so an acyclic path compares a
+-- city with no person its walk visits: each person's walks start from where
+-- they live, and Dave's city is not listed.
+-- duckdb: VALUES ('Alice', 'Paris', 'Bob'), ('Alice', 'Paris', 'Carol'), ('Alice', 'Paris', 'Dave'), ('Bob', 'Rome', 'Alice'), ('Bob', 'Rome', 'Carol'), ('Bob', 'Rome', 'Dave'), ('Carol', 'Paris', 'Dave')
+WITH ${graph}
+SELECT * FROM GRAPH_TABLE (g
+  MATCH ACYCLIC (c IS City) <-[IS LivesIn]- (a IS Person)
+    -[IS Knows]->+ (b IS Person)
+  COLUMNS (a.name AS a, c.name AS c, b.name AS b))
+----
+-- error: Graph path mode over a repeated pattern whose vertices or edges have keys of different types is not supported yet
+WITH ${graph}
+SELECT * FROM GRAPH_TABLE (g
+  MATCH TRAIL (a IS Person)
+    ((x IS Person) -[IS Knows]-> (y IS Person) -[IS WorksAt]-> (z IS Company))+
+    (b IS Company)
   COLUMNS (b.name AS b))
 ----
 -- A recursive query whose step follows one or two hops from each iteration's

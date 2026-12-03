@@ -214,6 +214,50 @@ The step joins the accumulated walks before it ranks the new ones: each
 iteration shuffles the new walks once, on the vertex they reach, and the
 accumulated walks stay where they are.
 
+## Path modes
+
+A path mode constrains the whole path: `TRAIL` repeats no edge, `ACYCLIC` no
+vertex, and `SIMPLE` no vertex except that the first and the last may be
+equal. Without repetition, the mode is one inequality per pair of the path's
+edges or vertices. With repetition, each walk keeps its own elements distinct,
+and the path's mode predicates compare the rest.
+
+A walk's `Repeat` gets a `distinct`: `edges` for `TRAIL`, `vertices` for
+`ACYCLIC` and `SIMPLE`. The walk visits the edges of its hops, or its vertices
+other than its two ends, including those inside the hops of a repeated
+subpath. The `Repeat` returns only the walks that visit no element twice, and
+outputs the elements they visit as an array, `visited`. A vertex's identity is
+its key, or a ROW of its keys, and includes the table ID when the vertices the
+mode compares come from more than one table, so each walk's identities and the
+path's compare as equal exactly when they are one element.
+
+The mode predicates then run on the path's joined rows, before its selector:
+
+- each two compared elements outside the walks differ, as without repetition,
+  except vertices linked only by walks that all have zero hops, which are one
+  vertex;
+- no compared element outside the walks is among those a walk visited;
+- no two walks visited a common element.
+
+LowerRepeat adds `visited` to the loop's state, and for vertices, the
+identity of the vertex the walk left from. It filters the hop once for the
+elements a hop repeats within itself, since the hop is the same on every
+iteration. The step keeps a joined row when the identities the hop adds are
+not in `visited` and differ from the start vertex, and appends the vertex the
+walk was at and the elements inside the hop. A walk that would repeat an
+element stops at that hop, so a walk has at most as many hops as there are
+elements, and a repetition under a mode other than `WALK` needs no upper
+bound. The session's `recursion_limit` still guards the loop.
+
+Under `SIMPLE`, a walk that spans the whole path may reach the vertex it left
+from, and ends there: the step does not extend a walk with hops that is back
+at its start.
+
+A walk under a mode has no `selection`. Two walks with one search state can
+extend differently, since the one that visited more elements has fewer ways to
+go, so the pruning in [Selectors](#selectors) would drop walks the selector
+needs. The selector ranks the path's matches instead.
+
 ## Rules before the lowering
 
 | Pass | Rule |
@@ -329,13 +373,18 @@ lists every graph query that fails.
   the hop lowers the inner repetition between the subpath's vertices, so the
   hop is itself a `Repeat`, and LowerRepeat turns it into a fixed point inside
   the outer fixed point's step.
-- **Path modes other than `WALK`.** `TRAIL` and `ACYCLIC` extend the same
-  `FixedPoint`: the state carries an array of visited edge or vertex
-  identities, and the step keeps only rows that revisit none.
 - **A walk to one target that stops once it reaches it.** The loop needs a
   stop condition on the state, which `convergence` carries.
 
 ## Follow-ups
+
+- **Selectors over a mode that adds nothing.** A shortest walk between two
+  vertices never repeats a vertex, so `ANY SHORTEST` or `ALL SHORTEST` over a
+  path that is one repetition between its endpoints, with `minHops` of at most
+  1, could keep the walk's selection under `TRAIL` or `ACYCLIC`.
+- **Stopping walks at the path's other elements.** A walk could start with
+  the path's earlier elements in `visited`, and stop at them rather than be
+  filtered after.
 
 - **A visited set that grows in place.** The step's anti-join rebuilds a hash
   table over the search states of every walk accumulated so far, each

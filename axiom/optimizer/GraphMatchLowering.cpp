@@ -219,6 +219,7 @@ std::optional<Translated> Translator::GraphMatchLowering::lower(
   connect();
   walked_.assign(repetitions_.size(), false);
   hopCounts_.assign(repetitions_.size(), nullptr);
+  visited_.assign(repetitions_.size(), nullptr);
   buildHops();
 
   // Paths that share no name join with a cross product: no connection links
@@ -412,6 +413,11 @@ Translator::GraphMatchLowering::fold() {
       elements_[repetition.first].needsIdentity = true;
       elements_[repetition.last].needsIdentity = true;
     }
+    // A trail's walks visit their edges' identities.
+    if (repetition.edge.has_value() &&
+        paths_[repetition.path].comparesEdges()) {
+      elements_[*repetition.edge].needsIdentity = true;
+    }
   }
   // The edges at each vertex's ends, one entry per end.
   std::vector<std::vector<size_t>> edgesAt(elements_.size());
@@ -497,15 +503,12 @@ void Translator::GraphMatchLowering::addPath(
   Path& pathInfo = paths_.emplace_back();
   pathInfo.selector = path.selector;
   pathInfo.repeats = hasWalkRepetition(path.terms);
-  VELOX_NYI_CHECK(
-      !pathInfo.repeats || path.mode == lp::GraphPathMode::kWalk,
-      "Graph path mode on a path with repetition is not supported yet: {}",
-      lp::GraphPathModeName::toName(path.mode));
   VELOX_USER_CHECK(
       !hasUnboundedRepetition(path.terms) ||
-          selectionOf(path.selector).has_value(),
+          selectionOf(path.selector).has_value() ||
+          path.mode != lp::GraphPathMode::kWalk,
       "Graph repetition without an upper bound must be under a selector "
-      "other than ALL");
+      "other than ALL or a path mode other than WALK");
   pathInfo.mode = path.mode;
 
   TermCursor cursor{.path = pathIndex, .predicates = &pathInfo.predicates};
@@ -571,6 +574,9 @@ void Translator::GraphMatchLowering::addVertex(
   }
   if (cursor.pendingRepetition.has_value()) {
     cursor.pendingRepetition->to = index;
+    VELOX_CHECK_EQ(
+        cursor.pendingRepetition->verticesEnd,
+        paths_[cursor.path].vertices.size() - 1);
     repetitions_.push_back(std::move(*cursor.pendingRepetition));
     cursor.pendingRepetition.reset();
   }
@@ -614,6 +620,7 @@ void Translator::GraphMatchLowering::addEdge(
 
   edgeAt(index).repeated = true;
   elements_[index].inRepetition = true;
+  const auto& path = paths_[cursor.path];
   cursor.pendingRepetition = Repetition{
       .from = *cursor.vertex,
       .edge = index,
@@ -621,7 +628,11 @@ void Translator::GraphMatchLowering::addEdge(
       .minHops = toHops(repetition->min),
       .maxHops = maxHopsOf(*repetition),
       .path = cursor.path,
-      .lengthNames = cursor.lengthNames};
+      .lengthNames = cursor.lengthNames,
+      .verticesBegin = path.vertices.size(),
+      .verticesEnd = path.vertices.size(),
+      .edgesBegin = path.edges.size(),
+      .edgesEnd = path.edges.size()};
   if (edge.predicate() != nullptr) {
     cursor.pendingRepetition->predicates.push_back(edge.predicate().get());
   }
@@ -696,8 +707,13 @@ void Translator::GraphMatchLowering::addRepeatedSubpath(
     pending.predicates.push_back(subpath.predicate().get());
   }
   const auto numElements = elements_.size();
+  const auto& path = paths_[cursor.path];
+  pending.verticesBegin = path.vertices.size();
+  pending.edgesBegin = path.edges.size();
   TermCursor inner{.path = cursor.path, .predicates = &pending.predicates};
   addTerms(terms, inner);
+  pending.verticesEnd = path.vertices.size();
+  pending.edgesEnd = path.edges.size();
   pending.first = inner.first.value();
   pending.last = inner.vertex.value();
   pending.edgesPerHop = inner.numEdges;
@@ -1562,34 +1578,179 @@ std::set<size_t> Translator::GraphMatchLowering::componentPaths(
 
 std::span<const size_t> Translator::GraphMatchLowering::Path::comparedElements()
     const {
-  switch (mode) {
-    case lp::GraphPathMode::kWalk:
-      return {};
-    case lp::GraphPathMode::kTrail:
-      return edges;
-    case lp::GraphPathMode::kAcyclic:
-    case lp::GraphPathMode::kSimple:
-      return vertices;
+  if (comparesEdges()) {
+    return edges;
   }
-  VELOX_UNREACHABLE();
+  if (comparesVertices()) {
+    return vertices;
+  }
+  return {};
 }
 
 ExprVector Translator::GraphMatchLowering::modePredicates(
-    const Path& path) const {
+    size_t pathIndex) const {
+  const auto& path = paths_[pathIndex];
   const auto elements = path.comparedElements();
+  const bool comparesVertices = path.comparesVertices();
+  std::vector<size_t> walks;
+  for (size_t i = 0; i < repetitions_.size(); ++i) {
+    if (repetitions_[i].path == pathIndex) {
+      walks.push_back(i);
+    }
+  }
+  // Returns the walks that link the vertices at positions 'i' and 'j' with
+  // nothing else between them, or nullopt if anything else is between.
+  const auto walksBetween =
+      [&](size_t i, size_t j) -> std::optional<std::vector<size_t>> {
+    std::vector<size_t> between;
+    auto position = i;
+    while (position < j) {
+      const auto it =
+          std::find_if(walks.begin(), walks.end(), [&](size_t walk) {
+            return repetitions_[walk].verticesBegin == position + 1;
+          });
+      if (it == walks.end()) {
+        return std::nullopt;
+      }
+      between.push_back(*it);
+      position = repetitions_[*it].verticesEnd;
+    }
+    return between;
+  };
+
+  auto& factory = translator_.exprFactory_;
   ExprVector conjuncts;
   for (size_t i = 0; i < elements.size(); ++i) {
+    if (elements_[elements[i]].inRepetition) {
+      continue;
+    }
     for (size_t j = i + 1; j < elements.size(); ++j) {
-      if (path.mode == lp::GraphPathMode::kSimple && i == 0 &&
-          j == elements.size() - 1) {
+      if (elements_[elements[j]].inRepetition ||
+          (path.mode == lp::GraphPathMode::kSimple && i == 0 &&
+           j == elements.size() - 1)) {
         continue;
       }
-      if (auto distinct = makeDistinct(elements[i], elements[j])) {
-        conjuncts.push_back(distinct);
+      ExprCP distinct = makeDistinct(elements[i], elements[j]);
+      if (distinct == nullptr) {
+        continue;
+      }
+      // Vertices linked only by walks are one vertex when every walk between
+      // them has zero hops. A walk with hops keeps its own ends apart.
+      const auto between = comparesVertices
+          ? walksBetween(i, j)
+          : std::optional<std::vector<size_t>>{};
+      if (between.has_value() && between->size() == 1) {
+        continue;
+      }
+      if (between.has_value()) {
+        ExprVector zeroHops;
+        for (const auto walk : *between) {
+          VELOX_CHECK_NOT_NULL(hopCounts_[walk]);
+          zeroHops.push_back(factory.makeEq(hopCounts_[walk], bigint(0)));
+        }
+        distinct = factory.makeOr(distinct, factory.andAll(zeroHops));
+      }
+      conjuncts.push_back(distinct);
+    }
+  }
+
+  const bool withTableId = !walks.empty() && modeComparesTableIds(pathIndex);
+  for (size_t i = 0; i < walks.size(); ++i) {
+    ExprCP visited = visited_[walks[i]];
+    if (visited == nullptr) {
+      continue;
+    }
+    // The walk itself visits neither of its ends. Identities of different
+    // types come from different tables, so they differ.
+    const auto& walk = repetitions_[walks[i]];
+    const auto& visitedType = *visited->value().type;
+    for (size_t k = 0; k < elements.size(); ++k) {
+      if (elements_[elements[k]].inRepetition ||
+          (comparesVertices &&
+           (k + 1 == walk.verticesBegin || k == walk.verticesEnd))) {
+        continue;
+      }
+      ExprCP identity = modeIdentity(elements[k], withTableId);
+      if (identity->value().type->equivalent(*visitedType.childAt(0))) {
+        conjuncts.push_back(
+            factory.makeNot(factory.makeArrayContains(visited, identity)));
+      }
+    }
+    for (size_t j = i + 1; j < walks.size(); ++j) {
+      ExprCP other = visited_[walks[j]];
+      if (other != nullptr && other->value().type->equivalent(visitedType)) {
+        conjuncts.push_back(
+            factory.makeNot(factory.makeArraysOverlap(visited, other)));
       }
     }
   }
   return conjuncts;
+}
+
+bool Translator::GraphMatchLowering::modeComparesTableIds(
+    size_t pathIndex) const {
+  const auto& path = paths_[pathIndex];
+  folly::F14FastSet<int32_t> tableIds;
+  for (const auto element : path.comparedElements()) {
+    elements_[element].collectTableIds(tableIds);
+  }
+  for (const auto& repetition : repetitions_) {
+    if (repetition.path != pathIndex || repetition.maxHops == 0) {
+      continue;
+    }
+    if (path.comparesEdges()) {
+      if (repetition.edge.has_value()) {
+        elements_[*repetition.edge].collectTableIds(tableIds);
+      }
+    } else {
+      collectHopTableIds(repetition, tableIds, tableIds);
+    }
+  }
+  return tableIds.size() > 1;
+}
+
+ExprCP Translator::GraphMatchLowering::modeIdentity(
+    size_t element,
+    bool withTableId) const {
+  return translator_.exprFactory_.makeComposite(
+      identityOf(element, withTableId));
+}
+
+std::optional<Repeat::Distinct> Translator::GraphMatchLowering::distinctOf(
+    const Repetition& repetition) const {
+  const auto& path = paths_[repetition.path];
+  const bool withTableId = modeComparesTableIds(repetition.path);
+  Repeat::Distinct distinct;
+  switch (path.mode) {
+    case lp::GraphPathMode::kWalk:
+      return std::nullopt;
+    case lp::GraphPathMode::kTrail:
+      distinct.kind = Repeat::Distinct::Kind::kEdges;
+      if (repetition.edge.has_value()) {
+        distinct.hopElements.push_back(
+            modeIdentity(*repetition.edge, withTableId));
+      }
+      for (auto i = repetition.edgesBegin; i < repetition.edgesEnd; ++i) {
+        distinct.hopElements.push_back(
+            modeIdentity(path.edges[i], withTableId));
+      }
+      return distinct;
+    case lp::GraphPathMode::kAcyclic:
+    case lp::GraphPathMode::kSimple:
+      distinct.kind = Repeat::Distinct::Kind::kVertices;
+      // The subpath's first and last vertices are the hop's ends.
+      for (auto i = repetition.verticesBegin + 1;
+           i + 1 < repetition.verticesEnd;
+           ++i) {
+        distinct.hopElements.push_back(
+            modeIdentity(path.vertices[i], withTableId));
+      }
+      distinct.closes = path.mode == lp::GraphPathMode::kSimple &&
+          repetition.verticesBegin == 1 &&
+          repetition.verticesEnd == path.vertices.size() - 1;
+      return distinct;
+  }
+  VELOX_UNREACHABLE();
 }
 
 ExprCP FOLLY_NULLABLE
@@ -1665,18 +1826,14 @@ NodeCP Translator::GraphMatchLowering::limitMatches(
   substitute(ranked.substitutions);
   return filter(
       node,
-      {factory.makeLessThanOrEqual(
-          rank,
-          factory.makeLiteral(
-              velox::Variant(selector.count.value_or(1)),
-              toType(velox::BIGINT())))});
+      {factory.makeLessThanOrEqual(rank, bigint(selector.count.value_or(1)))});
 }
 
 NodeCP Translator::GraphMatchLowering::lowerComponent(
     const std::vector<size_t>& component) {
   auto pathPredicates = [&](size_t path) {
     auto conjuncts = translatePredicates(paths_[path].predicates, path);
-    appendAll(conjuncts, modePredicates(paths_[path]));
+    appendAll(conjuncts, modePredicates(path));
     return conjuncts;
   };
 
@@ -1839,8 +1996,7 @@ Translator::GraphMatchLowering::walk(size_t index, NodeCP start, NodeCP end) {
   const auto& repetition = repetitions_[index];
   auto keys = walkKeys(repetition);
   if (repetition.maxHops == 0) {
-    hopCounts_[index] = translator_.exprFactory_.makeLiteral(
-        velox::Variant(int64_t{0}), toType(velox::BIGINT()));
+    hopCounts_[index] = bigint(0);
     return walkZeroHops(std::move(keys), start, end);
   }
   ColumnVector outputColumns = start->outputColumns();
@@ -1853,6 +2009,24 @@ Translator::GraphMatchLowering::walk(size_t index, NodeCP start, NodeCP end) {
   sourceColumns.push_back(hopCount);
   outputColumns.push_back(hopCount);
   hopCounts_[index] = hopCount;
+
+  auto distinct = distinctOf(repetition);
+  if (distinct.has_value()) {
+    for (ExprCP element : distinct->hopElements) {
+      VELOX_NYI_CHECK(
+          element->value().type->equivalent(
+              *distinct->identityType(keys.start)),
+          "Graph path mode over a repeated pattern whose vertices or edges "
+          "have keys of different types is not supported yet");
+    }
+    distinct->visited = Column::create(
+        "visited",
+        Value(toType(
+            velox::ARRAY(toTypePtr(distinct->identityType(keys.start))))));
+    sourceColumns.push_back(distinct->visited);
+    outputColumns.push_back(distinct->visited);
+    visited_[index] = distinct->visited;
+  }
 
   if (repetition.optional) {
     addHopValues(repetition, sourceColumns, outputColumns);
@@ -1873,7 +2047,12 @@ Translator::GraphMatchLowering::walk(size_t index, NodeCP start, NodeCP end) {
       .outputColumns = std::move(outputColumns),
       .sourceColumns = std::move(sourceColumns),
       .hopCount = hopCount,
-      .selection = selectionOf(paths_[repetition.path].selector),
+      // A walk's mode drops walks that a selection keeps, so the selection
+      // applies to the path's matches only.
+      .selection = distinct.has_value()
+          ? std::nullopt
+          : selectionOf(paths_[repetition.path].selector),
+      .distinct = std::move(distinct),
   });
 }
 
@@ -1957,14 +2136,16 @@ ExprCP Translator::GraphMatchLowering::groupRow(
       std::move(fields), toType(type));
 }
 
+ExprCP Translator::GraphMatchLowering::bigint(int64_t value) const {
+  return translator_.exprFactory_.makeLiteral(
+      velox::Variant(value), toType(velox::BIGINT()));
+}
+
 ExprCP Translator::GraphMatchLowering::pathLength(const PathLength& length) {
   auto& factory = translator_.exprFactory_;
-  const auto literal = [&](int64_t value) {
-    return factory.makeLiteral(velox::Variant(value), toType(velox::BIGINT()));
-  };
   ExprVector terms;
   if (length.edges != 0) {
-    terms.push_back(literal(length.edges));
+    terms.push_back(bigint(length.edges));
   }
   for (const auto i : length.repetitions) {
     VELOX_CHECK_NOT_NULL(hopCounts_[i]);
@@ -1974,7 +2155,7 @@ ExprCP Translator::GraphMatchLowering::pathLength(const PathLength& length) {
     }
   }
   if (terms.empty()) {
-    return literal(0);
+    return bigint(0);
   }
   ExprCP sum = terms.front();
   for (size_t i = 1; i < terms.size(); ++i) {
@@ -1988,7 +2169,9 @@ Translator::GraphMatchLowering::walkKeys(const Repetition& repetition) const {
   // Two vertex tables can hold the same key, so the identity a walk follows
   // includes the table ID wherever the walk's vertices can come from more than
   // one table: the tables a hop leaves from or reaches, and the ends' tables,
-  // which a walk of zero hops compares directly.
+  // which a walk of zero hops compares directly. Under a mode that compares
+  // vertices, the walk visits identities the mode compares, so they include the
+  // table ID when the mode's do.
   folly::F14FastSet<int32_t> tableIds;
   if (repetition.maxHops != 0) {
     collectHopTableIds(repetition, tableIds, tableIds);
@@ -1996,7 +2179,9 @@ Translator::GraphMatchLowering::walkKeys(const Repetition& repetition) const {
   for (size_t vertex : {repetition.from, repetition.to}) {
     elements_[vertex].collectTableIds(tableIds);
   }
-  const bool withTableId = tableIds.size() > 1;
+  const bool withTableId = tableIds.size() > 1 ||
+      (paths_[repetition.path].comparesVertices() &&
+       modeComparesTableIds(repetition.path));
   WalkKeys keys{
       .start = identityOf(repetition.from, withTableId),
       .end = identityOf(repetition.to, withTableId),
@@ -2102,9 +2287,11 @@ void Translator::GraphMatchLowering::substitute(
     translator_.applySubstitutions(substitutions, connection.leftKeys);
     translator_.applySubstitutions(substitutions, connection.rightKeys);
   }
-  for (auto& hopCount : hopCounts_) {
-    if (hopCount != nullptr) {
-      hopCount = translator_.substitute(substitutions, hopCount);
+  for (auto* exprs : {&hopCounts_, &visited_}) {
+    for (auto& expr : *exprs) {
+      if (expr != nullptr) {
+        expr = translator_.substitute(substitutions, expr);
+      }
     }
   }
 }

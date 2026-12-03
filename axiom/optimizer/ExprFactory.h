@@ -94,6 +94,14 @@ class ExprFactory {
   /// entry.
   ExprCP makeArrayPrepend(ExprCP element, ExprCP array);
 
+  /// Builds true if an entry of 'array' equals 'element', comparing NULL as a
+  /// value.
+  ExprCP makeArrayContains(ExprCP array, ExprCP element);
+
+  /// Builds true if an entry of 'lhs' equals an entry of 'rhs', comparing NULL
+  /// as a value.
+  ExprCP makeArraysOverlap(ExprCP lhs, ExprCP rhs);
+
   /// Builds `value IN (values...)` over constants, with 'values' of the type
   /// of 'value', in canonical form:
   /// - Duplicate values are dropped.
@@ -140,6 +148,14 @@ class ExprFactory {
 
   /// Builds a ROW of type 'rowType' with one field per argument.
   ExprCP makeRowConstructor(ExprVector arguments, TypeCP rowType);
+
+  /// Builds 'fields' as one value: the field itself when there is one, else a
+  /// ROW of them with unnamed fields. Fields of equal types give values of
+  /// equal types.
+  ExprCP makeComposite(const ExprVector& fields);
+
+  /// Returns the type of `makeComposite(fields)`.
+  static TypeCP compositeType(const ExprVector& fields);
 
   /// Builds the BERNOULLI sampling predicate `rand() < fraction`, where
   /// 'fraction' is in [0, 1). The `rand()` call is non-deterministic, so it is
@@ -262,14 +278,6 @@ class ExprFactory {
  private:
   // Builds a BOOLEAN-typed (cardinality 2) call; see makeCall.
   ExprCP makeBooleanCall(Name name, ExprVector arguments, bool specialForm);
-
-  // Builds a call to the internal function 'name', which 'caller' needs.
-  // Fails when the process registered no internal function prefix.
-  ExprCP makeInternalCall(
-      Name name,
-      std::string_view caller,
-      Value value,
-      ExprVector arguments);
 
   Builder& builder_;
 };

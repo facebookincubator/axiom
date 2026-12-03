@@ -545,6 +545,10 @@ class Printer : public NodeVisitor {
     if (const auto& selection = node.selection()) {
       bounds += fmt::format(" {} {}", selection->kind, selection->count);
     }
+    if (const auto& distinct = node.distinct()) {
+      bounds += fmt::format(
+          " distinct {}{}", distinct->kind, distinct->closes ? " closes" : "");
+    }
     header(ctx, node, bounds);
     const auto pad = spaces(ctx.indent + 2);
     ctx.out << pad << "startKeys: " << formatExprs(node.startKeys()) << '\n';
@@ -554,6 +558,11 @@ class Printer : public NodeVisitor {
             << "hopDestinationKeys: " << formatExprs(node.hopDestinationKeys())
             << '\n';
     ctx.out << pad << "endKeys: " << formatExprs(node.endKeys()) << '\n';
+    if (node.distinct().has_value() && !node.distinct()->hopElements.empty()) {
+      ctx.out << pad
+              << "hopElements: " << formatExprs(node.distinct()->hopElements)
+              << '\n';
+    }
     IndentGuard guard(ctx);
     ctx.out << spaces(ctx.indent) << "start:\n";
     node.start()->accept(*this, ctx);
