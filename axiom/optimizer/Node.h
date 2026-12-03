@@ -3810,7 +3810,7 @@ using FixedPointCP = const FixedPoint*;
 ///   read `end`, or `start` when `end` is null.
 /// - `0 <= minHops <= maxHops`, and not `minHops = maxHops = 1`: exactly one
 ///   hop is a plain join. An unset `maxHops` is no upper bound, and then
-///   `selection` is set.
+///   `selection` or `distinct` is set.
 /// - `outputColumns` carry `effectiveSourceColumns()` by position. A source
 ///   from `start` or `end` keeps its identity. A source from `hop` gives a
 ///   fresh output of one of two kinds:
@@ -3822,9 +3822,14 @@ using FixedPointCP = const FixedPoint*;
 /// - `hopCount`, when set, is an output that supplies itself: the walk's number
 ///   of hops, a BIGINT.
 /// - `selection.count`, when set, is positive.
+/// - `selection` and `distinct` are not both set.
+/// - `distinct.visited`, when set, is an output that supplies itself.
+/// - `distinct`'s hop elements and the entries of `visited` have one identity
+///   type: for vertices, that of the keys (see `Distinct`).
 ///
 /// With a `selection`, a `Repeat` returns a subset of these walks; see
-/// `Selection`.
+/// `Selection`. With a `distinct`, it returns only the walks that repeat no
+/// edge, or no vertex; see `Distinct`.
 class Repeat : public Node {
  public:
   /// Which walks a `Repeat` must return. Walks that output the same values of
@@ -3854,6 +3859,45 @@ class Repeat : public Node {
     bool operator==(const Selection&) const = default;
   };
 
+  /// The elements a walk must not repeat, as a path mode requires. A vertex's
+  /// identity is its key, or a ROW of its keys when there are several (see
+  /// `ExprFactory::makeComposite`); an edge's identity is any one value.
+  ///
+  /// For example, `TRAIL (a) -[e IS Knows]->+ (b)` gives `kEdges` with the
+  /// identity of `e` as the one hop element, so the `Repeat` returns the walks
+  /// that cross no Knows row twice. Since each hop adds an element no earlier
+  /// hop added, a walk has at most as many hops as there are elements, so
+  /// `maxHops` may be unset.
+  struct Distinct {
+    enum class Kind {
+      /// No two of the walk's edges are equal.
+      kEdges,
+      /// No two of the walk's vertices are equal.
+      kVertices,
+    };
+
+    AXIOM_DECLARE_EMBEDDED_ENUM_NAME(Kind);
+
+    Kind kind{Kind::kEdges};
+    /// The identities each hop adds, other than its two vertices, read `hop`:
+    /// - `kEdges`: each edge the hop crosses;
+    /// - `kVertices`: each vertex inside the hop, of a repeated subpath.
+    ExprVector hopElements;
+    /// `kVertices` only: the walk may reach the vertex it leaves from, and
+    /// ends there, as a path whose first and last vertex may be equal does.
+    bool closes{false};
+    /// The output that holds the walk's elements, if any: an array of their
+    /// identities, in no particular order. `kEdges`: every edge. `kVertices`:
+    /// every vertex other than the first and the last.
+    ColumnCP visited{nullptr};
+
+    /// Returns the type of the identities: of 'keys', a walk's vertex keys,
+    /// for `kVertices`, and of the hop elements for `kEdges`.
+    TypeCP identityType(const ExprVector& keys) const;
+
+    bool operator==(const Distinct&) const = default;
+  };
+
   struct Key {
     NodeCP start;
     NodeCP hop;
@@ -3874,6 +3918,8 @@ class Repeat : public Node {
     ColumnCP hopCount{nullptr};
     /// Which walks to return, if not all.
     std::optional<Selection> selection;
+    /// The elements the walks must not repeat, if any.
+    std::optional<Distinct> distinct;
 
     /// Returns the explicit sources, or the outputs for a pass-through schema.
     const ColumnVector& effectiveSourceColumns() const {
@@ -3897,6 +3943,9 @@ class Repeat : public Node {
   };
 
   explicit Repeat(const Key& key);
+
+  /// The key this node was built from.
+  Key key() const;
 
   NodeCP start() const {
     return inputs_[0];
@@ -3955,6 +4004,11 @@ class Repeat : public Node {
     return selection_;
   }
 
+  /// The elements the walks must not repeat, if any; see `Distinct`.
+  const std::optional<Distinct>& distinct() const {
+    return distinct_;
+  }
+
   std::span<const NodeCP> inputs() const override {
     return inputs_;
   }
@@ -3977,6 +4031,7 @@ class Repeat : public Node {
   const ColumnVector sourceColumns_;
   const ColumnCP hopCount_;
   const std::optional<Selection> selection_;
+  const std::optional<Distinct> distinct_;
 };
 
 using RepeatCP = const Repeat*;
@@ -3989,4 +4044,7 @@ AXIOM_ENUM_FORMATTER(facebook::axiom::optimizer::FixedPointMode);
 AXIOM_ENUM_FORMATTER(facebook::axiom::optimizer::Placement);
 AXIOM_EMBEDDED_ENUM_FORMATTER(
     facebook::axiom::optimizer::Repeat::Selection,
+    Kind);
+AXIOM_EMBEDDED_ENUM_FORMATTER(
+    facebook::axiom::optimizer::Repeat::Distinct,
     Kind);

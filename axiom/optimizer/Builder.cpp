@@ -35,6 +35,14 @@ Builder::Builder()
   }
 }
 
+const InternalFunctionNames& Builder::internalFunctionNames() const {
+  VELOX_USER_CHECK(
+      internalFunctionNames_.has_value(),
+      "Plan requires the internal function prefix: "
+      "FunctionRegistry::registerInternalPrefix");
+  return *internalFunctionNames_;
+}
+
 const connector::DeleteLayout* Builder::takeDeleteLayout(
     connector::DeleteLayout layout) {
   return &deleteLayouts_.emplace_back(std::move(layout));

@@ -1108,6 +1108,13 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
   key.hopSourceKeys = hop.substitutions.apply(key.hopSourceKeys, exprs_);
   key.hopDestinationKeys =
       hop.substitutions.apply(key.hopDestinationKeys, exprs_);
+  const ExprVector noElements;
+  if (key.distinct.has_value()) {
+    key.distinct->hopElements =
+        hop.substitutions.apply(key.distinct->hopElements, exprs_);
+  }
+  const ExprVector& hopElements =
+      key.distinct.has_value() ? key.distinct->hopElements : noElements;
   key.endKeys = (end.has_value() ? end->substitutions : start.substitutions)
                     .apply(key.endKeys, exprs_);
 
@@ -1139,8 +1146,10 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
   } else {
     key.start = sideLayout(key.start, start, {&key.startKeys, &key.endKeys});
   }
-  key.hop =
-      sideLayout(key.hop, hop, {&key.hopSourceKeys, &key.hopDestinationKeys});
+  key.hop = sideLayout(
+      key.hop,
+      hop,
+      {&key.hopSourceKeys, &key.hopDestinationKeys, &hopElements});
   return {builder_.make<Repeat>(key), {}};
 }
 

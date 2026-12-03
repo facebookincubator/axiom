@@ -288,6 +288,13 @@ class Translator::GraphMatchLowering {
     // Names of the subpaths the repetition is in, whose lengths count its
     // hops.
     std::vector<std::string> lengthNames;
+    // Positions in the path's vertices and edges of the patterns inside a
+    // subpath's hop: [verticesBegin, verticesEnd) and [edgesBegin, edgesEnd).
+    // 'from' is at verticesBegin - 1 and 'to' at verticesEnd.
+    size_t verticesBegin{0};
+    size_t verticesEnd{0};
+    size_t edgesBegin{0};
+    size_t edgesEnd{0};
 
     // Returns the elements one hop binds: the edge, or the elements inside.
     std::vector<size_t> hopElements() const {
@@ -345,6 +352,18 @@ class Translator::GraphMatchLowering {
     logical_plan::GraphPathMode mode{logical_plan::GraphPathMode::kWalk};
     std::vector<size_t> vertices;
     std::vector<size_t> edges;
+
+    // True if the mode compares the path's edges: a trail.
+    bool comparesEdges() const {
+      return mode == logical_plan::GraphPathMode::kTrail;
+    }
+
+    // True if the mode compares the path's vertices: an acyclic or simple
+    // path.
+    bool comparesVertices() const {
+      return mode == logical_plan::GraphPathMode::kAcyclic ||
+          mode == logical_plan::GraphPathMode::kSimple;
+    }
 
     // Returns the elements the mode compares: the edges of a trail, or the
     // vertices of an acyclic or simple path. See modePredicates for which
@@ -582,9 +601,26 @@ class Translator::GraphMatchLowering {
   // identities for a walk of zero hops. Fails if their types differ.
   WalkKeys walkKeys(const Repetition& repetition) const;
 
+  // True if the identities the mode of the path at 'pathIndex' compares
+  // include the table ID: the vertices or edges it compares, inside walks or
+  // not, can come from more than one table.
+  bool modeComparesTableIds(size_t pathIndex) const;
+
+  // Returns the identity of 'element' as the mode of a path compares it: one
+  // value, as the walks of the path visit them.
+  ExprCP modeIdentity(size_t element, bool withTableId) const;
+
+  // Returns the elements the walks of 'repetition' must not repeat under its
+  // path's mode, or nullopt for a walk.
+  std::optional<Repeat::Distinct> distinctOf(
+      const Repetition& repetition) const;
+
   // Returns 'length' as an expression: the edges outside repetitions plus the
   // edges on each walk's hops.
   ExprCP pathLength(const PathLength& length);
+
+  // Returns 'value' as a BIGINT literal.
+  ExprCP bigint(int64_t value) const;
 
   // Returns the walks of the repetition at 'index' between the rows of 'start',
   // which holds its 'from' vertex, and 'end', which holds its 'to' vertex. A
@@ -664,9 +700,14 @@ class Translator::GraphMatchLowering {
   // holds: element columns and rows, and connection keys.
   void substitute(const PlanSubstitutions& substitutions);
 
-  // Returns the conditions the mode of 'path' puts on its elements: each two
-  // compared elements differ, except a simple path's first and last vertices.
-  ExprVector modePredicates(const Path& path) const;
+  // Returns the conditions the mode of the path at 'pathIndex' puts on its
+  // elements, beyond those each walk keeps (see Repeat::Distinct):
+  // - each two compared elements outside walks differ, except a simple path's
+  //   first and last vertices, and vertices linked only by walks that all have
+  //   zero hops, which are one vertex;
+  // - no compared element outside walks is among those a walk visited;
+  // - no two walks visited a common element.
+  ExprVector modePredicates(size_t pathIndex) const;
 
   // Returns a condition that elements 'lhs' and 'rhs' differ, or nullptr when
   // their tables cannot hold one element. Elements that each match one table
@@ -720,6 +761,10 @@ class Translator::GraphMatchLowering {
 
   // Number of hops of each walk, by repetition index, once it is walked.
   std::vector<ExprCP> hopCounts_;
+
+  // The identities each walk visited, by repetition index, once it is walked,
+  // for a path with a mode.
+  std::vector<ExprCP> visited_;
 
   // The properties the outputs read, by pattern name.
   folly::F14FastMap<std::string, folly::F14FastSet<std::string>> propertyReads_;

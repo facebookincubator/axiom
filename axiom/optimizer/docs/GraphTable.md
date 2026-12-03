@@ -158,7 +158,7 @@ Each fails with an error that names it:
 
 - Repeated or optional subpaths that start or end with an edge pattern.
 - A repetition or an optional subpath inside a repeated or optional subpath.
-- Path modes other than `WALK` on a path with repetition or on a subpath.
+- Path modes other than `WALK` on a subpath.
 - The length of a named optional subpath.
 - A vertex whose tables have keys of different types where its identity is
   compared.

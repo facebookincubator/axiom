@@ -141,41 +141,41 @@ ExprCP ExprFactory::makeLessThan(ExprCP lhs, ExprCP rhs) {
 ExprCP ExprFactory::makeBigintAdd(ExprCP lhs, ExprCP rhs) {
   VELOX_CHECK_EQ(lhs->value().type->kind(), velox::TypeKind::BIGINT);
   VELOX_CHECK_EQ(rhs->value().type->kind(), velox::TypeKind::BIGINT);
-  return makeInternalCall(
+  return makeCall(
       builder_.internalFunctionNames().bigintAdd,
-      "makeBigintAdd",
       Value(lhs->value().type),
-      {lhs, rhs});
+      {lhs, rhs},
+      /*specialForm=*/false);
 }
 
 ExprCP ExprFactory::makeArrayAppend(ExprCP array, ExprCP element) {
-  return makeInternalCall(
+  return makeCall(
       builder_.internalFunctionNames().arrayAppend,
-      "makeArrayAppend",
       Value(array->value().type),
-      {array, element});
+      {array, element},
+      /*specialForm=*/false);
 }
 
 ExprCP ExprFactory::makeArrayPrepend(ExprCP element, ExprCP array) {
-  return makeInternalCall(
+  return makeCall(
       builder_.internalFunctionNames().arrayPrepend,
-      "makeArrayPrepend",
       Value(array->value().type),
-      {element, array});
+      {element, array},
+      /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeInternalCall(
-    Name name,
-    std::string_view caller,
-    Value value,
-    ExprVector arguments) {
-  VELOX_USER_CHECK_NOT_NULL(
-      name,
-      "ExprFactory::{} requires the internal function prefix: "
-      "FunctionRegistry::registerInternalPrefix",
-      caller);
-  return makeCall(
-      name, std::move(value), std::move(arguments), /*specialForm=*/false);
+ExprCP ExprFactory::makeArrayContains(ExprCP array, ExprCP element) {
+  return makeBooleanCall(
+      builder_.internalFunctionNames().arrayContains,
+      {array, element},
+      /*specialForm=*/false);
+}
+
+ExprCP ExprFactory::makeArraysOverlap(ExprCP lhs, ExprCP rhs) {
+  return makeBooleanCall(
+      builder_.internalFunctionNames().arraysOverlap,
+      {lhs, rhs},
+      /*specialForm=*/false);
 }
 
 ExprCP ExprFactory::makeIn(ExprCP value, std::vector<velox::Variant> values) {
@@ -309,6 +309,27 @@ ExprCP ExprFactory::makeRowConstructor(ExprVector arguments, TypeCP rowType) {
       Value(rowType),
       std::move(arguments),
       /*specialForm=*/true);
+}
+
+ExprCP ExprFactory::makeComposite(const ExprVector& fields) {
+  VELOX_CHECK(!fields.empty());
+  if (fields.size() == 1) {
+    return fields.front();
+  }
+  return makeRowConstructor(fields, compositeType(fields));
+}
+
+TypeCP ExprFactory::compositeType(const ExprVector& fields) {
+  VELOX_CHECK(!fields.empty());
+  if (fields.size() == 1) {
+    return fields.front()->value().type;
+  }
+  std::vector<velox::TypePtr> types;
+  types.reserve(fields.size());
+  for (ExprCP field : fields) {
+    types.push_back(toTypePtr(field->value().type));
+  }
+  return toType(velox::ROW(std::move(types)));
 }
 
 ExprCP ExprFactory::makeSamplePredicate(double fraction) {
