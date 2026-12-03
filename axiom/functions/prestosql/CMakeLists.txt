@@ -14,4 +14,13 @@
 
 add_library(axiom_functions_prestosql PrestoFunctions.cpp)
 
-target_link_libraries(axiom_functions_prestosql axiom_optimizer_core velox_vector_index fmt::fmt)
+target_link_libraries(
+  axiom_functions_prestosql
+  axiom_optimizer_core
+  velox_aggregates
+  velox_core
+  velox_functions_prestosql
+  velox_vector_index
+  velox_window
+  fmt::fmt
+)

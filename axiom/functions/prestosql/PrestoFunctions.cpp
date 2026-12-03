@@ -21,6 +21,10 @@
 #include <fmt/format.h>
 
 #include "velox/common/vectorindex/FaissLocalVectorIndex.h"
+#include "velox/core/QueryConfig.h"
+#include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
+#include "velox/functions/prestosql/registration/RegistrationFunctions.h"
+#include "velox/functions/prestosql/window/WindowFunctionsRegistration.h"
 
 namespace facebook::axiom::functions::prestosql {
 
@@ -233,6 +237,26 @@ PrestoFunctions::makeVectorIndexFormats() {
       std::string(FaissLocalVectorIndex::kFormat),
       FaissLocalVectorIndex::format());
   return formats;
+}
+
+// static
+void PrestoFunctions::registerVeloxFunctions(std::string_view prefix) {
+  const std::string prefixString(prefix);
+  velox::functions::prestosql::registerAllScalarFunctions(
+      prefixString, /*defaultOwner=*/"", /*ignoreTimeZoneLabel=*/true);
+  velox::aggregate::prestosql::registerAllAggregateFunctions(
+      prefixString,
+      /*withCompanionFunctions=*/true,
+      /*onlyPrestoSignatures=*/true);
+  velox::window::prestosql::registerAllWindowFunctions(prefixString);
+}
+
+// static
+const std::unordered_map<std::string, std::string>&
+PrestoFunctions::veloxQueryConfig() {
+  static const std::unordered_map<std::string, std::string> kConfig{
+      {velox::core::QueryConfig::kIgnoreTimeZoneLabel, "true"}};
+  return kConfig;
 }
 
 } // namespace facebook::axiom::functions::prestosql

@@ -19,12 +19,11 @@
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/connectors/tests/TestConnector.h"
 #include "axiom/connectors/tests/TestConnectorContext.h"
+#include "axiom/functions/prestosql/PrestoFunctions.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
 #include "axiom/sql/presto/tests/LogicalPlanMatcher.h"
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/connectors/ConnectorRegistry.h"
-#include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
-#include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 
 using namespace facebook::velox;
 
@@ -40,8 +39,7 @@ class PlanBuilderTest : public testing::Test {
   }
 
   void SetUp() override {
-    functions::prestosql::registerAllScalarFunctions();
-    aggregate::prestosql::registerAllAggregateFunctions();
+    functions::prestosql::PrestoFunctions::registerVeloxFunctions();
 
     context_.connectorContext = connector::makeTestContext(kConnectorId);
     connector_ = std::make_shared<connector::TestConnector>(kConnectorId);

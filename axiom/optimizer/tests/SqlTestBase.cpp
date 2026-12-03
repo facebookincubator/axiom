@@ -16,6 +16,7 @@
 
 #include "axiom/optimizer/tests/SqlTestBase.h"
 #include <folly/coro/BlockingWait.h>
+#include <unordered_set>
 #include "axiom/application/SessionProperties.h"
 #include "axiom/common/ConfigRegistry.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
@@ -39,9 +40,6 @@
 #include "velox/functions/axiom/Register.h"
 #include "velox/functions/prestosql/PrestoConfigProvider.h"
 #include "velox/functions/prestosql/PrestoQueryConfig.h"
-#include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
-#include "velox/functions/prestosql/registration/RegistrationFunctions.h"
-#include "velox/functions/prestosql/window/WindowFunctionsRegistration.h"
 #include "velox/vector/tests/utils/VectorAssertions.h"
 
 namespace facebook::axiom::optimizer::test {
@@ -68,9 +66,16 @@ std::shared_ptr<const ConfigRegistry> makeConfigRegistry() {
   registry->add(
       SqlTestBase::kParserPrefix,
       std::make_shared<::axiom::sql::presto::ParserOptions>());
+  const auto& prestoQueryConfig =
+      functions::prestosql::PrestoFunctions::veloxQueryConfig();
+  std::unordered_set<std::string> fixedProperties;
+  for (const auto& [name, _] : prestoQueryConfig) {
+    fixedProperties.insert(name);
+  }
   registry->add(
       SqlTestBase::kExecutionPrefix,
-      std::make_shared<velox::core::QueryConfigProvider>());
+      std::make_shared<velox::core::QueryConfigProvider>(
+          prestoQueryConfig, std::move(fixedProperties)));
   registry->add(
       velox::functions::prestosql::PrestoQueryConfig::kPrefix,
       std::make_shared<velox::functions::prestosql::PrestoConfigProvider>());
@@ -98,9 +103,7 @@ SessionConfig SqlTestBase::makeSessionConfig() {
 void SqlTestBase::SetUpTestCase() {
   OperatorTestBase::SetUpTestCase();
 
-  velox::functions::prestosql::registerAllScalarFunctions();
-  aggregate::prestosql::registerAllAggregateFunctions();
-  window::prestosql::registerAllWindowFunctions();
+  functions::prestosql::PrestoFunctions::registerVeloxFunctions();
   functionRegistry_ = functions::prestosql::PrestoFunctions::makeRegistry();
   velox::functions::axiom::registerFunctions("axiom_");
   functionRegistry_->registerInternalPrefix("axiom_");

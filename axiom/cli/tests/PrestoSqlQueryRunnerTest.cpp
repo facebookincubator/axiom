@@ -805,6 +805,22 @@ TEST_F(PrestoSqlQueryRunnerTest, currentTimestamp) {
   EXPECT_EQ(unpackMillisUtc(packed), options.sessionStartTimeMs);
 }
 
+// AT TIME ZONE returns TIMESTAMP, and zoned values render in the session time
+// zone.
+TEST_F(PrestoSqlQueryRunnerTest, zonedTimestamps) {
+  run("SET SESSION execution.session_timezone = 'America/Los_Angeles'");
+
+  test::assertEqualVectors(
+      fetchSingleRow(
+          "SELECT "
+          "typeof(from_unixtime(0, 'UTC') AT TIME ZONE 'America/New_York'), "
+          "hour(from_unixtime(0, 'UTC'))"),
+      makeRowVector({
+          makeFlatVector<std::string>({"timestamp"}),
+          makeFlatVector<int64_t>({16}),
+      }));
+}
+
 TEST_F(PrestoSqlQueryRunnerTest, showSchemasWithLike) {
   run("CREATE SCHEMA dev");
   run("CREATE SCHEMA staging");
@@ -1618,6 +1634,11 @@ TEST_F(PrestoSqlQueryRunnerTest, sessionProperties) {
   VELOX_ASSERT_THROW(
       run("SET SESSION optimizer.no_such_property = true"),
       "Unknown session property");
+
+  // Fixed property.
+  VELOX_ASSERT_THROW(
+      run("SET SESSION execution.ignore_time_zone_label = false"),
+      "Fixed session property cannot be changed");
 }
 
 TEST_F(PrestoSqlQueryRunnerTest, queryMaxMemoryPerNode) {

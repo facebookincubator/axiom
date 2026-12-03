@@ -19,14 +19,13 @@
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/connectors/tests/TestConnector.h"
 #include "axiom/connectors/tests/TestConnectorContext.h"
+#include "axiom/functions/prestosql/PrestoFunctions.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/OptimizerOptions.h"
 #include "axiom/optimizer/v1/Optimization.h"
 #include "axiom/optimizer/v1/VeloxHistory.h"
 #include "axiom/sql/presto/PrestoParser.h"
 #include "velox/expression/Expr.h"
-#include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
-#include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 
 using namespace facebook::velox;
 
@@ -44,8 +43,7 @@ class RelationOpPrinterTest : public ::testing::Test {
   static void SetUpTestCase() {
     memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
 
-    velox::functions::prestosql::registerAllScalarFunctions();
-    aggregate::prestosql::registerAllAggregateFunctions();
+    functions::prestosql::PrestoFunctions::registerVeloxFunctions();
   }
 
   void SetUp() override {

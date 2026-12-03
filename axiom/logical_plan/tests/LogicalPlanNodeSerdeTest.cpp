@@ -19,6 +19,7 @@
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/connectors/tests/TestConnector.h"
 #include "axiom/connectors/tests/TestConnectorContext.h"
+#include "axiom/functions/prestosql/PrestoFunctions.h"
 #include "axiom/logical_plan/Expr.h"
 #include "axiom/logical_plan/ExprApi.h"
 #include "axiom/logical_plan/GraphBuilder.h"
@@ -27,8 +28,6 @@
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "velox/common/serialization/Serializable.h"
 #include "velox/core/PlanNode.h"
-#include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
-#include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 #include "velox/type/Type.h"
 
 using namespace facebook::velox;
@@ -52,8 +51,7 @@ class LogicalPlanNodeSerdeTest : public testing::Test {
     // means every round trip in this file also proves the two coexist.
     core::PlanNode::registerSerDe();
     core::ITypedExpr::registerSerDe();
-    functions::prestosql::registerAllScalarFunctions();
-    aggregate::prestosql::registerAllAggregateFunctions();
+    functions::prestosql::PrestoFunctions::registerVeloxFunctions();
   }
 
   void SetUp() override {

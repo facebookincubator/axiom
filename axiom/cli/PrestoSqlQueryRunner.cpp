@@ -32,6 +32,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <unordered_set>
 #include <vector>
 #include "velox/common/base/VeloxException.h"
 #include "velox/common/process/ProcessBase.h"
@@ -74,10 +75,7 @@
 #include "velox/functions/axiom/Register.h"
 #include "velox/functions/prestosql/PrestoConfigProvider.h"
 #include "velox/functions/prestosql/PrestoQueryConfig.h"
-#include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
-#include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 #include "velox/functions/prestosql/types/PrestoTypes.h"
-#include "velox/functions/prestosql/window/WindowFunctionsRegistration.h"
 #include "velox/serializers/CompactRowSerializer.h"
 #include "velox/serializers/PrestoSerializer.h"
 #include "velox/type/tz/TimeZoneMap.h"
@@ -326,12 +324,7 @@ void PrestoSqlQueryRunner::initialize(
   static folly::once_flag kInitialized;
 
   folly::call_once(kInitialized, []() {
-    velox::functions::prestosql::registerAllScalarFunctions();
-    velox::aggregate::prestosql::registerAllAggregateFunctions(
-        /*prefix=*/"",
-        /*withCompanionFunctions=*/true,
-        /*onlyPrestoSignatures=*/true);
-    velox::window::prestosql::registerAllWindowFunctions();
+    functions::prestosql::PrestoFunctions::registerVeloxFunctions();
     velox::functions::axiom::registerFunctions("axiom_");
 
     velox::filesystems::registerLocalFileSystem();
@@ -379,9 +372,16 @@ void PrestoSqlQueryRunner::initialize(
       std::make_shared<facebook::axiom::optimizer::OptimizerOptions>());
   configRegistry_->add(
       kParserPrefix, std::make_shared<presto::ParserOptions>());
+  const auto& prestoQueryConfig =
+      functions::prestosql::PrestoFunctions::veloxQueryConfig();
+  std::unordered_set<std::string> fixedProperties;
+  for (const auto& [name, _] : prestoQueryConfig) {
+    fixedProperties.insert(name);
+  }
   configRegistry_->add(
       kExecutionPrefix,
-      std::make_shared<facebook::velox::core::QueryConfigProvider>());
+      std::make_shared<velox::core::QueryConfigProvider>(
+          prestoQueryConfig, std::move(fixedProperties)));
   configRegistry_->add(
       velox::functions::prestosql::PrestoQueryConfig::kPrefix,
       std::make_shared<

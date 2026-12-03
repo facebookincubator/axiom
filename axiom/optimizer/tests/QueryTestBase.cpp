@@ -34,7 +34,6 @@
 #include "velox/exec/tests/utils/QueryAssertions.h"
 #include "velox/expression/Expr.h"
 #include "velox/functions/axiom/Register.h"
-#include "velox/functions/prestosql/window/WindowFunctionsRegistration.h"
 
 DECLARE_string(data_path);
 
@@ -67,7 +66,11 @@ exec::PlanNodeStats TestResult::planNodeStats(
 // static
 void QueryTestBase::SetUpTestCase() {
   HiveConnectorTestBase::SetUpTestCase();
-  velox::window::prestosql::registerAllWindowFunctions();
+  // Re-registers Velox's Presto functions the way Axiom hosts do.
+  functions::prestosql::PrestoFunctions::registerVeloxFunctions();
+  const auto& prestoQueryConfig =
+      functions::prestosql::PrestoFunctions::veloxQueryConfig();
+  config_.insert(prestoQueryConfig.begin(), prestoQueryConfig.end());
 
   functionRegistry_ = functions::prestosql::PrestoFunctions::makeRegistry();
   velox::functions::axiom::registerFunctions("axiom_");

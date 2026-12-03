@@ -15,13 +15,11 @@
  */
 
 #include <gtest/gtest.h>
+#include "axiom/functions/prestosql/PrestoFunctions.h"
 #include "axiom/logical_plan/Expr.h"
 #include "axiom/logical_plan/ExprApi.h"
 #include "axiom/logical_plan/ExprResolver.h"
 #include "axiom/logical_plan/PlanBuilder.h"
-#include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
-#include "velox/functions/prestosql/registration/RegistrationFunctions.h"
-#include "velox/functions/prestosql/window/WindowFunctionsRegistration.h"
 #include "velox/type/Type.h"
 
 using namespace facebook::velox;
@@ -32,9 +30,7 @@ namespace {
 class ExprEqualityTest : public testing::Test {
  protected:
   static void SetUpTestSuite() {
-    velox::functions::prestosql::registerAllScalarFunctions();
-    velox::aggregate::prestosql::registerAllAggregateFunctions();
-    velox::window::prestosql::registerAllWindowFunctions();
+    functions::prestosql::PrestoFunctions::registerVeloxFunctions();
   }
 
   static ExprResolver::InputNameResolver inputResolver(

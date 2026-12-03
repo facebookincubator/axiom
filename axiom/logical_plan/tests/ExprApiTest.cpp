@@ -16,8 +16,8 @@
 
 #include "axiom/logical_plan/ExprApi.h"
 #include <gtest/gtest.h>
+#include "axiom/functions/prestosql/PrestoFunctions.h"
 #include "axiom/logical_plan/PlanBuilder.h"
-#include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
 
 using namespace facebook::velox;
 
@@ -27,7 +27,7 @@ namespace {
 class ExprApiTest : public testing::Test {
  protected:
   void SetUp() override {
-    aggregate::prestosql::registerAllAggregateFunctions();
+    functions::prestosql::PrestoFunctions::registerVeloxFunctions();
   }
 
   std::string toString(const ExprApi& expr) {
