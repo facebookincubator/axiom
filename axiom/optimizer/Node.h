@@ -1612,6 +1612,15 @@ class Join : public Node {
       NodeCP left,
       NodeCP right);
 
+  /// Returns the side of an inner join without keys whose input has at most
+  /// one row while the other input may have more rows. That input is the
+  /// join's build side. Sets no side for any other join.
+  static Sides singleRowBuildSide(
+      velox::core::JoinType joinType,
+      bool hasKeys,
+      NodeCP left,
+      NodeCP right);
+
   /// Returns whether replicating the right input while leaving the left input
   /// partitioned preserves results. Output rows must be tied to individual
   /// left rows, and counting joins are excluded because their build counts

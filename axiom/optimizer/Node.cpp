@@ -3061,6 +3061,23 @@ bool Join::canBuildLoopInvariant(
   });
 }
 
+// static
+Join::Sides Join::singleRowBuildSide(
+    velox::core::JoinType joinType,
+    bool hasKeys,
+    NodeCP left,
+    NodeCP right) {
+  if (joinType != velox::core::JoinType::kInner || hasKeys) {
+    return {};
+  }
+  const bool leftOneRow = left->atMostOneRow();
+  const bool rightOneRow = right->atMostOneRow();
+  if (leftOneRow == rightOneRow) {
+    return {};
+  }
+  return {.left = leftOneRow, .right = rightOneRow};
+}
+
 void Join::Key::swapInputs() {
   VELOX_CHECK(
       Join::canSwapInputs(joinType),

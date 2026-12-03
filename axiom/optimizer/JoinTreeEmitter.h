@@ -66,11 +66,11 @@ class JoinTreeEmitter {
   /// Emits a cross-product combine of independently planned connected
   /// components. Each component subtree is emitted, then the components
   /// are folded left-deep into keyless inner `Join` nodes (Velox lowers
-  /// these to NestedLoopJoin): the largest component (by estimated
-  /// cardinality) drives as the bottom-left probe, the rest join as
-  /// builds in ascending cardinality. Cross-component filter conjuncts
-  /// are placed at the lowest fold whose cover satisfies them. The root
-  /// carries `rootOutputColumns`. Requires at least two components.
+  /// these to NestedLoopJoin) in descending estimated cardinality, each
+  /// joining the result so far as its build. Components of at most one
+  /// row fold last. Cross-component filter conjuncts are placed at the
+  /// lowest fold whose cover satisfies them. The root carries
+  /// `rootOutputColumns`. Requires at least two components.
   /// `numWorkers > 1` broadcasts each cross-product build so a single-task
   /// (Values / global-aggregate) or scan component is not co-located with
   /// another component in one fragment.
