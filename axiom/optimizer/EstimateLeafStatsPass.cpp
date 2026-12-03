@@ -539,6 +539,7 @@ class EmptyScanSimplifier : public NodeRewriter<SimplifiedNodeContext> {
                 .outputColumns = node->outputColumns(),
                 .sourceColumns = node->sourceColumns(),
                 .hopCount = node->hopCount(),
+                .selection = node->selection(),
             },
             std::move(start),
             std::move(hop),

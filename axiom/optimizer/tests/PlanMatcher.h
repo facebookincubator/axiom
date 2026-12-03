@@ -1112,12 +1112,29 @@ class PlanMatcherBuilder {
       int32_t limit,
       bool rankColumn = true);
 
+  /// Matches a final TopNRowNumber node as topNRowNumber() does, ranking rows
+  /// with 'function' instead of row_number.
+  PlanMatcherBuilder& topNRank(
+      const std::vector<std::string>& partitionKeys,
+      const std::vector<std::string>& sortingKeys,
+      int32_t limit,
+      TopNRowNumberNode::RankFunction function,
+      bool rankColumn);
+
   /// Matches a partial TopNRowNumber node: one with the specified partition
   /// keys, sorting keys, and limit that outputs no ranking column.
   PlanMatcherBuilder& partialTopNRowNumber(
       const std::vector<std::string>& partitionKeys,
       const std::vector<std::string>& sortingKeys,
       int32_t limit);
+
+  /// Matches a partial TopNRowNumber node as partialTopNRowNumber() does,
+  /// ranking rows with 'function' instead of row_number.
+  PlanMatcherBuilder& partialTopNRank(
+      const std::vector<std::string>& partitionKeys,
+      const std::vector<std::string>& sortingKeys,
+      int32_t limit,
+      TopNRowNumberNode::RankFunction function);
 
   /// Matches the distributed mark-distinct pattern:
   /// shuffle → localPartition(keys) → markDistinct(keys, markerAliases). The

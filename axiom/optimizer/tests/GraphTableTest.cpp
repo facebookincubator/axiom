@@ -52,11 +52,12 @@ constexpr std::string_view kManagerGraph =
 
 class GraphTableTest : public test::QueryTestBase {
  protected:
-  velox::core::PlanNodePtr toSingleNodePlan(
+  // Parses a query that returns every column of 'match' over 'graph'.
+  logical_plan::LogicalPlanNodePtr parseGraphQuery(
       std::string_view graph,
       std::string_view match) {
-    return QueryTestBase::toSingleNodePlan(parseSelect(
-        fmt::format("WITH {} SELECT * FROM GRAPH_TABLE (g {})", graph, match)));
+    return parseSelect(
+        fmt::format("WITH {} SELECT * FROM GRAPH_TABLE (g {})", graph, match));
   }
 
   // Matches a scan of kPeopleGraph's person table with 'aliases' for its
@@ -93,10 +94,10 @@ class GraphTableTest : public test::QueryTestBase {
 // endpoints' keys with a limit of one. Each nation row is both a Nation vertex
 // and its InRegion edge, so nation is read once.
 TEST_F(GraphTableTest, selector) {
-  auto plan = toSingleNodePlan(
+  auto plan = toSingleNodePlan(parseGraphQuery(
       kNationGraph,
       "MATCH ANY (n IS Nation) -[IS InRegion]-> (r IS Region) "
-      "COLUMNS (n.n_name AS nation, r.r_name AS region)");
+      "COLUMNS (n.n_name AS nation, r.r_name AS region)"));
   auto matcher =
       matchScan("nation")
           .aliases({"n_nationkey", "n_name", "n_regionkey"})
@@ -112,10 +113,10 @@ TEST_F(GraphTableTest, selector) {
 // each step probes a hash table of the edges, built once for the loop. The
 // walks with at least one hop then join the end.
 TEST_F(GraphTableTest, repetition) {
-  auto plan = toSingleNodePlan(
+  auto plan = toSingleNodePlan(parseGraphQuery(
       kPeopleGraph,
       "MATCH (a IS Person) -[IS Knows]->{1,2} (b IS Person) "
-      "COLUMNS (a.name AS a, b.name AS b)");
+      "COLUMNS (a.name AS a, b.name AS b)"));
   auto matcher =
       matchFixedPoint(
           startFixedPoint("walk")
@@ -136,18 +137,187 @@ TEST_F(GraphTableTest, repetition) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
+// A selector over an unbounded repetition: each step drops the new walks the
+// selection cannot need, by comparing each walk's search state (the columns it
+// carries, its current vertex, and its hop count up to the minimum) with the
+// walks accumulated so far. The selector then keeps its walks per pair of
+// endpoints, ordered by length.
+TEST_F(GraphTableTest, shortestPath) {
+  const auto parse = [&](std::string_view selector) {
+    return parseGraphQuery(
+        kPeopleGraph,
+        fmt::format(
+            "MATCH {} (a IS Person) -[IS Knows]->+ (b IS Person) "
+            "COLUMNS (a.name AS a, b.name AS b)",
+            selector));
+  };
+
+  // The walks' columns after one hop, with their search state's depth.
+  const auto newWalks = [] {
+    return matchDelta("walk", {"id", "name", "vertex", "hops"})
+        .stateHashJoin({"vertex"})
+        .project(
+            {"id",
+             "name",
+             "dst AS reached",
+             "axiom_bigint_add(hops, 1) AS reached_hops",
+             "if(axiom_bigint_add(hops, 1) < 1, "
+             "axiom_bigint_add(hops, 1), 1) AS depth"});
+  };
+
+  // The search states of the walks accumulated so far, as 's_id', 's_name',
+  // 's_vertex' and 's_depth', with their hop counts as 's_hops'.
+  const auto matchEarlierStates = [] {
+    return velox::core::PlanMatcherBuilder()
+        .stateSource("walk", /*delta=*/false)
+        .aliases({"s_id", "s_name", "s_vertex", "s_hops"})
+        .project(
+            {"s_id",
+             "s_name",
+             "s_vertex",
+             "if(s_hops < 1, s_hops, 1) AS s_depth",
+             "s_hops"});
+  };
+
+  const std::vector<std::string> walkKey{"id", "name", "reached", "depth"};
+
+  const std::vector<std::string> searchStateKeys{
+      "id = s_id", "name = s_name", "reached = s_vertex", "depth = s_depth"};
+
+  // A loop that keeps the walks 'step' does, and the selector above it.
+  const auto matchSelected = [&](velox::core::PlanMatcherBuilder step) {
+    return matchFixedPoint(
+               startFixedPoint("walk")
+                   .outputState(
+                       /*append=*/true,
+                       matchPerson().project({"id", "name", "id", "0"}))
+                   .hashTableState(matchScan("knows"))
+                   .plan(std::move(step))
+                   .convergeOnEmpty({.maxIterations = 1'000}))
+        .aliases({"id", "name", "vertex", "hops"})
+        .filter("hops >= 1")
+        .hashJoinInner(
+            matchPerson({"b_id", "b_name"}), {.keys = {{"vertex = b_id"}}})
+        .project({"id", "name", "b_id", "b_name", "hops"});
+  };
+
+  {
+    SCOPED_TRACE("ANY SHORTEST: one walk per search state");
+    auto matcher =
+        matchSelected(
+            newWalks()
+                .hashJoinAnti(matchEarlierStates(), {.keys = searchStateKeys})
+                .rowNumber(walkKey, 1)
+                .project({"id", "name", "reached", "reached_hops"}))
+            .topNRowNumber({"id", "b_id"}, {"hops"}, 1, /*rankColumn=*/false)
+            .project({"name", "b_name"})
+            .build();
+    const auto logicalPlan = parse("ANY SHORTEST");
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
+
+    // With several workers, the loop is partitioned on the walk's current
+    // vertex: each step moves the new walks to the vertex they reach, where
+    // the earlier walks with that vertex already are.
+    auto distributedMatcher =
+        matchFixedPoint(
+            startFixedPoint("walk")
+                .outputState(
+                    /*append=*/true,
+                    matchPerson()
+                        .project({"id", "name", "id AS vertex", "0"})
+                        .shuffle({"vertex"}))
+                .hashTableState(matchScan("knows").shuffle({"src"}))
+                .plan(
+                    newWalks()
+                        .shuffle({"reached"})
+                        .hashJoinAnti(
+                            matchEarlierStates(), {.keys = searchStateKeys})
+                        .localPartition(walkKey)
+                        .rowNumber(walkKey, 1)
+                        .project({"id", "name", "reached", "reached_hops"}))
+                .convergeOnEmptyEverywhere({.maxIterations = 1'000}))
+            .aliases({"id", "name", "vertex", "hops"})
+            .filter("hops >= 1")
+            .hashJoinInner(
+                matchPerson({"b_id", "b_name"}).shuffle({"b_id"}),
+                {.keys = {{"vertex = b_id"}}})
+            .project({"id", "name", "b_id", "b_name", "hops"})
+            .partialTopNRowNumber({"id", "b_id"}, {"hops"}, 1)
+            .localPartition({"id", "b_id"})
+            .topNRowNumber({"id", "b_id"}, {"hops"}, 1, /*rankColumn=*/false)
+            .project({"name", "b_name"})
+            .gather()
+            .build();
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        planVelox(logicalPlan).plan, distributedMatcher);
+  }
+  {
+    SCOPED_TRACE("SHORTEST 2: two walks per search state, earlier included");
+    auto matcher =
+        matchSelected(
+            newWalks()
+                .hashJoinLeft(
+                    matchEarlierStates().singleAggregation(
+                        {"s_id", "s_name", "s_vertex", "s_depth"},
+                        {"count(*) AS num_earlier"}),
+                    {.keys = searchStateKeys})
+                .rowNumber(walkKey, 2)
+                .aliases(
+                    {"id",
+                     "name",
+                     "reached",
+                     "reached_hops",
+                     "depth",
+                     "joined_num_earlier",
+                     "rank"})
+                .filter(
+                    "axiom_bigint_add(rank, coalesce(joined_num_earlier, 0)) <= 2")
+                .project({"id", "name", "reached", "reached_hops"}))
+            .topNRowNumber({"id", "b_id"}, {"hops"}, 2, /*rankColumn=*/false)
+            .project({"name", "b_name"})
+            .build();
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(parse("SHORTEST 2")), matcher);
+  }
+  {
+    SCOPED_TRACE("SHORTEST 2 GROUPS: states two earlier hop counts reached");
+    auto matcher =
+        matchSelected(
+            newWalks().hashJoinAnti(
+                matchEarlierStates()
+                    .rowNumber(
+                        {"s_id", "s_name", "s_vertex", "s_depth", "s_hops"}, 1)
+                    .rowNumber({"s_id", "s_name", "s_vertex", "s_depth"}, 2)
+                    .aliases(
+                        {"s_id",
+                         "s_name",
+                         "s_vertex",
+                         "s_depth",
+                         "s_hops",
+                         "s_rank"})
+                    .filter("s_rank = 2"),
+                {.keys = searchStateKeys}))
+            .topNRank(
+                {"id", "b_id"},
+                {"hops"},
+                2,
+                velox::core::TopNRowNumberNode::RankFunction::kDenseRank,
+                /*rankColumn=*/false)
+            .project({"name", "b_name"})
+            .build();
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(parse("SHORTEST 2 GROUPS")), matcher);
+  }
+}
+
 // With several workers and edges too large to broadcast, the walks run as one
 // loop spread over the workers by the vertex each walk has reached: the edges
 // are repartitioned on their source, and each step repartitions the walks on
 // the vertex they reach. The end joins the walks where they are.
 TEST_F(GraphTableTest, partitionedRepetition) {
   optimizerOptions_.broadcastSizeLimit = 0;
-  auto logicalPlan = parseSelect(
-      fmt::format(
-          "WITH {} SELECT * FROM GRAPH_TABLE (g "
-          "MATCH (a IS Person) -[IS Knows]->{{1,2}} (b IS Person) "
-          "COLUMNS (a.name AS a, b.name AS b))",
-          kPeopleGraph));
+  auto logicalPlan = parseGraphQuery(
+      kPeopleGraph,
+      "MATCH (a IS Person) -[IS Knows]->{1,2} (b IS Person) "
+      "COLUMNS (a.name AS a, b.name AS b)");
   auto matcher =
       matchFixedPoint(startFixedPoint("walk")
                           .outputState(
@@ -180,13 +350,13 @@ TEST_F(GraphTableTest, partitionedRepetition) {
 // the loop's hash table: the edges joined with the persons at both ends and
 // filtered with the subpath's condition.
 TEST_F(GraphTableTest, repeatedSubpath) {
-  auto plan = toSingleNodePlan(
+  auto plan = toSingleNodePlan(parseGraphQuery(
       kPeopleGraph,
       "MATCH "
       "     (a IS Person) "
       "     ((x IS Person) -[IS Knows]-> (y IS Person) WHERE x.id < y.id){1,2} "
       "     (b IS Person) "
-      "COLUMNS (a.name AS a, b.name AS b)");
+      "COLUMNS (a.name AS a, b.name AS b)"));
   auto matcher =
       matchFixedPoint(
           startFixedPoint("walk")
@@ -216,10 +386,10 @@ TEST_F(GraphTableTest, repeatedSubpath) {
 // Walks of at most one hop need no loop: the start's rows for zero hops, and
 // the start joined with the edges for one.
 TEST_F(GraphTableTest, upToOneHop) {
-  auto plan = toSingleNodePlan(
+  auto plan = toSingleNodePlan(parseGraphQuery(
       kPeopleGraph,
       "MATCH (a IS Person) -[IS Knows]->{0,1} (b IS Person) "
-      "COLUMNS (a.name AS a, b.name AS b)");
+      "COLUMNS (a.name AS a, b.name AS b)"));
   auto matcher =
       matchPerson()
           .project({"name", "id"})
@@ -238,10 +408,10 @@ TEST_F(GraphTableTest, upToOneHop) {
 // An optional subpath walks zero or one hop, as {0,1} does, and the walks
 // also carry its names: NULL for zero hops.
 TEST_F(GraphTableTest, optionalSubpath) {
-  auto plan = toSingleNodePlan(
+  auto plan = toSingleNodePlan(parseGraphQuery(
       kPeopleGraph,
       "MATCH (a IS Person) ((x IS Person) -[IS Knows]-> (m IS Person))? (b IS Person) "
-      "COLUMNS (b.name AS b, m.name AS via)");
+      "COLUMNS (b.name AS b, m.name AS via)"));
   auto matcher =
       matchPerson()
           .project({"id", "null"})
@@ -268,10 +438,10 @@ TEST_F(GraphTableTest, optionalSubpath) {
 // The end has fewer rows than the start, so the walk leaves from the end and
 // reads each hop from its destination to its source.
 TEST_F(GraphTableTest, repetitionFromEnd) {
-  auto plan = toSingleNodePlan(
+  auto plan = toSingleNodePlan(parseGraphQuery(
       kPeopleGraph,
       "MATCH (a IS Person) -[k IS Knows]->{1,2} (b IS Person WHERE b.name = 'Dave') "
-      "COLUMNS (a.name AS a, k.src AS sources)");
+      "COLUMNS (a.name AS a, k.src AS sources)"));
   auto matcher =
       matchFixedPoint(
           startFixedPoint("walk")
@@ -302,10 +472,10 @@ TEST_F(GraphTableTest, repetitionFromEnd) {
 // reaches only regions, so the vertex between the two edges reads region alone,
 // with no union over nation and region and no table ID column.
 TEST_F(GraphTableTest, narrowing) {
-  auto plan = toSingleNodePlan(
+  auto plan = toSingleNodePlan(parseGraphQuery(
       kNationGraph,
       "MATCH (a IS Nation) -[IS InRegion]-> (y IS Nation | Region) <-[IS InRegion]- (b IS Nation) "
-      "COLUMNS (a.n_name AS a, y.r_name AS y, b.n_name AS b)");
+      "COLUMNS (a.n_name AS a, y.r_name AS y, b.n_name AS b)"));
   auto matcher =
       matchScan("nation")
           .aliases({"a_name", "a_regionkey"})
@@ -324,11 +494,11 @@ TEST_F(GraphTableTest, narrowing) {
 // hops is the second hop's row: employee is read once per hop and once for the
 // top manager, and m's name comes from the second read.
 TEST_F(GraphTableTest, edgeRows) {
-  auto plan = toSingleNodePlan(
+  auto plan = toSingleNodePlan(parseGraphQuery(
       kManagerGraph,
       "MATCH (a IS Employee) -[IS ReportsTo]-> (m IS Employee) "
       "-[IS ReportsTo]-> (b IS Employee) "
-      "COLUMNS (a.name AS a, m.name AS m, b.name AS b)");
+      "COLUMNS (a.name AS a, m.name AS m, b.name AS b)"));
   auto matcher =
       matchScan("employee")
           .aliases({"a_manager", "a_name"})

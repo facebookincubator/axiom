@@ -244,7 +244,8 @@ NodeCP Optimizer::planTo(
   }
 
   if (translated.hasRepeat) {
-    node = LowerRepeatPass::run(node, builder_);
+    node =
+        LowerRepeatPass::run(node, builder_, session_.options().recursionLimit);
     notifyAfterPass(Pass::kLowerRepeat, node);
   }
   if (pass == Pass::kLowerRepeat) {

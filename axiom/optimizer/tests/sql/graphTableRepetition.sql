@@ -26,6 +26,16 @@ GRAPH g AS (
       LABEL WorksIn))
 -- end_define
 
+-- define roads
+GRAPH r AS (
+  VERTEX TABLES (place KEY (id) LABEL Place PROPERTIES (id, name))
+  EDGE TABLES (
+    road KEY (src, dst)
+      SOURCE KEY (src) REFERENCES place (id)
+      DESTINATION KEY (dst) REFERENCES place (id)
+      LABEL Road))
+-- end_define
+
 -- Who reaches whom in one or two Knows hops: one row per walk, so Carol
 -- reaches Dave twice, directly and through Dave's edge to himself.
 -- duckdb:
@@ -404,3 +414,80 @@ WITH RECURSIVE ${graph}, r(id, d) AS (
   WHERE d < 2
 )
 SELECT id, d, count(*) FROM r GROUP BY id, d
+----
+-- The shortest walk from A to each place it reaches, with no upper bound on
+-- the walk's length although the roads form cycles: one walk per place.
+-- duckdb: VALUES (2, 1), (3, 1), (4, 2), (1, 3), (5, 3)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = ANY SHORTEST (a IS Place WHERE a.id = 1) -[IS Road]->+ (b IS Place)
+  COLUMNS (b.id AS b, path_length(p) AS n))
+----
+-- Every shortest walk from A: D, A and E each have two, through B and
+-- through C.
+-- duckdb: VALUES (2, 1), (3, 1), (4, 2), (4, 2), (1, 3), (1, 3), (5, 3), (5, 3)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = ALL SHORTEST (a IS Place WHERE a.id = 1) -[IS Road]->+ (b IS Place)
+  COLUMNS (b.id AS b, path_length(p) AS n))
+----
+-- Every shortest walk from A when the roads are too large to broadcast.
+-- session: optimizer.broadcast_size_limit = 0B
+-- duckdb: VALUES (2, 1), (3, 1), (4, 2), (4, 2), (1, 3), (1, 3), (5, 3), (5, 3)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = ALL SHORTEST (a IS Place WHERE a.id = 1) -[IS Road]->+ (b IS Place)
+  COLUMNS (b.id AS b, path_length(p) AS n))
+----
+-- The two shortest walks from A to B: the direct road, and one of the two
+-- walks back around through D.
+-- duckdb: VALUES (1), (4)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = SHORTEST 2 (a IS Place WHERE a.id = 1)
+    -[IS Road]->+ (b IS Place WHERE b.id = 2)
+  COLUMNS (path_length(p) AS n))
+----
+-- The walks from A to B of the two shortest lengths: the direct road, and
+-- both walks back around through D.
+-- duckdb: VALUES (1), (4), (4)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = SHORTEST 2 GROUPS (a IS Place WHERE a.id = 1)
+    -[IS Road]->+ (b IS Place WHERE b.id = 2)
+  COLUMNS (path_length(p) AS n))
+----
+-- Two of the walks from A to D, of any length.
+-- duckdb: VALUES (4), (4)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH ANY 2 (a IS Place WHERE a.id = 1)
+    -[IS Road]->* (b IS Place WHERE b.id = 4)
+  COLUMNS (b.id AS b))
+----
+-- The shortest walk of at least two roads from A to each place: B and C are
+-- one road away, so their walks go around through D.
+-- duckdb: VALUES (4, 2), (1, 3), (5, 3), (2, 4), (3, 4)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = ANY SHORTEST (a IS Place WHERE a.id = 1)
+    -[IS Road]->{2,} (b IS Place)
+  COLUMNS (b.id AS b, path_length(p) AS n))
+----
+-- A walk from a place whose name is NULL still stops: the shortest walk from
+-- E around its own road.
+-- duckdb: VALUES (CAST(NULL AS VARCHAR), 5, 1)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = ANY SHORTEST (a IS Place WHERE a.id = 5) -[IS Road]->+ (b IS Place)
+  COLUMNS (a.name AS a, b.id AS b, path_length(p) AS n))
+----
+-- The shortest walk from A to E through D, with a repetition before D and one
+-- after it.
+-- duckdb: VALUES (3)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = ANY SHORTEST (a IS Place WHERE a.id = 1)
+    -[IS Road]->+ (x IS Place WHERE x.id = 4)
+    -[IS Road]->+ (b IS Place WHERE b.id = 5)
+  COLUMNS (path_length(p) AS n))

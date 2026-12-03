@@ -538,7 +538,14 @@ class Printer : public NodeVisitor {
 
   void visit(const Repeat& node, NodeVisitorContext& context) const override {
     auto& ctx = static_cast<Context&>(context);
-    header(ctx, node, fmt::format("[{}..{}]", node.minHops(), node.maxHops()));
+    std::string bounds = fmt::format(
+        "[{}..{}]",
+        node.minHops(),
+        node.maxHops().has_value() ? std::to_string(*node.maxHops()) : "");
+    if (const auto& selection = node.selection()) {
+      bounds += fmt::format(" {} {}", selection->kind, selection->count);
+    }
+    header(ctx, node, bounds);
     const auto pad = spaces(ctx.indent + 2);
     ctx.out << pad << "startKeys: " << formatExprs(node.startKeys()) << '\n';
     ctx.out << pad << "hopSourceKeys: " << formatExprs(node.hopSourceKeys())

@@ -256,7 +256,8 @@ class Translator::GraphMatchLowering {
   };
 
   // A repeated edge pattern or subpath: walks of between 'minHops' and
-  // 'maxHops' hops from vertex 'from' to vertex 'to'.
+  // 'maxHops' hops from vertex 'from' to vertex 'to'. 'maxHops' is unset for
+  // no upper bound.
   struct Repetition {
     size_t from{0};
     size_t to{0};
@@ -270,7 +271,7 @@ class Translator::GraphMatchLowering {
     size_t last{0};
     std::vector<size_t> elements;
     int32_t minHops{0};
-    int32_t maxHops{0};
+    std::optional<int32_t> maxHops;
     // Index of the path the pattern is in.
     size_t path{0};
     // The conditions each hop satisfies: the edge pattern's own, or those of
@@ -284,8 +285,8 @@ class Translator::GraphMatchLowering {
     // Number of edges in one hop: 1 for an edge pattern, the edges inside for
     // a subpath.
     int64_t edgesPerHop{1};
-    // Names of the paths and subpaths the repetition is in, whose lengths
-    // count its hops.
+    // Names of the subpaths the repetition is in, whose lengths count its
+    // hops.
     std::vector<std::string> lengthNames;
 
     // Returns the elements one hop binds: the edge, or the elements inside.
@@ -312,7 +313,7 @@ class Translator::GraphMatchLowering {
     std::optional<Repetition> pendingRepetition;
     // Number of edges bound, outside repetitions.
     int64_t numEdges{0};
-    // Names of the paths and subpaths the terms are in.
+    // Names of the subpaths the terms are in.
     std::vector<std::string> lengthNames;
 
     // True if the last term bound is a vertex pattern: the next edge or
@@ -323,11 +324,21 @@ class Translator::GraphMatchLowering {
     }
   };
 
-  // A path pattern: its selector's limit on matches per pair of endpoints,
-  // its endpoint vertices, its term predicates, and its mode with the
+  // The length of a path or subpath: its edges outside repetitions,
+  // and the repetitions in it, whose hops add to it.
+  struct PathLength {
+    int64_t edges{0};
+    std::vector<size_t> repetitions;
+  };
+
+  // A path pattern: its selector, whether its matches vary in length, its
+  // length, its endpoint vertices, its term predicates, and its mode with the
   // vertices and edges it binds, in path order.
   struct Path {
-    std::optional<int32_t> limit;
+    logical_plan::GraphPathSelector selector;
+    // True if it holds a repetition or an optional subpath.
+    bool repeats{false};
+    PathLength length;
     size_t first{0};
     size_t last{0};
     std::vector<const logical_plan::Expr*> predicates;
@@ -339,13 +350,6 @@ class Translator::GraphMatchLowering {
     // vertices of an acyclic or simple path. See modePredicates for which
     // pairs of them must differ.
     std::span<const size_t> comparedElements() const;
-  };
-
-  // The length of a named path or subpath: its edges outside repetitions,
-  // and the repetitions in it, whose hops add to it.
-  struct PathLength {
-    int64_t edges{0};
-    std::vector<size_t> repetitions;
   };
 
   // A vertex table joined inside an edge leg, and its columns by name.
@@ -627,9 +631,9 @@ class Translator::GraphMatchLowering {
   // that join inside its edges.
   std::set<size_t> componentPaths(const std::vector<size_t>& component) const;
 
-  // Returns 'node' with at most the selector's limit of matches of 'path'
-  // per pair of endpoints.
-  NodeCP limitMatches(NodeCP node, const Path& path);
+  // Returns 'node' with the matches the selector of the path at 'pathIndex'
+  // keeps per pair of endpoints.
+  NodeCP limitMatches(NodeCP node, size_t pathIndex);
 
   // Returns the matches of the paths in 'component': each path with a
   // selector joined, filtered and limited on its own, then joined with the

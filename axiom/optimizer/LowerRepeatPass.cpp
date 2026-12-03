@@ -107,6 +107,17 @@ struct WalkState {
     state.columns = std::move(columns);
     return state;
   }
+
+  // Returns 'replacement', positionally aligned with these columns, split the
+  // same way.
+  WalkState withColumns(ColumnVector replacement) const {
+    return of(
+        std::move(replacement),
+        carried.size(),
+        vertex.size(),
+        hopValues.size(),
+        arrays.size());
+  }
 };
 
 // Appends the columns 'exprs' read that 'columns' does not hold yet.
@@ -128,8 +139,10 @@ ColumnVector createWithUnknownValues(const ColumnVector& columns) {
 
 class Lowering : public NodeRewriter<NoContext> {
  public:
-  explicit Lowering(Builder& builder)
-      : NodeRewriter(builder), exprs_(builder) {}
+  Lowering(Builder& builder, int32_t recursionLimit)
+      : NodeRewriter(builder),
+        exprs_(builder),
+        recursionLimit_(recursionLimit) {}
 
   using NodeRewriter::rewrite;
 
@@ -199,7 +212,7 @@ class Lowering : public NodeRewriter<NoContext> {
     }
     const auto hops = HopColumns::of(repeat);
     const size_t numKeys = walk.fromKeys.size();
-    const bool loops = repeat.maxHops() > 1;
+    const bool loops = !repeat.maxHops().has_value() || *repeat.maxHops() > 1;
     const bool counts = loops || repeat.hopCount() != nullptr;
     NodeCP anchor = makeAnchor(walk, carried, hops, counts);
     const auto& anchorColumns = anchor->outputColumns();
@@ -341,8 +354,12 @@ class Lowering : public NodeRewriter<NoContext> {
             .outputColumns = state.columns,
             .sourceColumns = anchorColumns,
             // The step adds no rows once every walk has 'maxHops' hops, which
-            // the loop sees one iteration later.
-            .maxIterations = repeat.maxHops() + 1,
+            // the loop sees one iteration later. Without 'maxHops', the step
+            // drops walks the selection does not need, which empties it; the
+            // recursion limit guards the loop.
+            .maxIterations = repeat.maxHops().has_value()
+                ? *repeat.maxHops() + 1
+                : recursionLimit_,
         },
         builder()));
   }
@@ -385,7 +402,8 @@ class Lowering : public NodeRewriter<NoContext> {
         columns};
   }
 
-  // Extends the latest walks that have fewer than 'maxHops' hops by one hop.
+  // Extends the latest walks that have fewer than 'maxHops' hops by one hop,
+  // and keeps the new walks 'repeat's selection may need.
   NodeCP makeStep(
       const Repeat& repeat,
       const Walk& walk,
@@ -393,26 +411,19 @@ class Lowering : public NodeRewriter<NoContext> {
       const WalkState& state,
       const HopColumns& hops,
       const ColumnVector& anchorColumns) {
-    ColumnVector readColumns;
-    readColumns.reserve(state.columns.size());
-    for (ColumnCP column : state.columns) {
-      readColumns.push_back(Column::createWithUnknownValue(column));
-    }
-    const auto read = WalkState::of(
-        readColumns,
-        state.carried.size(),
-        state.vertex.size(),
-        state.hopValues.size(),
-        state.arrays.size());
+    const auto read = state.withColumns(createWithUnknownValues(state.columns));
     NodeCP latest = builder().make<WorkingTable>({
         .name = name,
         .stateColumns = state.columns,
         .outputColumns = read.columns,
         .readMode = WorkingTableReadMode::kLatestDelta,
     });
-    NodeCP extensible = builder().make<Filter>(
-        {latest, {exprs_.makeLessThan(read.hops, bigint(repeat.maxHops()))}});
-    return extendByOneHop(
+    NodeCP extensible = repeat.maxHops().has_value()
+        ? builder().make<Filter>(
+              {latest,
+               {exprs_.makeLessThan(read.hops, bigint(*repeat.maxHops()))}})
+        : latest;
+    NodeCP extended = extendByOneHop(
         repeat,
         walk,
         extensible,
@@ -423,6 +434,212 @@ class Lowering : public NodeRewriter<NoContext> {
         toExprs(read.arrays),
         read.hops,
         anchorColumns);
+    if (!repeat.selection().has_value()) {
+      return extended;
+    }
+    return keepSelected(repeat, name, state, extended);
+  }
+
+  // A walk's search state: the columns it carries, its current vertex, and
+  // min(hops, minHops). Walks with one search state extend to the same ends
+  // with the same added hops, and those with at least 'minHops' hops all
+  // qualify, so of the walks a state holds, the ones with the fewest hops make
+  // each group of the Repeat's result complete (see Repeat::Selection).
+  //
+  // Returns 'walks' with a column for each part of the search state, and
+  // those columns. 'walks' outputs the columns of 'state'.
+  std::pair<NodeCP, ColumnVector>
+  withSearchState(const Repeat& repeat, NodeCP walks, const WalkState& state) {
+    ColumnVector key = state.carried;
+    appendAll(key, state.vertex);
+    if (repeat.minHops() == 0) {
+      return {walks, std::move(key)};
+    }
+    ExprCP minHops = bigint(repeat.minHops());
+    ColumnCP depth =
+        Column::create("walk_depth", Value(toType(velox::BIGINT())));
+    ExprVector exprs = toExprs(walks->outputColumns());
+    exprs.push_back(exprs_.makeIf(
+        exprs_.makeLessThan(state.hops, minHops), state.hops, minHops));
+    ColumnVector columns = walks->outputColumns();
+    columns.push_back(depth);
+    key.push_back(depth);
+    return {
+        builder().make<Project>({walks, std::move(exprs), std::move(columns)}),
+        std::move(key)};
+  }
+
+  // Returns the walks in 'extended', the new walks of one iteration of the
+  // loop that accumulates 'state' under 'name', that 'repeat's selection may
+  // need. With a selection of k, a new walk is kept when:
+  // - kWalks: its rank among this iteration's walks with its search state,
+  //   plus the number of earlier walks with that state, is at most k;
+  // - kLengths: fewer than k hop counts reached its search state earlier.
+  // A state then holds at most k walks, or the walks of k hop counts, so the
+  // loop ends.
+  NodeCP keepSelected(
+      const Repeat& repeat,
+      Name name,
+      const WalkState& state,
+      NodeCP extended) {
+    const auto& selection = *repeat.selection();
+    // A RowNumber limit holds an int32; no search state reaches that many walks
+    // in practice.
+    const auto count = static_cast<int32_t>(std::min<int64_t>(
+        selection.count, std::numeric_limits<int32_t>::max()));
+    auto [walks, walkKey] = withSearchState(
+        repeat, extended, state.withColumns(extended->outputColumns()));
+    auto [earlier, earlierKey, earlierHops] =
+        earlierSearchStates(repeat, name, state);
+
+    // The joins with the earlier walks come first: those are placed like the
+    // state, so the new walks move to them, and the ranks after the joins need
+    // no other placement.
+    if (selection.kind == Repeat::Selection::Kind::kLengths) {
+      // One row per hop count of a state, then the states with k of them.
+      ColumnVector partition = earlierKey;
+      partition.push_back(earlierHops);
+      earlier = onePerKey(earlier, partition);
+      if (count > 1) {
+        earlier = keysWithAtLeast(earlier, earlierKey, count);
+      }
+      return withoutStates(
+          walks, walkKey, earlier, earlierKey, extended->outputColumns());
+    }
+
+    if (count == 1) {
+      NodeCP kept = withoutStates(
+          walks, walkKey, earlier, earlierKey, walks->outputColumns());
+      return narrowTo(onePerKey(kept, walkKey), extended->outputColumns());
+    }
+
+    // rank + earlier walks <= k, with no earlier walks for a state the left
+    // join does not find.
+    const Value bigintValue{toType(velox::BIGINT())};
+    ColumnCP numEarlier = Column::create("walk_num_earlier", bigintValue);
+    ColumnVector countColumns = earlierKey;
+    countColumns.push_back(numEarlier);
+    NodeCP counts = builder().make<Aggregation>({
+        .input = earlier,
+        .groupingKeys = toExprs(earlierKey),
+        .aggregates = {exprs_.makeCountStar(bigintValue)},
+        .outputColumns = std::move(countColumns),
+    });
+    ColumnCP joinedNumEarlier = Column::createForNullExtendedValue(numEarlier);
+    ColumnVector joinedColumns = walks->outputColumns();
+    joinedColumns.push_back(joinedNumEarlier);
+    ColumnVector joinedSources = walks->outputColumns();
+    joinedSources.push_back(numEarlier);
+    NodeCP joined = builder().make<Join>({
+        .left = walks,
+        .right = counts,
+        .joinType = velox::core::JoinType::kLeft,
+        .leftKeys = toExprs(walkKey),
+        .rightKeys = toExprs(earlierKey),
+        .nullAsValue = true,
+        .outputColumns = joinedColumns,
+        .sourceColumns = std::move(joinedSources),
+    });
+    auto [ranked, rank] = withRank(joined, walkKey, count);
+    NodeCP kept = builder().make<Filter>(
+        {ranked,
+         {exprs_.makeLessThanOrEqual(
+             exprs_.makeBigintAdd(
+                 rank, exprs_.makeCoalesce(joinedNumEarlier, bigint(0))),
+             bigint(count))}});
+    return narrowTo(kept, extended->outputColumns());
+  }
+
+  // Returns 'node' narrowed to 'columns', which it outputs.
+  NodeCP narrowTo(NodeCP node, const ColumnVector& columns) {
+    if (node->outputColumns() == columns) {
+      return node;
+    }
+    return builder().make<Project>({node, toExprs(columns), columns});
+  }
+
+  // Returns the search states and hop counts of the walks the loop that
+  // accumulates 'state' under 'name' holds so far. The read presents columns
+  // of its own, since the joins with the new walks see both, and the states
+  // keep the read's columns, so they stay placed like the state.
+  std::tuple<NodeCP, ColumnVector, ColumnCP>
+  earlierSearchStates(const Repeat& repeat, Name name, const WalkState& state) {
+    ColumnVector readColumns;
+    readColumns.reserve(state.columns.size());
+    for (ColumnCP column : state.columns) {
+      readColumns.push_back(
+          Column::create("walk_earlier", Value(column->value().type)));
+    }
+    NodeCP read = builder().make<WorkingTable>({
+        .name = name,
+        .stateColumns = state.columns,
+        .outputColumns = readColumns,
+        .readMode = WorkingTableReadMode::kAccumulated,
+    });
+    const auto readState = state.withColumns(std::move(readColumns));
+    auto [keyed, key] = withSearchState(repeat, read, readState);
+    ColumnVector columns = key;
+    columns.push_back(readState.hops);
+    return {
+        builder().make<Project>({keyed, toExprs(columns), columns}),
+        std::move(key),
+        readState.hops};
+  }
+
+  // Returns one row of 'input' per value of 'key'.
+  NodeCP onePerKey(NodeCP input, const ColumnVector& key) {
+    return builder().make<RowNumber>({
+        .input = input,
+        .partitionKeys = toExprs(key),
+        .limit = 1,
+        .rankColumn = nullptr,
+        .outputColumns = input->outputColumns(),
+    });
+  }
+
+  // Returns up to 'count' rows of 'input' per value of 'key', each with its
+  // rank among them, and the rank's column.
+  std::pair<NodeCP, ColumnCP>
+  withRank(NodeCP input, const ColumnVector& key, int32_t count) {
+    ColumnCP rank = Column::create("walk_rank", Value(toType(velox::BIGINT())));
+    ColumnVector columns = input->outputColumns();
+    columns.push_back(rank);
+    return {
+        builder().make<RowNumber>({
+            .input = input,
+            .partitionKeys = toExprs(key),
+            .limit = count,
+            .rankColumn = rank,
+            .outputColumns = std::move(columns),
+        }),
+        rank};
+  }
+
+  // Returns one row of 'input' for each 'key' with at least 'count' rows.
+  NodeCP keysWithAtLeast(NodeCP input, const ColumnVector& key, int32_t count) {
+    auto [ranked, rank] = withRank(input, key, count);
+    return builder().make<Filter>(
+        {ranked, {exprs_.makeEq(rank, bigint(count))}});
+  }
+
+  // Returns 'outputColumns' of the rows of 'walks' whose 'walkKey' is not
+  // among the 'statesKey' of 'states'. NULL compares as a value, so a state
+  // with a NULL carried column matches itself and its walks stop.
+  NodeCP withoutStates(
+      NodeCP walks,
+      const ColumnVector& walkKey,
+      NodeCP states,
+      const ColumnVector& statesKey,
+      ColumnVector outputColumns) {
+    return builder().make<Join>({
+        .left = walks,
+        .right = states,
+        .joinType = velox::core::JoinType::kAnti,
+        .leftKeys = toExprs(walkKey),
+        .rightKeys = toExprs(statesKey),
+        .nullAsValue = true,
+        .outputColumns = std::move(outputColumns),
+    });
   }
 
   // Joins 'walks' with the hop on 'vertex' and the hop's source, keeping all of
@@ -473,12 +690,15 @@ class Lowering : public NodeRewriter<NoContext> {
 
   ExprFactory exprs_;
   EstimateProvider estimates_;
+  // Bound on the iterations of a walk without 'maxHops'.
+  const int32_t recursionLimit_;
 };
 
 } // namespace
 
-NodeCP LowerRepeatPass::run(NodeCP root, Builder& builder) {
-  return Lowering(builder).rewrite(root);
+NodeCP
+LowerRepeatPass::run(NodeCP root, Builder& builder, int32_t recursionLimit) {
+  return Lowering(builder, recursionLimit).rewrite(root);
 }
 
 } // namespace facebook::axiom::optimizer

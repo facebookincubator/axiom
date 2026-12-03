@@ -39,9 +39,10 @@ a row of `start` to a row of `end`:
 | `startKeys` | The identity of the vertex the walk leaves from, over `start`. |
 | `hopSourceKeys`, `hopDestinationKeys` | The identities of the vertex a hop leaves from and the one it reaches, over `hop`. |
 | `endKeys` | The identity of the vertex the walk reaches, over `end`, or over `start` when `end` is null. |
-| `minHops`, `maxHops` | The bounds, with `0 <= minHops <= maxHops`. Exactly one hop, `{1,1}`, is a plain join. |
+| `minHops`, `maxHops` | The bounds, with `0 <= minHops <= maxHops`. Exactly one hop, `{1,1}`, is a plain join. `maxHops` is unset for no upper bound, which requires a `selection`. |
 | `outputColumns`, `sourceColumns` | The outputs and the columns they carry, by position. A column of `start` or `end` keeps its identity; `sourceColumns` is empty when every output is a column of `start` or `end`. A column of `hop` gives a fresh output: an array of its values on the walk's hops, from start to end, or, with `maxHops` of at most 1, its value, NULL for a walk of zero hops. |
 | `hopCount` | Optional: the output that holds the walk's number of hops. |
+| `selection` | Optional: the walks a selector above keeps, which lets the loop drop the rest (see [Selectors](#selectors)). |
 
 The four key lists line up by position, as a join's keys do. Like a join's
 keys, they are expressions over the inputs' columns.
@@ -147,7 +148,69 @@ its `to` vertex, which merges the two:
 - A path with two repetitions nests: the second `Repeat`'s start holds the
   first.
 - A selector over a path with repetition limits the joined rows, as it does
-  for a path without one.
+  for a path without one, ordering them by length (see
+  [Selectors](#selectors)).
+
+## Selectors
+
+A selector other than `ALL` keeps a few walks per pair of endpoints, and on a
+graph with cycles the walks grow exponentially with their hops. So each
+`Repeat` of a path with such a selector carries a `selection`, which says
+which walks the `Repeat` must return. Walks that output the same values of
+the start's and end's columns form a group, and from each group it returns at
+least:
+
+- `walks`, for `ANY k`, `ANY SHORTEST` and `SHORTEST k`: k walks with the
+  fewest hops;
+- `lengths`, for `ALL SHORTEST` and `SHORTEST k GROUPS`: every walk whose hop
+  count is among the group's k smallest.
+
+The selector above stays exact by itself. The walks of a group extend to
+paths that differ only in the walk, whose lengths order as the walks' hop
+counts, so the paths the selector keeps go through walks the `Repeat`
+returns. Nothing between the two reads a walk's hops: term predicates outside
+a repetition cannot read its names, and `path_length` appears only in
+`COLUMNS`.
+
+LowerRepeat meets the selection by pruning at every hop. A walk's **search
+state** is the columns it carries, its current vertex, and
+`min(hops, minHops)`. Walks with one search state extend to the same ends with
+the same added hops, so of the walks a state holds, those with the fewest hops
+are the ones a group needs. The hop count is part of the state while it is
+below `minHops`: with `{2,}`, a one-hop walk to a vertex cannot stand in for a
+two-hop walk to it.
+
+The step reads the latest walks as before, and also the walks accumulated so
+far, a second read of the state. With a selection of k, it keeps a new walk
+when:
+
+- `walks`: its rank among this iteration's walks with its search state, plus
+  the number of earlier walks with that state, is at most k;
+- `lengths`: fewer than k distinct hop counts reached its search state in
+  earlier iterations.
+
+For k = 1, a `RowNumber` keeps one new walk per state, and an anti-join drops
+the states earlier walks reached. For k > 1, `walks` ranks the new walks and
+left-joins them with a count of the earlier walks per state, and `lengths`
+keeps the states with k earlier hop counts for the anti-join. The joins
+compare NULL as a value: otherwise a NULL carried column would never match,
+and the walks from its row would never stop. A state holds at most k walks,
+or the walks of k hop counts, and there are finitely many states, so the step
+runs out of new walks and the loop ends without a bound on hops.
+
+That is what lets a repetition have no upper bound: `*`, `+` and `{m,}` are
+accepted under a selector other than `ALL`, the only place the parser allows
+them with path mode `WALK`.
+
+With several workers, a step that reads the state twice is not row-local, so
+the loop is one partitioned loop
+([FixedPoint.md](FixedPoint.md#distributed-execution)). PlanPhysical
+partitions the state on the walk's current vertex, the key of the hop's hash
+table. The vertex is part of the search state, so all walks with one search
+state, earlier or new, are on one worker, and the pruning sees all of them.
+The step joins the accumulated walks before it ranks the new ones: each
+iteration shuffles the new walks once, on the vertex they reach, and the
+accumulated walks stay where they are.
 
 ## Rules before the lowering
 
@@ -185,7 +248,9 @@ each hop read from its destination to its source. Starting from the start:
   hops are part of the result.
 - **Bound:** `maxIterations = maxHops + 1`. The step adds no rows once every
   walk has `maxHops` hops, and the loop stops on the empty delta one iteration
-  later. Reaching `maxIterations` without converging fails the query.
+  later. Without `maxHops`, the session's `recursion_limit`; the selection
+  ends the loop well before it. Reaching `maxIterations` without converging
+  fails the query.
 
 Walks of at most one hop need no loop, so `{0,1}` and `{0,0}` carry a hop
 count only when the result reads it. The walks are the anchor for zero hops,
@@ -194,7 +259,8 @@ result joins them with the end as above. The hop values the `Repeat` outputs
 travel with the walks, as NULL in the anchor.
 
 The hop appears once in the plan, as the build side of the step's join. Each
-iteration reads only the latest walks. With several workers, each task that
+iteration reads only the latest walks, and, with a selection, the search
+states of the walks accumulated so far. With several workers, each task that
 reads part of the start runs its own walks, and the hop is broadcast to every
 task (see [FixedPoint.md](FixedPoint.md#distributed-execution)). A hop too large
 to broadcast needs the walks repartitioned on the new current vertex each
@@ -261,22 +327,16 @@ lists every graph query that fails.
   the hop lowers the inner repetition between the subpath's vertices, so the
   hop is itself a `Repeat`, and LowerRepeat turns it into a fixed point inside
   the outer fixed point's step.
-- **Path modes other than `WALK`, shortest paths, and unbounded repetition.**
-  Each extends the same `FixedPoint`:
-  - **`TRAIL` and `ACYCLIC`:** the state carries an array of visited edge or
-    vertex identities, and the step keeps only rows that revisit none.
-  - **`ANY SHORTEST`, `ALL SHORTEST` and unbounded repetition:** the step drops
-    walks whose search state was reached in an earlier iteration, an anti-join
-    against the accumulated result. On a cyclic graph, that is what empties
-    the frontier.
-  - **`SHORTEST k`:** the step counts the walks each pair of endpoints already
-    has and drops rows past k.
-  - **Single-target shortest path:** the loop stops once the target is
-    reached, a stop condition on the state.
+- **Path modes other than `WALK`.** `TRAIL` and `ACYCLIC` extend the same
+  `FixedPoint`: the state carries an array of visited edge or vertex
+  identities, and the step keeps only rows that revisit none.
+- **A walk to one target that stops once it reaches it.** The loop needs a
+  stop condition on the state, which `convergence` carries.
 
-  These read the accumulated result and stop on a condition. Velox supports
-  both. In the v2 IR, a `WorkingTable` can read the accumulated result and
-  `convergence` carries a stop condition; the logical plan exposes neither, so
-  Translate does not produce them. A visited set that grows incrementally also
-  needs mutable keyed state in Velox; the anti-join otherwise rebuilds a hash
-  table over all reached rows every iteration.
+## Follow-ups
+
+- **A visited set that grows in place.** The step's anti-join rebuilds a hash
+  table over the search states of every walk accumulated so far, each
+  iteration: a walk of depth D over A accumulated rows costs O(D · A). A
+  keyed state in Velox that the step appends to and probes would make it
+  O(A).

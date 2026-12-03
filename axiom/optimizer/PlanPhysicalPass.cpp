@@ -1798,12 +1798,8 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // no rows: `count(*) = 0`. Planned with the loop's workers, it counts each
   // worker's rows and adds up the counts on one task.
   NodeCP emptyDeltaCheck(const FixedPoint* node) {
-    const auto& functionNames = builder().functionNames();
     VELOX_USER_CHECK_NOT_NULL(
-        functionNames.count,
-        "A partitioned fixed point needs a count aggregate function");
-    VELOX_USER_CHECK_NOT_NULL(
-        functionNames.equality,
+        builder().functionNames().equality,
         "A partitioned fixed point needs an equality function");
 
     ColumnVector deltaColumns;
@@ -1821,16 +1817,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
     ColumnCP numRows = Column::create("num_rows", oneRow);
     NodeCP count = builder().make<Aggregation>(
         {.input = delta,
-         .aggregates = {builder().makeAggregate(
-             functionNames.count,
-             oneRow,
-             /*args=*/{},
-             FunctionSet{},
-             /*isDistinct=*/false,
-             /*condition=*/nullptr,
-             /*intermediateType=*/bigint,
-             /*orderKeys=*/{},
-             /*orderTypes=*/{})},
+         .aggregates = {exprFactory_.makeCountStar(oneRow)},
          .outputColumns = {numRows}});
     return builder().make<Project>(
         {count,
@@ -1857,18 +1844,22 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         {partitioned, toExprs(input->outputColumns()), input->outputColumns()});
   }
 
-  // Returns the keys of the first operation above the state read that needs
-  // its input partitioned: a join's keys on the state's side, or an
-  // aggregation's grouping keys. The anchor is placed by the same keys, so
-  // they must read only 'readColumns', the columns of the state's reads;
-  // returns nullopt when one reads a column the step computes, such as an
-  // unnest's output.
+  // Returns the keys of the first operation above a state read that needs
+  // its input partitioned: a join's keys on the state's side, the probe keys
+  // of a join with a loop input's hash table, or an aggregation's grouping
+  // keys. Follows the input that reads the latest delta, which becomes the
+  // next state, over one that reads only the accumulated rows; among several,
+  // the last. The anchor is placed by the same keys, so they must read only
+  // 'readColumns', the columns of the state's reads; returns nullopt when one
+  // reads a column the step computes, such as an unnest's output.
   static std::optional<ExprVector> firstStateKeys(
       NodeCP node,
       const PlanObjectSet& readColumns) {
     NodeCP stateInput = nullptr;
     for (NodeCP input : node->inputs()) {
-      if (!input->requiredStates().empty()) {
+      if (!input->requiredStates().empty() &&
+          (stateInput == nullptr || readsLatestDelta(input) ||
+           !readsLatestDelta(stateInput))) {
         stateInput = input;
       }
     }
@@ -1884,6 +1875,8 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
       const auto* join = node->as<Join>();
       keys =
           stateInput == join->left() ? &join->leftKeys() : &join->rightKeys();
+    } else if (node->is(NodeType::kInvariantHashJoin)) {
+      keys = &node->as<InvariantHashJoin>()->probeKeys();
     } else if (node->is(NodeType::kAggregate)) {
       keys = &node->as<Aggregation>()->groupingKeys();
     }
@@ -1892,6 +1885,17 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
       return std::nullopt;
     }
     return *keys;
+  }
+
+  // True when 'node' reads the latest delta of a recursive state.
+  static bool readsLatestDelta(NodeCP node) {
+    if (node->is(NodeType::kWorkingTable)) {
+      return node->as<WorkingTable>()->readMode() ==
+          WorkingTableReadMode::kLatestDelta;
+    }
+    return std::ranges::any_of(node->inputs(), [](NodeCP input) {
+      return !input->requiredStates().empty() && readsLatestDelta(input);
+    });
   }
 
   // True when 'node' joins the recursive state with a loop input that does not

@@ -224,8 +224,9 @@ iterations and is seeded from the anchor.
 
 `WorkingTableReadMode` also has an `kAccumulated` mode, which emits
 `delta=false` — a read of the whole state rather than the last iteration's
-output. Translate does not produce it; steps that read the whole result, such
-as shortest paths, need it.
+output. Translate does not produce it; LowerRepeat does, for a step that drops
+walks an earlier iteration already covers
+([GraphTable-repetition.md](GraphTable-repetition.md#selectors)).
 
 ## Invariants
 
@@ -241,10 +242,11 @@ inferred.
 2. **Each branch reads the state it should, with the state's own columns.** The
    anchor must read no recursive state at all; the step must read exactly this
    fixed point's state, through reads whose state columns are pointer-identical
-   to the fixed-point output. A loop that appends reads it once in its step and
-   once in its convergence; a loop that replaces its state may read it any
-   number of times. `Node::requiredStates()` carries, per node, the recursive
-   states that subtree needs an enclosing `FixedPoint` to provide, each mapped
+   to the fixed-point output. A loop that appends reads its latest delta once
+   in its step and once in its convergence, and may also read its accumulated
+   rows; a loop that replaces its state may read it any number of times.
+   `Node::requiredStates()` carries, per node, the recursive states that
+   subtree needs an enclosing `FixedPoint` to provide, each mapped
    to what its reads present, the columns and the partitioning: the union of its
    inputs' entries, where a `WorkingTable` requires the state it reads and a
    `FixedPoint` satisfies the one it binds. The map is empty for a
@@ -456,8 +458,11 @@ PlanPhysical partitions the loop when it cannot run as independent loops,
 because its step is not row-local or it has a `convergence`, or when its step
 joins the state with an input that does not fit `broadcast_size_limit`, the
 limit a join's build side must fit to be broadcast. The loop is placed by the
-keys the step first needs: the state's keys in its first join, or the grouping
-keys of its first aggregation, which must read only the state's columns.
+keys the step first needs: the state's keys in its first join, including a join
+that probes an input's hash table, or the grouping keys of its first
+aggregation, which must read only the state's columns. Where the step reads
+the state more than once, the search follows the read of the latest delta,
+which becomes the next state, rather than a read of the accumulated rows.
 
 - The anchor is repartitioned on those keys, evaluated over its columns. That
   also puts the loop on as many tasks as the step's repartitions have
