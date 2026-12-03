@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "axiom/cli/SqlQueryRunner.h"
+#include "axiom/cli/PrestoSqlQueryRunner.h"
 #include <folly/CancellationToken.h>
 #include <folly/coro/BlockingWait.h>
 #include <folly/coro/Cleanup.h>
@@ -33,7 +33,7 @@
 #include "axiom/cli/Connectors.h"
 #include "axiom/cli/common/ComponentMetrics.h"
 #include "axiom/cli/common/QueryRuntimeStats.h"
-#include "axiom/cli/tests/SqlQueryRunnerTestBase.h"
+#include "axiom/cli/tests/PrestoSqlQueryRunnerTestBase.h"
 #include "axiom/connectors/tests/TestConnector.h"
 #include "axiom/runner/QueryProgress.h"
 #include "axiom/sql/presto/PrestoSqlError.h"
@@ -51,17 +51,17 @@ namespace {
 
 namespace runner = facebook::axiom::runner;
 
-class SqlQueryRunnerTest : public SqlQueryRunnerTestBase {
+class PrestoSqlQueryRunnerTest : public PrestoSqlQueryRunnerTestBase {
  protected:
   // Collects the complete stream for assertions across chunk shapes.
-  std::vector<SqlQueryRunner::SqlResultChunk> collectChunks(
+  std::vector<PrestoSqlQueryRunner::SqlResultChunk> collectChunks(
       std::string_view sql,
-      SqlQueryRunner::RunOptions options) {
+      PrestoSqlQueryRunner::RunOptions options) {
     return folly::coro::blockingWait(
         folly::coro::co_invoke(
             [&]() -> folly::coro::Task<
-                      std::vector<SqlQueryRunner::SqlResultChunk>> {
-              std::vector<SqlQueryRunner::SqlResultChunk> chunks;
+                      std::vector<PrestoSqlQueryRunner::SqlResultChunk>> {
+              std::vector<PrestoSqlQueryRunner::SqlResultChunk> chunks;
               auto&& [generator] = co_await folly::coro::co_scope_exit(
                   folly::coro::co_cleanup,
                   runner_->co_run(std::string(sql), std::move(options)));
@@ -117,7 +117,7 @@ class SqlQueryRunnerTest : public SqlQueryRunnerTestBase {
 
 // Runners with the same catalog name resolve their own metadata and execution
 // connector.
-TEST_F(SqlQueryRunnerTest, independentCatalogs) {
+TEST_F(PrestoSqlQueryRunnerTest, independentCatalogs) {
   std::shared_ptr<facebook::axiom::connector::TestConnector> firstConnector;
   auto first = makeRunner([&](facebook::axiom::Connectors& connectors) {
     firstConnector =
@@ -183,7 +183,7 @@ TEST_F(SqlQueryRunnerTest, independentCatalogs) {
 
 // Runners over child registries of shared ones each report their own session
 // from their own system catalog, which the shared registries never hold.
-TEST_F(SqlQueryRunnerTest, systemCatalog) {
+TEST_F(PrestoSqlQueryRunnerTest, systemCatalog) {
   auto sharedConnectors = connector::ConnectorRegistry::create();
   auto sharedMetadata =
       facebook::axiom::connector::ConnectorMetadataRegistry::create();
@@ -202,14 +202,14 @@ TEST_F(SqlQueryRunnerTest, systemCatalog) {
           sharedMetadata.get());
 
   const auto newRunner = [](auto& connectors, auto& metadata) {
-    auto runner =
-        std::make_unique<SqlQueryRunner>("test_user", connectors, metadata);
+    auto runner = std::make_unique<PrestoSqlQueryRunner>(
+        "test_user", connectors, metadata);
     runner->initialize(
         []() { return std::make_pair(std::string{"test"}, kDefaultSchema); });
     runner->registerSystemCatalog();
     return runner;
   };
-  const auto sessionTimezone = [](SqlQueryRunner& runner) {
+  const auto sessionTimezone = [](PrestoSqlQueryRunner& runner) {
     return runner
         .run(
             "SELECT current_value "
@@ -230,8 +230,10 @@ TEST_F(SqlQueryRunnerTest, systemCatalog) {
   test::assertEqualVectors(
       sessionTimezone(*paris),
       makeRowVector({makeFlatVector<std::string>({"Europe/Paris"})}));
-  EXPECT_EQ(sharedConnectors->find(SqlQueryRunner::kSystemCatalog), nullptr);
-  EXPECT_EQ(sharedMetadata->find(SqlQueryRunner::kSystemCatalog), nullptr);
+  EXPECT_EQ(
+      sharedConnectors->find(PrestoSqlQueryRunner::kSystemCatalog), nullptr);
+  EXPECT_EQ(
+      sharedMetadata->find(PrestoSqlQueryRunner::kSystemCatalog), nullptr);
 
   VELOX_ASSERT_THROW(
       tokyo->registerSystemCatalog(),
@@ -239,16 +241,16 @@ TEST_F(SqlQueryRunnerTest, systemCatalog) {
 }
 
 // A runner initializes once.
-TEST_F(SqlQueryRunnerTest, initializeOnce) {
+TEST_F(PrestoSqlQueryRunnerTest, initializeOnce) {
   const auto initializeConnectors = []() {
     return std::make_pair(std::string{"test"}, kDefaultSchema);
   };
   VELOX_ASSERT_THROW(
       runner_->initialize(initializeConnectors),
-      "SqlQueryRunner::initialize() must be called only once");
+      "PrestoSqlQueryRunner::initialize() must be called only once");
 }
 
-TEST_F(SqlQueryRunnerTest, runSingleStatement) {
+TEST_F(PrestoSqlQueryRunnerTest, runSingleStatement) {
   {
     const auto result = run("SELECT 1");
 
@@ -270,7 +272,7 @@ TEST_F(SqlQueryRunnerTest, runSingleStatement) {
   }
 }
 
-TEST_F(SqlQueryRunnerTest, executionTimeout) {
+TEST_F(PrestoSqlQueryRunnerTest, executionTimeout) {
   // A six-way cross join over 25 rows produces 25^6 = ~244M rows, far more than
   // can be processed within the 10ms deadline, and the max of the concatenated
   // values cannot be short-circuited, so the run is still executing when the
@@ -282,7 +284,7 @@ TEST_F(SqlQueryRunnerTest, executionTimeout) {
       ->addData(makeRowVector({makeFlatVector<std::string>(
           25, [](auto row) { return fmt::format("value_{:04d}", row); })}));
 
-  SqlQueryRunner::RunOptions options;
+  PrestoSqlQueryRunner::RunOptions options;
   options.timeoutMicros = 10'000; // 10ms
   options.numWorkers = 1;
   options.numDrivers = 1;
@@ -294,14 +296,14 @@ TEST_F(SqlQueryRunnerTest, executionTimeout) {
       "exceeded maximum time limit");
 }
 
-TEST_F(SqlQueryRunnerTest, externalCancellation) {
+TEST_F(PrestoSqlQueryRunnerTest, externalCancellation) {
   // A token cancelled before co_run() is observed as the query starts executing
   // -- the runner trips its cancellation callback before producing any output
   // -- so the outcome is deterministic regardless of the table contents.
   // co_run() surfaces the cancellation as a dedicated QueryCancelledError so a
   // client can report a user cancel plainly.
   testConnector_->addTable("t", ROW("c", BIGINT()));
-  SqlQueryRunner::RunOptions options;
+  PrestoSqlQueryRunner::RunOptions options;
   folly::CancellationSource source;
   source.requestCancellation();
 
@@ -332,7 +334,7 @@ TEST_F(SqlQueryRunnerTest, externalCancellation) {
   EXPECT_FALSE(completion->errorInfo.has_value());
 }
 
-TEST_F(SqlQueryRunnerTest, runHonorsCancellationToken) {
+TEST_F(PrestoSqlQueryRunnerTest, runHonorsCancellationToken) {
   // run() composes RunOptions::cancellationToken onto its co_run() drain: a
   // token tripped before the call surfaces as QueryCancelledError. This is the
   // synchronous cancellation path -- run(), not the co_run() generator.
@@ -342,7 +344,7 @@ TEST_F(SqlQueryRunnerTest, runHonorsCancellationToken) {
   source.requestCancellation();
 
   std::optional<QueryCompletionInfo> completion;
-  SqlQueryRunner::RunOptions options;
+  PrestoSqlQueryRunner::RunOptions options;
   options.cancellationToken = source.getToken();
   options.onComplete = [&](const QueryCompletionInfo& info) {
     completion = info;
@@ -356,7 +358,7 @@ TEST_F(SqlQueryRunnerTest, runHonorsCancellationToken) {
   EXPECT_FALSE(completion->errorInfo.has_value());
 }
 
-TEST_F(SqlQueryRunnerTest, coRunYieldsChunks) {
+TEST_F(PrestoSqlQueryRunnerTest, coRunYieldsChunks) {
   // co_run() distinguishes batch results, empty SELECT metadata, and status
   // messages through separate chunk shapes.
   {
@@ -390,7 +392,7 @@ TEST_F(SqlQueryRunnerTest, coRunYieldsChunks) {
   }
 }
 
-CO_TEST_F(SqlQueryRunnerTest, coRunEarlyStop) {
+CO_TEST_F(PrestoSqlQueryRunnerTest, coRunEarlyStop) {
   {
     auto&& [unpulled] = co_await folly::coro::co_scope_exit(
         folly::coro::co_cleanup, runner_->co_run("SELECT 0", {}));
@@ -404,7 +406,7 @@ CO_TEST_F(SqlQueryRunnerTest, coRunEarlyStop) {
 
   auto completion = std::make_shared<std::optional<QueryCompletionInfo>>();
   facebook::axiom::QueryRuntimeStats stats;
-  SqlQueryRunner::RunOptions options;
+  PrestoSqlQueryRunner::RunOptions options;
   options.componentStatWriterProvider = [&](std::string_view componentId) {
     return stats.writerFor(componentId);
   };
@@ -445,7 +447,7 @@ CO_TEST_F(SqlQueryRunnerTest, coRunEarlyStop) {
       result.results.front(), makeRowVector({makeFlatVector<int32_t>({2})}));
 }
 
-CO_TEST_F(SqlQueryRunnerTest, overlappingQueries) {
+CO_TEST_F(PrestoSqlQueryRunnerTest, overlappingQueries) {
   // A query runs to completion while another query on the same runner is still
   // streaming, and the streaming query then delivers all of its rows.
   constexpr int64_t kNumRows = 100'000;
@@ -487,7 +489,7 @@ CO_TEST_F(SqlQueryRunnerTest, overlappingQueries) {
   EXPECT_EQ(numRowsRead, kNumRows);
 }
 
-TEST_F(SqlQueryRunnerTest, coRunRowCountAcrossChunks) {
+TEST_F(PrestoSqlQueryRunnerTest, coRunRowCountAcrossChunks) {
   // A multi-row SELECT is delivered as one or more batch chunks; the row count
   // summed across chunks and the reported numOutputRows both match the input.
   constexpr int64_t kNumRows = 2500;
@@ -496,7 +498,7 @@ TEST_F(SqlQueryRunnerTest, coRunRowCountAcrossChunks) {
           kNumRows, [](auto row) { return static_cast<int64_t>(row); })}));
 
   std::optional<QueryCompletionInfo> completion;
-  SqlQueryRunner::RunOptions options;
+  PrestoSqlQueryRunner::RunOptions options;
   options.onComplete = [&](const QueryCompletionInfo& info) {
     completion = info;
   };
@@ -518,7 +520,7 @@ TEST_F(SqlQueryRunnerTest, coRunRowCountAcrossChunks) {
   EXPECT_FALSE(completion->errorInfo.has_value());
 }
 
-TEST_F(SqlQueryRunnerTest, coRunCancelMidStream) {
+TEST_F(PrestoSqlQueryRunnerTest, coRunCancelMidStream) {
   // Cancelling after a batch, while the query is still producing rows, surfaces
   // QueryCancelledError and still reaps (onComplete marks cancelled, no
   // errorInfo). numWorkers=1 keeps it single-fragment so cancel does not leave
@@ -528,7 +530,7 @@ TEST_F(SqlQueryRunnerTest, coRunCancelMidStream) {
           25, [](auto row) { return fmt::format("value_{:04d}", row); })}));
 
   std::optional<QueryCompletionInfo> completion;
-  SqlQueryRunner::RunOptions options;
+  PrestoSqlQueryRunner::RunOptions options;
   options.numWorkers = 1;
   options.numDrivers = 1;
   options.onComplete = [&](const QueryCompletionInfo& info) {
@@ -563,7 +565,7 @@ TEST_F(SqlQueryRunnerTest, coRunCancelMidStream) {
   EXPECT_FALSE(completion->errorInfo.has_value());
 }
 
-TEST_F(SqlQueryRunnerTest, coRunErrorSurfacesFromGenerator) {
+TEST_F(PrestoSqlQueryRunnerTest, coRunErrorSurfacesFromGenerator) {
   // A runtime error during execution surfaces from the consumer's next() and
   // still fires onComplete with errorInfo (not cancelled).
   testConnector_->addTable("t", ROW("c", BIGINT()))
@@ -571,7 +573,7 @@ TEST_F(SqlQueryRunnerTest, coRunErrorSurfacesFromGenerator) {
           2500, [](auto row) { return static_cast<int64_t>(row); })}));
 
   std::optional<QueryCompletionInfo> completion;
-  SqlQueryRunner::RunOptions options;
+  PrestoSqlQueryRunner::RunOptions options;
   options.onComplete = [&](const QueryCompletionInfo& info) {
     completion = info;
   };
@@ -595,18 +597,19 @@ TEST_F(SqlQueryRunnerTest, coRunErrorSurfacesFromGenerator) {
   EXPECT_GT(completion->timing.execute, 0);
 }
 
-TEST_F(SqlQueryRunnerTest, currentUser) {
-  // CURRENT_USER returns the user passed to the SqlQueryRunner constructor.
+TEST_F(PrestoSqlQueryRunnerTest, currentUser) {
+  // CURRENT_USER returns the user passed to the PrestoSqlQueryRunner
+  // constructor.
   test::assertEqualVectors(
       fetchSingleRow("SELECT CURRENT_USER"),
       makeRowVector({makeFlatVector<std::string>({"test_user"})}));
 }
 
-TEST_F(SqlQueryRunnerTest, runRejectsMultipleStatements) {
+TEST_F(PrestoSqlQueryRunnerTest, runRejectsMultipleStatements) {
   VELOX_ASSERT_THROW(run("SELECT 1; SELECT 2"), "Expected a single statement");
 }
 
-TEST_F(SqlQueryRunnerTest, parseAndRunMixedStatementTypes) {
+TEST_F(PrestoSqlQueryRunnerTest, parseAndRunMixedStatementTypes) {
   auto statements = runner_->parseMultiple(
       "SELECT 42; SELECT CAST(1 AS BIGINT) AS value WHERE false; "
       "EXPLAIN (TYPE LOGICAL) SELECT 1; select 7",
@@ -640,7 +643,7 @@ TEST_F(SqlQueryRunnerTest, parseAndRunMixedStatementTypes) {
 
 // The connector sees whether the query writes, including an EXPLAIN ANALYZE of
 // a write.
-TEST_F(SqlQueryRunnerTest, queryKind) {
+TEST_F(PrestoSqlQueryRunnerTest, queryKind) {
   using facebook::axiom::connector::QueryKind;
   testConnector_->addTable("t", ROW("a", BIGINT()));
 
@@ -667,7 +670,7 @@ TEST_F(SqlQueryRunnerTest, queryKind) {
 
 // The connector sees the token provider execution uses: run() replaces the
 // caller's with the permission check's, and runUnchecked() keeps the caller's.
-TEST_F(SqlQueryRunnerTest, tokenProvider) {
+TEST_F(PrestoSqlQueryRunnerTest, tokenProvider) {
   using filesystems::PlainUserNameTokenProvider;
   using filesystems::TokenProvider;
   std::shared_ptr<TokenProvider> checked;
@@ -701,7 +704,7 @@ TEST_F(SqlQueryRunnerTest, tokenProvider) {
   EXPECT_THAT(providers, ::testing::ElementsAre(granted, nullptr, caller));
 }
 
-TEST_F(SqlQueryRunnerTest, multipleRunnerInstances) {
+TEST_F(PrestoSqlQueryRunnerTest, multipleRunnerInstances) {
   auto a = makeRunner("test_a");
   auto b = makeRunner("test_b");
 
@@ -725,18 +728,18 @@ TEST_F(SqlQueryRunnerTest, multipleRunnerInstances) {
       }));
 }
 
-TEST_F(SqlQueryRunnerTest, invalidStatementThrows) {
+TEST_F(PrestoSqlQueryRunnerTest, invalidStatementThrows) {
   EXPECT_THROW(run("INVALID SYNTAX HERE"), std::exception);
 }
 
-TEST_F(SqlQueryRunnerTest, parseMultipleWithInvalidStatement) {
+TEST_F(PrestoSqlQueryRunnerTest, parseMultipleWithInvalidStatement) {
   EXPECT_THROW(
       runner_->parseMultiple(
           "SELECT 1; INVALID; SELECT 2", {}, /*context=*/nullptr),
       std::exception);
 }
 
-TEST_F(SqlQueryRunnerTest, createTableRunsWritePath) {
+TEST_F(PrestoSqlQueryRunnerTest, createTableRunsWritePath) {
   // Connectors that commit a new table in finishWrite (not createTable) rely on
   // CREATE TABLE running the write path. Inject a finishWrite error to confirm
   // it runs.
@@ -753,7 +756,7 @@ TEST_F(SqlQueryRunnerTest, createTableRunsWritePath) {
   run("CREATE TABLE t(x int)");
 }
 
-TEST_F(SqlQueryRunnerTest, createAndDropSchema) {
+TEST_F(PrestoSqlQueryRunnerTest, createAndDropSchema) {
   assertSchemas({kDefaultSchema, "information_schema"});
 
   // Schema names match ignoring case.
@@ -766,14 +769,14 @@ TEST_F(SqlQueryRunnerTest, createAndDropSchema) {
   assertSchemas({kDefaultSchema, "information_schema"});
 }
 
-TEST_F(SqlQueryRunnerTest, createSchemaErrors) {
+TEST_F(PrestoSqlQueryRunnerTest, createSchemaErrors) {
   VELOX_ASSERT_THROW(run("CREATE SCHEMA default"), "Schema already exists");
 
   auto result = run("CREATE SCHEMA IF NOT EXISTS default");
   EXPECT_EQ("Created schema: default", result.message);
 }
 
-TEST_F(SqlQueryRunnerTest, dropSchemaErrors) {
+TEST_F(PrestoSqlQueryRunnerTest, dropSchemaErrors) {
   VELOX_ASSERT_THROW(run("DROP SCHEMA nonexistent"), "Schema does not exist");
 
   auto result = run("DROP SCHEMA IF EXISTS nonexistent");
@@ -786,15 +789,15 @@ TEST_F(SqlQueryRunnerTest, dropSchemaErrors) {
       run("DROP SCHEMA default CASCADE"), "CASCADE is not supported");
 }
 
-TEST_F(SqlQueryRunnerTest, createTableInNonExistentSchema) {
+TEST_F(PrestoSqlQueryRunnerTest, createTableInNonExistentSchema) {
   VELOX_ASSERT_THROW(
       run("CREATE TABLE nonexistent.t AS SELECT 1 AS x"),
       "Schema does not exist: nonexistent");
 }
 
 // Verifies that current_timestamp returns the session start time.
-TEST_F(SqlQueryRunnerTest, currentTimestamp) {
-  SqlQueryRunner::RunOptions options;
+TEST_F(PrestoSqlQueryRunnerTest, currentTimestamp) {
+  PrestoSqlQueryRunner::RunOptions options;
   options.sessionStartTimeMs = facebook::velox::getCurrentTimeMs();
 
   auto row = fetchSingleRow("SELECT current_timestamp", options);
@@ -802,7 +805,7 @@ TEST_F(SqlQueryRunnerTest, currentTimestamp) {
   EXPECT_EQ(unpackMillisUtc(packed), options.sessionStartTimeMs);
 }
 
-TEST_F(SqlQueryRunnerTest, showSchemasWithLike) {
+TEST_F(PrestoSqlQueryRunnerTest, showSchemasWithLike) {
   run("CREATE SCHEMA dev");
   run("CREATE SCHEMA staging");
   SCOPE_EXIT {
@@ -818,7 +821,7 @@ TEST_F(SqlQueryRunnerTest, showSchemasWithLike) {
           "Schema", makeFlatVector<std::string>({kDefaultSchema, "dev"})));
 }
 
-TEST_F(SqlQueryRunnerTest, showTables) {
+TEST_F(PrestoSqlQueryRunnerTest, showTables) {
   run("CREATE TABLE alpha AS SELECT 1 AS x");
   run("CREATE TABLE beta AS SELECT 2 AS y");
   SCOPE_EXIT {
@@ -841,7 +844,7 @@ TEST_F(SqlQueryRunnerTest, showTables) {
   assertTables({"gamma"});
 }
 
-TEST_F(SqlQueryRunnerTest, showCreateTable) {
+TEST_F(PrestoSqlQueryRunnerTest, showCreateTable) {
   {
     run("CREATE TABLE t1 (id INTEGER, name VARCHAR)");
     auto ddl = fetchSingleValue<std::string>("SHOW CREATE TABLE t1");
@@ -939,7 +942,7 @@ TEST_F(SqlQueryRunnerTest, showCreateTable) {
       run("SHOW CREATE TABLE no_such_table"), "Table not found");
 }
 
-TEST_F(SqlQueryRunnerTest, describe) {
+TEST_F(PrestoSqlQueryRunnerTest, describe) {
   run("CREATE TABLE t (id INTEGER COMMENT 'the key', name VARCHAR)");
   auto result = run("DESCRIBE t");
   ASSERT_EQ(1, result.results.size());
@@ -997,7 +1000,7 @@ TEST_F(SqlQueryRunnerTest, describe) {
       }));
 }
 
-TEST_F(SqlQueryRunnerTest, showCreateView) {
+TEST_F(PrestoSqlQueryRunnerTest, showCreateView) {
   testConnector_->createView(
       facebook::axiom::SchemaTableName{kDefaultSchema, "v1"},
       ROW({"a", "b"}, {INTEGER(), VARCHAR()}),
@@ -1013,7 +1016,7 @@ TEST_F(SqlQueryRunnerTest, showCreateView) {
       run("SHOW CREATE VIEW no_such_view"), "View not found");
 }
 
-TEST_F(SqlQueryRunnerTest, tableSampleSystem) {
+TEST_F(PrestoSqlQueryRunnerTest, tableSampleSystem) {
   // One split per appended row vector, so sampling drops whole splits.
   testConnector_->addTable("sampled", ROW("x", INTEGER()));
   auto vector = makeRowVector({makeFlatVector<int32_t>({1})});
@@ -1050,11 +1053,11 @@ TEST_F(SqlQueryRunnerTest, tableSampleSystem) {
       "projected");
 }
 
-TEST_F(SqlQueryRunnerTest, generateQueryIdDefault) {
+TEST_F(PrestoSqlQueryRunnerTest, generateQueryIdDefault) {
   // Default generator produces non-empty, unique IDs via run().
   std::string queryId1;
   std::string queryId2;
-  SqlQueryRunner::RunOptions options;
+  PrestoSqlQueryRunner::RunOptions options;
   options.onComplete = [&](const QueryCompletionInfo& info) {
     queryId1 = info.startInfo.queryId;
   };
@@ -1068,7 +1071,7 @@ TEST_F(SqlQueryRunnerTest, generateQueryIdDefault) {
   EXPECT_NE(queryId1, queryId2);
 }
 
-TEST_F(SqlQueryRunnerTest, generateQueryIdCustomGenerator) {
+TEST_F(PrestoSqlQueryRunnerTest, generateQueryIdCustomGenerator) {
   auto generator =
       std::make_shared<facebook::axiom::application::QueryIdGenerator>();
   auto runner = makeRunner("test_custom_gen", [generator]() {
@@ -1076,7 +1079,7 @@ TEST_F(SqlQueryRunnerTest, generateQueryIdCustomGenerator) {
   });
 
   std::string queryId;
-  SqlQueryRunner::RunOptions options;
+  PrestoSqlQueryRunner::RunOptions options;
   options.onComplete = [&](const QueryCompletionInfo& info) {
     queryId = info.startInfo.queryId;
   };
@@ -1086,7 +1089,7 @@ TEST_F(SqlQueryRunnerTest, generateQueryIdCustomGenerator) {
   EXPECT_THAT(queryId, ::testing::HasSubstr(generator->suffix()));
 }
 
-TEST_F(SqlQueryRunnerTest, completionCallbackReceivesTiming) {
+TEST_F(PrestoSqlQueryRunnerTest, completionCallbackReceivesTiming) {
   QueryCompletionInfo captured;
   runner_->run("SELECT 1", {.onComplete = [&](const QueryCompletionInfo& info) {
                  captured = info;
@@ -1101,7 +1104,7 @@ TEST_F(SqlQueryRunnerTest, completionCallbackReceivesTiming) {
           captured.timing.execute);
 }
 
-TEST_F(SqlQueryRunnerTest, executionCpuTimingUsesVeloxTaskStats) {
+TEST_F(PrestoSqlQueryRunnerTest, executionCpuTimingUsesVeloxTaskStats) {
   constexpr int64_t kNumRows = 100'000;
   testConnector_->addTable("t", ROW("c", BIGINT()))
       ->addData(makeRowVector({makeFlatVector<int64_t>(
@@ -1110,7 +1113,7 @@ TEST_F(SqlQueryRunnerTest, executionCpuTimingUsesVeloxTaskStats) {
   std::optional<runner::QueryProgress> finalProgress;
   // A real aggregate, so the test sees which producer each metric lands under.
   facebook::axiom::QueryRuntimeStats stats;
-  SqlQueryRunner::RunOptions options;
+  PrestoSqlQueryRunner::RunOptions options;
   options.numWorkers = 1;
   options.numDrivers = 1;
   options.componentStatWriterProvider = [&](std::string_view componentId) {
@@ -1162,7 +1165,7 @@ TEST_F(SqlQueryRunnerTest, executionCpuTimingUsesVeloxTaskStats) {
   EXPECT_GE(executeCpuMetric->second.sum, progressCpuNanos);
 }
 
-TEST_F(SqlQueryRunnerTest, startCallbackFiredBeforeCompletion) {
+TEST_F(PrestoSqlQueryRunnerTest, startCallbackFiredBeforeCompletion) {
   std::string startQueryId;
   std::string completionQueryId;
   std::string progressQueryId;
@@ -1190,7 +1193,7 @@ TEST_F(SqlQueryRunnerTest, startCallbackFiredBeforeCompletion) {
   EXPECT_EQ(progressQueryId, startQueryId);
 }
 
-TEST_F(SqlQueryRunnerTest, callbacksReceiveQueryMetadata) {
+TEST_F(PrestoSqlQueryRunnerTest, callbacksReceiveQueryMetadata) {
   QueryStartInfo capturedStart;
   QueryCompletionInfo capturedCompletion;
 
@@ -1214,7 +1217,7 @@ TEST_F(SqlQueryRunnerTest, callbacksReceiveQueryMetadata) {
       presto::SqlStatementKind::kSelect);
 }
 
-TEST_F(SqlQueryRunnerTest, completionCallbackOnError) {
+TEST_F(PrestoSqlQueryRunnerTest, completionCallbackOnError) {
   QueryCompletionInfo captured;
 
   EXPECT_THROW(
@@ -1230,7 +1233,7 @@ TEST_F(SqlQueryRunnerTest, completionCallbackOnError) {
 
 // Captures the parameterized template, distinct from the substituted message,
 // so similar failures can be grouped.
-TEST_F(SqlQueryRunnerTest, completionCapturesFailureMessageTemplate) {
+TEST_F(PrestoSqlQueryRunnerTest, completionCapturesFailureMessageTemplate) {
   QueryCompletionInfo captured;
 
   EXPECT_THROW(
@@ -1247,7 +1250,7 @@ TEST_F(SqlQueryRunnerTest, completionCapturesFailureMessageTemplate) {
 
 // Captures the throw site of a Velox failure so telemetry can point at the
 // code that raised it.
-TEST_F(SqlQueryRunnerTest, completionCapturesFailureSourceLocation) {
+TEST_F(PrestoSqlQueryRunnerTest, completionCapturesFailureSourceLocation) {
   QueryCompletionInfo captured;
 
   EXPECT_THROW(
@@ -1265,7 +1268,7 @@ TEST_F(SqlQueryRunnerTest, completionCapturesFailureSourceLocation) {
 }
 
 // Captures the exact semantic-check site that rejected the query.
-TEST_F(SqlQueryRunnerTest, completionCapturesSqlErrorSourceLocation) {
+TEST_F(PrestoSqlQueryRunnerTest, completionCapturesSqlErrorSourceLocation) {
   QueryCompletionInfo captured;
 
   try {
@@ -1342,7 +1345,7 @@ TEST(MessageTemplateOfTest, plainExceptionReturnsEmpty) {
   EXPECT_TRUE(messageTemplateOf(error).empty());
 }
 
-TEST_F(SqlQueryRunnerTest, multiStatementTimingPerStatement) {
+TEST_F(PrestoSqlQueryRunnerTest, multiStatementTimingPerStatement) {
   std::vector<QueryCompletionInfo> completions;
 
   for (const auto& sqlText : runner_->splitStatements("SELECT 1; SELECT 2")) {
@@ -1362,7 +1365,7 @@ TEST_F(SqlQueryRunnerTest, multiStatementTimingPerStatement) {
   }
 }
 
-TEST_F(SqlQueryRunnerTest, totalTimingIncludesAllPhases) {
+TEST_F(PrestoSqlQueryRunnerTest, totalTimingIncludesAllPhases) {
   QueryCompletionInfo captured;
 
   // Inject a permission check that consumes ~10ms of wall time to create a
@@ -1397,7 +1400,7 @@ TEST_F(SqlQueryRunnerTest, totalTimingIncludesAllPhases) {
       << captured.timing.checkPermission << "us";
 }
 
-TEST_F(SqlQueryRunnerTest, onStartExceptionSwallowed) {
+TEST_F(PrestoSqlQueryRunnerTest, onStartExceptionSwallowed) {
   QueryCompletionInfo captured;
   bool completionFired = false;
 
@@ -1420,7 +1423,7 @@ TEST_F(SqlQueryRunnerTest, onStartExceptionSwallowed) {
   EXPECT_FALSE(captured.errorInfo.has_value());
 }
 
-TEST_F(SqlQueryRunnerTest, onCompleteExceptionSwallowed) {
+TEST_F(PrestoSqlQueryRunnerTest, onCompleteExceptionSwallowed) {
   // NOLINTNEXTLINE(clang-diagnostic-missing-noreturn)
   const auto throwingCallback = [](const QueryCompletionInfo&) {
     // Exercises callbacks that throw outside std::exception.
@@ -1434,7 +1437,7 @@ TEST_F(SqlQueryRunnerTest, onCompleteExceptionSwallowed) {
       presto::PrestoSqlError);
 }
 
-TEST_F(SqlQueryRunnerTest, completionCallbackOnParseFailure) {
+TEST_F(PrestoSqlQueryRunnerTest, completionCallbackOnParseFailure) {
   QueryCompletionInfo captured;
 
   EXPECT_THROW(
@@ -1450,7 +1453,7 @@ TEST_F(SqlQueryRunnerTest, completionCallbackOnParseFailure) {
   EXPECT_EQ(captured.timing.execute, 0);
 }
 
-TEST_F(SqlQueryRunnerTest, classifiesSyntaxErrorAsUser) {
+TEST_F(PrestoSqlQueryRunnerTest, classifiesSyntaxErrorAsUser) {
   QueryCompletionInfo captured;
   EXPECT_THROW(
       runner_->run(
@@ -1463,7 +1466,7 @@ TEST_F(SqlQueryRunnerTest, classifiesSyntaxErrorAsUser) {
   EXPECT_EQ(captured.errorInfo->errorCode, "SYNTAX_ERROR");
 }
 
-TEST_F(SqlQueryRunnerTest, classifiesSemanticErrorAsUser) {
+TEST_F(PrestoSqlQueryRunnerTest, classifiesSemanticErrorAsUser) {
   QueryCompletionInfo captured;
   EXPECT_THROW(
       runner_->run(
@@ -1476,7 +1479,7 @@ TEST_F(SqlQueryRunnerTest, classifiesSemanticErrorAsUser) {
   EXPECT_EQ(captured.errorInfo->errorCode, "GENERIC_USER_ERROR");
 }
 
-TEST_F(SqlQueryRunnerTest, completionCallbackOnPermissionCheckFailure) {
+TEST_F(PrestoSqlQueryRunnerTest, completionCallbackOnPermissionCheckFailure) {
   QueryCompletionInfo captured;
 
   auto runner = makeRunner(
@@ -1507,7 +1510,7 @@ TEST_F(SqlQueryRunnerTest, completionCallbackOnPermissionCheckFailure) {
   EXPECT_EQ(captured.timing.execute, 0);
 }
 
-TEST_F(SqlQueryRunnerTest, completionCallbackOnNonStandardFailure) {
+TEST_F(PrestoSqlQueryRunnerTest, completionCallbackOnNonStandardFailure) {
   QueryCompletionInfo captured;
 
   auto runner = makeRunner(
@@ -1538,7 +1541,7 @@ TEST_F(SqlQueryRunnerTest, completionCallbackOnNonStandardFailure) {
   EXPECT_EQ(captured.errorInfo->message, "Non-standard exception");
 }
 
-TEST_F(SqlQueryRunnerTest, completionCallbackOnOptimizationFailure) {
+TEST_F(PrestoSqlQueryRunnerTest, completionCallbackOnOptimizationFailure) {
   // SELECT * FROM nonexistent_table fails during optimization (table not
   // found). Verify onComplete fires with error info and partial timing.
   QueryCompletionInfo captured;
@@ -1557,7 +1560,7 @@ TEST_F(SqlQueryRunnerTest, completionCallbackOnOptimizationFailure) {
   EXPECT_GT(captured.timing.total, 0);
 }
 
-TEST_F(SqlQueryRunnerTest, startCallbackFiredBeforeCompletionOrdering) {
+TEST_F(PrestoSqlQueryRunnerTest, startCallbackFiredBeforeCompletionOrdering) {
   int counter = 0;
   int startOrder = -1;
   int completeOrder = -1;
@@ -1572,7 +1575,7 @@ TEST_F(SqlQueryRunnerTest, startCallbackFiredBeforeCompletionOrdering) {
   EXPECT_EQ(completeOrder, 1);
 }
 
-TEST_F(SqlQueryRunnerTest, timingFieldsOnParseError) {
+TEST_F(PrestoSqlQueryRunnerTest, timingFieldsOnParseError) {
   QueryCompletionInfo captured;
 
   EXPECT_THROW(
@@ -1591,7 +1594,7 @@ TEST_F(SqlQueryRunnerTest, timingFieldsOnParseError) {
   EXPECT_GE(captured.timing.total, captured.timing.parse);
 }
 
-TEST_F(SqlQueryRunnerTest, sessionProperties) {
+TEST_F(PrestoSqlQueryRunnerTest, sessionProperties) {
   // Default value.
   assertSessionProperty("optimizer.sample_joins", "false", "false");
 
@@ -1617,7 +1620,7 @@ TEST_F(SqlQueryRunnerTest, sessionProperties) {
       "Unknown session property");
 }
 
-TEST_F(SqlQueryRunnerTest, queryMaxMemoryPerNode) {
+TEST_F(PrestoSqlQueryRunnerTest, queryMaxMemoryPerNode) {
   // query_max_memory_per_node caps the memory of each query.
   testConnector_->addTable("t", ROW("c", BIGINT()))
       ->addData(makeRowVector({makeFlatVector<int64_t>(
@@ -1631,7 +1634,7 @@ TEST_F(SqlQueryRunnerTest, queryMaxMemoryPerNode) {
   VELOX_ASSERT_THROW(run(kQuery), "Exceeded memory pool capacity");
 }
 
-TEST_F(SqlQueryRunnerTest, showSession) {
+TEST_F(PrestoSqlQueryRunnerTest, showSession) {
   auto fetchNames = [&](std::string_view query) {
     auto sqlResult = run(query);
     VELOX_CHECK(!sqlResult.message.has_value());
@@ -1678,7 +1681,7 @@ TEST_F(SqlQueryRunnerTest, showSession) {
   }
 }
 
-TEST_F(SqlQueryRunnerTest, connectorSessionProperties) {
+TEST_F(PrestoSqlQueryRunnerTest, connectorSessionProperties) {
   // Default value.
   assertSessionProperty("test.collect_column_statistics", "true", "true");
 
@@ -1709,7 +1712,7 @@ TEST_F(SqlQueryRunnerTest, connectorSessionProperties) {
 
 // Verifies end-to-end flow: SET SESSION for a connector property reaches the
 // connector and affects query behavior.
-TEST_F(SqlQueryRunnerTest, connectorSessionPropertyEffect) {
+TEST_F(PrestoSqlQueryRunnerTest, connectorSessionPropertyEffect) {
   const Variant null;
 
   const auto statsType = ROW(
@@ -1781,7 +1784,7 @@ TEST_F(SqlQueryRunnerTest, connectorSessionPropertyEffect) {
 
 // Verifies that a SET SESSION connector property is visible to the
 // connector during execution-time split generation.
-TEST_F(SqlQueryRunnerTest, connectorProperties) {
+TEST_F(PrestoSqlQueryRunnerTest, connectorProperties) {
   run("CREATE TABLE t AS SELECT x FROM unnest(sequence(1, 3)) AS _(x)");
   SCOPE_EXIT {
     run("DROP TABLE IF EXISTS t");
@@ -1792,7 +1795,7 @@ TEST_F(SqlQueryRunnerTest, connectorProperties) {
   VELOX_ASSERT_THROW(run("SELECT * FROM t"), "boom from split-gen");
 }
 
-TEST_F(SqlQueryRunnerTest, addColumn) {
+TEST_F(PrestoSqlQueryRunnerTest, addColumn) {
   auto findTable = [&]() {
     return testConnector_->metadata()->findTable({"default", "t"});
   };
@@ -1849,7 +1852,7 @@ TEST_F(SqlQueryRunnerTest, addColumn) {
 
 // A vector index belongs to its table: CREATE TABLE declares it, and ALTER
 // TABLE adds and drops it, with its storage tables.
-TEST_F(SqlQueryRunnerTest, vectorIndex) {
+TEST_F(PrestoSqlQueryRunnerTest, vectorIndex) {
   const auto findTable = [&](const std::string& name) {
     return testConnector_->metadata()->findTable({"default", name});
   };
@@ -1922,7 +1925,7 @@ TEST_F(SqlQueryRunnerTest, vectorIndex) {
   }
 }
 
-TEST_F(SqlQueryRunnerTest, call) {
+TEST_F(PrestoSqlQueryRunnerTest, call) {
   // increment(name, step = 1) adds 'step' to the named counter, exercising the
   // full CALL path: parse, bind, constant-fold arguments, and execute.
   auto counters = std::make_shared<std::unordered_map<std::string, int64_t>>();
@@ -1980,7 +1983,7 @@ TEST_F(SqlQueryRunnerTest, call) {
       "Cannot coerce procedure argument from VARCHAR to BIGINT");
 }
 
-TEST_F(SqlQueryRunnerTest, logicalPlanCheck) {
+TEST_F(PrestoSqlQueryRunnerTest, logicalPlanCheck) {
   using facebook::axiom::logical_plan::LogicalPlanNode;
   using facebook::axiom::logical_plan::NodeKind;
 

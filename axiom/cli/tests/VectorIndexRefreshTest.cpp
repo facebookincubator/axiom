@@ -20,7 +20,7 @@
 #include <filesystem>
 #include <fstream>
 
-#include "axiom/cli/tests/SqlQueryRunnerTestBase.h"
+#include "axiom/cli/tests/PrestoSqlQueryRunnerTestBase.h"
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/exec/tests/utils/TempDirectoryPath.h"
 
@@ -31,7 +31,7 @@ using namespace facebook::velox;
 
 // Drives REFRESH VECTOR INDEX end to end through the CLI over a Hive connector
 // backed by a temporary directory.
-class VectorIndexRefreshTest : public SqlQueryRunnerTestBase {
+class VectorIndexRefreshTest : public PrestoSqlQueryRunnerTestBase {
  protected:
   void SetUp() override {
     dataPath_ = exec::test::TempDirectoryPath::create();
@@ -113,7 +113,7 @@ TEST_F(VectorIndexRefreshTest, refresh) {
   // both of its plans.
   {
     std::optional<QueryCompletionInfo> completion;
-    SqlQueryRunner::RunOptions options;
+    PrestoSqlQueryRunner::RunOptions options;
     options.onComplete = [&](const QueryCompletionInfo& info) {
       completion = info;
     };
@@ -275,7 +275,7 @@ TEST_F(VectorIndexRefreshTest, invalidRows) {
       makePoints("a", 10),
       invalidRows("a"),
       invalidRows("b")));
-  SqlQueryRunner::RunOptions distributed;
+  PrestoSqlQueryRunner::RunOptions distributed;
   distributed.numWorkers = 4;
   distributed.numDrivers = 4;
   EXPECT_EQ(

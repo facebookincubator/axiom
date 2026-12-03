@@ -15,7 +15,7 @@
  */
 #pragma once
 
-#include "axiom/cli/SqlQueryRunner.h"
+#include "axiom/cli/PrestoSqlQueryRunner.h"
 
 DECLARE_string(data_path);
 DECLARE_string(data_format);
@@ -26,13 +26,13 @@ namespace axiom::sql {
 
 class QueryInterruptHandler;
 
-/// Executes SQL through a SqlQueryRunner, driven from command-line flags, an
-/// init/`.run` file, piped stdin, or an interactive REPL, and prints results
+/// Executes SQL through a PrestoSqlQueryRunner, driven from command-line flags,
+/// an init/`.run` file, piped stdin, or an interactive REPL, and prints results
 /// and timing to stdout/stderr.
 ///
 /// A live progress grid is drawn on stderr while a query runs when stderr is a
 /// terminal and `runner` was built with a progress scheduler
-/// (SqlQueryRunner::supportsProgress()). The interactive REPL shows it by
+/// (PrestoSqlQueryRunner::supportsProgress()). The interactive REPL shows it by
 /// default; the non-interactive paths (`--query`, piped stdin) opt in via
 /// `--show_live_progress`. It is erased before results print, so redirected
 /// stdout stays clean, and it is hidden when stderr is redirected (scripted or
@@ -43,7 +43,7 @@ class QueryInterruptHandler;
 ///   auto metadataRegistry =
 ///       connector::ConnectorMetadataRegistry::create();
 ///   folly::FunctionScheduler scheduler;  // enables progress reporting
-///   SqlQueryRunner runner{
+///   PrestoSqlQueryRunner runner{
 ///       user,
 ///       *connectorRegistry,
 ///       *metadataRegistry,
@@ -73,7 +73,7 @@ class Console {
     kCancelled,
   };
 
-  explicit Console(SqlQueryRunner& runner);
+  explicit Console(PrestoSqlQueryRunner& runner);
 
   /// Initializes the CLI with usage message and logging settings.
   void initialize();
@@ -114,7 +114,7 @@ class Console {
   void
   readCommands(const std::string& prompt, bool printTiming, bool showProgress);
 
-  SqlQueryRunner& runner_;
+  PrestoSqlQueryRunner& runner_;
 
   // Non-owning; points to the session's interrupt handler while run() is
   // active, else null. runOnce() arms it around each query so Ctrl+C cancels

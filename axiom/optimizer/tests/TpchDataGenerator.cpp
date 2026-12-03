@@ -16,7 +16,7 @@
 
 #include "axiom/optimizer/tests/TpchDataGenerator.h"
 #include "axiom/cli/Connectors.h"
-#include "axiom/cli/SqlQueryRunner.h"
+#include "axiom/cli/PrestoSqlQueryRunner.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "velox/connectors/ConnectorRegistry.h"
 
@@ -34,7 +34,7 @@ void TpchDataGenerator::createTables(
     const TableCreatedCallback& onTableCreated) {
   auto connectorRegistry = velox::connector::ConnectorRegistry::create();
   auto metadataRegistry = connector::ConnectorMetadataRegistry::create();
-  ::axiom::sql::SqlQueryRunner runner{
+  ::axiom::sql::PrestoSqlQueryRunner runner{
       "tpch_data_generator", *connectorRegistry, *metadataRegistry};
   runner.initialize([&]() {
     Connectors connectors{*connectorRegistry, *metadataRegistry};

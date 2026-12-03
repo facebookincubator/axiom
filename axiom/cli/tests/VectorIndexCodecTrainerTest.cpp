@@ -19,7 +19,7 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 
-#include "axiom/cli/tests/SqlQueryRunnerTestBase.h"
+#include "axiom/cli/tests/PrestoSqlQueryRunnerTestBase.h"
 #include "axiom/sql/presto/ColumnExprs.h"
 #include "axiom/sql/presto/VectorIndexCodecTrainer.h"
 #include "velox/common/base/tests/GTestUtils.h"
@@ -297,7 +297,7 @@ class RowCountCentroids : public VectorIndexCodecTrainer {
 
 // Drives REFRESH VECTOR INDEX through the CLI over a Hive connector backed by
 // a temporary directory, with SphericalKMeans as the codec trainer.
-class VectorIndexCodecTrainerTest : public SqlQueryRunnerTestBase {
+class VectorIndexCodecTrainerTest : public PrestoSqlQueryRunnerTestBase {
  protected:
   // Creates the table 't' of points, (id, embedding, ds), partitioned by ds,
   // with the index 'i' of 3 clusters over the embeddings, keyed by the id.
@@ -408,7 +408,7 @@ class VectorIndexCodecTrainerTest : public SqlQueryRunnerTestBase {
 
   std::shared_ptr<exec::test::TempDirectoryPath> dataPath_;
   // Runs a query on 4 workers with 4 drivers each.
-  const SqlQueryRunner::RunOptions distributed_{
+  const PrestoSqlQueryRunner::RunOptions distributed_{
       .numWorkers = 4,
       .numDrivers = 4,
   };
@@ -535,7 +535,8 @@ TEST_F(VectorIndexCodecTrainerTest, sampleOrder) {
       "INSERT INTO t VALUES {}, {}",
       pointRows("a", /*reversed=*/false),
       pointRows("b", /*reversed=*/true)));
-  const SqlQueryRunner::RunOptions singleNode{.numWorkers = 1, .numDrivers = 1};
+  const PrestoSqlQueryRunner::RunOptions singleNode{
+      .numWorkers = 1, .numDrivers = 1};
   EXPECT_EQ(
       fetchSingleInt64(
           "REFRESH VECTOR INDEX i ON t WHERE ds = 'a'", singleNode),

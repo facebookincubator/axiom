@@ -16,7 +16,7 @@
 
 #include <gtest/gtest.h>
 
-#include "axiom/cli/tests/SqlQueryRunnerTestBase.h"
+#include "axiom/cli/tests/PrestoSqlQueryRunnerTestBase.h"
 
 using namespace facebook::velox;
 
@@ -25,12 +25,12 @@ namespace {
 
 // Runs the SHOW STATS cases under both optimizer v1 and v2 (the bool
 // parameter), which must produce identical results.
-class ShowStatsTest : public SqlQueryRunnerTestBase,
+class ShowStatsTest : public PrestoSqlQueryRunnerTestBase,
                       public ::testing::WithParamInterface<bool> {
  protected:
   void SetUp() override {
     useV2_ = GetParam();
-    SqlQueryRunnerTestBase::SetUp();
+    PrestoSqlQueryRunnerTestBase::SetUp();
   }
 };
 
@@ -135,7 +135,7 @@ TEST_P(ShowStatsTest, queryWithFilter) {
 }
 
 INSTANTIATE_TEST_SUITE_P(
-    SqlQueryRunner,
+    PrestoSqlQueryRunner,
     ShowStatsTest,
     ::testing::Values(false, true),
     [](const ::testing::TestParamInfo<bool>& info) {

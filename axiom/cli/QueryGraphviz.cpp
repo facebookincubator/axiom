@@ -47,7 +47,7 @@
 #include <iostream>
 #include <sstream>
 #include "axiom/cli/Connectors.h"
-#include "axiom/cli/SqlQueryRunner.h"
+#include "axiom/cli/PrestoSqlQueryRunner.h"
 #include "axiom/cli/SystemUser.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "velox/connectors/ConnectorRegistry.h"
@@ -176,7 +176,7 @@ int main(int argc, char** argv) {
       facebook::velox::connector::ConnectorRegistry::create();
   auto metadataRegistry =
       facebook::axiom::connector::ConnectorMetadataRegistry::create();
-  axiom::sql::SqlQueryRunner runner{
+  axiom::sql::PrestoSqlQueryRunner runner{
       axiom::sql::SystemUser::resolve(), *connectorRegistry, *metadataRegistry};
   runner.initialize([&]() {
     facebook::axiom::Connectors connectors{

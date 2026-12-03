@@ -18,8 +18,8 @@ add_executable(
   ExplainIoTest.cpp
   ExplainTest.cpp
   ShowStatsTest.cpp
-  SqlQueryRunnerTest.cpp
-  SqlQueryRunnerTestBase.cpp
+  PrestoSqlQueryRunnerTest.cpp
+  PrestoSqlQueryRunnerTestBase.cpp
   StdinReaderTest.cpp
   VectorIndexCodecTrainerTest.cpp
   VectorIndexRefreshTest.cpp

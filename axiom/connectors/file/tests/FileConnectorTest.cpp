@@ -22,7 +22,7 @@
 #include <gtest/gtest.h>
 
 #include "axiom/cli/Connectors.h"
-#include "axiom/cli/SqlQueryRunner.h"
+#include "axiom/cli/PrestoSqlQueryRunner.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/common/file/FileSystems.h"
@@ -53,7 +53,7 @@ class FileConnectorTest : public ::testing::Test, public test::VectorTestBase {
   void SetUp() override {
     connectorRegistry_ = velox::connector::ConnectorRegistry::create();
     metadataRegistry_ = ConnectorMetadataRegistry::create();
-    runner_ = std::make_unique<::axiom::sql::SqlQueryRunner>(
+    runner_ = std::make_unique<::axiom::sql::PrestoSqlQueryRunner>(
         "test_user", *connectorRegistry_, *metadataRegistry_);
     runner_->initialize([&]() {
       Connectors connectors{*connectorRegistry_, *metadataRegistry_};
@@ -157,7 +157,7 @@ class FileConnectorTest : public ::testing::Test, public test::VectorTestBase {
   // Fails with the query's own error message if it reported one.
   std::vector<RowVectorPtr> queryAll(
       const std::string& sql,
-      const ::axiom::sql::SqlQueryRunner::RunOptions& options = {}) {
+      const ::axiom::sql::PrestoSqlQueryRunner::RunOptions& options = {}) {
     auto result = runner_->run(sql, options);
     VELOX_CHECK(!result.message.has_value(), "{}", *result.message);
     return std::move(result.results);
@@ -230,7 +230,7 @@ class FileConnectorTest : public ::testing::Test, public test::VectorTestBase {
       connectorRegistry_;
   // Supplies catalog metadata to runner_.
   std::shared_ptr<ConnectorMetadataRegistry::Registry> metadataRegistry_;
-  std::unique_ptr<::axiom::sql::SqlQueryRunner> runner_;
+  std::unique_ptr<::axiom::sql::PrestoSqlQueryRunner> runner_;
   // Temp directory holding all Parquet files; its destructor removes the
   // directory and everything written into it.
   std::shared_ptr<velox::common::testutil::TempDirectoryPath> tempDir_;
@@ -262,7 +262,7 @@ TEST_F(FileConnectorTest, streamingMultipleBatches) {
 
   // A single worker and driver keep the scan output as-is, with no gather stage
   // coalescing the per-batch output.
-  ::axiom::sql::SqlQueryRunner::RunOptions options{
+  ::axiom::sql::PrestoSqlQueryRunner::RunOptions options{
       .numWorkers = 1, .numDrivers = 1};
   auto results = queryAll(fmt::format("SELECT * FROM {}", table()), options);
 

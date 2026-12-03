@@ -21,7 +21,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include "axiom/cli/tests/SqlQueryRunnerTestBase.h"
+#include "axiom/cli/tests/PrestoSqlQueryRunnerTestBase.h"
 #include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/sql/presto/tests/ExpectPrestoSqlError.h"
 #include "velox/common/base/tests/GTestUtils.h"
@@ -32,12 +32,12 @@ namespace axiom::sql {
 namespace {
 
 // Runs EXPLAIN under both optimizer v1 and v2 (the bool parameter).
-class ExplainTest : public SqlQueryRunnerTestBase,
+class ExplainTest : public PrestoSqlQueryRunnerTestBase,
                     public ::testing::WithParamInterface<bool> {
  protected:
   void SetUp() override {
     useV2_ = GetParam();
-    SqlQueryRunnerTestBase::SetUp();
+    PrestoSqlQueryRunnerTestBase::SetUp();
   }
 };
 
@@ -392,7 +392,7 @@ TEST_P(ExplainTest, explainLastPass) {
 TEST_P(ExplainTest, explainPopulatesOptimizeTiming) {
   auto runWithTiming = [&](std::string_view sql) {
     QueryTiming timing;
-    SqlQueryRunner::RunOptions options{
+    PrestoSqlQueryRunner::RunOptions options{
         .onComplete = [&](const QueryCompletionInfo& info) {
           timing = info.timing;
         }};
@@ -643,7 +643,7 @@ TEST_P(ExplainTest, summaryErrors) {
 }
 
 INSTANTIATE_TEST_SUITE_P(
-    SqlQueryRunner,
+    PrestoSqlQueryRunner,
     ExplainTest,
     ::testing::Values(false, true),
     [](const ::testing::TestParamInfo<bool>& info) {
