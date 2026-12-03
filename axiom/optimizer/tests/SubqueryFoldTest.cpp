@@ -309,6 +309,30 @@ TEST_P(SubqueryFoldTest, inSubqueryOverPartitions) {
           .build());
 }
 
+// With evaluate_over_discrete_values off, an aggregation over partition keys
+// reads the table, whether it stands on its own or is a scalar subquery.
+TEST_P(SubqueryFoldTest, foldDisabled) {
+  createPartitionedTable();
+  optimizerOptions_.evaluateOverDiscreteValues = false;
+
+  {
+    auto plan = toSingleNodePlan("SELECT max(ds) FROM pt");
+    AXIOM_ASSERT_PLAN_V2(
+        plan,
+        matchHiveScan("pt").singleAggregation({}, {"max(ds) as m"}).build());
+  }
+
+  {
+    auto plan = toSingleNodePlan(
+        "SELECT x FROM pt WHERE ds = (SELECT max(ds) FROM pt)");
+    AXIOM_ASSERT_PLAN_V2(
+        plan,
+        matchHiveScan("pt")
+            .hashJoinInner(matchHiveScan("pt").aggregation())
+            .build());
+  }
+}
+
 // A global aggregation reading only partition columns is answered from the
 // partition listing, with no scan. Aggregates that are sensitive to duplicate
 // inputs, and columns that are not partition keys, are not.
