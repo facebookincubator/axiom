@@ -27,7 +27,12 @@ namespace facebook::axiom::optimizer {
 ///   key and a hop count of 0.
 /// - The step joins the latest walks that have fewer than `maxHops` hops with
 ///   the hop, on the current vertex and the hop's source. The current vertex
-///   becomes the hop's destination, and the hop count grows by one.
+///   becomes the hop's destination, and the hop count grows by one. With a
+///   selection, the step also drops the new walks the selection does not need,
+///   comparing them with the walks accumulated so far (see
+///   `Repeat::Selection`).
+/// - The loop runs at most `maxHops + 1` iterations, or `recursionLimit` for a
+///   walk without `maxHops`, and fails at the bound.
 /// - The result keeps the walks with at least `minHops` hops and joins them
 ///   with the end on the current vertex and the end key. Without an end, it
 ///   keeps the walks whose current vertex equals the end key. With `minHops`
@@ -42,7 +47,7 @@ namespace facebook::axiom::optimizer {
 /// Runs after leaf statistics are read, so the choice of side uses them.
 class LowerRepeatPass {
  public:
-  static NodeCP run(NodeCP root, Builder& builder);
+  static NodeCP run(NodeCP root, Builder& builder, int32_t recursionLimit);
 };
 
 } // namespace facebook::axiom::optimizer

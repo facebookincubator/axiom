@@ -129,6 +129,15 @@ class ExprFactory {
   /// Builds the `row_number()` window function call.
   ExprCP makeRowNumber();
 
+  /// Builds the `rank()` window function call.
+  ExprCP makeRank();
+
+  /// Builds the `dense_rank()` window function call.
+  ExprCP makeDenseRank();
+
+  /// Builds the `count(*)` aggregate, whose result has 'value'.
+  AggregateCP makeCountStar(const Value& value);
+
   /// Builds a ROW of type 'rowType' with one field per argument.
   ExprCP makeRowConstructor(ExprVector arguments, TypeCP rowType);
 

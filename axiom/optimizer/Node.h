@@ -3619,16 +3619,16 @@ AXIOM_DECLARE_ENUM_NAME(FixedPointMode);
 ///   type-compatible.
 /// - `anchor->requiredStates()` is empty: the anchor reads no recursive state.
 /// - `step` requires exactly `name`, with state columns pointer-identical to
-///   `outputColumns`. In kAppend, it reads the state through one
-///   `WorkingTable`.
+///   `outputColumns`. In kAppend, it reads the latest delta through one
+///   `WorkingTable`, and may also read the accumulated rows.
 /// - `maxIterations` is at least one.
 /// - When the step's `WorkingTable`s are gathered or hash-partitioned, `anchor`
 ///   and `step` arrive partitioned the same way, on their columns at the
 ///   positions of the state's keys. When they are replicated, `anchor` and
 ///   `step` arrive replicated.
 /// - `convergence`, when set, reads this fixed point's state as the step does
-///   and outputs one BOOLEAN column. In kAppend, it reads the state through one
-///   `WorkingTable`.
+///   and outputs one BOOLEAN column. In kAppend, it reads the latest delta
+///   through one `WorkingTable`.
 /// - A step with an `Exchange` on its path from a `WorkingTable` has a
 ///   `convergence`.
 /// - Every leaf of `step` and `convergence` is a `WorkingTable`, an
@@ -3809,7 +3809,8 @@ using FixedPointCP = const FixedPoint*;
 ///   position. `startKeys` read `start`, the hop keys read `hop`, and `endKeys`
 ///   read `end`, or `start` when `end` is null.
 /// - `0 <= minHops <= maxHops`, and not `minHops = maxHops = 1`: exactly one
-///   hop is a plain join.
+///   hop is a plain join. An unset `maxHops` is no upper bound, and then
+///   `selection` is set.
 /// - `outputColumns` carry `effectiveSourceColumns()` by position. A source
 ///   from `start` or `end` keeps its identity. A source from `hop` gives a
 ///   fresh output of one of two kinds:
@@ -3820,8 +3821,39 @@ using FixedPointCP = const FixedPoint*;
 ///     of zero hops, as for a property of an optional subpath.
 /// - `hopCount`, when set, is an output that supplies itself: the walk's number
 ///   of hops, a BIGINT.
+/// - `selection.count`, when set, is positive.
+///
+/// With a `selection`, a `Repeat` returns a subset of these walks; see
+/// `Selection`.
 class Repeat : public Node {
  public:
+  /// Which walks a `Repeat` must return. Walks that output the same values of
+  /// `start`'s and `end`'s columns form a group, and differ only in their hops.
+  /// From each group, the `Repeat` returns at least the walks `kind` names,
+  /// and may return more.
+  ///
+  /// For example, a path selector `ANY SHORTEST` over a repetition gives
+  /// `kWalks` with a count of 1, so the `Repeat` returns one shortest walk per
+  /// group, and possibly others.
+  struct Selection {
+    enum class Kind {
+      /// `count` walks with the fewest hops, or all walks of a smaller group,
+      /// with ties broken arbitrarily.
+      kWalks,
+      /// Every walk whose hop count is among the group's `count` smallest.
+      kLengths,
+    };
+
+    AXIOM_DECLARE_EMBEDDED_ENUM_NAME(Kind);
+
+    /// Which walks of a group to return.
+    Kind kind{Kind::kWalks};
+    /// How many walks, or hop counts, of a group to return.
+    int64_t count{1};
+
+    bool operator==(const Selection&) const = default;
+  };
+
   struct Key {
     NodeCP start;
     NodeCP hop;
@@ -3832,13 +3864,16 @@ class Repeat : public Node {
     ExprVector hopDestinationKeys;
     ExprVector endKeys;
     int32_t minHops;
-    int32_t maxHops;
+    /// Unset for no upper bound.
+    std::optional<int32_t> maxHops;
     ColumnVector outputColumns;
     /// Columns of `start`, `end` or `hop` that `outputColumns` carry, by
     /// position. Empty when each output is a column of `start` or `end`.
     ColumnVector sourceColumns;
     /// The output that holds the walk's number of hops, if any.
     ColumnCP hopCount{nullptr};
+    /// Which walks to return, if not all.
+    std::optional<Selection> selection;
 
     /// Returns the explicit sources, or the outputs for a pass-through schema.
     const ColumnVector& effectiveSourceColumns() const {
@@ -3905,13 +3940,19 @@ class Repeat : public Node {
     return sourceColumns_.empty() ? outputColumns() : sourceColumns_;
   }
 
-  int32_t maxHops() const {
+  /// Unset for no upper bound.
+  std::optional<int32_t> maxHops() const {
     return maxHops_;
   }
 
   /// The output that holds the walk's number of hops, or null.
   ColumnCP hopCount() const {
     return hopCount_;
+  }
+
+  /// Which walks to return, if not all; see `Selection`.
+  const std::optional<Selection>& selection() const {
+    return selection_;
   }
 
   std::span<const NodeCP> inputs() const override {
@@ -3932,9 +3973,10 @@ class Repeat : public Node {
   const ExprVector hopDestinationKeys_;
   const ExprVector endKeys_;
   const int32_t minHops_;
-  const int32_t maxHops_;
+  const std::optional<int32_t> maxHops_;
   const ColumnVector sourceColumns_;
   const ColumnCP hopCount_;
+  const std::optional<Selection> selection_;
 };
 
 using RepeatCP = const Repeat*;
@@ -3945,3 +3987,6 @@ AXIOM_ENUM_FORMATTER(facebook::axiom::optimizer::NodeType);
 AXIOM_ENUM_FORMATTER(facebook::axiom::optimizer::WorkingTableReadMode);
 AXIOM_ENUM_FORMATTER(facebook::axiom::optimizer::FixedPointMode);
 AXIOM_ENUM_FORMATTER(facebook::axiom::optimizer::Placement);
+AXIOM_EMBEDDED_ENUM_FORMATTER(
+    facebook::axiom::optimizer::Repeat::Selection,
+    Kind);

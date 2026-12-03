@@ -3173,6 +3173,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
             .outputColumns = std::move(outputColumns),
             .sourceColumns = std::move(sourceColumns),
             .hopCount = hopCount,
+            .selection = node->selection(),
         },
         {newStart, std::move(startContext.outputSubstitutions)},
         {newHop, std::move(hopContext.outputSubstitutions)},

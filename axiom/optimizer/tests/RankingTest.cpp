@@ -165,21 +165,23 @@ TEST_P(RankingTest, rankWithOrderByAndLimit) {
       "SELECT n_name, rank() OVER (ORDER BY n_name) as rn "
       "FROM nation LIMIT 10";
 
+  constexpr auto kRank = core::TopNRowNumberNode::RankFunction::kRank;
   auto plan = toSingleNodePlan(sql);
   auto matcher = matchScan("nation")
-                     .topNRowNumber({}, {"n_name"}, 10)
+                     .topNRank({}, {"n_name"}, 10, kRank, /*rankColumn=*/true)
                      .finalLimit(0, 10)
                      .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
 
   auto distributedPlan = toDistributedPlan(sql);
-  auto distributedMatcher = matchScan("nation")
-                                .partialTopNRowNumber({}, {"n_name"}, 10)
-                                .gather()
-                                .localGather()
-                                .topNRowNumber({}, {"n_name"}, 10)
-                                .finalLimit(0, 10)
-                                .build();
+  auto distributedMatcher =
+      matchScan("nation")
+          .partialTopNRank({}, {"n_name"}, 10, kRank)
+          .gather()
+          .localGather()
+          .topNRank({}, {"n_name"}, 10, kRank, /*rankColumn=*/true)
+          .finalLimit(0, 10)
+          .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
 }
 
@@ -471,7 +473,10 @@ TEST_P(RankingTest, emptyInput) {
 TEST_P(RankingTest, filterOnOutput) {
   // Ranking function with ORDER BY + filter on output. The ranking predicate
   // is absorbed as a TopNRowNumber limit.
-  for (const auto& func : {"row_number", "rank"}) {
+  using RankFunction = core::TopNRowNumberNode::RankFunction;
+  for (const auto& [func, function] :
+       {std::pair{"row_number", RankFunction::kRowNumber},
+        std::pair{"rank", RankFunction::kRank}}) {
     SCOPED_TRACE(func);
     auto sql = fmt::format(
         "SELECT * FROM ("
@@ -481,17 +486,21 @@ TEST_P(RankingTest, filterOnOutput) {
         func);
 
     auto plan = toSingleNodePlan(sql);
-    auto matcher = matchScan("nation").topNRowNumber({}, {"n_name"}, 5).build();
+    auto matcher =
+        matchScan("nation")
+            .topNRank({}, {"n_name"}, 5, function, /*rankColumn=*/true)
+            .build();
     AXIOM_ASSERT_PLAN(plan, matcher);
 
     // Without partition keys, each worker keeps its top rows before the gather.
     auto distributedPlan = toDistributedPlan(sql);
-    auto distributedMatcher = matchScan("nation")
-                                  .partialTopNRowNumber({}, {"n_name"}, 5)
-                                  .gather()
-                                  .localGather()
-                                  .topNRowNumber({}, {"n_name"}, 5)
-                                  .build();
+    auto distributedMatcher =
+        matchScan("nation")
+            .partialTopNRank({}, {"n_name"}, 5, function)
+            .gather()
+            .localGather()
+            .topNRank({}, {"n_name"}, 5, function, /*rankColumn=*/true)
+            .build();
     AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
   }
 }

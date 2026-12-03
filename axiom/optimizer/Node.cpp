@@ -102,9 +102,22 @@ const auto& fixedPointModeNames() {
   };
   return kNames;
 }
+
+const auto& repeatSelectionKindNames() {
+  static const folly::F14FastMap<Repeat::Selection::Kind, std::string_view>
+      kNames = {
+          {Repeat::Selection::Kind::kWalks, "walks"},
+          {Repeat::Selection::Kind::kLengths, "lengths"},
+      };
+  return kNames;
+}
 } // namespace
 
 AXIOM_DEFINE_ENUM_NAME(NodeType, nodeTypeNames);
+AXIOM_DEFINE_EMBEDDED_ENUM_NAME(
+    Repeat::Selection,
+    Kind,
+    repeatSelectionKindNames);
 AXIOM_DEFINE_ENUM_NAME(WorkingTableReadMode, workingTableReadModeNames);
 AXIOM_DEFINE_ENUM_NAME(FixedPointMode, fixedPointModeNames);
 AXIOM_DEFINE_ENUM_NAME(Placement, placementNames);
@@ -924,6 +937,7 @@ size_t hashOne(const T& value);
 // non-template overload during phase-1 name lookup; otherwise the generic
 // `hashOne<Frame>` template hits the catch-all static_assert.
 size_t hashOne(const Frame& frame);
+size_t hashOne(const Repeat::Selection& selection);
 
 template <typename T>
 constexpr bool isOptional = false;
@@ -946,6 +960,10 @@ size_t hashOne(const Frame& frame) {
       frame.startValue,
       frame.endType,
       frame.endValue);
+}
+
+size_t hashOne(const Repeat::Selection& selection) {
+  return hashOf(selection.kind, selection.count);
 }
 
 template <typename T>
@@ -5256,11 +5274,15 @@ const Partitioning& checkBranchReadsState(
   return it->second.partitioning;
 }
 
-// Returns how many WorkingTable reads of state 'name' 'node' holds.
-int32_t countStateReads(NodeCP node, Name name) {
+// Returns how many WorkingTable reads of the latest delta of state 'name'
+// 'node' holds.
+int32_t countDeltaReads(NodeCP node, Name name) {
   int32_t count = 0;
-  WorkingTable::forEachRead(
-      node, name, [&](const WorkingTable& /*read*/) { ++count; });
+  WorkingTable::forEachRead(node, name, [&](const WorkingTable& read) {
+    if (read.readMode() == WorkingTableReadMode::kLatestDelta) {
+      ++count;
+    }
+  });
   return count;
 }
 
@@ -5474,9 +5496,9 @@ FixedPoint::FixedPoint(const Key& key)
       checkBranchReadsState(inputs_[1], name_, outputColumns(), "step");
   if (mode_ == FixedPointMode::kAppend) {
     VELOX_CHECK_EQ(
-        countStateReads(inputs_[1], name_),
+        countDeltaReads(inputs_[1], name_),
         1,
-        "FixedPoint step must read its state through one WorkingTable");
+        "FixedPoint step must read its latest delta through one WorkingTable");
   }
   if (placed()) {
     checkPlacedLikeState(
@@ -5493,9 +5515,10 @@ FixedPoint::FixedPoint(const Key& key)
     checkBranchReadsState(convergence(), name_, outputColumns(), "convergence");
     if (mode_ == FixedPointMode::kAppend) {
       VELOX_CHECK_EQ(
-          countStateReads(convergence(), name_),
+          countDeltaReads(convergence(), name_),
           1,
-          "FixedPoint convergence must read its state through one WorkingTable");
+          "FixedPoint convergence must read its latest delta through one "
+          "WorkingTable");
     }
     VELOX_CHECK(
         convergence()->requiredStates().at(name_) ==
@@ -5869,7 +5892,8 @@ Repeat::Repeat(const Key& key)
       minHops_(key.minHops),
       maxHops_(key.maxHops),
       sourceColumns_(key.sourceColumns),
-      hopCount_(key.hopCount) {
+      hopCount_(key.hopCount),
+      selection_(key.selection) {
   VELOX_CHECK_NOT_NULL(start());
   VELOX_CHECK_NOT_NULL(hop());
   VELOX_CHECK(!startKeys_.empty(), "Repeat needs an identity");
@@ -5877,9 +5901,19 @@ Repeat::Repeat(const Key& key)
   VELOX_CHECK_EQ(startKeys_.size(), hopDestinationKeys_.size());
   VELOX_CHECK_EQ(startKeys_.size(), endKeys_.size());
   VELOX_CHECK_GE(minHops_, 0, "Repeat minHops must not be negative");
-  VELOX_CHECK_LE(minHops_, maxHops_, "Repeat minHops must not exceed maxHops");
-  VELOX_CHECK(
-      minHops_ != 1 || maxHops_ != 1, "Repeat of exactly one hop is a join");
+  if (maxHops_.has_value()) {
+    VELOX_CHECK_LE(
+        minHops_, *maxHops_, "Repeat minHops must not exceed maxHops");
+    VELOX_CHECK(
+        minHops_ != 1 || *maxHops_ != 1, "Repeat of exactly one hop is a join");
+  } else {
+    VELOX_CHECK(
+        selection_.has_value(), "Repeat without maxHops must have a selection");
+  }
+  if (selection_.has_value()) {
+    VELOX_CHECK_GT(
+        selection_->count, 0, "Repeat selection count must be positive");
+  }
   checkKeysRead(startKeys_, start(), "start key");
   checkKeysRead(hopSourceKeys_, hop(), "hop source key");
   checkKeysRead(hopDestinationKeys_, hop(), "hop destination key");
@@ -5927,8 +5961,11 @@ Repeat::Repeat(const Key& key)
         type.equivalent(sourceType),
         "Repeat output from hop must be its type or an array of it: {}",
         output->toString());
+    VELOX_CHECK(
+        maxHops_.has_value(),
+        "Repeat outputs a hop column's value only for one hop");
     VELOX_CHECK_LE(
-        maxHops_, 1, "Repeat outputs a hop column's value only for one hop");
+        *maxHops_, 1, "Repeat outputs a hop column's value only for one hop");
   }
   if (hopCount_ != nullptr) {
     VELOX_CHECK(
@@ -5952,7 +5989,8 @@ size_t Repeat::KeyHash::operator()(const Repeat* node) const {
       node->maxHops(),
       node->outputColumns(),
       node->sourceColumns(),
-      node->hopCount());
+      node->hopCount(),
+      node->selection());
 }
 
 size_t Repeat::KeyHash::operator()(const Key& key) const {
@@ -5968,7 +6006,8 @@ size_t Repeat::KeyHash::operator()(const Key& key) const {
       key.maxHops,
       key.outputColumns,
       key.sourceColumns,
-      key.hopCount);
+      key.hopCount,
+      key.selection);
 }
 
 bool Repeat::KeyEq::operator()(const Repeat* left, const Repeat* right) const {
@@ -5981,7 +6020,8 @@ bool Repeat::KeyEq::operator()(const Repeat* left, const Repeat* right) const {
       left->maxHops() == right->maxHops() &&
       left->outputColumns() == right->outputColumns() &&
       left->sourceColumns() == right->sourceColumns() &&
-      left->hopCount() == right->hopCount();
+      left->hopCount() == right->hopCount() &&
+      left->selection() == right->selection();
 }
 
 bool Repeat::KeyEq::operator()(const Key& key, const Repeat* node) const {
@@ -5993,7 +6033,7 @@ bool Repeat::KeyEq::operator()(const Key& key, const Repeat* node) const {
       key.maxHops == node->maxHops() &&
       key.outputColumns == node->outputColumns() &&
       key.sourceColumns == node->sourceColumns() &&
-      key.hopCount == node->hopCount();
+      key.hopCount == node->hopCount() && key.selection == node->selection();
 }
 
 bool Repeat::KeyEq::operator()(const Repeat* node, const Key& key) const {

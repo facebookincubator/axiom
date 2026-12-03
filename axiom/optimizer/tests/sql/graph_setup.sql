@@ -71,3 +71,28 @@ SELECT * FROM (
     (5, 6, 'Eve'),
     (6, 5, 'Fay')
 ) AS t(id, manager, name)
+----
+-- Places and one-way roads between them. A reaches D two ways, through B or
+-- through C, and D leads back to A and on to E, whose name is NULL and whose
+-- road leads back to E.
+CREATE TABLE place AS
+SELECT * FROM (
+  VALUES
+    (1, 'A'),
+    (2, 'B'),
+    (3, 'C'),
+    (4, 'D'),
+    (5, CAST(NULL AS VARCHAR))
+) AS t(id, name)
+----
+CREATE TABLE road AS
+SELECT * FROM (
+  VALUES
+    (1, 2),
+    (1, 3),
+    (2, 4),
+    (3, 4),
+    (4, 1),
+    (4, 5),
+    (5, 5)
+) AS t(src, dst)

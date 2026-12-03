@@ -2315,12 +2315,14 @@ class TopNRowNumberMatcher : public PlanMatcherImpl<TopNRowNumberNode> {
       std::vector<std::string> partitionKeys,
       std::vector<std::string> sortingKeys,
       int32_t limit,
+      TopNRowNumberNode::RankFunction function,
       bool rankColumn,
       bool partial)
       : PlanMatcherImpl<TopNRowNumberNode>({matcher}),
         partitionKeys_{std::move(partitionKeys)},
         sortingKeys_{std::move(sortingKeys)},
         limit_{limit},
+        rankFunction_{function},
         rankColumn_{rankColumn},
         partial_{partial} {}
 
@@ -2341,6 +2343,9 @@ class TopNRowNumberMatcher : public PlanMatcherImpl<TopNRowNumberNode> {
     EXPECT_EQ(plan.limit(), limit_) << "Limit mismatch";
     AXIOM_TEST_RETURN_IF_FAILURE
 
+    EXPECT_EQ(plan.rankFunction(), rankFunction_) << "Rank function mismatch";
+    AXIOM_TEST_RETURN_IF_FAILURE
+
     EXPECT_EQ(plan.generateRowNumber(), rankColumn_)
         << "Ranking column mismatch";
     AXIOM_TEST_RETURN_IF_FAILURE
@@ -2355,6 +2360,8 @@ class TopNRowNumberMatcher : public PlanMatcherImpl<TopNRowNumberNode> {
   const std::vector<std::string> partitionKeys_;
   const std::vector<std::string> sortingKeys_;
   const int32_t limit_;
+  // The function that ranks rows within a partition.
+  const TopNRowNumberNode::RankFunction rankFunction_;
   // Whether the node outputs its ranking column.
   const bool rankColumn_;
   const bool partial_;
@@ -3396,12 +3403,27 @@ PlanMatcherBuilder& PlanMatcherBuilder::topNRowNumber(
     const std::vector<std::string>& sortingKeys,
     int32_t limit,
     bool rankColumn) {
+  return topNRank(
+      partitionKeys,
+      sortingKeys,
+      limit,
+      TopNRowNumberNode::RankFunction::kRowNumber,
+      rankColumn);
+}
+
+PlanMatcherBuilder& PlanMatcherBuilder::topNRank(
+    const std::vector<std::string>& partitionKeys,
+    const std::vector<std::string>& sortingKeys,
+    int32_t limit,
+    TopNRowNumberNode::RankFunction function,
+    bool rankColumn) {
   VELOX_USER_CHECK_NOT_NULL(matcher_);
   matcher_ = std::make_shared<TopNRowNumberMatcher>(
       matcher_,
       partitionKeys,
       sortingKeys,
       limit,
+      function,
       rankColumn,
       /*partial=*/false);
   return *this;
@@ -3411,12 +3433,25 @@ PlanMatcherBuilder& PlanMatcherBuilder::partialTopNRowNumber(
     const std::vector<std::string>& partitionKeys,
     const std::vector<std::string>& sortingKeys,
     int32_t limit) {
+  return partialTopNRank(
+      partitionKeys,
+      sortingKeys,
+      limit,
+      TopNRowNumberNode::RankFunction::kRowNumber);
+}
+
+PlanMatcherBuilder& PlanMatcherBuilder::partialTopNRank(
+    const std::vector<std::string>& partitionKeys,
+    const std::vector<std::string>& sortingKeys,
+    int32_t limit,
+    TopNRowNumberNode::RankFunction function) {
   VELOX_USER_CHECK_NOT_NULL(matcher_);
   matcher_ = std::make_shared<TopNRowNumberMatcher>(
       matcher_,
       partitionKeys,
       sortingKeys,
       limit,
+      function,
       /*rankColumn=*/false,
       /*partial=*/true);
   return *this;

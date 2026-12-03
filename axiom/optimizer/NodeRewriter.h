@@ -557,6 +557,7 @@ class NodeRewriter {
         .outputColumns = node->outputColumns(),
         .sourceColumns = node->sourceColumns(),
         .hopCount = node->hopCount(),
+        .selection = node->selection(),
     });
   }
 

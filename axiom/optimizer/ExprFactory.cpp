@@ -240,20 +240,67 @@ ExprCP ExprFactory::makeCardinality(ExprCP value) {
       name, Value(toType(velox::BIGINT())), {value}, /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeRowNumber() {
-  const Name name = builder_.functionNames().rowNumber;
+namespace {
+
+// Builds a call of ranking window function 'name', which the dialect
+// registers through 'registration'.
+ExprCP makeRanking(
+    Builder& builder,
+    Name name,
+    std::string_view function,
+    std::string_view registration) {
   VELOX_USER_CHECK_NOT_NULL(
       name,
-      "ExprFactory::makeRowNumber requires row_number registered via "
-      "FunctionRegistry::registerRowNumber; the active dialect did not "
-      "register it");
+      "The active dialect must register a ranking window function through "
+      "FunctionRegistry: {}, {}",
+      function,
+      registration);
   // Window functions are non-deterministic with non-default null behavior.
-  return builder_.makeCall(
+  return builder.makeCall(
       name,
       Value(toType(velox::BIGINT())),
       {},
       FunctionSet{} | FunctionSet::kNonDeterministic |
           FunctionSet::kNonDefaultNullBehavior);
+}
+
+} // namespace
+
+ExprCP ExprFactory::makeRowNumber() {
+  return makeRanking(
+      builder_,
+      builder_.functionNames().rowNumber,
+      "row_number",
+      "registerRowNumber");
+}
+
+ExprCP ExprFactory::makeRank() {
+  return makeRanking(
+      builder_, builder_.functionNames().rank, "rank", "registerRank");
+}
+
+ExprCP ExprFactory::makeDenseRank() {
+  return makeRanking(
+      builder_,
+      builder_.functionNames().denseRank,
+      "dense_rank",
+      "registerDenseRank");
+}
+
+AggregateCP ExprFactory::makeCountStar(const Value& value) {
+  const Name name = builder_.functionNames().count;
+  VELOX_USER_CHECK_NOT_NULL(
+      name, "The active dialect must register a count aggregate function");
+  return builder_.makeAggregate(
+      name,
+      value,
+      /*args=*/{},
+      FunctionSet{},
+      /*isDistinct=*/false,
+      /*condition=*/nullptr,
+      /*intermediateType=*/toType(velox::BIGINT()),
+      /*orderKeys=*/{},
+      /*orderTypes=*/{});
 }
 
 ExprCP ExprFactory::makeRowConstructor(ExprVector arguments, TypeCP rowType) {

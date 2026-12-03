@@ -69,6 +69,59 @@ const lp::GraphRepetition* walkRepetitionOf(const lp::GraphPatternTerm& term) {
   return nullptr;
 }
 
+// Returns 'bound', a number of hops of a repetition, as a loop counts them.
+int32_t toHops(int64_t bound) {
+  VELOX_USER_CHECK_LT(
+      bound,
+      std::numeric_limits<int32_t>::max(),
+      "Graph repetition bound is too large: {}",
+      bound);
+  return static_cast<int32_t>(bound);
+}
+
+// Returns the upper bound of 'repetition', or nullopt for none.
+std::optional<int32_t> maxHopsOf(const lp::GraphRepetition& repetition) {
+  if (!repetition.max.has_value()) {
+    return std::nullopt;
+  }
+  return toHops(*repetition.max);
+}
+
+// Returns which walks of a repetition 'selector' needs, or nullopt for all.
+// The selector partitions a path's matches by its endpoints and orders them by
+// length. The walks of one group (see Repeat::Selection) extend to paths that
+// differ only in the walk, and whose lengths order as the walks' hop counts,
+// so the paths the selector keeps go through walks the Repeat returns. Nothing
+// between the two reads a walk's hops: term predicates outside a repetition
+// cannot read its names, and path lengths are read only in COLUMNS.
+std::optional<Repeat::Selection> selectionOf(
+    const lp::GraphPathSelector& selector) {
+  using Kind = lp::GraphPathSelector::Kind;
+  using SelectionKind = Repeat::Selection::Kind;
+  const int64_t count = selector.count.value_or(1);
+  switch (selector.kind) {
+    case Kind::kAll:
+      return std::nullopt;
+    case Kind::kAny:
+    case Kind::kAnyShortest:
+    case Kind::kShortest:
+      return Repeat::Selection{.kind = SelectionKind::kWalks, .count = count};
+    case Kind::kAllShortest:
+    case Kind::kShortestGroups:
+      return Repeat::Selection{.kind = SelectionKind::kLengths, .count = count};
+  }
+  VELOX_UNREACHABLE();
+}
+
+// True if 'selector' drops matches of a path, which holds a repetition or an
+// optional subpath when 'repeats'. Without one, every match has one length, so
+// only the selectors that keep up to k matches drop any.
+bool selectorLimits(const lp::GraphPathSelector& selector, bool repeats) {
+  const auto selection = selectionOf(selector);
+  return selection.has_value() &&
+      (repeats || selection->kind == Repeat::Selection::Kind::kWalks);
+}
+
 // Returns true if 'term' is an optional subpath, '( ... )?'.
 bool isOptional(const lp::GraphPatternTerm& term) {
   return term.is(lp::GraphPatternTerm::Kind::kSubpath) &&
@@ -84,6 +137,20 @@ bool hasWalkRepetition(const std::vector<lp::GraphPatternTermPtr>& terms) {
     }
     return term->is(lp::GraphPatternTerm::Kind::kSubpath) &&
         hasWalkRepetition(
+               term->template as<lp::GraphSubpathPattern>()->terms());
+  });
+}
+
+// Returns true if 'terms', or a subpath among them, hold a repetition with no
+// upper bound.
+bool hasUnboundedRepetition(const std::vector<lp::GraphPatternTermPtr>& terms) {
+  return std::any_of(terms.begin(), terms.end(), [](const auto& term) {
+    const auto& repetition = term->repetition();
+    if (repetition.has_value() && !repetition->max.has_value()) {
+      return true;
+    }
+    return term->is(lp::GraphPatternTerm::Kind::kSubpath) &&
+        hasUnboundedRepetition(
                term->template as<lp::GraphSubpathPattern>()->terms());
   });
 }
@@ -127,26 +194,6 @@ void checkNoGroupReads(
   if (expr.isLambda()) {
     checkNoGroupReads(*expr.as<lp::LambdaExpr>()->body(), names);
   }
-}
-
-// Returns the number of matches per pair of endpoints a selector keeps, or
-// nullopt for all. ANY, ANY SHORTEST and SHORTEST k keep up to k. In a path
-// without repetition every match has the same length, so the others keep
-// every match.
-std::optional<int32_t> selectorLimit(const lp::GraphPathSelector& selector) {
-  using Kind = lp::GraphPathSelector::Kind;
-  switch (selector.kind) {
-    case Kind::kAny:
-    case Kind::kAnyShortest:
-    case Kind::kShortest:
-      return static_cast<int32_t>(std::min<int64_t>(
-          selector.count.value_or(1), std::numeric_limits<int32_t>::max()));
-    case Kind::kAll:
-    case Kind::kAllShortest:
-    case Kind::kShortestGroups:
-      return std::nullopt;
-  }
-  VELOX_UNREACHABLE();
 }
 
 } // namespace
@@ -232,6 +279,12 @@ void Translator::GraphMatchLowering::recordPathLengths() {
     for (const auto& name : repetitions_[i].lengthNames) {
       pathLengths_.at(name).repetitions.push_back(i);
     }
+    paths_[repetitions_[i].path].length.repetitions.push_back(i);
+  }
+  for (size_t i = 0; i < paths_.size(); ++i) {
+    if (const auto& name = match_.paths()[i].name; !name.empty()) {
+      pathLengths_.emplace(name, paths_[i].length);
+    }
   }
 }
 
@@ -273,7 +326,7 @@ void Translator::GraphMatchLowering::copySharedElements() {
     // Copy the set: the loop moves paths from the original to its copies.
     const auto paths = elements_[original].paths;
     for (const auto path : paths) {
-      if (!paths_[path].limit.has_value()) {
+      if (!selectorLimits(paths_[path].selector, paths_[path].repeats)) {
         continue;
       }
       if (!limited) {
@@ -335,7 +388,7 @@ Translator::GraphMatchLowering::fold() {
   // A selector partitions a path's matches by its endpoints' identities, and
   // a mode compares the identities of the path's vertices or edges.
   for (const auto& path : paths_) {
-    if (path.limit.has_value()) {
+    if (selectorLimits(path.selector, path.repeats)) {
       elements_[path.first].needsIdentity = true;
       elements_[path.last].needsIdentity = true;
     }
@@ -435,23 +488,20 @@ void Translator::GraphMatchLowering::addPath(
     const lp::GraphPathPattern& path,
     size_t pathIndex) {
   Path& pathInfo = paths_.emplace_back();
-  pathInfo.limit = selectorLimit(path.selector);
-  const bool repeats = hasWalkRepetition(path.terms);
+  pathInfo.selector = path.selector;
+  pathInfo.repeats = hasWalkRepetition(path.terms);
   VELOX_NYI_CHECK(
-      !repeats || path.selector.kind == lp::GraphPathSelector::Kind::kAny ||
-          path.selector.kind == lp::GraphPathSelector::Kind::kAll,
-      "Shortest-path selector on a path with repetition is not supported "
-      "yet");
-  VELOX_NYI_CHECK(
-      !repeats || path.mode == lp::GraphPathMode::kWalk,
+      !pathInfo.repeats || path.mode == lp::GraphPathMode::kWalk,
       "Graph path mode on a path with repetition is not supported yet: {}",
       lp::GraphPathModeName::toName(path.mode));
+  VELOX_USER_CHECK(
+      !hasUnboundedRepetition(path.terms) ||
+          selectionOf(path.selector).has_value(),
+      "Graph repetition without an upper bound must be under a selector "
+      "other than ALL");
   pathInfo.mode = path.mode;
 
   TermCursor cursor{.path = pathIndex, .predicates = &pathInfo.predicates};
-  if (!path.name.empty()) {
-    cursor.lengthNames.push_back(path.name);
-  }
   addTerms(path.terms, cursor);
   VELOX_NYI_CHECK(
       !cursor.pendingEdge.has_value(),
@@ -461,11 +511,9 @@ void Translator::GraphMatchLowering::addPath(
       !cursor.pendingRepetition.has_value(),
       "Graph edge pattern without a vertex pattern after it is not "
       "supported yet");
+  pathInfo.length.edges = cursor.numEdges;
   pathInfo.first = cursor.first.value();
   pathInfo.last = cursor.vertex.value();
-  if (!path.name.empty()) {
-    pathLengths_.emplace(path.name, PathLength{.edges = cursor.numEdges});
-  }
 }
 
 void Translator::GraphMatchLowering::addTerms(
@@ -473,9 +521,6 @@ void Translator::GraphMatchLowering::addTerms(
     TermCursor& cursor) {
   for (const auto& term : terms) {
     const auto* repetition = walkRepetitionOf(*term);
-    VELOX_NYI_CHECK(
-        repetition == nullptr || repetition->max.has_value(),
-        "Graph repetition without an upper bound is not supported yet");
     if (term->predicate() != nullptr) {
       checkPropertyReads(*term->predicate());
       // A repeated pattern's predicate applies to each hop, and an optional
@@ -566,8 +611,8 @@ void Translator::GraphMatchLowering::addEdge(
       .from = *cursor.vertex,
       .edge = index,
       .pointsRight = pointsRight,
-      .minHops = static_cast<int32_t>(repetition->min),
-      .maxHops = static_cast<int32_t>(*repetition->max),
+      .minHops = toHops(repetition->min),
+      .maxHops = maxHopsOf(*repetition),
       .path = cursor.path,
       .lengthNames = cursor.lengthNames};
   if (edge.predicate() != nullptr) {
@@ -637,8 +682,8 @@ void Translator::GraphMatchLowering::addRepeatedSubpath(
   // The patterns inside appear once in the match, so they bind new elements.
   Repetition pending{
       .from = *cursor.vertex,
-      .minHops = static_cast<int32_t>(repetition.min),
-      .maxHops = static_cast<int32_t>(*repetition.max),
+      .minHops = toHops(repetition.min),
+      .maxHops = maxHopsOf(repetition),
       .path = cursor.path};
   if (subpath.predicate() != nullptr) {
     pending.predicates.push_back(subpath.predicate().get());
@@ -739,7 +784,7 @@ bool Translator::GraphMatchLowering::narrowAtRepetition(
   // and reaches one vertex, so either end may also match the other's tables.
   folly::F14FastSet<int32_t> fromReferenced;
   folly::F14FastSet<int32_t> toReferenced;
-  if (repetition.maxHops > 0) {
+  if (repetition.maxHops != 0) {
     collectHopTableIds(repetition, fromReferenced, toReferenced);
   }
   if (repetition.minHops == 0) {
@@ -1569,10 +1614,28 @@ Translator::GraphMatchLowering::makeDistinct(size_t lhs, size_t rhs) const {
 
 NodeCP Translator::GraphMatchLowering::limitMatches(
     NodeCP node,
-    const Path& path) {
-  // row_number() OVER (PARTITION BY first, last) <= limit.
+    size_t pathIndex) {
+  using Kind = lp::GraphPathSelector::Kind;
+  const auto& path = paths_[pathIndex];
+  const auto& selector = path.selector;
   ExprVector partitionKeys = identityOf(path.first, /*withTableId=*/false);
   appendAll(partitionKeys, identityOf(path.last, /*withTableId=*/false));
+
+  // Matches of one length need no order. ANY keeps any matches.
+  auto& factory = translator_.exprFactory_;
+  ExprCP rankFunction = factory.makeRowNumber();
+  ExprVector orderKeys;
+  OrderTypeVector orderTypes;
+  if (path.repeats && selector.kind != Kind::kAny) {
+    orderKeys.push_back(pathLength(path.length));
+    orderTypes.push_back(OrderType::kAscNullsLast);
+    if (selector.kind == Kind::kAllShortest) {
+      rankFunction = factory.makeRank();
+    } else if (selector.kind == Kind::kShortestGroups) {
+      rankFunction = factory.makeDenseRank();
+    }
+  }
+
   ColumnCP rank = Column::create("$rank", Value(toType(velox::BIGINT())));
   ColumnVector outputColumns = node->outputColumns();
   outputColumns.push_back(rank);
@@ -1580,12 +1643,10 @@ NodeCP Translator::GraphMatchLowering::limitMatches(
       Window::Key{
           .input = node,
           .functions = {Window::Function{
-              translator_.exprFactory_.makeRowNumber(),
-              Frame::toCurrentRow(),
-              /*ignoreNulls=*/false}},
+              rankFunction, Frame::toCurrentRow(), /*ignoreNulls=*/false}},
           .partitionKeys = std::move(partitionKeys),
-          .orderKeys = {},
-          .orderTypes = {},
+          .orderKeys = std::move(orderKeys),
+          .orderTypes = std::move(orderTypes),
           .outputColumns = std::move(outputColumns),
       },
       {node, {}});
@@ -1593,10 +1654,10 @@ NodeCP Translator::GraphMatchLowering::limitMatches(
   substitute(ranked.substitutions);
   return filter(
       node,
-      {translator_.exprFactory_.makeLessThanOrEqual(
+      {factory.makeLessThanOrEqual(
           rank,
-          translator_.exprFactory_.makeLiteral(
-              velox::Variant(static_cast<int64_t>(path.limit.value())),
+          factory.makeLiteral(
+              velox::Variant(selector.count.value_or(1)),
               toType(velox::BIGINT())))});
 }
 
@@ -1615,7 +1676,7 @@ NodeCP Translator::GraphMatchLowering::lowerComponent(
   std::vector<bool> grouped(elements_.size(), false);
   std::vector<size_t> unlimitedPaths;
   for (const auto path : componentPaths(component)) {
-    if (!paths_[path].limit.has_value()) {
+    if (!selectorLimits(paths_[path].selector, paths_[path].repeats)) {
       unlimitedPaths.push_back(path);
       continue;
     }
@@ -1636,7 +1697,7 @@ NodeCP Translator::GraphMatchLowering::lowerComponent(
       node = filter(node, std::move(conjuncts));
     }
     groups.push_back(std::move(members));
-    nodes.push_back(limitMatches(node, paths_[path]));
+    nodes.push_back(limitMatches(node, path));
   }
   for (const auto element : component) {
     if (!grouped[element]) {
@@ -1801,6 +1862,7 @@ Translator::GraphMatchLowering::walk(size_t index, NodeCP start, NodeCP end) {
       .outputColumns = std::move(outputColumns),
       .sourceColumns = std::move(sourceColumns),
       .hopCount = hopCount,
+      .selection = selectionOf(paths_[repetition.path].selector),
   });
 }
 
@@ -1871,14 +1933,26 @@ void Translator::GraphMatchLowering::addHopLists(
 
 ExprCP Translator::GraphMatchLowering::pathLength(const PathLength& length) {
   auto& factory = translator_.exprFactory_;
-  ExprCP sum = factory.makeLiteral(
-      velox::Variant(length.edges), toType(velox::BIGINT()));
+  const auto literal = [&](int64_t value) {
+    return factory.makeLiteral(velox::Variant(value), toType(velox::BIGINT()));
+  };
+  ExprVector terms;
+  if (length.edges != 0) {
+    terms.push_back(literal(length.edges));
+  }
   for (const auto i : length.repetitions) {
     VELOX_CHECK_NOT_NULL(hopCounts_[i]);
     // A hop of a subpath crosses each of its edges.
     for (int64_t edge = 0; edge < repetitions_[i].edgesPerHop; ++edge) {
-      sum = factory.makeBigintAdd(sum, hopCounts_[i]);
+      terms.push_back(hopCounts_[i]);
     }
+  }
+  if (terms.empty()) {
+    return literal(0);
+  }
+  ExprCP sum = terms.front();
+  for (size_t i = 1; i < terms.size(); ++i) {
+    sum = factory.makeBigintAdd(sum, terms[i]);
   }
   return sum;
 }
@@ -1890,7 +1964,7 @@ Translator::GraphMatchLowering::walkKeys(const Repetition& repetition) const {
   // one table: the tables a hop leaves from or reaches, and the ends' tables,
   // which a walk of zero hops compares directly.
   folly::F14FastSet<int32_t> tableIds;
-  if (repetition.maxHops > 0) {
+  if (repetition.maxHops != 0) {
     collectHopTableIds(repetition, tableIds, tableIds);
   }
   for (size_t vertex : {repetition.from, repetition.to}) {
@@ -1902,11 +1976,11 @@ Translator::GraphMatchLowering::walkKeys(const Repetition& repetition) const {
       .end = identityOf(repetition.to, withTableId),
   };
   // A walk of zero hops reads no hop.
-  if (repetition.maxHops > 0 && repetition.edge.has_value()) {
+  if (repetition.maxHops != 0 && repetition.edge.has_value()) {
     const auto& edge = elements_[*repetition.edge];
     keys.hopSource = identity(edge, repetition.pointsRight, withTableId);
     keys.hopDestination = identity(edge, !repetition.pointsRight, withTableId);
-  } else if (repetition.maxHops > 0) {
+  } else if (repetition.maxHops != 0) {
     keys.hopSource = identityOf(repetition.first, withTableId);
     keys.hopDestination = identityOf(repetition.last, withTableId);
   }

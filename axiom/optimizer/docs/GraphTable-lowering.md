@@ -165,3 +165,16 @@ In a path without repetition, every match has the same length:
   `rank <= k`. `PushdownAndPrune` fuses the two into a `RowNumber` with a
   per-partition limit of k, which stops each partition after k rows.
 - `SHORTEST k GROUPS` keeps every match, since all matches form one group.
+
+A path with repetition orders its matches by length, the edges outside
+repetitions plus each walk's hops times the edges in one hop:
+
+- `ANY k` keeps up to k matches per pair with `row_number()`, in any order.
+- `ANY SHORTEST` and `SHORTEST k` keep up to 1 or k with `row_number()`
+  ordered by length.
+- `ALL SHORTEST` keeps the matches with `rank()` 1, and `SHORTEST k GROUPS`
+  those with `dense_rank()` at most k, both ordered by length.
+
+Each `Repeat` of such a path also carries the selection, so its loop drops the
+walks the selector cannot keep
+([GraphTable-repetition.md](GraphTable-repetition.md#selectors)).
