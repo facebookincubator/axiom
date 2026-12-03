@@ -476,6 +476,24 @@ SELECT * FROM GRAPH_TABLE (r
     -[t IS Road]->+ (c IS Place WHERE c.id = 4)
   COLUMNS (element_at(s.dst, 1) AS x, element_at(t.dst, 2) AS y))
 ----
+-- Every shortest acyclic path from A: D and E each have two, through B and
+-- through C, and no acyclic path returns to A.
+-- duckdb: VALUES (2, 1), (3, 1), (4, 2), (4, 2), (5, 3), (5, 3)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = ALL SHORTEST ACYCLIC (a IS Place WHERE a.id = 1)
+    -[IS Road]->+ (b IS Place)
+  COLUMNS (b.id AS b, path_length(p) AS n))
+----
+-- The shortest trail from A back to A along roads taken either way: around
+-- through D, since going to B and back takes the same road twice.
+-- duckdb: VALUES (3)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = ANY SHORTEST TRAIL (a IS Place WHERE a.id = 1)
+    -[IS Road]-+ (b IS Place WHERE b.id = 1)
+  COLUMNS (path_length(p) AS n))
+----
 -- The shortest trail from A to each place.
 -- duckdb: VALUES (2, 1), (3, 1), (4, 2), (1, 3), (5, 3)
 WITH ${roads}

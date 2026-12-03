@@ -610,6 +610,10 @@ class Translator::GraphMatchLowering {
   // value, as the walks of the path visit them.
   ExprCP modeIdentity(size_t element, bool withTableId) const;
 
+  // True if the walks of 'repetition' keep its path's selection under the
+  // path's mode: see Repeat for when the two together are exact.
+  bool selectsUnderMode(const Repetition& repetition) const;
+
   // Returns the elements the walks of 'repetition' must not repeat under its
   // path's mode, or nullopt for a walk.
   std::optional<Repeat::Distinct> distinctOf(
