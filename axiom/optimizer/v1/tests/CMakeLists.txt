@@ -39,9 +39,7 @@ target_link_libraries(
   axiom_optimizer_tests_tpch_queries
   axiom_sql_presto_parser
   axiom_test_connector
-  velox_aggregates
   velox_expression
-  velox_functions_prestosql
   GTest::gmock
   GTest::gtest
   GTest::gtest_main

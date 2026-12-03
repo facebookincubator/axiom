@@ -42,6 +42,7 @@ if(AXIOM_BUILD_TESTING)
 
   target_link_libraries(
     axiom_sql_presto_test
+    axiom_functions_prestosql
     axiom_logical_plan_matcher
     axiom_logical_plan_builder
     axiom_sql_presto_parser

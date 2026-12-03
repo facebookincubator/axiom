@@ -27,8 +27,6 @@
 #include "axiom/optimizer/v1/VeloxHistory.h"
 #include "axiom/sql/presto/PrestoParser.h"
 #include "velox/expression/Expr.h"
-#include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
-#include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 
 using namespace facebook::velox;
 
@@ -46,8 +44,7 @@ class DerivedTablePrinterTest : public ::testing::Test {
   static void SetUpTestCase() {
     memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
 
-    velox::functions::prestosql::registerAllScalarFunctions();
-    aggregate::prestosql::registerAllAggregateFunctions();
+    functions::prestosql::PrestoFunctions::registerVeloxFunctions();
 
     functionRegistry_ = functions::prestosql::PrestoFunctions::makeRegistry();
   }

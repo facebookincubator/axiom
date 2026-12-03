@@ -17,25 +17,26 @@
 #pragma once
 
 #include <memory>
+#include <string>
 #include <string_view>
+#include <unordered_map>
 
 #include "axiom/optimizer/FunctionRegistry.h"
 #include "velox/common/vectorindex/LocalVectorIndex.h"
 
 namespace facebook::axiom::functions::prestosql {
 
-/// Presto function semantics for the Axiom optimizer.
+/// Presto functions for Axiom: optimizer semantics, Velox registration, and the
+/// query config that registration requires.
 ///
 /// Example:
 ///   auto registry = PrestoFunctions::makeRegistry();
 class PrestoFunctions {
  public:
   /// Registers Presto function semantics in 'registry', each function name
-  /// prefixed with 'prefix'. 'prefix' must match the prefix the Presto
-  /// functions were registered with in Velox (e.g.
-  /// velox::functions::prestosql::registerAllScalarFunctions(prefix)), so the
-  /// names the optimizer recognizes are the names Velox executes. Special forms
-  /// are registered without the prefix.
+  /// prefixed with 'prefix'. 'prefix' must match the prefix passed to
+  /// registerVeloxFunctions(), so the names the optimizer recognizes are the
+  /// names Velox executes. Special forms are registered without the prefix.
   static void registerAll(
       optimizer::FunctionRegistry& registry,
       std::string_view prefix = "");
@@ -51,6 +52,15 @@ class PrestoFunctions {
   /// velox::common::vectorindex::LocalVectorIndexFormat::kRegistryKey).
   static std::shared_ptr<velox::common::vectorindex::LocalVectorIndexFormats>
   makeVectorIndexFormats();
+
+  /// Registers Velox's Presto scalar, aggregate and window functions with
+  /// 'prefix'. Scalars use ignoreTimeZoneLabel=true, which requires
+  /// veloxQueryConfig(); aggregates use companion functions and Presto-only
+  /// signatures.
+  static void registerVeloxFunctions(std::string_view prefix = "");
+
+  /// Returns the query config that registerVeloxFunctions() requires.
+  static const std::unordered_map<std::string, std::string>& veloxQueryConfig();
 };
 
 } // namespace facebook::axiom::functions::prestosql

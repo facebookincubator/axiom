@@ -18,11 +18,9 @@
 #include <folly/container/F14Map.h>
 #include <gmock/gmock.h>
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
+#include "axiom/functions/prestosql/PrestoFunctions.h"
 #include "axiom/logical_plan/ExprPrinter.h"
 #include "velox/common/base/tests/GTestUtils.h"
-#include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
-#include "velox/functions/prestosql/registration/RegistrationFunctions.h"
-#include "velox/functions/prestosql/window/WindowFunctionsRegistration.h"
 
 namespace axiom::sql::presto::test {
 
@@ -32,9 +30,8 @@ namespace lp = facebook::axiom::logical_plan;
 void PrestoParserTestBase::SetUpTestCase() {
   memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
 
-  functions::prestosql::registerAllScalarFunctions();
-  aggregate::prestosql::registerAllAggregateFunctions();
-  window::prestosql::registerAllWindowFunctions();
+  facebook::axiom::functions::prestosql::PrestoFunctions::
+      registerVeloxFunctions();
 }
 
 void PrestoParserTestBase::SetUp() {

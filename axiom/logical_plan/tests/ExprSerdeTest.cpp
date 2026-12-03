@@ -16,14 +16,12 @@
 
 #include <gtest/gtest.h>
 
+#include "axiom/functions/prestosql/PrestoFunctions.h"
 #include "axiom/logical_plan/Expr.h"
 #include "axiom/logical_plan/ExprApi.h"
 #include "axiom/logical_plan/ExprResolver.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
 #include "velox/common/serialization/Serializable.h"
-#include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
-#include "velox/functions/prestosql/registration/RegistrationFunctions.h"
-#include "velox/functions/prestosql/window/WindowFunctionsRegistration.h"
 #include "velox/type/Type.h"
 
 namespace facebook::axiom::logical_plan {
@@ -35,9 +33,7 @@ class ExprSerdeTest : public testing::Test {
     velox::Type::registerSerDe();
     Expr::registerSerDe();
     LogicalPlanNode::registerSerDe();
-    velox::functions::prestosql::registerAllScalarFunctions();
-    velox::aggregate::prestosql::registerAllAggregateFunctions();
-    velox::window::prestosql::registerAllWindowFunctions();
+    functions::prestosql::PrestoFunctions::registerVeloxFunctions();
   }
 
   // Verifies that an expression deserializes to one equal to the original.

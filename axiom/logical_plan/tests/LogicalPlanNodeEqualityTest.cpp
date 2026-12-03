@@ -17,13 +17,12 @@
 #include "axiom/logical_plan/LogicalPlanNode.h"
 
 #include <gtest/gtest.h>
+#include "axiom/functions/prestosql/PrestoFunctions.h"
 #include "axiom/logical_plan/Expr.h"
 #include "axiom/logical_plan/ExprApi.h"
 #include "axiom/logical_plan/GraphBuilder.h"
 #include "axiom/logical_plan/GraphMatchBuilder.h"
 #include "axiom/logical_plan/PlanBuilder.h"
-#include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
-#include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 #include "velox/type/Type.h"
 #include "velox/vector/tests/utils/VectorMaker.h"
 
@@ -36,8 +35,7 @@ class LogicalPlanNodeEqualityTest : public testing::Test {
  protected:
   static void SetUpTestSuite() {
     memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
-    functions::prestosql::registerAllScalarFunctions();
-    aggregate::prestosql::registerAllAggregateFunctions();
+    functions::prestosql::PrestoFunctions::registerVeloxFunctions();
   }
 
   std::shared_ptr<memory::MemoryPool> pool_{

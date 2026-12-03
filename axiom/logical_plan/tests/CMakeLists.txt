@@ -34,9 +34,8 @@ target_link_libraries(
   axiom_logical_plan_builder
   axiom_logical_plan
   axiom_logical_plan_matcher
+  axiom_functions_prestosql
   axiom_test_connector
-  velox_functions_prestosql
-  velox_aggregates
   velox_vector_test_lib
   GTest::gtest
   GTest::gtest_main

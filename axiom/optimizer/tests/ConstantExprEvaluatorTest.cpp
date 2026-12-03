@@ -17,8 +17,8 @@
 #include "axiom/optimizer/ConstantExprEvaluator.h"
 #include <gtest/gtest.h>
 #include "axiom/connectors/tests/TestConnectorContext.h"
+#include "axiom/functions/prestosql/PrestoFunctions.h"
 #include "axiom/sql/presto/PrestoParser.h"
-#include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 
 namespace facebook::axiom::optimizer {
 namespace {
@@ -28,7 +28,7 @@ class ConstantExprEvaluatorTest : public ::testing::Test {
   static void SetUpTestCase() {
     velox::memory::MemoryManager::testingSetInstance(
         velox::memory::MemoryManager::Options{});
-    velox::functions::prestosql::registerAllScalarFunctions();
+    functions::prestosql::PrestoFunctions::registerVeloxFunctions();
   }
 
   // Evaluates the constant expression 'sql'.
