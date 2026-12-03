@@ -544,40 +544,107 @@ TEST_P(SubfieldTest, anonymousStructs) {
 }
 
 TEST_P(SubfieldTest, anonymousStructTableScan) {
-  // v2 reads an unnamed struct field whole.
-  if (useV2_) {
+  // v1 throws on a field read by position.
+  if (!useV2_) {
     return;
   }
 
-  // Simulate filtering or projection on a table scan column with unnamed struct
-  // fields and verify that Axiom throws the "Index subfield not suitable for
-  // pruning" error as expected.
+  // A field read by position from a table scan column with unnamed struct
+  // fields reads that struct whole.
   auto innerType = ROW({"s1", "", ""}, {BIGINT(), BIGINT(), ARRAY(BIGINT())});
   auto rowType = ROW({"s"}, {innerType});
   auto vectors = makeVectors(rowType, 1, 1);
   createTable("anon_scan", vectors);
 
   {
-    // Anonymous struct access in project.
+    SCOPED_TRACE("project");
     auto logicalPlan = lp::PlanBuilder(makeContext())
                            .tableScan("anon_scan", rowType->names())
                            .project({"s[1] as s1", "s[3][1]"})
                            .build();
-
-    VELOX_ASSERT_THROW(
-        planVelox(logicalPlan), "Index subfield not suitable for pruning");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchHiveScan("anon_scan", {{"s", {}}})
+            .project({"s[1]", "s[3][1]"})
+            .build());
   }
 
   {
-    // Anonymous struct access in filter.
+    SCOPED_TRACE("filter");
     auto logicalPlan = lp::PlanBuilder(makeContext(), /*enableCoercions=*/true)
                            .tableScan("anon_scan", rowType->names())
                            .project({"s[3][1] as arr_elem"})
                            .filter("arr_elem > 0")
                            .build();
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchHiveScan("anon_scan", {{"s", {}}}).project({"s[3][1]"}).build());
+  }
+}
 
-    VELOX_ASSERT_THROW(
-        planVelox(logicalPlan), "Index subfield not suitable for pruning");
+// A field without a name is read by position. A connector addresses fields by
+// name, so the scan reads the struct that holds such a field whole, and only
+// that struct.
+TEST_P(SubfieldTest, positionalFields) {
+  // v1 throws on a field read by position.
+  if (!useV2_) {
+    return;
+  }
+
+  // Each struct pairs a field without a name with a named one.
+  const auto structs = [&](std::vector<int64_t> first,
+                           std::vector<int64_t> tail) {
+    return makeRowVector(
+        {"", "tail"},
+        {makeFlatVector<int64_t>(first), makeFlatVector<int64_t>(tail)});
+  };
+  createTable(
+      "cut",
+      {makeRowVector(
+          {"m", "a", "s"},
+          {
+              makeMapVector(
+                  {0, 2},
+                  makeFlatVector<int64_t>({7, 8, 7}),
+                  structs({1, 2, 11}, {10, 20, 110})),
+              makeArrayVector(
+                  {0, 2}, structs({3, 4, 13, 14}, {30, 40, 130, 140})),
+              structs({5, 15}, {50, 150}),
+          })});
+
+  {
+    SCOPED_TRACE("a map key");
+    auto logicalPlan = parseSelect("SELECT element_at(m, 7)[1] FROM cut");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchHiveScan("cut", {{"m", {"[7]"}}})
+            .project({"element_at(m, 7)[1]"})
+            .build());
+    checkSame(logicalPlan, {makeRowVector({makeFlatVector<int64_t>({1, 11})})});
+  }
+
+  {
+    SCOPED_TRACE("an array element counted from the end");
+    auto logicalPlan = parseSelect("SELECT element_at(a, -1)[1] FROM cut");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchHiveScan("cut", {{"a", {}}})
+            .project({"element_at(a, -1)[1]"})
+            .build());
+    checkSame(logicalPlan, {makeRowVector({makeFlatVector<int64_t>({4, 14})})});
+  }
+
+  {
+    SCOPED_TRACE("a top-level field beside a named one");
+    auto logicalPlan = parseSelect("SELECT s[1], s.tail FROM cut");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchHiveScan("cut", {{"s", {}}}).project({"s[1]", "s.tail"}).build());
+    checkSame(
+        logicalPlan,
+        {makeRowVector(
+            {makeFlatVector<int64_t>({5, 15}),
+             makeFlatVector<int64_t>({50, 150})})});
   }
 }
 
