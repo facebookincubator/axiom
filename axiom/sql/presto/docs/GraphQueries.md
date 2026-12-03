@@ -91,8 +91,9 @@ Rules beyond the grammar:
   `(a:Person)` is rejected rather than read as a variable named `a:Person`.
 - An unbounded quantifier (`*`, `+`, `{m,}`) must be in the scope of a selector
   other than `ALL` or a path mode other than `WALK`.
-- `MATCH ... WHERE` cannot read a pattern under a quantifier, and
-  `path_length` cannot read a subpath under a quantifier.
+- `MATCH ... WHERE` reads a pattern under a quantifier as an array of its
+  values on the walk's hops, as `COLUMNS` does. `path_length` cannot read a
+  subpath under a quantifier.
 - Undirected edges (`~[...]~`) and `<-[...]->` are not supported; every edge
   table is directed.
 - Match modes (`REPEATABLE ELEMENTS`, `DIFFERENT EDGES`), `KEEP`, and element

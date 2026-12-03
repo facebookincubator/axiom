@@ -428,6 +428,10 @@ class Translator::GraphMatchLowering {
   // Records the properties the outputs in 'required' read, by pattern name.
   void recordPropertyReads(const LpNameSet& required);
 
+  // Adds to 'propertyReads_' the properties 'expr', part of the match
+  // predicate, reads.
+  void recordPredicateReads(const logical_plan::Expr& expr);
+
   // Adds each repetition to the lengths of the named paths and subpaths it is
   // in.
   void recordPathLengths();
@@ -609,6 +613,12 @@ class Translator::GraphMatchLowering {
       const Repetition& repetition,
       ColumnVector& sourceColumns,
       ColumnVector& outputColumns);
+
+  // Returns the ROW the match predicate reads 'element', a named pattern under
+  // a repetition, as: an array of each property in 'reads', NULL for the rest.
+  ExprCP groupRow(
+      const Element& element,
+      const folly::F14FastSet<std::string>& reads) const;
 
   // Returns 'node', the rows of the groups 'joined' marks, joined with the
   // walks of a repetition that reaches a group not joined yet, and that group.

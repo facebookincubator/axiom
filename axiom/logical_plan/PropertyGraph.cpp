@@ -353,6 +353,16 @@ void PropertyGraph::intersectTables(
 }
 
 // static
+velox::RowTypePtr PropertyGraph::repeatedProperties(
+    const velox::RowType& properties) {
+  std::vector<velox::TypePtr> arrays;
+  arrays.reserve(properties.size());
+  for (const auto& type : properties.children()) {
+    arrays.push_back(velox::ARRAY(type));
+  }
+  return velox::ROW(properties.names(), std::move(arrays));
+}
+
 velox::RowTypePtr PropertyGraph::properties(
     const std::vector<const ElementTable*>& tables) {
   std::map<std::string, velox::TypePtr> types;

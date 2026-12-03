@@ -2021,7 +2021,9 @@ class GraphPatternNameCollector {
     for (const auto& term : terms) {
       if (term->predicate() != nullptr) {
         term->predicate()->forEachInputReference(
-            [&](const InputReferenceExpr& input) { checkInput(input); });
+            [&](const InputReferenceExpr& input) {
+              checkInput(input, /*group=*/false);
+            });
       }
       if (term->is(GraphPatternTerm::Kind::kSubpath)) {
         checkPredicates(term->as<GraphSubpathPattern>()->terms());
@@ -2030,7 +2032,8 @@ class GraphPatternNameCollector {
   }
 
   // Checks that 'predicate', a condition on a whole match, is BOOLEAN and
-  // reads vertex and edge patterns that are not under a repetition.
+  // reads vertex and edge patterns: a pattern under a repetition as a ROW of
+  // arrays.
   void checkMatchPredicate(const Expr& predicate) const {
     VELOX_USER_CHECK_EQ(
         predicate.type()->kind(),
@@ -2044,14 +2047,10 @@ class GraphPatternNameCollector {
           "Graph match predicate reads an unknown pattern name: {}",
           input.name());
       VELOX_USER_CHECK(
-          !it->second.group,
-          "Graph match predicate reads a pattern under a repetition: {}",
-          input.name());
-      VELOX_USER_CHECK(
           input.type()->isRow(),
           "Graph match predicate reads a pattern name as a non-ROW: {}",
           input.name());
-      checkInput(input);
+      checkInput(input, it->second.group);
     });
   }
 
@@ -2096,13 +2095,17 @@ class GraphPatternNameCollector {
   }
 
   // Checks that each field of 'input', which names a vertex or edge pattern,
-  // is a property its tables define with the field's data type.
-  void checkInput(const InputReferenceExpr& input) const {
+  // is a property its tables define with the field's data type, or an array
+  // of it when 'group' says the pattern is under a repetition.
+  void checkInput(const InputReferenceExpr& input, bool group) const {
     const auto& tables = elementNames_.at(input.name()).tables;
     const auto& row = input.type()->asRow();
     for (auto i = 0; i < row.size(); ++i) {
       const auto& property = row.nameOf(i);
-      const auto type = propertyType(tables, property);
+      auto type = propertyType(tables, property);
+      if (group) {
+        type = velox::ARRAY(type);
+      }
       VELOX_USER_CHECK(
           type->equivalent(*row.childAt(i)),
           "Pattern predicate reads a property with a different data type: "

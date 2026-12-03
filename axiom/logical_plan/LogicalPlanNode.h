@@ -1596,14 +1596,16 @@ class GraphPathLengthOutput final : public GraphMatchOutput {
 ///   label name in an edge pattern is an edge.
 /// - Every property a predicate or output reads is defined by a table the
 ///   pattern can match, and all such tables give it the same data type; for a
-///   predicate, the data type its ROW input declares.
+///   predicate, the data type its ROW input declares, or an array of it for a
+///   pattern under a repetition that 'predicate' reads.
 /// - A name under a repetition appears once. A vertex pattern's name is never
 ///   reused for an edge pattern. A reused name matches only tables every
 ///   pattern with that name can match.
 /// - Path and subpath names are unique and distinct from vertex and edge
 ///   pattern names.
-/// - 'predicate' is BOOLEAN and reads vertex and edge patterns that are not
-///   under a repetition.
+/// - 'predicate' is BOOLEAN and reads vertex and edge patterns. It reads a
+///   pattern under a repetition as a ROW of arrays, one value per repetition,
+///   as an output does.
 /// - A property output reads a vertex or edge pattern. A path length output
 ///   reads a path or subpath pattern that is not under a repetition.
 class GraphMatchNode : public LogicalPlanNode {

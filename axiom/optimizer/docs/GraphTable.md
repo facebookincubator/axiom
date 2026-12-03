@@ -94,7 +94,9 @@ element tables carry their own plans. It holds:
   entry per repetition.
 
 A predicate reads pattern names as ROW-typed inputs, so `a.name` is a
-dereference of `a`. A term's predicate reads its own name.
+dereference of `a`. A term's predicate reads its own name. The match's
+predicate reads a pattern under a repetition as a ROW of arrays, one entry per
+repetition, as the outputs do.
 
 The node's meaning follows the standard's evaluation order (Deutsch et al.,
 "Graph Pattern Matching in GQL and SQL/PGQ", SIGMOD 2022, §5.2 and §6):

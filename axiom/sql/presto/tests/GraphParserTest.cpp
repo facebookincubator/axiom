@@ -210,12 +210,6 @@ TEST_F(GraphParserTest, matchErrors) {
           "(a IS N) COLUMNS (a.r_name)",
           "Property is not defined by any table the element can match: r_name",
       },
-      {
-          "(a IS N) -[e IS InRegion]->{1,3} (b IS R) "
-          "WHERE e.n_name = 'x' "
-          "COLUMNS (a.n_name)",
-          "Graph match predicate reads a pattern under a repetition: e",
-      },
   };
   for (const auto& [match, error] : cases) {
     SCOPED_TRACE(match);
