@@ -97,7 +97,7 @@ _build/debug/axiom/optimizer/tests/axiom_optimizer_tests --gtest_filter="Aggrega
 The interactive SQL CLI runs queries against an in-memory TPC-H dataset:
 
 ```
-_build/debug/axiom/cli/axiom_sql
+_build/debug/axiom/cli/presto_sql
 ```
 
 ```
@@ -148,7 +148,7 @@ Imported 1 table(s).
 **3. Query:**
 
 ```bash
-_build/debug/axiom/cli/axiom_sql --data_path /tmp/nyc_taxi
+_build/debug/axiom/cli/presto_sql --data_path /tmp/nyc_taxi
 ```
 
 ```
@@ -180,7 +180,7 @@ For CSV files, create the table with schema first, then copy the files in.
 
 ```bash
 mkdir -p /tmp/my_data
-_build/debug/axiom/cli/axiom_sql --data_path /tmp/my_data --data_format text \
+_build/debug/axiom/cli/presto_sql --data_path /tmp/my_data --data_format text \
   --query "CREATE TABLE sales (id INTEGER, name VARCHAR, amount DOUBLE)
            WITH (format = 'text', \"field.delim\" = ',')"
 ```
@@ -201,7 +201,7 @@ _build/debug/axiom/cli/axiom_hive_import --data_path /tmp/my_data --data_format 
 **3. Query:**
 
 ```bash
-_build/debug/axiom/cli/axiom_sql --data_path /tmp/my_data --data_format text
+_build/debug/axiom/cli/presto_sql --data_path /tmp/my_data --data_format text
 ```
 
 ```

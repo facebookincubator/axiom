@@ -59,11 +59,11 @@ a local directory.
 Create a directory for storing tables and launch the CLI with `--data_path`
 pointing to it. The directory can be empty; tables will be created in it via
 SQL statements. See the [CLI README](../../cli/README.md) for how to launch
-`axiom_sql`.
+`presto_sql`.
 
 ```bash
 mkdir -p /tmp/my_data
-axiom_sql --data_path /tmp/my_data
+presto_sql --data_path /tmp/my_data
 ```
 
 The Hive connector becomes the default catalog. Use `--data_format` to specify
@@ -106,7 +106,7 @@ axiom_tpchgen \
 Then point the CLI at the generated directory:
 
 ```bash
-axiom_sql --data_path /tmp/tpch/sf0.1
+presto_sql --data_path /tmp/tpch/sf0.1
 ```
 
 ## Directory Structure

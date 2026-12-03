@@ -1,4 +1,4 @@
-# Axiom CLI
+# Presto SQL CLI
 
 Interactive SQL command line for executing queries against in-memory TPC-H
 dataset, local Hive data, or Test Connector tables.
@@ -8,17 +8,17 @@ dataset, local Hive data, or Test Connector tables.
 Using Buck:
 
 ```bash
-buck run @mode/opt axiom/cli:cli
+buck run @mode/opt axiom/cli:presto_sql
 ```
 
 From a CMake build:
 
 ```bash
-_build/release/axiom/cli/axiom_sql
+_build/release/axiom/cli/presto_sql
 ```
 
-The examples below use `axiom_sql` for brevity. With Buck, replace
-`axiom_sql <args>` with `buck run @mode/opt axiom/cli:cli -- <args>`.
+The examples below use `presto_sql` for brevity. With Buck, replace
+`presto_sql <args>` with `buck run @mode/opt axiom/cli:presto_sql -- <args>`.
 
 ## Command-Line Flags
 
@@ -50,13 +50,13 @@ for detailed documentation.
 The scale factor can also be specified as a schema qualifier in the query.
 
 ```
-$ ./axiom_sql --query "select count(*) from orders"
+$ ./presto_sql --query "select count(*) from orders"
 15000
 
-$ ./axiom_sql --query "select count(*) from orders" --schema sf1
+$ ./presto_sql --query "select count(*) from orders" --schema sf1
 1500000
 
-$ ./axiom_sql --query "select count(*) from sf1.orders"
+$ ./presto_sql --query "select count(*) from sf1.orders"
 1500000
 ```
 
@@ -67,7 +67,7 @@ Reads and writes Parquet, DWRF, or TEXT (including CSV) files in a local directo
 Using `--data_path`:
 
 ```
-$ ./axiom_sql --data_path /path/to/data --data_format parquet
+$ ./presto_sql --data_path /path/to/data --data_format parquet
 ```
 
 Configuring through `--etc_dir`:
@@ -80,7 +80,7 @@ hive_local_file_format=parquet
 ```
 
 ```bash
-$ ./axiom_sql --etc_dir etc/
+$ ./presto_sql --etc_dir etc/
 ```
 
 When `--etc_dir` is used, catalogs are available by name. The default catalog
@@ -102,7 +102,7 @@ create table t as select * from unnest(array[1,2,3], array[10,20,30]) as t(a, b)
 ```
 
 ```
-$ ./axiom_sql --init start.sql
+$ ./presto_sql --init start.sql
 SQL> select * from t;
 ```
 
@@ -133,7 +133,7 @@ unset, so the optimizer applies its no-stat default just as in production:
 ```
 
 ```bash
-$ ./axiom_sql --etc_dir etc/ --catalog repro \
+$ ./presto_sql --etc_dir etc/ --catalog repro \
     --query "EXPLAIN (type optimized) SELECT * FROM orders WHERE o_orderkey < 1000"
 ```
 
@@ -169,7 +169,7 @@ hive_local_file_format=parquet
 ### Interactive Mode
 
 ```
-$ ./axiom_sql
+$ ./presto_sql
 
 SQL> select count(*) from nation;
 ROW<count:BIGINT>
@@ -185,7 +185,7 @@ count
 The `--query` flag accepts multiple semicolon-separated statements:
 
 ```
-$ ./axiom_sql --query "select count(*) from nation; select count(*) from region"
+$ ./presto_sql --query "select count(*) from nation; select count(*) from region"
 ```
 
 ### Query from File
@@ -194,7 +194,7 @@ Pipe a SQL file into the CLI using `--query ""`. The file can contain multiple
 semicolon-separated statements:
 
 ```
-$ cat query.sql | ./axiom_sql --query ""
+$ cat query.sql | ./presto_sql --query ""
 ```
 
 ### EXPLAIN
@@ -251,7 +251,7 @@ When stderr is redirected (scripted or captured runs), nothing is drawn. Pass
 `--debug` to add per-split and CPU-time detail lines.
 
 ```
-$ ./axiom_sql --show_live_progress --schema sf10 --query "
+$ ./presto_sql --show_live_progress --schema sf10 --query "
     SELECT n.n_name, sum(l.l_extendedprice * (1 - l.l_discount)) AS revenue
     FROM customer c
     JOIN orders o ON o.o_custkey = c.c_custkey

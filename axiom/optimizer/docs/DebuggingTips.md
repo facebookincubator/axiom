@@ -4,12 +4,12 @@ Tips for debugging the Axiom optimizer.
 
 ## 1. Using the CLI to Get a Query Plan
 
-Use the `axiom_sql` CLI to run queries against TPC-H data and view their plans.
+Use the `presto_sql` CLI to run queries against TPC-H data and view their plans.
 
 **Buck (Meta-internal):**
 
 ```bash
-buck run axiom/cli:cli -- \
+buck run axiom/cli:presto_sql -- \
   --data_path /home/$USER/tpch/sf0.1/ \
   --num-workers 1 \
   --num-drivers 1 \
@@ -20,7 +20,7 @@ buck run axiom/cli:cli -- \
 **CMake (OSS):**
 
 ```bash
-./build/axiom/cli/axiom_sql \
+./build/axiom/cli/presto_sql \
   --data_path /home/$USER/tpch/sf0.1/ \
   --num-workers 1 \
   --num-drivers 1 \
@@ -189,7 +189,7 @@ buck run axiom/cli:tpchgen -- \
 specify the same format in the query CLI. For example, to query DWRF data:
 
 ```bash
-buck run axiom/cli:cli -- \
+buck run axiom/cli:presto_sql -- \
   --data_path /home/$USER/tpch/sf0.1-dwrf \
   --data_format dwrf \
   --query "SELECT count(*) FROM lineitem"
@@ -198,7 +198,7 @@ buck run axiom/cli:cli -- \
 ### Example: View TPC-H q5 plan
 
 ```bash
-buck run axiom/cli:cli -- \
+buck run axiom/cli:presto_sql -- \
   --data_path /home/$USER/tpch/sf0.1/ \
   --num-workers 1 \
   --num-drivers 1 \
@@ -208,7 +208,7 @@ buck run axiom/cli:cli -- \
 To view the optimizer's IR after a pass instead:
 
 ```bash
-buck run axiom/cli:cli -- \
+buck run axiom/cli:presto_sql -- \
   --data_path /home/$USER/tpch/sf0.1/ \
   --num-workers 1 \
   --num-drivers 1 \
@@ -308,7 +308,7 @@ Use `--init` to create in-memory tables with specific stats for testing
 optimizer behavior outside of TPC-H:
 
 ```bash
-buck run fbcode//axiom/cli:cli -- \
+buck run fbcode//axiom/cli:presto_sql -- \
   --num_workers 1 --num_drivers 1 \
   --init /path/to/init.sql \
   --query "EXPLAIN SELECT ..."
