@@ -344,6 +344,201 @@ TEST_F(FixedPointTest, stepDrivers) {
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher);
 }
 
+// A subtree of the step that reads no loop state runs once, before the first
+// iteration, and every iteration reads its rows on any of its drivers and
+// tasks. A limit there ends on one driver and one task, and the step still
+// counts each row once.
+TEST_F(FixedPointTest, invariantInputDrivers) {
+  testConnector_->addTable("t", ROW("a", BIGINT()))
+      ->addData(makeRowVector({makeFlatIdentityVector<int64_t>(20'000)}));
+
+  lp::PlanBuilder builder(makeContext());
+  auto anchor = builder.newPlan().values(
+      ROW("n", BIGINT()), std::vector<Variant>{Variant::row({int64_t{0}})});
+  auto logicalPlan =
+      anchor
+          .iterate(
+              "r",
+              builder.newPlan()
+                  .tableScan("t")
+                  .limit(5'000)
+                  .crossJoin(builder.newPlan().fixedPointState("r", anchor))
+                  .aggregate({}, {"count(*) AS n"}),
+              /*numIterations=*/3,
+              /*keyColumns=*/{})
+          .build();
+
+  checkSame(logicalPlan, {makeRowVector({makeFlatVector<int64_t>({5'000})})});
+
+  // On four drivers, the read hands the limit's rows to any driver, so the
+  // count splits around a local gather.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchFixedPoint(
+          startFixedPoint("r")
+              .outputState(/*append=*/false, matchValues())
+              .vectorState("limit", matchScan("t").localLimit(0, 5'000))
+              .plan(
+                  core::PlanMatcherBuilder()
+                      .stateSource("limit", /*delta=*/false)
+                      .nestedLoopJoinInner(matchDelta("r", {"n"}))
+                      .localAggregation({}, {"count(*)"}))
+              .convergeOnEmpty({.maxIterations = 3, .failAtBound = false}))
+          .build());
+
+  // On four workers, the loop replicates its state, and the limit, which ends
+  // on one task, is spread over the loop's tasks before the first iteration.
+  // Each task counts its share.
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      planVelox(logicalPlan).plan,
+      matchFixedPoint(
+          startFixedPoint("r")
+              .outputState(/*append=*/false, matchValues().broadcast())
+              .vectorState(
+                  "limit",
+                  matchScan("t").distributedLimit(0, 5'000).arbitrary())
+              .plan(
+                  core::PlanMatcherBuilder()
+                      .stateSource("limit", /*delta=*/false)
+                      .nestedLoopJoinInner(matchDelta("r", {"n"}))
+                      .partialAggregation({}, {"count(*) AS partial"})
+                      .gather()
+                      .localGather()
+                      .finalAggregation({}, {"count(partial)"})
+                      .broadcast())
+              .outputOnWorkerZero())
+          .gather()
+          .build());
+}
+
+// A partitioned loop joins its state with a small input on a column it is not
+// partitioned on. The input is broadcast once, before the first iteration,
+// into a hash table that every iteration probes.
+TEST_F(FixedPointTest, broadcastInputInPartitionedLoop) {
+  // The state is large enough that broadcasting the input moves fewer rows
+  // than repartitioning the state on the join key.
+  constexpr int32_t kNumRows = 1'000;
+  const auto cOfRow = [](auto row) { return row % 2 == 0 ? 10 : 20; };
+  testConnector_->addTable("t", ROW({"n", "c"}, BIGINT()))
+      ->addData(makeRowVector({
+          makeFlatIdentityVector<int64_t>(kNumRows),
+          makeFlatVector<int64_t>(kNumRows, cOfRow),
+      }));
+  testConnector_->addTable("s", ROW({"a", "b"}, BIGINT()))
+      ->addData(makeRowVector({
+          makeFlatVector<int64_t>({10, 20}),
+          makeFlatVector<int64_t>({20, 10}),
+      }));
+
+  lp::PlanBuilder builder(makeContext());
+  auto anchor = builder.newPlan().tableScan("t");
+  auto logicalPlan = anchor
+                         .iterate(
+                             "r",
+                             builder.newPlan()
+                                 .fixedPointState("r", anchor)
+                                 .aggregate({"n"}, {"max(c) AS c"})
+                                 .join(
+                                     builder.newPlan().tableScan("s"),
+                                     "c = a",
+                                     lp::JoinType::kInner)
+                                 .project({"n", "b AS c"}),
+                             /*numIterations=*/3,
+                             /*keyColumns=*/{"n"})
+                         .build();
+
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      planVelox(logicalPlan).plan,
+      matchFixedPoint(
+          startFixedPoint("r")
+              .outputState(/*append=*/false, matchScan("t").shuffle({"n"}))
+              .hashTableState(matchScan("s").broadcast())
+              .plan(matchDelta("r", {"n", "c"})
+                        .localAggregation({"n"}, {"max(c) AS m"})
+                        .stateHashJoin({"m"})
+                        .project({"n", "b"})))
+          .gather()
+          .build());
+
+  // Each iteration swaps 10 and 20; three iterations swap them once overall.
+  checkSame(
+      logicalPlan,
+      {makeRowVector({
+          makeFlatIdentityVector<int64_t>(kNumRows),
+          makeFlatVector<int64_t>(
+              kNumRows, [&](auto row) { return 30 - cOfRow(row); }),
+      })});
+}
+
+// A step that joins its state with a join of two loop-invariant tables runs
+// that join once, before the first iteration, and every iteration probes its
+// hash table.
+TEST_F(FixedPointTest, joinOfInputs) {
+  constexpr int32_t kNumRows = 1'000;
+  testConnector_->addTable("t", ROW("n", BIGINT()))
+      ->addData(makeRowVector({makeFlatIdentityVector<int64_t>(kNumRows)}));
+  testConnector_->addTable("e", ROW({"src", "dst"}, BIGINT()))
+      ->addData(makeRowVector({
+          makeFlatVector<int64_t>({0, 1, 2}),
+          makeFlatVector<int64_t>({10, 11, 12}),
+      }));
+  testConnector_->addTable("f", ROW({"a", "b"}, BIGINT()))
+      ->addData(makeRowVector({
+          makeFlatVector<int64_t>({10, 11, 12}),
+          makeFlatVector<int64_t>({1, 2, 3}),
+      }));
+  auto logicalPlan = parseSelect(
+      "WITH RECURSIVE r(n) AS ("
+      "  SELECT n FROM t "
+      "  UNION ALL "
+      "  SELECT b FROM r JOIN e ON src = n JOIN f ON a = dst) "
+      "SELECT n FROM r");
+
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan),
+      matchFixedPoint(
+          startFixedPoint("r")
+              .outputState(/*append=*/true, matchScan("t"))
+              .hashTableState(matchScan("e").hashJoinInner(
+                  matchScan("f"), {.keys = {{"dst = a"}}}))
+              .plan(matchDelta("r", {"n"}).stateHashJoin({"n"}).project({"b"}))
+              .convergeOnEmpty())
+          .build());
+}
+
+// A correlated subquery in the step reads a loop-invariant table. The table is
+// read once, before the first iteration, and every iteration uses its rows.
+TEST_F(FixedPointTest, correlatedSubqueryInStep) {
+  testConnector_->addTable("u", ROW("a", BIGINT()))
+      ->addData(makeRowVector({makeFlatVector<int64_t>({1, 2, 3, 4})}));
+  auto logicalPlan = parseSelect(
+      "WITH RECURSIVE r(n) AS ("
+      "  SELECT CAST(1 AS BIGINT) "
+      "  UNION ALL "
+      "  SELECT n + 1 FROM r "
+      "  WHERE n < 10 AND EXISTS (SELECT 1 FROM u WHERE u.a = r.n)) "
+      "SELECT n FROM r");
+
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan),
+      matchFixedPoint(startFixedPoint("r")
+                          .outputState(/*append=*/true, matchValues())
+                          .vectorState("u", matchScan("u").filter("a < 10"))
+                          .plan(
+                              core::PlanMatcherBuilder()
+                                  .stateSource("u", /*delta=*/false)
+                                  .hashJoin(
+                                      matchDelta("r", {"n"}).filter("n < 10"),
+                                      core::JoinType::kRightSemiFilter,
+                                      {.keys = {{"a = n"}}})
+                                  .project({"n + 1"}))
+                          .convergeOnEmpty())
+          .build());
+
+  checkSame(
+      logicalPlan, {makeRowVector({makeFlatVector<int64_t>({1, 2, 3, 4, 5})})});
+}
+
 TEST_F(FixedPointTest, outerLimit) {
   auto logicalPlan = parseSelect(
       "WITH RECURSIVE counter(n) AS ("

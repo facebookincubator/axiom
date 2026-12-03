@@ -96,3 +96,20 @@ WITH RECURSIVE r(n) AS (
   SELECT t.a FROM r JOIN t ON t.a > r.n WHERE r.n < 3
 )
 SELECT n, count(*) FROM r GROUP BY n
+----
+-- A step that counts the rows of a table counts each row once per iteration.
+WITH RECURSIVE r(n, c) AS (
+  SELECT 1, CAST(0 AS BIGINT)
+  UNION ALL
+  SELECT n + 1, (SELECT count(*) FROM (SELECT a FROM t LIMIT 4)) FROM r WHERE n < 3
+)
+SELECT n, c FROM r
+----
+-- A step that cross joins a table without reading its columns returns one row
+-- per row of the table.
+WITH RECURSIVE r(n) AS (
+  SELECT 1
+  UNION ALL
+  SELECT n + 1 FROM r, t WHERE n < 2
+)
+SELECT n, count(*) FROM r GROUP BY n

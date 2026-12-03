@@ -74,7 +74,8 @@ class Builder {
     }
     const T* node = [&] {
       if constexpr (
-          std::is_same_v<T, Join> || std::is_same_v<T, VectorSearch>) {
+          std::is_same_v<T, Join> || std::is_same_v<T, VectorSearch> ||
+          std::is_same_v<T, InvariantHashJoin>) {
         return optimizer::make<T>(std::move(key), *this);
       } else {
         return optimizer::make<T>(std::move(key));
@@ -82,7 +83,7 @@ class Builder {
     }();
     // After construction, so `inputs()` is available and the set allocates in
     // this node's `QueryGraphContext`.
-    node->primeRequiredStates();
+    node->primeLoopReads();
     checkGlobalPartition(node);
     dedup.insert(node);
     return node;
@@ -301,6 +302,10 @@ class Builder {
       return tableWrites_;
     } else if constexpr (std::is_same_v<T, WorkingTable>) {
       return workingTables_;
+    } else if constexpr (std::is_same_v<T, InvariantTable>) {
+      return invariantTables_;
+    } else if constexpr (std::is_same_v<T, InvariantHashJoin>) {
+      return invariantHashJoins_;
     } else if constexpr (std::is_same_v<T, FixedPoint>) {
       return fixedPoints_;
     } else if constexpr (std::is_same_v<T, Repeat>) {
@@ -355,6 +360,8 @@ class Builder {
   DedupSet<Exchange> exchanges_;
   DedupSet<TableWrite> tableWrites_;
   DedupSet<WorkingTable> workingTables_;
+  DedupSet<InvariantTable> invariantTables_;
+  DedupSet<InvariantHashJoin> invariantHashJoins_;
   DedupSet<FixedPoint> fixedPoints_;
   DedupSet<Repeat> repeats_;
 

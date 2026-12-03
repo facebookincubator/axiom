@@ -48,10 +48,12 @@ struct Estimate {
 /// node, using the shared `conjunctsSelectivity` / `JoinConstraints`
 /// primitives.
 ///
-/// Derives each node from its inputs and a `Values` from its rows. Two leaves
-/// take facts from outside: a `Scan` from the connector, written onto its
-/// `BaseTable` and columns, and a `WorkingTable` from its loop's state,
-/// through `estimateLoopState`.
+/// Derives each node from its inputs and a `Values` from its rows. Other
+/// leaves take facts from outside:
+/// - A `Scan` from the connector, written onto its `BaseTable` and columns.
+/// - A `WorkingTable` from its loop's state, through `estimateLoopState`.
+/// - An `InvariantTable` from its input's estimate, which `estimateLoopState`
+///   registers.
 ///
 /// One instance can serve every reader of the same IR (it is keyed by
 /// `NodeCP`, which is globally stable), so each node is estimated once. Its
@@ -105,6 +107,10 @@ class EstimateProvider {
   // this provider or its parents, or null when none has it.
   const Estimate* findLoopState(ColumnCP key) const;
 
+  // Returns the loop input named 'name', from this provider or its parents,
+  // or null when none registered it.
+  NodeCP findLoopInput(Name name) const;
+
   // Node map for pointer-stable references across recursive insertion.
   folly::F14NodeMap<NodeCP, Estimate> byNode_;
 
@@ -119,6 +125,9 @@ class EstimateProvider {
   // the provider estimating the loop, which estimates every node that reads no
   // state and holds the state of each enclosing loop.
   EstimateProvider* parent_{nullptr};
+
+  // The inputs of the loops `estimateLoopState` saw, by name.
+  folly::F14FastMap<Name, NodeCP> loopInputs_;
 };
 
 } // namespace facebook::axiom::optimizer

@@ -268,6 +268,9 @@ const Estimate& EstimateProvider::estimateLoopState(
 
   const ColumnVector& columns = loop.outputColumns();
   ColumnCP key = columns.front();
+  for (const auto& input : loop.invariantInputs()) {
+    loopInputs_.insert_or_assign(input.name, input.node);
+  }
 
   // A parent's copy would describe the loop under another state of an
   // enclosing loop, so only this provider's counts.
@@ -310,6 +313,13 @@ const Estimate* EstimateProvider::findLoopState(ColumnCP key) const {
     return &it->second;
   }
   return parent_ != nullptr ? parent_->findLoopState(key) : nullptr;
+}
+
+NodeCP EstimateProvider::findLoopInput(Name name) const {
+  if (const auto it = loopInputs_.find(name); it != loopInputs_.end()) {
+    return it->second;
+  }
+  return parent_ != nullptr ? parent_->findLoopInput(name) : nullptr;
 }
 
 Estimate EstimateProvider::compute(NodeCP node) {
@@ -692,6 +702,19 @@ Estimate EstimateProvider::compute(NodeCP node) {
       }
       return remap(*state, read->stateColumns(), read->outputColumns());
     }
+
+    case NodeType::kInvariantTable: {
+      const auto* read = node->as<InvariantTable>();
+      NodeCP input = findLoopInput(read->name());
+      if (input == nullptr) {
+        return {};
+      }
+      return estimate(input);
+    }
+
+    // Created by physical planning, after its estimates are used.
+    case NodeType::kInvariantHashJoin:
+      return {};
 
     // Emits at most one row; a second row fails the query.
     case NodeType::kEnforceSingleRow: {

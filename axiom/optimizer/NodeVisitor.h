@@ -76,6 +76,10 @@ class NodeVisitor {
       const = 0;
   virtual void visit(const WorkingTable& node, NodeVisitorContext& context)
       const = 0;
+  virtual void visit(const InvariantTable& node, NodeVisitorContext& context)
+      const = 0;
+  virtual void visit(const InvariantHashJoin& node, NodeVisitorContext& context)
+      const = 0;
   virtual void visit(const FixedPoint& node, NodeVisitorContext& context)
       const = 0;
   virtual void visit(const Repeat& node, NodeVisitorContext& context) const = 0;

@@ -15,6 +15,7 @@
  */
 
 #include "axiom/optimizer/NodePrinter.h"
+#include "axiom/optimizer/AppendAll.h"
 
 #include "axiom/logical_plan/Expr.h"
 #include "axiom/optimizer/TableAccessHandle.h"
@@ -240,9 +241,6 @@ class Printer : public NodeVisitor {
     std::string details = std::string{"["} + std::string{node.joinTypeName()};
     if (node.nullAware()) {
       details += ", nullAware";
-    }
-    if (node.buildIsLoopInvariant()) {
-      details += ", loop-invariant build";
     }
     details += ']';
     header(ctx, node, details);
@@ -489,6 +487,27 @@ class Printer : public NodeVisitor {
     visitInputs(node, ctx);
   }
 
+  void visit(const InvariantTable& node, NodeVisitorContext& context)
+      const override {
+    auto& ctx = static_cast<Context&>(context);
+    header(ctx, node, fmt::format("[name={}]", node.name()));
+    visitInputs(node, ctx);
+  }
+
+  void visit(const InvariantHashJoin& node, NodeVisitorContext& context)
+      const override {
+    auto& ctx = static_cast<Context&>(context);
+    header(ctx, node, fmt::format("[name={}]", node.name()));
+    const auto pad = spaces(ctx.indent + 2);
+    ctx.out << pad << "probeKeys: " << formatExprs(node.probeKeys()) << '\n';
+    ctx.out << pad << "buildKeys: " << formatExprs(toExprs(node.buildKeys()))
+            << '\n';
+    if (!node.filter().empty()) {
+      ctx.out << pad << "filter: " << formatExprs(node.filter()) << '\n';
+    }
+    visitInputs(node, ctx);
+  }
+
   void visit(const FixedPoint& node, NodeVisitorContext& context)
       const override {
     auto& ctx = static_cast<Context&>(context);
@@ -510,6 +529,10 @@ class Printer : public NodeVisitor {
     if (node.convergence() != nullptr) {
       ctx.out << spaces(ctx.indent) << "convergence:\n";
       node.convergence()->accept(*this, ctx);
+    }
+    for (const auto& input : node.invariantInputs()) {
+      ctx.out << spaces(ctx.indent) << input.name << ":\n";
+      input.node->accept(*this, ctx);
     }
   }
 

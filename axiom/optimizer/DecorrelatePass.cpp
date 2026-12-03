@@ -163,6 +163,15 @@ class Decorrelator : public NodeRewriter<> {
         nodeSimplifier_(builder, simplifier_) {}
 
  protected:
+  // Decorrelating a subquery body in a loop's step leaves subtrees that read
+  // no state and reference no outer columns; they become inputs of the loop.
+  NodeCP rewriteFixedPoint(const FixedPoint* node, NoContext& context)
+      override {
+    NodeCP rewritten = NodeRewriter::rewriteFixedPoint(node, context);
+    return builder().make<FixedPoint>(FixedPoint::withInvariantInputs(
+        rewritten->as<FixedPoint>()->key(), builder()));
+  }
+
   NodeCP rewriteApply(ApplyCP node, NoContext& context) override {
     // Bottom-up: nested Apply nodes inside input / body get
     // decorrelated first via the base rewriter's dispatch.

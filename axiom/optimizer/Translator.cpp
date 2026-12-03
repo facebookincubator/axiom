@@ -684,7 +684,7 @@ Translated Translator::translateFixedPoint(
     checkOneReference("convergence");
   }
 
-  auto result = nodeSimplifier_.make(
+  auto key = FixedPoint::withInvariantInputs(
       FixedPoint::Key{
           .anchor = anchor.node,
           .step = step.node,
@@ -697,9 +697,12 @@ Translated Translator::translateFixedPoint(
           .mode = replace ? FixedPointMode::kReplace : FixedPointMode::kAppend,
           .convergence = convergence.node,
       },
-      {anchor.node, {}},
-      {step.node, {}},
-      {convergence.node, {}});
+      builder_);
+  auto result = nodeSimplifier_.make(
+      key,
+      {anchor.node, {}, {}},
+      {key.step, {}, {}},
+      {key.convergence, {}, {}});
   applySubstitutions(result.substitutions, anchorScope);
   return {nodeSimplifier_.materialize(result), std::move(anchorScope)};
 }

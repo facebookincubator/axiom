@@ -333,16 +333,18 @@ class Lowering : public NodeRewriter<NoContext> {
       const WalkState& state,
       const HopColumns& hops) {
     const Name name = queryCtx()->newName("walk");
-    return builder().make<FixedPoint>({
-        .anchor = anchor,
-        .step = makeStep(repeat, walk, name, state, hops, anchorColumns),
-        .name = name,
-        .outputColumns = state.columns,
-        .sourceColumns = anchorColumns,
-        // The step adds no rows once every walk has 'maxHops' hops, which
-        // the loop sees one iteration later.
-        .maxIterations = repeat.maxHops() + 1,
-    });
+    return builder().make<FixedPoint>(FixedPoint::withInvariantInputs(
+        {
+            .anchor = anchor,
+            .step = makeStep(repeat, walk, name, state, hops, anchorColumns),
+            .name = name,
+            .outputColumns = state.columns,
+            .sourceColumns = anchorColumns,
+            // The step adds no rows once every walk has 'maxHops' hops, which
+            // the loop sees one iteration later.
+            .maxIterations = repeat.maxHops() + 1,
+        },
+        builder()));
   }
 
   // Returns the walks of at most one hop and their columns: 'anchor' for zero

@@ -108,6 +108,10 @@ class NodeRewriter {
         return rewriteTableWrite(node->as<TableWrite>(), context);
       case NodeType::kWorkingTable:
         return rewriteWorkingTable(node->as<WorkingTable>(), context);
+      case NodeType::kInvariantTable:
+        return rewriteInvariantTable(node->as<InvariantTable>(), context);
+      case NodeType::kInvariantHashJoin:
+        return rewriteInvariantHashJoin(node->as<InvariantHashJoin>(), context);
       case NodeType::kFixedPoint:
         return rewriteFixedPoint(node->as<FixedPoint>(), context);
       case NodeType::kRepeat:
@@ -280,8 +284,7 @@ class NodeRewriter {
          node->nullAware(),
          node->nullAsValue(),
          node->outputColumns(),
-         node->sourceColumns(),
-         node->buildIsLoopInvariant()});
+         node->sourceColumns()});
   }
 
   virtual NodeCP rewriteVectorSearch(
@@ -475,14 +478,47 @@ class NodeRewriter {
     return node;
   }
 
+  virtual NodeCP rewriteInvariantTable(
+      const InvariantTable* node,
+      TContext& /*context*/) {
+    return node;
+  }
+
+  virtual NodeCP rewriteInvariantHashJoin(
+      const InvariantHashJoin* node,
+      TContext& context) {
+    NodeCP newProbe = rewrite(node->probe(), context);
+    if (newProbe == node->probe()) {
+      return node;
+    }
+    return builder_.template make<InvariantHashJoin>({
+        .probe = newProbe,
+        .name = node->name(),
+        .probeKeys = node->probeKeys(),
+        .buildKeys = node->buildKeys(),
+        .buildColumns = node->buildColumns(),
+        .filter = node->filter(),
+        .outputColumns = node->outputColumns(),
+        .sourceColumns = node->sourceColumns(),
+        .buildPartitioning = node->buildPartitioning(),
+    });
+  }
+
   virtual NodeCP rewriteFixedPoint(const FixedPoint* node, TContext& context) {
     NodeCP newAnchor = rewrite(node->anchor(), context);
     NodeCP newStep = rewrite(node->step(), context);
     NodeCP newConvergence = node->convergence() != nullptr
         ? rewrite(node->convergence(), context)
         : nullptr;
+    auto newInputs = node->invariantInputs();
+    bool inputsChanged = false;
+    for (auto& input : newInputs) {
+      NodeCP newInput = rewrite(input.node, context);
+      inputsChanged |= newInput != input.node;
+      input.node = newInput;
+    }
     if (newAnchor == node->anchor() && newStep == node->step() &&
-        newConvergence == node->convergence()) {
+        newConvergence == node->convergence() && !inputsChanged) {
       return node;
     }
     return builder_.template make<FixedPoint>({
@@ -495,6 +531,7 @@ class NodeRewriter {
         .failAtBound = node->failAtBound(),
         .mode = node->mode(),
         .convergence = newConvergence,
+        .invariantInputs = std::move(newInputs),
     });
   }
 

@@ -502,6 +502,19 @@ class EmptyScanSimplifier : public NodeRewriter<SimplifiedNodeContext> {
     return setResult(node, NodeSimplifier::SimplifiedNode{node, {}}, context);
   }
 
+  NodeCP rewriteInvariantTable(
+      const InvariantTable* node,
+      SimplifiedNodeContext& context) override {
+    return setResult(
+        node, NodeSimplifier::SimplifiedNode{node, {}, {}}, context);
+  }
+
+  NodeCP rewriteInvariantHashJoin(
+      const InvariantHashJoin* /*node*/,
+      SimplifiedNodeContext& /*context*/) override {
+    VELOX_UNREACHABLE("EstimateLeafStats runs before physical planning");
+  }
+
   NodeCP rewriteRepeat(const Repeat* node, SimplifiedNodeContext& context)
       override {
     auto start = rewriteChild(node->start());
@@ -542,6 +555,11 @@ class EmptyScanSimplifier : public NodeRewriter<SimplifiedNodeContext> {
     if (node->convergence() != nullptr) {
       convergence = rewriteChild(node->convergence());
     }
+    auto inputs = node->invariantInputs();
+    for (auto& input : inputs) {
+      input.node = simplifier_.restoreLayout(
+          rewriteChild(input.node), input.node->outputColumns());
+    }
     return setResult(
         node,
         simplifier_.make(
@@ -555,6 +573,7 @@ class EmptyScanSimplifier : public NodeRewriter<SimplifiedNodeContext> {
                 .failAtBound = node->failAtBound(),
                 .mode = node->mode(),
                 .convergence = node->convergence(),
+                .invariantInputs = std::move(inputs),
             },
             std::move(anchor),
             std::move(step),

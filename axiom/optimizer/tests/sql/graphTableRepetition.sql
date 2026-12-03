@@ -389,3 +389,18 @@ WITH ${graph}
 SELECT * FROM GRAPH_TABLE (g
   MATCH TRAIL (a IS Person) -[IS Knows]->{1,2} (b IS Person)
   COLUMNS (b.name AS b))
+----
+-- A recursive query whose step follows one or two hops from each iteration's
+-- people.
+-- duckdb: VALUES (1, 0, 1), (2, 1, 1), (1, 1, 1), (3, 1, 1), (1, 2, 2), (2, 2, 2), (3, 2, 2), (4, 2, 3)
+WITH RECURSIVE ${graph}, r(id, d) AS (
+  SELECT CAST(1 AS BIGINT), 0
+  UNION ALL
+  SELECT CAST(p.dst AS BIGINT), d + 1
+  FROM r
+  JOIN GRAPH_TABLE (g
+    MATCH (a IS Person) -[IS Knows]->{1,2} (b IS Person)
+    COLUMNS (a.id AS src, b.id AS dst)) p ON p.src = r.id
+  WHERE d < 2
+)
+SELECT id, d, count(*) FROM r GROUP BY id, d
