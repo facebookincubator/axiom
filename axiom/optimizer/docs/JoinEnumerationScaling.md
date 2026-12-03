@@ -51,7 +51,7 @@ phase from `--print_timing`; `@mode/opt`, devserver — small per-N differences 
 machine/build variance.
 
 ```bash
-buck2 build @mode/opt fbcode//axiom/cli:cli
+buck2 build @mode/opt fbcode//axiom/cli:presto_sql
 
 # Generate test-connector tables with stats: t1..t20, each 100k rows, column `a`
 # with NDV 100k, plus a repro.properties so the CLI's test connector loads them.
@@ -80,7 +80,7 @@ run_chain() {  # $1 = N, $2 = v1|v2
   for i in $(seq 3 "$N"); do where="$where AND t$((i-1)).a = t$i.a"; done
   local explain="EXPLAIN (TYPE OPTIMIZED)" flag="--v1"
   [ "$mode" = v2 ] && explain="EXPLAIN" flag=""
-  timeout 120 buck2 run @mode/opt fbcode//axiom/cli:cli -- $flag \
+  timeout 120 buck2 run @mode/opt fbcode//axiom/cli:presto_sql -- $flag \
     --etc_dir /tmp/chain --catalog repro --num_workers 1 --num_drivers 1 \
     --print_timing \
     --query "$explain SELECT count(*) FROM $from WHERE $where" 2>&1 \

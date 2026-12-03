@@ -133,7 +133,7 @@ Console::Console(PrestoSqlQueryRunner& runner) : runner_{runner} {}
 void Console::initialize() {
   gflags::SetUsageMessage(
       "Axiom local SQL command line. "
-      "Run 'axiom_sql --help' for available options.\n");
+      "Run 'presto_sql --help' for available options.\n");
 
   // Disable logging to stderr if not in debug mode.
   FLAGS_logtostderr = FLAGS_debug;
@@ -226,7 +226,7 @@ Console::Outcome Console::run() {
   VELOX_USER_CHECK(
       repeatInfo.is_default, "--repeat is not supported in interactive mode");
   if (interactive) {
-    std::cout << "Axiom SQL. Type statement and end with ;.\n"
+    std::cout << "Presto SQL. Type statement and end with ;.\n"
                  "Type .help for available commands."
               << std::endl;
     printMissingSchemaHint(runner_);

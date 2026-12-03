@@ -32,7 +32,7 @@ what synthetic metadata tables to expose. See the `FileHandler` interface in
 The file connector is registered under catalog `file`. The schema name selects
 the file-format handler (e.g. `parquet`). Table names are absolute file paths,
 quoted in SQL. See the [CLI README](../../cli/README.md) for how to launch
-`axiom_sql`.
+`presto_sql`.
 
 ### Reading row data
 

@@ -146,7 +146,7 @@ The underlying gap — the `like` estimator defaults to non-selective (~80%, `Se
 ## Reproduction
 
 ```bash
-CLI=$(buck build @mode/opt axiom/cli:cli --show-simple-output)
+CLI=$(buck build @mode/opt axiom/cli:presto_sql --show-simple-output)
 QDIR=axiom/optimizer/tests/tpch/queries
 DATA=<path-to-tpch-parquet>            # one directory per table, e.g. ~/tpch/sf1
 

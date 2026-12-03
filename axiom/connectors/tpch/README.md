@@ -27,24 +27,24 @@ on the fly.
 
 The TPC-H connector is always registered under catalog `tpch` and is the
 default catalog when `--data_path` is not set. See the
-[CLI README](../../cli/README.md) for how to launch `axiom_sql`.
+[CLI README](../../cli/README.md) for how to launch `presto_sql`.
 
 ```bash
 # Use default scale factor (tiny).
-axiom_sql --query "SELECT count(*) FROM orders"
+presto_sql --query "SELECT count(*) FROM orders"
 
 # Use sf1 via --schema flag.
-axiom_sql --query "SELECT count(*) FROM orders" --schema sf1
+presto_sql --query "SELECT count(*) FROM orders" --schema sf1
 
 # Use sf1 as a schema qualifier in SQL.
-axiom_sql --query "SELECT count(*) FROM sf1.orders"
+presto_sql --query "SELECT count(*) FROM sf1.orders"
 ```
 
 All 22 standard TPC-H queries are available in
 `axiom/optimizer/tests/tpch/queries/` (e.g. `q1.sql` through `q22.sql`):
 
 ```bash
-cat axiom/optimizer/tests/tpch/queries/q1.sql | axiom_sql --query ""
+cat axiom/optimizer/tests/tpch/queries/q1.sql | presto_sql --query ""
 ```
 
 ## Tables

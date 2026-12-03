@@ -62,9 +62,9 @@ target_link_libraries(
   Folly::folly
 )
 
-add_executable(axiom_sql AxiomSql.cpp)
+add_executable(presto_sql PrestoSql.cpp)
 
-target_link_libraries(axiom_sql axiom_cli)
+target_link_libraries(presto_sql axiom_cli)
 
 add_executable(axiom_graphviz QueryGraphviz.cpp)
 

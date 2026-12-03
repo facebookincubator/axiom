@@ -474,7 +474,7 @@ tracing through logic to predict output (cardinalities, plans, column indices).
 Instead, run a quick CLI experiment:
 
 ```bash
-buck run axiom/cli:cli -- --num_workers 1 --num_drivers 1 \
+buck run axiom/cli:presto_sql -- --num_workers 1 --num_drivers 1 \
   --query "EXPLAIN (type optimized) SELECT ..."
 ```
 

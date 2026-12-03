@@ -35,7 +35,7 @@ multi-fragment plans, so the comparison reflects distributed plan quality
 (shuffles included). Run on a quiet machine.
 
 Usage:
-  buck2 build @mode/opt //axiom/cli:cli
+  buck2 build @mode/opt //axiom/cli:presto_sql
   ./measure_baseline.py measure --cli <cli> --data-root /home/$USER/tpch \
       --scales sf1,sf10 --runs 7 --raw baseline_raw.json
   # Multi-node: both engines at 4 workers / 2 drivers.
@@ -101,7 +101,13 @@ def _optimize_ms(output: str) -> float | None:
 def build_cli() -> str:
     out = (
         subprocess.run(
-            ["buck2", "build", "@mode/opt", "//axiom/cli:cli", "--show-simple-output"],
+            [
+                "buck2",
+                "build",
+                "@mode/opt",
+                "//axiom/cli:presto_sql",
+                "--show-simple-output",
+            ],
             capture_output=True,
             text=True,
             check=True,
