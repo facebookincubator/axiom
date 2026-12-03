@@ -16,6 +16,7 @@
 #pragma once
 
 #include "axiom/optimizer/Builder.h"
+#include "velox/core/ExpressionEvaluator.h"
 
 namespace facebook::axiom::optimizer {
 
@@ -45,9 +46,14 @@ namespace facebook::axiom::optimizer {
 /// destination to its source.
 ///
 /// Runs after leaf statistics are read, so the choice of side uses them.
+/// Simplifies the joins it builds with 'evaluator' folding constants.
 class LowerRepeatPass {
  public:
-  static NodeCP run(NodeCP root, Builder& builder, int32_t recursionLimit);
+  static NodeCP run(
+      NodeCP root,
+      Builder& builder,
+      velox::core::ExpressionEvaluator& evaluator,
+      int32_t recursionLimit);
 };
 
 } // namespace facebook::axiom::optimizer

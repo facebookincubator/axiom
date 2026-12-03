@@ -982,7 +982,11 @@ size_t hashOne(const Repeat::Selection& selection) {
 
 size_t hashOne(const Repeat::Distinct& distinct) {
   return hashOf(
-      distinct.kind, distinct.hopElements, distinct.closes, distinct.visited);
+      distinct.kind,
+      distinct.hopElements,
+      distinct.excluded,
+      distinct.closes,
+      distinct.visited);
 }
 
 template <typename T>
@@ -5882,8 +5886,9 @@ void checkKeysRead(
   }
 }
 
-// Checks that 'distinct's identities, in its hop elements and visited
-// output, all have one type: a vertex's identity of 'keys' for vertices.
+// Checks that 'distinct's identities, in its hop elements, excluded elements
+// and visited output, all have one type: a vertex's identity of 'keys' for
+// vertices.
 void checkDistinctTypes(
     const Repeat::Distinct& distinct,
     const ExprVector& keys) {
@@ -5891,12 +5896,18 @@ void checkDistinctTypes(
   const auto isIdentity = [&](const velox::Type& type) {
     return type.equivalent(identityType);
   };
-  for (ExprCP element : distinct.hopElements) {
-    VELOX_CHECK(
-        isIdentity(*element->value().type),
-        "Repeat hop elements must have the identity type: {}",
-        element->toString());
-  }
+  const auto checkIdentities = [&](const ExprVector& elements,
+                                   std::string_view role) {
+    for (ExprCP element : elements) {
+      VELOX_CHECK(
+          isIdentity(*element->value().type),
+          "Repeat {} must have the identity type: {}",
+          role,
+          element->toString());
+    }
+  };
+  checkIdentities(distinct.hopElements, "hop elements");
+  checkIdentities(distinct.excluded, "excluded elements");
   if (distinct.visited != nullptr) {
     const auto& type = *distinct.visited->value().type;
     VELOX_CHECK(
@@ -5973,6 +5984,7 @@ Repeat::Repeat(const Key& key)
   ColumnCP visited{nullptr};
   if (distinct_.has_value()) {
     checkKeysRead(distinct_->hopElements, hop(), "hop element");
+    checkKeysRead(distinct_->excluded, start(), "excluded element");
     VELOX_CHECK(
         distinct_->kind == Distinct::Kind::kVertices ||
             !distinct_->hopElements.empty(),
@@ -6046,6 +6058,11 @@ Repeat::Repeat(const Key& key)
         "Repeat hop count or visited must be an output: {}",
         self->toString());
   }
+}
+
+const ExprVector& Repeat::excluded() const {
+  static const ExprVector kNone;
+  return distinct_.has_value() ? distinct_->excluded : kNone;
 }
 
 Repeat::Key Repeat::key() const {

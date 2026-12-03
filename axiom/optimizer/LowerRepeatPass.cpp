@@ -19,7 +19,9 @@
 #include "axiom/optimizer/AppendAll.h"
 #include "axiom/optimizer/EstimateProvider.h"
 #include "axiom/optimizer/ExprFactory.h"
+#include "axiom/optimizer/ExprSimplifier.h"
 #include "axiom/optimizer/NodeRewriter.h"
+#include "axiom/optimizer/NodeSimplifier.h"
 #include "axiom/optimizer/PlanSubstitutions.h"
 
 namespace facebook::axiom::optimizer {
@@ -41,6 +43,8 @@ struct Walk {
   // True when the walk leaves from the Repeat's end, so it meets the hops in
   // reverse order.
   bool fromEnd{false};
+  // The Repeat's excluded elements, which read 'from', the start.
+  ExprVector excluded;
 };
 
 // The columns of the hop the result reads: 'values' for their value on the
@@ -138,12 +142,14 @@ struct WalkState {
 };
 
 // The distinct part of the walks a step extends: the identity of the vertex
-// they left from, for a distinct of vertices, the identities they visited, and
-// their current vertex's identity, null when they have no hops yet.
+// they left from, for a distinct of vertices, the identities they visited,
+// their current vertex's identity, null when they have no hops yet, and the
+// identities they must not visit.
 struct VisitedState {
   ExprCP start{nullptr};
   ExprCP visited{nullptr};
   ExprCP current{nullptr};
+  ExprVector excluded;
 };
 
 // Appends the columns 'exprs' read that 'columns' does not hold yet.
@@ -165,9 +171,14 @@ ColumnVector createWithUnknownValues(const ColumnVector& columns) {
 
 class Lowering : public NodeRewriter<NoContext> {
  public:
-  Lowering(Builder& builder, int32_t recursionLimit)
+  Lowering(
+      Builder& builder,
+      velox::core::ExpressionEvaluator& evaluator,
+      int32_t recursionLimit)
       : NodeRewriter(builder),
         exprs_(builder),
+        exprSimplifier_(builder, evaluator),
+        nodeSimplifier_(builder, exprSimplifier_),
         recursionLimit_(recursionLimit) {}
 
   using NodeRewriter::rewrite;
@@ -181,10 +192,12 @@ class Lowering : public NodeRewriter<NoContext> {
   }
 
  private:
-  // Walks from the end when it is present and has fewer estimated rows.
+  // Walks from the end when it is present and has fewer estimated rows. Walks
+  // with excluded elements leave from the start, whose rows hold them: each
+  // step checks them, and nothing after the Repeat does.
   Walk walkOf(const Repeat& repeat) {
     bool fromEnd{false};
-    if (repeat.end() != nullptr) {
+    if (repeat.end() != nullptr && repeat.excluded().empty()) {
       const auto startRows = estimates_.estimate(repeat.start()).cardinality;
       const auto endRows = estimates_.estimate(repeat.end()).cardinality;
       fromEnd =
@@ -210,6 +223,7 @@ class Lowering : public NodeRewriter<NoContext> {
         .hopTo = repeat.hopDestinationKeys(),
         .to = repeat.end(),
         .toKeys = repeat.endKeys(),
+        .excluded = repeat.excluded(),
     };
   }
 
@@ -262,14 +276,15 @@ class Lowering : public NodeRewriter<NoContext> {
   // Returns the FixedPoint over 'walk' and the walks it accumulates, filtered
   // and shaped as 'repeat's output.
   NodeCP lower(const Repeat& repeat, const Walk& walk) {
-    // The walks carry the columns of 'from' the result reads, the current
-    // vertex, the hop columns the result reads, and, when they loop or the
-    // result reads it, the number of hops so far.
+    // The walks carry the columns of 'from' the result reads and the excluded
+    // elements read, the current vertex, the hop columns the result reads,
+    // and, when they loop or the result reads it, the number of hops so far.
     ColumnVector carried =
         walk.from->outputsAmong(repeat.effectiveSourceColumns());
     if (walk.to == nullptr) {
       appendColumnsRead(walk.toKeys, carried);
     }
+    appendColumnsRead(walk.excluded, carried);
     const auto hops = HopColumns::of(repeat);
     const size_t numKeys = walk.fromKeys.size();
     const bool loops = !repeat.maxHops().has_value() || *repeat.maxHops() > 1;
@@ -514,8 +529,21 @@ class Lowering : public NodeRewriter<NoContext> {
     if (const auto& distinct = repeat.distinct()) {
       visited.start = read.start;
       visited.visited = read.visited;
+      // The anchor's columns start with the carried ones, which the excluded
+      // elements read.
+      PlanSubstitutions toRead;
+      for (size_t i = 0; i < read.carried.size(); ++i) {
+        toRead.add(anchorColumns[i], read.carried[i]);
+      }
+      visited.excluded = toRead.apply(walk.excluded, exprs_);
       if (distinct->kind == Repeat::Distinct::Kind::kVertices) {
         visited.current = exprs_.makeComposite(toExprs(read.vertex));
+        // The current vertex joins the visited ones when the walk leaves it.
+        for (ExprCP element : visited.excluded) {
+          extensible.push_back(exprs_.makeOr(
+              exprs_.makeEq(read.hops, bigint(0)),
+              exprs_.makeNot(exprs_.makeEq(visited.current, element))));
+        }
       }
       // A walk that has returned to its start ends there.
       if (distinct->closes) {
@@ -759,6 +787,7 @@ class Lowering : public NodeRewriter<NoContext> {
             : nullptr,
         .visited = builder().makeEmptyArray(toType(
             velox::ARRAY(toTypePtr(distinct->identityType(walk.fromKeys))))),
+        .excluded = walk.excluded,
     };
   }
 
@@ -770,8 +799,9 @@ class Lowering : public NodeRewriter<NoContext> {
   // Returns the conditions for a hop to extend walks whose distinct part is
   // 'visited': the identities the hop adds are not among those the walks
   // visited, and differ from the vertex they left from, which only the vertex
-  // a walk that closes reaches may equal. Within the hop, they differ already
-  // (see distinctHops).
+  // a walk that closes reaches may equal. The elements inside the hop also
+  // differ from the excluded ones; the vertex it reaches may be the walk's
+  // end. Within the hop, they differ already (see distinctHops).
   ExprVector extensionChecks(
       const Repeat::Distinct& distinct,
       const Walk& walk,
@@ -788,6 +818,9 @@ class Lowering : public NodeRewriter<NoContext> {
       notVisited(element);
       if (distinct.kind == Repeat::Distinct::Kind::kVertices) {
         checks.push_back(notStart(element));
+      }
+      for (ExprCP excluded : visited.excluded) {
+        checks.push_back(exprs_.makeNot(exprs_.makeEq(element, excluded)));
       }
     }
     if (distinct.kind == Repeat::Distinct::Kind::kEdges) {
@@ -855,26 +888,6 @@ class Lowering : public NodeRewriter<NoContext> {
       extendedVisited = extendVisited(*distinct, visited, hops);
     }
 
-    ColumnVector joined = walks->outputColumns();
-    appendColumnsRead(walk.hopTo, joined);
-    appendColumnsRead(toExprs(hopValues), joined);
-    appendColumnsRead(toExprs(collected), joined);
-    appendColumnsRead(checks, joined);
-    if (extendedVisited != nullptr) {
-      appendColumnsRead({extendedVisited}, joined);
-    }
-    NodeCP extended = builder().make<Join>({
-        .left = walks,
-        .right = walk.hop,
-        .joinType = velox::core::JoinType::kInner,
-        .leftKeys = std::move(vertex),
-        .rightKeys = walk.hopFrom,
-        .outputColumns = std::move(joined),
-    });
-    if (!checks.empty()) {
-      extended = builder().make<Filter>({extended, std::move(checks)});
-    }
-
     ExprVector exprs = toExprs(carried);
     appendAll(exprs, walk.hopTo);
     appendAll(exprs, toExprs(hopValues));
@@ -893,11 +906,36 @@ class Lowering : public NodeRewriter<NoContext> {
     if (hops != nullptr) {
       exprs.push_back(exprs_.makeBigintAdd(hops, bigint(1)));
     }
+
+    ColumnVector joined = walks->outputColumns();
+    appendColumnsRead(exprs, joined);
+    appendColumnsRead(checks, joined);
+    auto simplified = nodeSimplifier_.make(
+        Join::Key{
+            .left = walks,
+            .right = walk.hop,
+            .joinType = velox::core::JoinType::kInner,
+            .leftKeys = std::move(vertex),
+            .rightKeys = walk.hopFrom,
+            .outputColumns = std::move(joined),
+        },
+        {walks, {}},
+        {walk.hop, {}});
+    NodeCP extended = nodeSimplifier_.materialize(simplified);
+    // What reads the join reads its substitutions: the walks' vertex for the
+    // hop's keys, which the join makes equal.
+    checks = simplified.substitutions.apply(checks, exprs_);
+    exprs = simplified.substitutions.apply(exprs, exprs_);
+    if (!checks.empty()) {
+      extended = builder().make<Filter>({extended, std::move(checks)});
+    }
     return builder().make<Project>(
         {extended, std::move(exprs), createWithUnknownValues(anchorColumns)});
   }
 
   ExprFactory exprs_;
+  ExprSimplifier exprSimplifier_;
+  NodeSimplifier nodeSimplifier_;
   EstimateProvider estimates_;
   // Bound on the iterations of a walk without 'maxHops'.
   const int32_t recursionLimit_;
@@ -905,9 +943,12 @@ class Lowering : public NodeRewriter<NoContext> {
 
 } // namespace
 
-NodeCP
-LowerRepeatPass::run(NodeCP root, Builder& builder, int32_t recursionLimit) {
-  return Lowering(builder, recursionLimit).rewrite(root);
+NodeCP LowerRepeatPass::run(
+    NodeCP root,
+    Builder& builder,
+    velox::core::ExpressionEvaluator& evaluator,
+    int32_t recursionLimit) {
+  return Lowering(builder, evaluator, recursionLimit).rewrite(root);
 }
 
 } // namespace facebook::axiom::optimizer

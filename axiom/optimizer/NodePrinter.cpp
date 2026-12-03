@@ -558,10 +558,15 @@ class Printer : public NodeVisitor {
             << "hopDestinationKeys: " << formatExprs(node.hopDestinationKeys())
             << '\n';
     ctx.out << pad << "endKeys: " << formatExprs(node.endKeys()) << '\n';
-    if (node.distinct().has_value() && !node.distinct()->hopElements.empty()) {
-      ctx.out << pad
-              << "hopElements: " << formatExprs(node.distinct()->hopElements)
-              << '\n';
+    const auto printElements = [&](std::string_view label,
+                                   const ExprVector& elements) {
+      if (!elements.empty()) {
+        ctx.out << pad << label << ": " << formatExprs(elements) << '\n';
+      }
+    };
+    if (const auto& distinct = node.distinct()) {
+      printElements("hopElements", distinct->hopElements);
+      printElements("excluded", distinct->excluded);
     }
     IndentGuard guard(ctx);
     ctx.out << spaces(ctx.indent) << "start:\n";

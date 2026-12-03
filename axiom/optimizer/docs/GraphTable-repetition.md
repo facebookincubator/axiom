@@ -236,18 +236,29 @@ The mode predicates then run on the path's joined rows, before its selector:
 - each two compared elements outside the walks differ, as without repetition,
   except vertices linked only by walks that all have zero hops, which are one
   vertex;
-- no compared element outside the walks is among those a walk visited;
+- no compared element outside the walks is among those a walk visited,
+  unless the walk excludes it;
 - no two walks visited a common element.
+
+A walk excludes the compared elements outside it that its `start` holds
+already, other than its own ends: the `Repeat`'s `excluded`. In `TRAIL (a)
+-[e]-> (b) -[]->+ (c)`, the walk from `b` starts with `e` on each row, so it
+stops at the hop that would cross `e` again.
 
 LowerRepeat adds `visited` to the loop's state, and for vertices, the
 identity of the vertex the walk left from. It filters the hop once for the
 elements a hop repeats within itself, since the hop is the same on every
 iteration. The step keeps a joined row when the identities the hop adds are
-not in `visited` and differ from the start vertex, and appends the vertex the
-walk was at and the elements inside the hop. A walk that would repeat an
-element stops at that hop, so a walk has at most as many hops as there are
-elements, and a repetition under a mode other than `WALK` needs no upper
-bound. The session's `recursion_limit` still guards the loop.
+not in `visited` and differ from the start vertex, and the elements inside the
+hop differ from the excluded ones, and appends the vertex the walk was at and
+the elements inside the hop. The vertex a hop reaches may be the walk's end,
+so for vertices the step checks the current one: it does not extend a walk
+with hops whose current vertex, the one it is about to leave and add to
+`visited`, is excluded. A walk with excluded elements leaves from the start, whose rows hold
+them. A walk that would repeat an element stops at that hop, so a walk has at
+most as many hops as there are elements, and a repetition under a mode other
+than `WALK` needs no upper bound. The session's `recursion_limit` still guards
+the loop.
 
 Under `SIMPLE`, a walk that spans the whole path may reach the vertex it left
 from, and ends there: the step does not extend a walk with hops that is back
@@ -271,7 +282,7 @@ along a walk that the pruning drops.
 |---|---|
 | `Decorrelate` | Rewrites the inputs. |
 | `LimitAndOrder` | Barrier. |
-| `PushdownAndPrune` | A `Repeat` row carries its start row's and end row's columns unchanged, so a conjunct that reads only one side moves into that side. A conjunct that reads a hop column it outputs stays above. Prunes the hop to its keys and the hop columns read above, and each side to its keys and the columns read above. |
+| `PushdownAndPrune` | A `Repeat` row carries its start row's and end row's columns unchanged, so a conjunct that reads only one side moves into that side. A conjunct that reads a hop column it outputs stays above. Prunes the hop to its keys, its hop elements and the hop columns read above. Prunes each side to its keys and the columns read above, and the start also keeps the columns its excluded elements read. |
 | `FoldMetadataAggregate` | Rewrites the inputs. |
 | `ConnectorPushdown` | Offers the `Repeat` whole when all its inputs belong to one connector that supports pushdown, otherwise its inputs. |
 | `EstimateLeafStats` | Estimates the inputs. The `Repeat` itself has an unknown cardinality, like `FixedPoint`. |
@@ -283,8 +294,9 @@ with a `FixedPoint`, or with joins when no walk has more than one hop. It is
 skipped when translation produced no `Repeat`.
 
 The walk starts from the side with fewer estimated rows: the start, or the end
-when it is present and smaller. Starting from the end is the mirror image, with
-each hop read from its destination to its source. Starting from the start:
+when it is present and smaller, unless the walk has excluded elements. Starting
+from the end is the mirror image, with each hop read from its destination to
+its source. Starting from the start:
 
 - **State:** the columns of the start that the result reads, the walk's
   current vertex, the arrays the result reads, and its hop count.
@@ -384,10 +396,6 @@ lists every graph query that fails.
   stop condition on the state, which `convergence` carries.
 
 ## Follow-ups
-
-- **Stopping walks at the path's other elements.** A walk could start with
-  the path's earlier elements in `visited`, and stop at them rather than be
-  filtered after.
 
 - **A visited set that grows in place.** The step's anti-join rebuilds a hash
   table over the search states of every walk accumulated so far, each

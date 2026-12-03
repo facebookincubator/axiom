@@ -220,6 +220,7 @@ std::optional<Translated> Translator::GraphMatchLowering::lower(
   walked_.assign(repetitions_.size(), false);
   hopCounts_.assign(repetitions_.size(), nullptr);
   visited_.assign(repetitions_.size(), nullptr);
+  checkedAfter_.assign(repetitions_.size(), {});
   buildHops();
 
   // Paths that share no name join with a cross product: no connection links
@@ -1660,22 +1661,11 @@ ExprVector Translator::GraphMatchLowering::modePredicates(
     if (visited == nullptr) {
       continue;
     }
-    // The walk itself visits neither of its ends. Identities of different
-    // types come from different tables, so they differ.
-    const auto& walk = repetitions_[walks[i]];
-    const auto& visitedType = *visited->value().type;
-    for (size_t k = 0; k < elements.size(); ++k) {
-      if (elements_[elements[k]].inRepetition ||
-          (comparesVertices &&
-           (k + 1 == walk.verticesBegin || k == walk.verticesEnd))) {
-        continue;
-      }
-      ExprCP identity = modeIdentity(elements[k], withTableId);
-      if (identity->value().type->equivalent(*visitedType.childAt(0))) {
-        conjuncts.push_back(
-            factory.makeNot(factory.makeArrayContains(visited, identity)));
-      }
+    for (const auto element : checkedAfter_[walks[i]]) {
+      conjuncts.push_back(factory.makeNot(factory.makeArrayContains(
+          visited, modeIdentity(element, withTableId))));
     }
+    const auto& visitedType = *visited->value().type;
     for (size_t j = i + 1; j < walks.size(); ++j) {
       ExprCP other = visited_[walks[j]];
       if (other != nullptr && other->value().type->equivalent(visitedType)) {
@@ -1737,6 +1727,27 @@ bool Translator::GraphMatchLowering::selectsUnderMode(
       ? *repetition.edge
       : path.edges[repetition.edgesBegin];
   return !std::get<EdgeState>(elements_[edge].state).undirected;
+}
+
+std::vector<size_t> Translator::GraphMatchLowering::elementsOutsideWalk(
+    size_t index) const {
+  const auto& walk = repetitions_[index];
+  const auto& path = paths_[walk.path];
+  const auto elements = path.comparedElements();
+  const bool comparesVertices = path.comparesVertices();
+  std::vector<size_t> outside;
+  for (size_t k = 0; k < elements.size(); ++k) {
+    // The walk itself visits neither of its ends. A vertex a path names twice
+    // is one element.
+    if (!elements_[elements[k]].inRepetition &&
+        !(comparesVertices &&
+          (k + 1 == walk.verticesBegin || k == walk.verticesEnd)) &&
+        std::find(outside.begin(), outside.end(), elements[k]) ==
+            outside.end()) {
+      outside.push_back(elements[k]);
+    }
+  }
+  return outside;
 }
 
 std::optional<Repeat::Distinct> Translator::GraphMatchLowering::distinctOf(
@@ -2035,20 +2046,36 @@ Translator::GraphMatchLowering::walk(size_t index, NodeCP start, NodeCP end) {
 
   auto distinct = distinctOf(repetition);
   if (distinct.has_value()) {
+    TypeCP identityType = distinct->identityType(keys.start);
     for (ExprCP element : distinct->hopElements) {
       VELOX_NYI_CHECK(
-          element->value().type->equivalent(
-              *distinct->identityType(keys.start)),
+          element->value().type->equivalent(*identityType),
           "Graph path mode over a repeated pattern whose vertices or edges "
           "have keys of different types is not supported yet");
     }
     distinct->visited = Column::create(
-        "visited",
-        Value(toType(
-            velox::ARRAY(toTypePtr(distinct->identityType(keys.start))))));
+        "visited", Value(toType(velox::ARRAY(toTypePtr(identityType)))));
     sourceColumns.push_back(distinct->visited);
     outputColumns.push_back(distinct->visited);
     visited_[index] = distinct->visited;
+
+    // The walk stops at the elements outside it that 'start' holds already;
+    // the path checks the others after it. Identities of different types come
+    // from different tables, so they differ.
+    const bool withTableId = modeComparesTableIds(repetition.path);
+    const auto startColumns =
+        PlanObjectSet::fromObjects(start->outputColumns());
+    for (const auto element : elementsOutsideWalk(index)) {
+      ExprCP identity = modeIdentity(element, withTableId);
+      if (!identity->value().type->equivalent(*identityType)) {
+        continue;
+      }
+      if (identity->columns().isSubset(startColumns)) {
+        distinct->excluded.push_back(identity);
+      } else {
+        checkedAfter_[index].push_back(element);
+      }
+    }
   }
 
   if (repetition.optional) {

@@ -465,6 +465,38 @@ SELECT * FROM GRAPH_TABLE (r
     -[IS Road]->+ (c IS Place)
   COLUMNS (c.id AS c, path_length(p) AS n))
 ----
+-- A trail's repeated subpath crosses no road the rest of the trail crosses:
+-- after the road from D to A, no hop takes it again, so from A the trails
+-- reach D twice and E by its loop.
+-- duckdb: VALUES (4, 3), (4, 3), (5, 5), (5, 5)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = TRAIL (a IS Place WHERE a.id = 4)
+    -[IS Road]-> (b IS Place WHERE b.id = 1)
+    ((x IS Place) -[IS Road]-> (m IS Place) -[IS Road]-> (y IS Place))+
+    (c IS Place)
+  COLUMNS (c.id AS c, path_length(p) AS n))
+----
+-- A trail's repetition of at most one road does not take the road before it
+-- again: after E's loop, only the walk of no roads remains.
+-- duckdb: VALUES (5, 1)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = TRAIL (a IS Place WHERE a.id = 5)
+    -[IS Road]-> (b IS Place)
+    -[IS Road]->{0,1} (c IS Place)
+  COLUMNS (c.id AS c, path_length(p) AS n))
+----
+-- A simple path's repetition may end at the path's first vertex, though it
+-- passes through it nowhere else: from A, through B or C, back to A by D.
+-- duckdb: VALUES (2, 3), (3, 3)
+WITH ${roads}
+SELECT * FROM GRAPH_TABLE (r
+  MATCH p = SIMPLE (a IS Place WHERE a.id = 1)
+    -[IS Road]-> (b IS Place)
+    -[IS Road]->+ (a)
+  COLUMNS (b.id AS b, path_length(p) AS n))
+----
 -- Two repetitions of a trail cross no common road: from A to D, then around
 -- back to D, each way to D pairs with the way around through the other of B
 -- and C.

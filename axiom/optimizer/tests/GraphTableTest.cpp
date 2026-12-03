@@ -345,6 +345,122 @@ TEST_F(GraphTableTest, acyclicRepetition) {
           .project({"name", "b_name"})
           .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
+
+  // A vertex of the path before the walk is one no walk leaves: the step drops
+  // a walk at it, and the path's only condition after the walk is that its
+  // last vertex differs from its first.
+  plan = toSingleNodePlan(parseGraphQuery(
+      kPeopleGraph,
+      "MATCH ACYCLIC (a IS Person) -[IS Knows]-> (b IS Person) "
+      "-[IS Knows]->+ (c IS Person) "
+      "COLUMNS (a.name AS a, c.name AS c)"));
+  matcher =
+      matchFixedPoint(
+          startFixedPoint("walk")
+              .outputState(
+                  /*append=*/true,
+                  matchScan("knows")
+                      .filter("not(eq(src, dst))")
+                      .hashJoinInner(
+                          matchPerson({"a_id", "a_name"}),
+                          {.keys = {{"src = a_id"}}})
+                      .hashJoinInner(
+                          matchPerson({"b_id"}), {.keys = {{"dst = b_id"}}})
+                      .project({"src", "a_name", "dst", "dst", "array[]", "0"}))
+              .hashTableState(matchScan("knows")
+                                  .aliases({"k_src", "k_dst"})
+                                  .filter("not(eq(k_src, k_dst))"))
+              .plan(
+                  matchDelta(
+                      "walk",
+                      {"a_id", "a_name", "vertex", "start", "visited", "hops"})
+                      .filter("eq(hops, 0) OR not(eq(a_id, vertex))")
+                      .stateHashJoin({"vertex"})
+                      .aliases(
+                          {"a_id",
+                           "a_name",
+                           "vertex",
+                           "start",
+                           "visited",
+                           "hops",
+                           "k_dst"})
+                      .filter(
+                          "not(axiom_array_contains(visited, k_dst)) "
+                          "AND not(eq(k_dst, start))")
+                      .project(
+                          {"a_id",
+                           "a_name",
+                           "k_dst",
+                           "start",
+                           "if(hops >= 1, "
+                           "axiom_array_append(visited, vertex), visited)",
+                           "axiom_bigint_add(hops, 1)"}))
+              .convergeOnEmpty({.maxIterations = 1'000}))
+          .aliases({"a_id", "a_name", "vertex", "start", "visited", "hops"})
+          .filter("hops >= 1")
+          .hashJoinInner(
+              matchPerson({"c_id", "c_name"}), {.keys = {{"vertex = c_id"}}})
+          .project({"a_id", "a_name", "c_id", "c_name"})
+          .filter("not(eq(c_id, a_id))")
+          .project({"a_name", "c_name"})
+          .build();
+  AXIOM_ASSERT_PLAN(plan, matcher);
+}
+
+// A trail's walk stops at the hop that would cross an edge of the path before
+// it: the step drops hops that cross 'e', and no condition on 'e' remains after
+// the walk.
+TEST_F(GraphTableTest, trailExcluded) {
+  auto plan = toSingleNodePlan(parseGraphQuery(
+      kPeopleGraph,
+      "MATCH TRAIL (a IS Person) -[e IS Knows]-> (b IS Person) "
+      "-[IS Knows]->+ (c IS Person) "
+      "COLUMNS (a.name AS a, c.name AS c)"));
+  auto matcher =
+      matchFixedPoint(
+          startFixedPoint("walk")
+              .outputState(
+                  /*append=*/true,
+                  matchScan("knows")
+                      .hashJoinInner(
+                          matchPerson({"a_id", "a_name"}),
+                          {.keys = {{"src = a_id"}}})
+                      .hashJoinInner(
+                          matchPerson({"b_id"}), {.keys = {{"dst = b_id"}}})
+                      .project({"a_name", "src", "dst", "dst", "array[]", "0"}))
+              .hashTableState(matchScan("knows"))
+              .plan(
+                  matchDelta(
+                      "walk",
+                      {"a_name", "e_src", "e_dst", "vertex", "visited", "hops"})
+                      .stateHashJoin({"vertex"})
+                      .aliases(
+                          {"a_name",
+                           "e_src",
+                           "e_dst",
+                           "vertex",
+                           "visited",
+                           "hops",
+                           "k_dst"})
+                      .filter(
+                          "not(axiom_array_contains(visited, row_constructor(vertex, k_dst))) "
+                          "AND not(eq(row_constructor(e_src, e_dst), row_constructor(vertex, k_dst)))")
+                      .project(
+                          {"a_name",
+                           "e_src",
+                           "e_dst",
+                           "k_dst",
+                           "axiom_array_append(visited, "
+                           "row_constructor(vertex, k_dst))",
+                           "axiom_bigint_add(hops, 1)"}))
+              .convergeOnEmpty({.maxIterations = 1'000}))
+          .aliases({"a_name", "e_src", "e_dst", "vertex", "visited", "hops"})
+          .filter("hops >= 1")
+          .hashJoinInner(
+              matchPerson({"c_id", "c_name"}), {.keys = {{"vertex = c_id"}}})
+          .project({"a_name", "c_name"})
+          .build();
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // ANY SHORTEST over an acyclic walk that is the whole path keeps both the

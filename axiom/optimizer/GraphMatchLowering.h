@@ -619,6 +619,11 @@ class Translator::GraphMatchLowering {
   std::optional<Repeat::Distinct> distinctOf(
       const Repetition& repetition) const;
 
+  // Returns the compared elements of the path of the repetition at 'index'
+  // that its walks must not visit: those outside walks, other than the walk's
+  // own ends.
+  std::vector<size_t> elementsOutsideWalk(size_t index) const;
+
   // Returns 'length' as an expression: the edges outside repetitions plus the
   // edges on each walk's hops.
   ExprCP pathLength(const PathLength& length);
@@ -709,7 +714,8 @@ class Translator::GraphMatchLowering {
   // - each two compared elements outside walks differ, except a simple path's
   //   first and last vertices, and vertices linked only by walks that all have
   //   zero hops, which are one vertex;
-  // - no compared element outside walks is among those a walk visited;
+  // - a walk visited none of the compared elements outside walks that it does
+  //   not exclude (see checkedAfter_);
   // - no two walks visited a common element.
   ExprVector modePredicates(size_t pathIndex) const;
 
@@ -769,6 +775,11 @@ class Translator::GraphMatchLowering {
   // The identities each walk visited, by repetition index, once it is walked,
   // for a path with a mode.
   std::vector<ExprCP> visited_;
+
+  // The elements of elementsOutsideWalk of each walk's identity type that its
+  // start does not hold, by repetition index: the path checks that the walk
+  // did not visit them.
+  std::vector<std::vector<size_t>> checkedAfter_;
 
   // The properties the outputs read, by pattern name.
   folly::F14FastMap<std::string, folly::F14FastSet<std::string>> propertyReads_;
