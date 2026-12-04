@@ -1112,9 +1112,13 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
   if (key.distinct.has_value()) {
     key.distinct->hopElements =
         hop.substitutions.apply(key.distinct->hopElements, exprs_);
+    key.distinct->excluded =
+        start.substitutions.apply(key.distinct->excluded, exprs_);
   }
   const ExprVector& hopElements =
       key.distinct.has_value() ? key.distinct->hopElements : noElements;
+  const ExprVector& excluded =
+      key.distinct.has_value() ? key.distinct->excluded : noElements;
   key.endKeys = (end.has_value() ? end->substitutions : start.substitutions)
                     .apply(key.endKeys, exprs_);
 
@@ -1141,10 +1145,11 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
                     : restoreExactLayout(side.node, layout, side.substitutions);
   };
   if (end.has_value()) {
-    key.start = sideLayout(key.start, start, {&key.startKeys});
+    key.start = sideLayout(key.start, start, {&key.startKeys, &excluded});
     key.end = sideLayout(key.end, *end, {&key.endKeys});
   } else {
-    key.start = sideLayout(key.start, start, {&key.startKeys, &key.endKeys});
+    key.start =
+        sideLayout(key.start, start, {&key.startKeys, &key.endKeys, &excluded});
   }
   key.hop = sideLayout(
       key.hop,

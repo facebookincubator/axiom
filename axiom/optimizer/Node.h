@@ -3890,6 +3890,10 @@ class Repeat : public Node {
     /// - `kEdges`: each edge the hop crosses;
     /// - `kVertices`: each vertex inside the hop, of a repeated subpath.
     ExprVector hopElements;
+    /// The identities the walk must not visit, read from `start`: the path's
+    /// elements outside the walk, known before it starts. A walk stops at the
+    /// hop that would visit one, as `visited` defines it.
+    ExprVector excluded;
     /// `kVertices` only: the walk may reach the vertex it leaves from, and
     /// ends there, as a path whose first and last vertex may be equal does.
     bool closes{false};
@@ -4015,6 +4019,9 @@ class Repeat : public Node {
   const std::optional<Distinct>& distinct() const {
     return distinct_;
   }
+
+  /// The distinct's excluded elements, or none without a distinct.
+  const ExprVector& excluded() const;
 
   std::span<const NodeCP> inputs() const override {
     return inputs_;

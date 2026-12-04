@@ -3114,9 +3114,11 @@ class Pushdown : public NodeRewriter<PushdownContext> {
           return sideContext;
         };
 
+    const ExprVector& excluded = node->excluded();
     PushdownContext startContext = node->end() != nullptr
-        ? sideContext(startPending, {&node->startKeys()})
-        : sideContext(startPending, {&node->startKeys(), &node->endKeys()});
+        ? sideContext(startPending, {&node->startKeys(), &excluded})
+        : sideContext(
+              startPending, {&node->startKeys(), &node->endKeys(), &excluded});
     NodeCP newStart = rewrite(node->start(), startContext);
 
     // Outputs the columns read above and by the conjuncts left here.
