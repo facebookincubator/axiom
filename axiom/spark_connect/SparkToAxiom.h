@@ -317,6 +317,12 @@ class SparkToAxiom : public SparkPlanVisitor {
   // Projects 'builder' onto its visible columns when it has hidden ones.
   static void dropHiddenColumns(PlanBuilder& builder);
 
+  // Projects 'builder' onto the columns of a query's result: its visible
+  // columns, with '<anonymous>' as the name of each one without a name, such
+  // as the column of an expression without an alias. Does nothing when
+  // 'builder' has no hidden columns and every visible column has a name.
+  static void projectResultColumns(PlanBuilder& builder);
+
   // Visits 'relation' and returns the builder holding its plan.
   PlanBuilder visitInput(
       const spark::connect::Relation& relation,

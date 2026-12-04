@@ -2,7 +2,8 @@
 
 Collagen runs PySpark DataFrame programs on Axiom. This document records where
 its results differ from Spark's: a query that fails in Collagen but runs in
-Spark, or returns a different answer.
+Spark, or returns a different answer. [Deviations.md](Deviations.md) records
+the differences the Spark Connect conversion keeps by design.
 
 When a gap is fixed, remove its entry and update any test that checks the gap
 to check Spark's result instead. Such tests cite the gap's ID. IDs are not

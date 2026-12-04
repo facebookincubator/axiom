@@ -290,6 +290,24 @@ void SparkToAxiom::dropHiddenColumns(PlanBuilder& builder) {
   builder.project(columns);
 }
 
+void SparkToAxiom::projectResultColumns(PlanBuilder& builder) {
+  const auto columns = columnsOf(builder, /*hidden=*/false);
+  if (columnsOf(builder, /*hidden=*/true).empty() &&
+      std::none_of(columns.begin(), columns.end(), [](const auto& column) {
+        return column.name.empty();
+      })) {
+    return;
+  }
+  std::vector<ExprApi> projections;
+  projections.reserve(columns.size());
+  for (const auto& column : columns) {
+    projections.push_back(
+        lp::Col(column.id).as(
+            column.name.empty() ? "<anonymous>" : column.name));
+  }
+  builder.project(projections);
+}
+
 SparkToAxiom::ExprApi SparkToAxiom::toCol(const Column& column) {
   auto col = lp::Col(column.id);
   return column.name.empty() ? col : col.as(column.name);
@@ -329,9 +347,9 @@ SparkToAxiom::LogicalPlanNodePtr SparkToAxiom::planNode() {
   if (plan_ == nullptr) {
     VELOX_CHECK(builder_.has_value(), "No relation was visited");
     if (!isWrite_) {
-      // The result has the visible columns only. An output node needs any
-      // hidden columns after the visible ones, which a join interleaves.
-      dropHiddenColumns(*builder_);
+      // An output node needs any hidden columns after the visible ones, which
+      // a join interleaves, so the result drops them.
+      projectResultColumns(*builder_);
     }
     plan_ = isWrite_ ? builder_->planNode() : builder_->build();
   }
@@ -903,7 +921,12 @@ void SparkToAxiom::write(
   std::vector<ExprApi> columnExprs;
   columnNames.reserve(scope_.size());
   columnExprs.reserve(scope_.size());
-  for (const auto& column : scope_) {
+  for (size_t i = 0; i < scope_.size(); ++i) {
+    const auto& column = scope_[i];
+    VELOX_USER_CHECK(
+        !column.name.empty(),
+        "A column written to a table must have a name, which an expression gets from an alias. Column: {}",
+        i + 1);
     if (std::find(
             partitionColumns.begin(), partitionColumns.end(), column.name) ==
         partitionColumns.end()) {
