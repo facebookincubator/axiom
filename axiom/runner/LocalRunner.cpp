@@ -879,6 +879,7 @@ void LocalRunner::makeStages(
           /*memoryArbitrationPriority=*/0,
           makeSpillDiskOptions(baseSpillDirectory_, taskId),
           onError,
+          /*onObserved=*/nullptr,
           fixedPointOptions_.get());
       {
         std::lock_guard<std::mutex> lock(mutex_);
