@@ -25,6 +25,7 @@
 #include "axiom/optimizer/Cost.h"
 #include "axiom/optimizer/EstimateMath.h"
 #include "axiom/optimizer/EstimateProvider.h"
+#include "axiom/optimizer/ExprFactory.h"
 #include "axiom/optimizer/QueryGraph.h"
 #include "velox/common/base/Exceptions.h"
 
@@ -369,6 +370,11 @@ void addTransitiveInnerEdges(
 
       const ColumnCP leftColumn = leftKey->as<Column>();
       const ColumnCP rightColumn = rightKey->as<Column>();
+      // A defined column is local to the graph and has no equivalence class.
+      if (graph.definition(leftColumn) != nullptr ||
+          graph.definition(rightColumn) != nullptr) {
+        continue;
+      }
       const EquivalenceP equivalence = leftColumn->equivalence();
       VELOX_CHECK_NOT_NULL(
           equivalence,
@@ -618,6 +624,10 @@ struct EdgeBuilder {
   const PlanObjectSet& freeUnnestColumns;
   // The eligibility of each non-inner join's edge, filled as edges are added.
   folly::F14FastMap<JoinCP, RelationSet>& outerEligibility;
+  // Maps each computed key to the column the graph defines for it.
+  const ExprFactory::ExprSubstitution& keyColumns;
+  // Rewrites edge keys and filters through `keyColumns`.
+  ExprFactory& exprs;
 
   // Adds the edges of an inner join, and its filter as graph conjuncts.
   void addInner(JoinCP join, const JoinInputs& inputs) {
@@ -665,8 +675,8 @@ struct EdgeBuilder {
               rightSet,
               leftTes,
               rightTes,
-              leftKeys,
-              rightKeys,
+              exprs.replace(leftKeys, keyColumns),
+              exprs.replace(rightKeys, keyColumns),
               ExprVector{},
               join->joinType(),
               /*nullAware=*/false,
@@ -678,7 +688,8 @@ struct EdgeBuilder {
 
     for (ExprCP conjunct : join->filter()) {
       graph.addFilterConjunct(
-          {conjunct, expressionRelations(conjunct, columnToLeaf)});
+          {exprs.replace(conjunct, keyColumns),
+           expressionRelations(conjunct, columnToLeaf)});
     }
   }
 
@@ -756,9 +767,9 @@ struct EdgeBuilder {
             rightSet,
             leftTes,
             rightTes,
-            edgeLeftKeys,
-            edgeRightKeys,
-            join->filter(),
+            exprs.replace(edgeLeftKeys, keyColumns),
+            exprs.replace(edgeRightKeys, keyColumns),
+            exprs.replace(join->filter(), keyColumns),
             inputs.joinType,
             join->nullAware(),
             join->nullAsValue(),
@@ -819,30 +830,90 @@ void addJoinOutputRelations(
   }
 }
 
+// The relations a subplan must cover to evaluate 'expr'. A fresh output of an
+// outer join exists once that join has run. Its source can itself be a fresh
+// output of a join below, so an expression that reads one takes the
+// eligibility of every non-inner join on that chain and the relation the chain
+// starts from.
+RelationSet readRelations(
+    ExprCP expr,
+    const JoinCluster::FreshOutputs& freshOutputs,
+    const folly::F14FastMap<JoinCP, RelationSet>& outerEligibility,
+    const folly::F14FastMap<ColumnCP, int8_t>& columnToLeaf) {
+  RelationSet relations;
+  expr->columns().forEach<Column>([&](ColumnCP column) {
+    ColumnCP source = freshOutputs.source(column, [&](JoinCP join) {
+      if (const auto it = outerEligibility.find(join);
+          it != outerEligibility.end()) {
+        relations.unionSet(it->second);
+      }
+    });
+    relations.unionSet(expressionRelations(source, columnToLeaf));
+  });
+  return relations;
+}
+
+// The column the graph defines for each computed key of a cluster's joins: each
+// computed expression a join can hash partition its inputs on.
+struct KeyColumns {
+  // Maps each key to its column.
+  ExprFactory::ExprSubstitution columns;
+  // The keys in the order they appear.
+  ExprVector keys;
+};
+
+// Gives each computed key of the cluster's joins a column. Keys are
+// hash-consed, so joins on the same key share one column.
+KeyColumns defineKeyColumns(const JoinCluster& cluster) {
+  KeyColumns defined;
+  const auto define = [&](const ExprVector& joinKeys) {
+    for (ExprCP key : joinKeys) {
+      if (key->isColumn() || key->columns().empty()) {
+        continue;
+      }
+      const bool inserted =
+          defined.columns.emplace(key, Column::create("__p", key->value()))
+              .second;
+      if (inserted) {
+        defined.keys.push_back(key);
+      }
+    }
+  };
+  for (JoinCP join : cluster.joins) {
+    define(join->leftKeys());
+    define(join->rightKeys());
+    // A null-aware join can partition on its filter's equalities instead.
+    if (const auto partitionKeys = Join::hashPartitionKeys(
+            join->nullAware(),
+            join->leftKeys(),
+            join->rightKeys(),
+            join->filter(),
+            PlanObjectSet::fromObjects(join->left()->outputColumns()),
+            PlanObjectSet::fromObjects(join->right()->outputColumns()))) {
+      define(partitionKeys->leftKeys);
+      define(partitionKeys->rightKeys);
+    }
+  }
+  return defined;
+}
+
 // Adds the cluster's Filter predicates as graph conjuncts, marked 'absorbed'
-// for those of the Filter above the root. A fresh output of an outer join
-// exists once that join has run. Its source can itself be a fresh output of a
-// join below, so a predicate that reads one takes the eligibility of every
-// non-inner join on that chain and the relation the chain starts from.
+// for those of the Filter above the root. Each reads the defined column of a
+// computed key it contains.
 void addClusterConjuncts(
     const ExprVector& predicates,
     bool absorbed,
     const JoinCluster::FreshOutputs& freshOutputs,
     const folly::F14FastMap<JoinCP, RelationSet>& outerEligibility,
     const folly::F14FastMap<ColumnCP, int8_t>& columnToLeaf,
+    const ExprFactory::ExprSubstitution& keyColumns,
+    ExprFactory& exprs,
     JoinHypergraph& graph) {
   for (ExprCP predicate : predicates) {
-    RelationSet relations;
-    predicate->columns().forEach<Column>([&](ColumnCP column) {
-      ColumnCP source = freshOutputs.source(column, [&](JoinCP join) {
-        if (const auto it = outerEligibility.find(join);
-            it != outerEligibility.end()) {
-          relations.unionSet(it->second);
-        }
-      });
-      relations.unionSet(expressionRelations(source, columnToLeaf));
-    });
-    graph.addFilterConjunct({predicate, relations, absorbed});
+    graph.addFilterConjunct(
+        {exprs.replace(predicate, keyColumns),
+         readRelations(predicate, freshOutputs, outerEligibility, columnToLeaf),
+         absorbed});
   }
 }
 
@@ -851,7 +922,8 @@ void addClusterConjuncts(
 JoinHypergraph HypergraphBuilder::build(
     const JoinCluster& cluster,
     const std::vector<NodeCP>& rewrittenLeaves,
-    EstimateProvider& estimateProvider) {
+    EstimateProvider& estimateProvider,
+    Builder& builder) {
   VELOX_CHECK_LE(
       cluster.leaves.size(),
       RelationSet::kMaxRelations,
@@ -879,6 +951,9 @@ JoinHypergraph HypergraphBuilder::build(
   populateJoinInputs(
       cluster.root, leafIds, unnestIds, joinInputs, unnestSubtrees);
 
+  const KeyColumns keyColumns = defineKeyColumns(cluster);
+  ExprFactory exprs{builder};
+
   folly::F14FastMap<JoinCP, RelationSet> outerEligibility;
   EdgeBuilder edges{
       graph,
@@ -888,7 +963,9 @@ JoinHypergraph HypergraphBuilder::build(
       unnestInputRelations,
       unnestSubtrees,
       cluster.freeUnnestColumns,
-      outerEligibility};
+      outerEligibility,
+      keyColumns.columns,
+      exprs};
   for (JoinCP join : cluster.joins) {
     const auto& inputs = joinInputs.at(join);
     if (join->isInner()) {
@@ -896,6 +973,14 @@ JoinHypergraph HypergraphBuilder::build(
     } else {
       edges.addOuter(join, inputs);
     }
+  }
+
+  // Before the transitive edges, which skip keys that are defined columns.
+  for (ExprCP key : keyColumns.keys) {
+    graph.addDefinedColumn(
+        {keyColumns.columns.at(key)->as<Column>(),
+         key,
+         readRelations(key, freshOutputs, outerEligibility, columnToLeaf)});
   }
 
   addTransitiveInnerEdges(graph, columnToLeaf);
@@ -906,6 +991,8 @@ JoinHypergraph HypergraphBuilder::build(
       freshOutputs,
       outerEligibility,
       columnToLeaf,
+      keyColumns.columns,
+      exprs,
       graph);
   addClusterConjuncts(
       cluster.absorbedPredicates,
@@ -913,6 +1000,8 @@ JoinHypergraph HypergraphBuilder::build(
       freshOutputs,
       outerEligibility,
       columnToLeaf,
+      keyColumns.columns,
+      exprs,
       graph);
 
   return graph;

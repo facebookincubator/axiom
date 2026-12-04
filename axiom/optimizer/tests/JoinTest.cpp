@@ -169,8 +169,7 @@ TEST_P(JoinTest, expressionJoinKey) {
                   .hashJoinInner(
                       matchScan("u")
                           .aliases({"x", "y"})
-                          .project({"x + 1", "y"})
-                          .aliases({"u_key", "y"}),
+                          .project({"y", "x + 1 as u_key"}),
                       {.keys = {{"t1_a = u_key", "t1_b = y"}}}),
               {.keys = {{"t2_a = t1_a", "t2_b = t1_b"}}})
           .build();
@@ -246,51 +245,319 @@ TEST_P(JoinTest, semiAntiJoinOutput) {
   }
 }
 
-// Repartitioning on a subset of join keys reuses an expression key computed
-// for the earlier shuffle.
+// Joins on the same computed key compute it once and read its column above.
 TEST_P(JoinTest, repeatedJoinKey) {
   addTableWithStats("t", {"t_k", "t_x"}, 25);
   addTableWithStats("u", {"u_k"}, 150'000);
   addTableWithStats("v", {"k", "x"}, 10'000);
 
-  auto query =
+  // The join on a composite key that includes the computed key reuses the
+  // shuffle on the computed key.
+  const auto leftPlan = parseSelect(
       "SELECT t_k, u_k, k "
       "FROM t "
       "LEFT JOIN v ON t_k + 1 = k AND t_x = x "
-      "LEFT JOIN u ON t_k + 1 = u_k";
-  SCOPED_TRACE(query);
-
-  const auto logicalPlan = parseSelect(query);
+      "LEFT JOIN u ON t_k + 1 = u_k");
   AXIOM_ASSERT_PLAN_V2(
-      toSingleNodePlan(logicalPlan),
+      toSingleNodePlan(leftPlan),
       matchScan("u")
           .hashJoinRight(
-              matchScan("v")
-                  .hashJoinRight(
-                      matchScan("t").project({"t_k + 1 as k1", "t_x", "t_k"}),
-                      {.keys = {{"k = k1", "x = t_x"}}})
-                  .aliases({"k", "t_k"})
-                  .project({"t_k + 1 as k2", "t_k", "k"}),
-              {.keys = {{"u_k = k2"}}})
-          .project({"t_k", "u_k", "k"})
-          .build());
-
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-      planVelox(logicalPlan).plan,
-      matchScan("u")
-          .shuffle({"u_k"})
-          .hashJoinRight(
-              matchScan("v")
-                  .shuffle({"k", "x"})
-                  .hashJoinRight(
-                      matchScan("t")
-                          .project({"t_k", "t_x", "t_k + 1 as k1"})
-                          .shuffle({"k1", "t_x"}),
-                      {.keys = {{"k = k1", "x = t_x"}}})
-                  .shuffle({"k1"}),
+              matchScan("v").hashJoinRight(
+                  matchScan("t").project({"t_k", "t_x", "t_k + 1 as k1"}),
+                  {.keys = {{"k = k1", "x = t_x"}}}),
               {.keys = {{"u_k = k1"}}})
           .project({"t_k", "u_k", "k"})
+          .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+      planVelox(leftPlan).plan,
+      matchScan("v")
+          .shuffle({"k"})
+          .hashJoinRight(
+              matchScan("u").shuffle({"u_k"}).hashJoinRight(
+                  matchScan("t")
+                      .project({"t_k", "t_x", "t_k + 1 as k1"})
+                      .shuffle({"k1"}),
+                  {.keys = {{"u_k = k1"}}}),
+              {.keys = {{"k = k1", "x = t_x"}}})
+          .project({"t_k", "u_k", "k"})
           .gather()
+          .build());
+
+  // Above both inner joins, one column holds the key, 'u_k' and 'k'.
+  const auto innerPlan = parseSelect(
+      "SELECT t_k, u_k, k "
+      "FROM t "
+      "JOIN v ON t_k + 1 = k "
+      "JOIN u ON t_k + 1 = u_k");
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(innerPlan),
+      matchScan("v")
+          .hashJoinInner(
+              matchScan("u").hashJoinInner(
+                  matchScan("t").project({"t_k", "t_k + 1 as k1"}),
+                  {.keys = {{"u_k = k1"}}}),
+              {.keys = {{"k = u_k"}}})
+          .project({"t_k", "k as u_k", "k"})
+          .build());
+
+  // Above the join that equates the computed key with a column, the next join
+  // reads that column and the key is dropped.
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT t_x, k "
+          "FROM t "
+          "JOIN u ON t_k + 1 = u_k "
+          "JOIN v ON t_k + 1 = k"),
+      matchScan("u")
+          .hashJoinInner(
+              matchScan("v").hashJoinInner(
+                  matchScan("t").project({"t_x", "t_k + 1 as k1"}),
+                  {.keys = {{"k = k1"}}, .outputColumnNames = {{"k", "t_x"}}}),
+              {.keys = {{"u_k = k"}}, .outputColumnNames = {{"t_x", "k"}}})
+          .build());
+
+  // With shuffled inputs, the key is shuffled once.
+  optimizerOptions_.broadcastSizeLimit = 1;
+  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+      planVelox(innerPlan).plan,
+      matchScan("v")
+          .shuffle({"k"})
+          .hashJoinInner(
+              matchScan("u").shuffle({"u_k"}).hashJoinInner(
+                  matchScan("t")
+                      .project({"t_k", "t_k + 1 as k1"})
+                      .shuffle({"k1"}),
+                  {.keys = {{"u_k = k1"}}}),
+              {.keys = {{"k = u_k"}}})
+          .project({"t_k", "k as u_k", "k"})
+          .gather()
+          .build());
+}
+
+// A condition that repeats a computed join key reads the key's column.
+TEST_P(JoinTest, computedKeyInCondition) {
+  addTableWithStats("t", {"t_k", "t_x"}, 25);
+  addTableWithStats("v", {"k", "x"}, 10'000);
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT count(*) FROM t JOIN v ON t_k + 1 = k AND t_k + 1 < x"),
+      matchScan("v")
+          .hashJoinInner(
+              matchScan("t").project({"t_k + 1 as k1"}),
+              {.keys = {{"k = k1"}}, .filter = "x > k1"})
+          .singleAggregation({}, {"count(*)"})
+          .build());
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT count(*) FROM t LEFT JOIN v ON t_k + 1 = k AND t_k + 1 < x"),
+      matchScan("v")
+          .hashJoinRight(
+              matchScan("t").project({"t_k + 1 as k1"}),
+              {.keys = {{"k = k1"}}, .filter = "x > k1"})
+          .singleAggregation({}, {"count(*)"})
+          .build());
+}
+
+// A join above a semi join that projects a mark reads the key computed below
+// it.
+TEST_P(JoinTest, computedKeyUnderSemiProject) {
+  addTableWithStats("t", {"t_k", "t_x"}, 25);
+  addTableWithStats("u", {"u_k"}, 150'000);
+  addTableWithStats("v", {"k", "x"}, 10'000);
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT t_k, u_k "
+          "FROM t "
+          "JOIN u ON t_k + 1 = u_k "
+          "WHERE t_k + 1 IN (SELECT k FROM v) OR t_x > 0"),
+      matchScan("u")
+          .hashJoinInner(
+              matchScan("v").hashJoinRightSemiProject(
+                  matchScan("t").project({"t_k", "t_x", "t_k + 1 as k1"}),
+                  {.nullAware = true, .keys = {{"k = k1"}}}),
+              {.keys = {{"u_k = k1"}}})
+          .aliases({"t_k", "t_x", "u_k", "mark"})
+          .filter("mark OR t_x > 0")
+          .project({"t_k", "u_k"})
+          .build());
+}
+
+// An anti join built on its preserved side outputs a computed key the join
+// above reads.
+TEST_P(JoinTest, computedKeyUnderReversedAnti) {
+  addTableWithStats("t", {"t_k", "t_x"}, 25);
+  addTableWithStats("v", {"k", "x"}, 10'000);
+  addTableWithStats("l", {"l_k"}, 1'000'000);
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT count(*) "
+          "FROM t JOIN v ON t_k + 1 = k - 1 "
+          "WHERE NOT EXISTS (SELECT 1 FROM l WHERE l_k = t_k + 1)"),
+      matchScan("v")
+          .project({"k - 1 as k1"})
+          .hashJoinInner(
+              matchScan("l")
+                  .hashJoinRightSemiProject(
+                      matchScan("t").project({"t_k + 1 as k2"}),
+                      {.keys = {{"l_k = k2"}}})
+                  .aliases({"k2", "mark"})
+                  .filter("NOT mark")
+                  .project({"k2"}),
+              {.keys = {{"k1 = k2"}}})
+          .singleAggregation({}, {"count(*)"})
+          .build());
+}
+
+// A key that reads two relations is computed once, above the join of the two.
+// A condition there that reads the key reads its column.
+TEST_P(JoinTest, computedKeyOverTwoRelations) {
+  addTableWithStats("t", {"t_k", "t_x"}, 25);
+  addTableWithStats("u", {"u_k"}, 150'000);
+  addTableWithStats("y", {"y_k", "y_a"}, 1'000'000);
+  addTableWithStats("z", {"z_k", "z_a"}, 25);
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT count(*) "
+          "FROM t, y, z, u "
+          "WHERE t_k = y_k AND t_x = z_k "
+          "AND t_x + y_a = z_a + 1 AND t_x + y_a = u_k + 2"),
+      matchScan("u")
+          .project({"u_k + 2 as k1"})
+          .hashJoinInner(
+              matchScan("y")
+                  .hashJoinInner(
+                      matchScan("t").hashJoinInner(
+                          matchScan("z").project({"z_k", "z_a + 1 as k3"}),
+                          {.keys = {{"t_x = z_k"}}}),
+                      {.keys = {{"y_k = t_k"}}})
+                  .project({"k3", "t_x + y_a as k2"})
+                  .filter("k2 = k3"),
+              {.keys = {{"k1 = k2"}}})
+          .singleAggregation({}, {"count(*)"})
+          .build());
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT count(*) "
+          "FROM t, y, u "
+          "WHERE t_k = y_k AND t_x + y_a = u_k + 2 AND t_x + y_a > t_k"),
+      matchScan("u")
+          .project({"u_k + 2 as k1"})
+          .hashJoinInner(
+              matchScan("y")
+                  .hashJoinInner(matchScan("t"), {.keys = {{"y_k = t_k"}}})
+                  .project({"t_k", "t_x + y_a as k2"})
+                  .filter("t_k < k2"),
+              {.keys = {{"k1 = k2"}}})
+          .singleAggregation({}, {"count(*)"})
+          .build());
+}
+
+// A computed key over an unnested value is computed once, above the Unnest,
+// for the condition there and the join above.
+TEST_P(JoinTest, computedKeyOverUnnest) {
+  addTableWithStats("t", {"t_k", "t_x"}, 25);
+  addTableWithStats("u", {"u_k"}, 150'000);
+  addTableWithStats("v", {"k", "x"}, 10'000);
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT count(*) "
+          "FROM t CROSS JOIN UNNEST(ARRAY[t_k, t_x]) AS r(e) "
+          "JOIN v ON t_k = k AND e + 1 = x + 2 "
+          "JOIN u ON e + 1 = u_k + 3"),
+      matchScan("u")
+          .project({"u_k + 3 as k1"})
+          .hashJoinInner(
+              matchScan("v")
+                  .project({"k", "x + 2 as k3"})
+                  .hashJoinInner(matchScan("t"), {.keys = {{"k = t_k"}}})
+                  .project({"k3", "array[k, t_x] as arr"})
+                  .unnest({"k3"}, {"arr"})
+                  .aliases({"k3", "e"})
+                  .project({"k3", "e + 1 as k2"})
+                  .filter("k2 = k3"),
+              {.keys = {{"k1 = k2"}}})
+          .singleAggregation({}, {"count(*)"})
+          .build());
+}
+
+// Above a counting semi join, which outputs only its probe side, a computed key
+// of the build side is computed again over the probe column that its input
+// equals.
+TEST_P(JoinTest, computedKeyThroughCountingSemi) {
+  addTableWithStats("t", {"t_k", "t_x"}, 25);
+  addTableWithStats("u", {"u_k"}, 150'000);
+  addTableWithStats("v", {"k", "x"}, 10'000);
+  addTableWithStats("z", {"z_k", "z_a"}, 25);
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT count(*) "
+          "FROM (SELECT t_k FROM t JOIN v ON t_k + 1 = k - 1 "
+          "INTERSECT ALL SELECT u_k FROM u) "
+          "JOIN z ON t_k + 1 = z_k"),
+      matchScan("u")
+          .hashJoin(
+              matchScan("v")
+                  .project({"k - 1 as k1"})
+                  .hashJoinInner(
+                      matchScan("t").project({"t_k", "t_k + 1 as k2"}),
+                      {.keys = {{"k1 = k2"}}}),
+              core::JoinType::kCountingLeftSemiFilter,
+              {.keys = {{"u_k = t_k"}}})
+          .project({"u_k + 1 as k3"})
+          .hashJoinInner(matchScan("z"), {.keys = {{"k3 = z_k"}}})
+          .singleAggregation({}, {"count(*)"})
+          .build());
+}
+
+// A component joined on a computed key computes the key under cross products
+// with other components, and drops it above the join that reads it.
+TEST_P(JoinTest, computedKeyUnderCrossProduct) {
+  addTableWithStats("t", {"t_k", "t_x"}, 25);
+  addTableWithStats("u", {"u_k"}, 150'000);
+  addTableWithStats("v", {"k", "x"}, 10'000);
+  addTableWithStats("z", {"z_k", "z_a"}, 25);
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan("SELECT t_k, k, u_k FROM t, u, z, v WHERE t_k + 1 = k"),
+      matchScan("u")
+          .nestedLoopJoin(matchScan("v").hashJoinInner(
+              matchScan("t").project({"t_k", "t_k + 1 as k1"}),
+              {.keys = {{"k = k1"}}, .outputColumnNames = {{"k", "t_k"}}}))
+          .nestedLoopJoin(matchScan("z"))
+          .project({"t_k", "k", "u_k"})
+          .build());
+}
+
+// Without statistics, a join graph written with a cross join first is reordered
+// to join connected relations, and those joins compute each key once.
+TEST_P(JoinTest, computedKeyWithoutStats) {
+  testConnector_->addTable("t", ROW({"a"}, BIGINT()));
+  testConnector_->addTable("u", ROW({"b"}, BIGINT()));
+  testConnector_->addTable("v", ROW({"c", "d"}, BIGINT()));
+  testConnector_->addTable("w", ROW({"e"}, BIGINT()));
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT count(*) "
+          "FROM t, u, v, w "
+          "WHERE b + 5 = d AND a + 1 = c - 1 AND a + 1 = e * 2"),
+      matchScan("v")
+          .project({"d", "c - 1 as k1"})
+          .hashJoinInner(
+              matchScan("t").project({"a + 1 as k2"}), {.keys = {{"k1 = k2"}}})
+          .hashJoinInner(
+              matchScan("u").project({"b + 5 as k3"}), {.keys = {{"d = k3"}}})
+          .hashJoinInner(
+              matchScan("w").project({"e * 2 as k4"}), {.keys = {{"k2 = k4"}}})
+          .singleAggregation({}, {"count(*)"})
           .build());
 }
 
@@ -417,10 +684,10 @@ TEST_P(JoinTest, nullExtendedJoinKey) {
       toSingleNodePlan(logicalPlan),
       matchScan("t")
           .hashJoinLeft(
-              matchScan("u").project({"coalesce(u_k, 0) as first_key", "u_k"}),
+              matchScan("u").project({"u_k", "coalesce(u_k, 0) as first_key"}),
               {.keys = {{"t_k = first_key"}},
                .outputColumnNames = {{"t_k", "u_k"}}})
-          .project({"coalesce(u_k, 0) as second_key", "t_k", "u_k"})
+          .project({"t_k", "u_k", "coalesce(u_k, 0) as second_key"})
           .hashJoinInner(
               matchScan("v"),
               {.keys = {{"second_key = k"}},
@@ -463,7 +730,7 @@ TEST_P(JoinTest, nonNullJoinKey) {
     AXIOM_ASSERT_PLAN_V2(
         toSingleNodePlan(logicalPlan),
         matchScan("large_table")
-            .project({"coalesce(a, 0) as key", "a"})
+            .project({"a", "coalesce(a, 0) as key"})
             .hashJoinInner(matchScan("medium_table"), {.keys = {{"key = x"}}})
             .hashJoinLeft(matchScan("small_table"), {.keys = {{"x = k"}}})
             .build());
@@ -493,12 +760,12 @@ TEST_P(JoinTest, nonNullJoinKey) {
     AXIOM_ASSERT_PLAN_V2(
         toSingleNodePlan(query),
         matchScan("large_table")
-            .project({"coalesce(a, 0) as first_key", "a"})
+            .project({"a", "coalesce(a, 0) as first_key"})
             .hashJoinInner(
                 matchScan("medium_table"),
                 {.keys = {{"first_key = x"}},
                  .outputColumnNames = {{"a", "x"}}})
-            .project({"coalesce(a, x) + 1 as second_key", "a"})
+            .project({"a", "coalesce(a, x) + 1 as second_key"})
             .hashJoinLeft(
                 matchScan("small_table"),
                 {.keys = {{"second_key = k"}},

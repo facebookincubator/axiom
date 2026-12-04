@@ -194,6 +194,36 @@ void JoinHypergraph::addFilterConjunct(FilterConjunct conjunct) {
   invalidateCoverCaches();
 }
 
+void JoinHypergraph::addDefinedColumn(DefinedColumn column) {
+  VELOX_CHECK_NOT_NULL(column.column);
+  VELOX_CHECK_NOT_NULL(column.expr);
+  VELOX_CHECK(
+      !column.relations.empty(),
+      "Defined column must read a column of at least one relation: {}",
+      column.expr->toString());
+  column.expr->columns().forEach<Column>([&](ColumnCP read) {
+    VELOX_CHECK_NULL(
+        definition(read),
+        "Defined column must not read another defined column: {}",
+        column.expr->toString());
+  });
+  VELOX_CHECK(
+      column.relations.isSubset(relationIds_),
+      "Defined column must read only relations in the graph: {}",
+      column.expr->toString());
+  const bool inserted =
+      definitionIndex_.emplace(column.column, definedColumns_.size()).second;
+  VELOX_CHECK(
+      inserted, "Column is defined twice: {}", column.column->toString());
+  definedColumns_.push_back(std::move(column));
+  invalidateCoverCaches();
+}
+
+const DefinedColumn* JoinHypergraph::definition(ColumnCP column) const {
+  const auto it = definitionIndex_.find(column);
+  return it == definitionIndex_.end() ? nullptr : &definedColumns_[it->second];
+}
+
 namespace {
 
 // Tracks the transitive closure of equalities over pointer-identity values.
@@ -267,6 +297,11 @@ PlanObjectSet JoinHypergraph::coverColumns(const RelationSet& cover) const {
       }
     }
   }
+  for (const auto& defined : definedColumns_) {
+    if (defined.relations.isSubset(cover)) {
+      columns.add(defined.column);
+    }
+  }
   return columns;
 }
 
@@ -280,17 +315,17 @@ folly::F14FastMap<ColumnCP, ColumnCP> JoinHypergraph::coverColumnReps(
     return expr->is(PlanType::kColumnExpr) ? expr->as<Column>() : nullptr;
   };
 
-  // A target column is the better representative (its name must reach the
-  // cluster root); ties break on column name, then id. Name is used rather than
-  // id alone because column ids come from a process-global counter, so id order
-  // within an equivalence class depends on allocation history — using it would
-  // make the surviving column (and thus the plan) non-reproducible across runs
-  // and query forms.
+  // The representative order the header documents.
   auto betterRep = [&](ColumnCP a, ColumnCP b) {
     const bool aTarget = targetColumns_.contains(a);
     const bool bTarget = targetColumns_.contains(b);
     if (aTarget != bTarget) {
       return aTarget;
+    }
+    const bool aDefined = definition(a) != nullptr;
+    const bool bDefined = definition(b) != nullptr;
+    if (aDefined != bDefined) {
+      return bDefined;
     }
     const std::string_view aName{a->name()};
     const std::string_view bName{b->name()};
@@ -369,8 +404,14 @@ PlanObjectSet JoinHypergraph::coverOutputColumns(
     }
   } while (neededAbove.size() != previousSize);
   for (const auto& conjunct : filterConjuncts_) {
-    if (!conjunct.relations.isSubset(cover)) {
+    if (!conjunct.relations.isSubset(cover) || cover.size() == 1) {
       neededAbove.unionColumns(conjunct.expr);
+    }
+  }
+  for (const auto& defined : definedColumns_) {
+    if (neededAbove.contains(defined.column) &&
+        !defined.relations.isSubset(cover)) {
+      neededAbove.unionColumns(defined.expr);
     }
   }
   PlanObjectSet demand = coverColumns(cover);

@@ -6,6 +6,11 @@ CREATE TABLE t_large AS
 SELECT source.a AS k, source.b AS v
 FROM t source CROSS JOIN t multiplier
 WHERE source.a < 3
+----
+-- A relation much larger than 't'.
+CREATE TABLE t_huge AS
+SELECT l.k, l.v
+FROM t_large l CROSS JOIN t multiplier
 -- end_setup
 
 -- A join condition no row satisfies keeps every left row and reads NULL for
@@ -166,6 +171,109 @@ SELECT t2.a, count(*)
 FROM t t1 FULL JOIN t t2 ON coalesce(nullif(t1.a, 2), 4) = t2.a
 GROUP BY t2.a
 
+----
+-- Joins on the same computed key, with shuffled inputs.
+-- session: optimizer.broadcast_size_limit = 0B
+SELECT count(*), sum(x.b), sum(y.b), sum(z.b)
+FROM t x
+JOIN t y ON x.a + 1 = y.a
+JOIN t z ON x.a + 1 = z.a
+----
+-- Left joins on the same computed key of the preserved side, with shuffled
+-- inputs.
+-- session: optimizer.broadcast_size_limit = 0B
+SELECT count(*), sum(x.b), sum(y.b), sum(z.b)
+FROM t x
+LEFT JOIN t y ON x.a + 1 = y.a
+LEFT JOIN t z ON x.a + 1 = z.a
+----
+-- A join condition that repeats the computed key.
+SELECT count(*), sum(x.b), sum(y.b)
+FROM t x
+JOIN t y ON x.a + 1 = y.a AND (x.a + 1) * 40 < y.b
+----
+-- A left join condition that repeats the computed key keeps the rows it does
+-- not match.
+SELECT count(*), sum(x.b), sum(y.b)
+FROM t x
+LEFT JOIN t y ON x.a + 1 = y.a AND (x.a + 1) * 40 < y.b
+----
+-- A join on a computed key with a condition on one side that stays in the join.
+SELECT count(*), sum(x.b), sum(y.b)
+FROM t x
+JOIN t y ON x.a + 1 = y.a AND x.a + random() >= x.a
+----
+-- A semi join that projects a mark, under a join on the same computed key.
+SELECT count(*), sum(x.b), sum(y.b)
+FROM t x
+JOIN t y ON x.a + 1 = y.a
+WHERE x.a + 1 IN (SELECT a FROM t WHERE a < 3) OR x.b > 100
+----
+-- A computed key that is NULL-tolerant, on an inner join under a left join,
+-- and joined on again above the left join, where the left join's padding
+-- changes its value: padded rows match 'u.a = 1'.
+SELECT count(*), sum(w.b), sum(u.b)
+FROM t w
+LEFT JOIN (t x JOIN t y ON coalesce(x.a + 1, 0) = y.a) ON w.b = x.b
+JOIN t u ON coalesce(x.a + 1, 0) = u.a - 1
+----
+-- Two semi joins whose probe key is the same constant, under a join on a
+-- computed key. The semi joins keep every row.
+SELECT count(*), sum(x.b), sum(y.b)
+FROM (SELECT a, b FROM t WHERE 1 IN (SELECT a FROM t)) x
+JOIN (SELECT a, b FROM t WHERE 1 IN (SELECT a + 0 FROM t)) y
+  ON x.a + 1 = y.a
+----
+-- A computed key reading two relations, one of them much larger, compared with
+-- a computed key of a third relation and joined on again.
+SELECT count(*), sum(z.b), sum(w.b)
+FROM t x, t_large y, t z, t w
+WHERE x.a = y.k AND x.b = z.b AND x.b + y.v = z.b + 10 AND x.b + y.v = w.b - 10
+----
+-- A computed key reading two relations, joined on and compared with a column
+-- of one of them.
+SELECT count(*), sum(x.b), sum(w.b)
+FROM t x, t_large y, t w
+WHERE x.a = y.k AND x.b + y.v = w.b - 10 AND x.b + y.v > 100
+----
+-- An anti join on a computed key against a much larger relation, under a join
+-- equating that key with a computed key of another relation.
+SELECT count(*), sum(x.b), sum(z.v)
+FROM t x
+JOIN t_large z ON x.a + 1 = z.k + 1
+WHERE NOT EXISTS (SELECT 1 FROM t_huge l WHERE l.k = x.a + 1)
+----
+-- Computed keys over tables without statistics, where the second table joins
+-- only the third, on a different key.
+SELECT count(*), sum(y.b), sum(w.b)
+FROM t_no_stats x, t_no_stats y, t_no_stats z, t_no_stats w
+WHERE y.a * 10 = z.b AND x.a + 1 = z.a - 1 AND x.a + 1 = w.a * 2
+----
+-- A computed key over an unnested value, equated with a computed key of the
+-- relation joined below the expansion, and joined on again above it.
+SELECT count(*), sum(v.v), sum(u.b)
+FROM t x
+CROSS JOIN UNNEST(ARRAY[x.a, x.b]) AS r(e)
+JOIN t_large v ON x.a = v.k AND e + 1 = v.v + 1
+JOIN t u ON e + 1 = u.b + 1
+----
+-- INTERSECT ALL with a much larger relation on 'a', which a computed key of
+-- the left input reads, under a join on that key. The left side holds 25
+-- copies of 1 and the right 1125, so 25 survive, each matching the 5 rows of
+-- 'z' with a = 2. DuckDB ignores ALL in INTERSECT ALL.
+-- duckdb: VALUES (125, 10000)
+SELECT count(*), sum(z.b)
+FROM (
+  SELECT x.a FROM t x JOIN t y ON x.a + 1 = y.a - 1
+  INTERSECT ALL
+  SELECT u.k FROM t_huge u
+) s
+JOIN t z ON s.a + 1 = z.a
+----
+-- Cross products with a pair of relations joined on a computed key.
+SELECT count(*), sum(x.b), sum(w.b), sum(z.b)
+FROM t x, t_large y, t z, t w
+WHERE x.a + 1 = w.a
 ----
 -- A cross join that reads no column of one side still pairs each row with
 -- every row of that side.
