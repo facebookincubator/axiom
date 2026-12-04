@@ -2341,7 +2341,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         rewrittenLeaves.push_back(rewrite(leaf, context));
       }
       return HypergraphBuilder::build(
-          collected.cluster, rewrittenLeaves, estimateProvider_);
+          collected.cluster, rewrittenLeaves, estimateProvider_, builder());
     };
 
     JoinHypergraph graph = buildGraph();

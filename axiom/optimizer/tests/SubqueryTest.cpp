@@ -3231,7 +3231,7 @@ TEST_P(SubqueryTest, nullAwareDistribution) {
     // Which side replicates its NULL keys and one arbitrary row.
     bool tReplicatesNulls{false};
     bool uReplicatesNulls{false};
-    // Projection of t that computes an expression partition key, and the join
+    // Projection of t that computes the filter's expression key, and the join
     // filter, which reads the key.
     std::vector<std::string> tProjection;
     std::optional<std::string> filter;
@@ -3248,33 +3248,37 @@ TEST_P(SubqueryTest, nullAwareDistribution) {
     bool correlated{false};
   };
 
-  const auto matcher = [&](const Case& testCase, bool distributed) {
-    const auto& distribution = testCase.distribution;
-    const bool broadcast = distribution.uKeys.empty();
-    auto build = matchScan("u");
-    build
-        .shuffleIf(
-            distributed && !broadcast,
-            distribution.uKeys,
-            distribution.uReplicatesNulls)
-        .broadcastIf(distributed && broadcast);
-    auto join = testCase.join;
-    auto builder = matchScan("t");
-    if (distributed && !distribution.tProjection.empty()) {
-      builder.project(distribution.tProjection);
-      join.filter = distribution.filter;
-    }
-    builder
-        .shuffleIf(
-            distributed && !broadcast,
-            distribution.tKeys,
-            distribution.tReplicatesNulls)
-        .hashJoin(std::move(build), testCase.joinType, join);
-    if (!testCase.projection.empty()) {
-      builder.aliases({std::nullopt, "m"}).project(testCase.projection);
-    }
-    return builder.gatherIf(distributed).build();
-  };
+  const auto matcher =
+      [&](const Case& testCase, bool distributed, bool syntacticJoinOrder) {
+        const auto& distribution = testCase.distribution;
+        const bool broadcast = distribution.uKeys.empty();
+        auto build = matchScan("u");
+        build
+            .shuffleIf(
+                distributed && !broadcast,
+                distribution.uKeys,
+                distribution.uReplicatesNulls)
+            .broadcastIf(distributed && broadcast);
+        auto join = testCase.join;
+        auto builder = matchScan("t");
+        // Join planning computes the key below the join. Syntactic join order
+        // computes it for the shuffle only.
+        if (!distribution.tProjection.empty() &&
+            (distributed || !syntacticJoinOrder)) {
+          builder.project(distribution.tProjection);
+          join.filter = distribution.filter;
+        }
+        builder
+            .shuffleIf(
+                distributed && !broadcast,
+                distribution.tKeys,
+                distribution.tReplicatesNulls)
+            .hashJoin(std::move(build), testCase.joinType, join);
+        if (!testCase.projection.empty()) {
+          builder.aliases({std::nullopt, "m"}).project(testCase.projection);
+        }
+        return builder.gatherIf(distributed).build();
+      };
 
   const Distribution onInKey{
       .tKeys = {"a"}, .uKeys = {"c"}, .uReplicatesNulls = true};
@@ -3393,13 +3397,16 @@ TEST_P(SubqueryTest, nullAwareDistribution) {
       auto logicalPlan = parseSelect(testCase.query, kTestConnectorId);
 
       AXIOM_ASSERT_PLAN_V2(
-          toSingleNodePlan(logicalPlan), matcher(testCase, false));
+          toSingleNodePlan(logicalPlan),
+          matcher(testCase, false, syntacticJoinOrder));
       if (testCase.correlated) {
         AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-            planVelox(logicalPlan).plan, matcher(testCase, true));
+            planVelox(logicalPlan).plan,
+            matcher(testCase, true, syntacticJoinOrder));
       } else {
         AXIOM_ASSERT_DISTRIBUTED_PLAN(
-            planVelox(logicalPlan).plan, matcher(testCase, true));
+            planVelox(logicalPlan).plan,
+            matcher(testCase, true, syntacticJoinOrder));
       }
     }
   }
