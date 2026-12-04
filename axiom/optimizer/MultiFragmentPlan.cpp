@@ -562,9 +562,9 @@ std::string formatFragmentHeader(
     const velox::core::Stage& stage,
     const FragmentScans& scans) {
   std::string bucketedSuffix;
-  if (!scans.groupedNodes.empty()) {
+  if (!scans.groupedScans.empty()) {
     bucketedSuffix =
-        fmt::format(" bucketed(leaves={})", scans.groupedNodes.size());
+        fmt::format(" bucketed(scans={})", scans.groupedScans.size());
   }
   return fmt::format(
       "Fragment {}: {}{}{}:",
@@ -592,22 +592,21 @@ void checkMaxRemotePartitions(
   }
 }
 
-void checkGroupedNodes(
+void checkGroupedScans(
     const velox::core::Stage& stage,
     const FragmentScans& scans) {
-  if (scans.groupedNodes.empty()) {
+  if (scans.groupedScans.empty()) {
     return;
   }
 
-  folly::F14FastSet<velox::core::PlanNodeId> leafIds;
+  folly::F14FastSet<velox::core::PlanNodeId> scanIds;
   std::vector<const velox::core::PlanNode*> stack;
   stack.push_back(stage.plan.get());
   while (!stack.empty()) {
     const auto* node = stack.back();
     stack.pop_back();
-    if (dynamic_cast<const velox::core::TableScanNode*>(node) != nullptr ||
-        dynamic_cast<const velox::core::ExchangeNode*>(node) != nullptr) {
-      leafIds.insert(node->id());
+    if (dynamic_cast<const velox::core::TableScanNode*>(node) != nullptr) {
+      scanIds.insert(node->id());
     }
     for (const auto& child : node->sources()) {
       stack.push_back(child.get());
@@ -615,23 +614,91 @@ void checkGroupedNodes(
   }
 
   std::optional<int32_t> commonNumPartitions;
-  for (const auto& [planNodeId, partitionType] : scans.groupedNodes) {
+  for (const auto& [planNodeId, partitionType] : scans.groupedScans) {
     VELOX_CHECK(
-        leafIds.contains(planNodeId),
-        "groupedNodes references a PlanNodeId that is not a leaf TableScan or ExchangeNode in fragment '{}': {}",
+        scanIds.contains(planNodeId),
+        "groupedScans references a PlanNodeId that is not a TableScan in fragment '{}': {}",
         stage.id,
         planNodeId);
-    if (partitionType == nullptr) {
-      continue;
-    }
+    VELOX_CHECK_NOT_NULL(
+        partitionType,
+        "groupedScans entry has no PartitionType in fragment '{}': {}",
+        stage.id,
+        planNodeId);
     if (commonNumPartitions.has_value()) {
       VELOX_CHECK_EQ(
           commonNumPartitions.value(),
           partitionType->numPartitions(),
-          "All non-null groupedNodes entries in a fragment must share numPartitions(): {}",
+          "All groupedScans entries in a fragment must share numPartitions(): {}",
           stage.id);
     } else {
       commonNumPartitions = partitionType->numPartitions();
+    }
+  }
+}
+
+// Checks that every hash-partitioned exchange feeding the grouped 'stage'
+// partitions by the grouped scans' partition function, so its partitions
+// line up with the bucket groups. Broadcast and arbitrary exchanges need
+// no alignment, and neither does a keyless single-destination output,
+// which has a single destination.
+void checkGroupedExchangesAlign(
+    const velox::core::Stage& stage,
+    const FragmentScans& scans,
+    const folly::F14FastMap<int32_t, const velox::core::Stage*>& stageById) {
+  if (scans.groupedScans.empty()) {
+    return;
+  }
+  const auto& partitionType = scans.groupedScans.begin()->second;
+  for (const auto& input : stage.inputs) {
+    const auto producerIt = stageById.find(input.producerStageId);
+    VELOX_CHECK(
+        producerIt != stageById.end(),
+        "Fragment {} input names a producer stage that is not in the plan: {}",
+        stage.id,
+        input.producerStageId);
+    const velox::core::Stage* producer = producerIt->second;
+    const auto* output =
+        producer->plan->as<velox::core::PartitionedOutputNode>();
+    VELOX_CHECK_NOT_NULL(
+        output,
+        "Producer stage of grouped fragment {} must end in a partitioned output: {}",
+        stage.id,
+        input.producerStageId);
+    if (output->kind() !=
+            velox::core::PartitionedOutputNode::Kind::kPartitioned ||
+        output->keys().empty()) {
+      continue;
+    }
+    VELOX_CHECK_EQ(
+        output->numPartitions(),
+        partitionType->numPartitions(),
+        "Exchange feeding grouped fragment {} must partition into the grouped scans' partitions: {}",
+        stage.id,
+        input.exchangeId);
+    std::vector<velox::column_index_t> channels(output->keys().size());
+    std::iota(channels.begin(), channels.end(), velox::column_index_t{0});
+    const auto bucketSpec =
+        partitionType->makeSpec(channels, /*constants=*/{}, /*isLocal=*/false);
+    const auto& spec = output->partitionFunctionSpec();
+    VELOX_CHECK(
+        std::type_index(typeid(spec)) == std::type_index(typeid(*bucketSpec)),
+        "Exchange feeding grouped fragment {} must use the grouped scans' partition function: {}",
+        stage.id,
+        input.exchangeId);
+    const auto& keyTypes = partitionType->keyTypes();
+    VELOX_CHECK_EQ(
+        output->keys().size(),
+        keyTypes.size(),
+        "Exchange feeding grouped fragment {} must partition by the grouped scans' keys: {}",
+        stage.id,
+        input.exchangeId);
+    for (size_t i = 0; i < keyTypes.size(); ++i) {
+      VELOX_CHECK(
+          keyTypes[i]->equivalent(*output->keys()[i]->type()),
+          "Exchange feeding grouped fragment {} must partition by the grouped scans' keys: {}",
+          stage.id,
+          input.exchangeId);
     }
   }
 }
@@ -712,8 +779,13 @@ MultiFragmentPlan::MultiFragmentPlan(
     return;
   }
   checkMaxRemotePartitions(stagePlan_->stages(), options_.maxRemotePartitions);
+  folly::F14FastMap<int32_t, const velox::core::Stage*> stageById;
   for (const auto& stage : stagePlan_->stages()) {
-    checkGroupedNodes(stage, this->scans(stage.id));
+    stageById.emplace(stage.id, &stage);
+  }
+  for (const auto& stage : stagePlan_->stages()) {
+    checkGroupedScans(stage, this->scans(stage.id));
+    checkGroupedExchangesAlign(stage, this->scans(stage.id), stageById);
   }
   if (!options_.remoteOutput) {
     checkRootStage(stagePlan_->root(), options_.maxRemotePartitions);

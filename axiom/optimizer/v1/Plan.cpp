@@ -52,11 +52,11 @@ PlanState::PlanState(Optimization& optimization, DerivedTableCP dt, PlanP plan)
       cost(plan->cost),
       syntacticJoinOrder_{optimization.options().syntacticJoinOrder},
       greedyJoinOrder_{computeGreedyJoinOrder(optimization.options(), dt)} {
-  if (auto it = optimization.planGroupedLeaves().find(plan);
-      it != optimization.planGroupedLeaves().end()) {
-    // Copy: planGroupedLeaves_[plan] is reused if 'plan' is selected as input
+  if (auto it = optimization.planGroupedScans().find(plan);
+      it != optimization.planGroupedScans().end()) {
+    // Copy: planGroupedScans_[plan] is reused if 'plan' is selected as input
     // to multiple parents; each consumer needs its own starting map.
-    currentGroupedLeaves_ = GroupedLeaves{it->second};
+    currentGroupedScans_ = GroupedScans{it->second};
   }
 }
 
@@ -92,7 +92,7 @@ void PlanState::save(PlanStateSaver& saver) const {
   saver.columns = columns_;
   saver.cost = cost;
   saver.exprToColumn = exprToColumn_;
-  saver.currentGroupedLeaves = currentGroupedLeaves_;
+  saver.currentGroupedScans = currentGroupedScans_;
   saver.numDebugPlacedTables = debugPlacedTables.size();
 }
 
@@ -101,7 +101,7 @@ void PlanState::restore(PlanStateSaver& saver) {
   columns_ = std::move(saver.columns);
   cost = saver.cost;
   exprToColumn_ = std::move(saver.exprToColumn);
-  currentGroupedLeaves_ = std::move(saver.currentGroupedLeaves);
+  currentGroupedScans_ = std::move(saver.currentGroupedScans);
   debugPlacedTables.resize(saver.numDebugPlacedTables);
 }
 
@@ -112,7 +112,7 @@ void PlanState::restore(const NextJoin& nextJoin) {
   exprToColumn_.clear();
   // Copy, not move: NextJoin may be revisited if multiple candidates remain
   // in toTry and the outer scope iterates them.
-  currentGroupedLeaves_ = nextJoin.currentGroupedLeaves;
+  currentGroupedScans_ = nextJoin.currentGroupedScans;
 }
 
 void PlanState::place(PlanObjectCP object) {
@@ -189,7 +189,7 @@ Plan::Plan(RelationOpPtr op, const PlanState& state)
   // this Plan's address. Plans are sometimes allocated via the arena
   // (make<Plan>) where destructors don't run; storing the map externally
   // avoids leaking the F14FastMap's heap storage.
-  state.optimization.planGroupedLeaves()[this] = state.currentGroupedLeaves();
+  state.optimization.planGroupedScans()[this] = state.currentGroupedScans();
 }
 
 bool Plan::isStateBetter(const PlanState& state, float margin) const {
@@ -248,7 +248,7 @@ void PlanState::addNextJoin(
         cost,
         placed_,
         columns_,
-        currentGroupedLeaves_);
+        currentGroupedScans_);
   } else {
     optimization.trace(OptimizerOptions::kExceededBest, dt->id(), cost, *plan);
   }

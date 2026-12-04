@@ -395,24 +395,20 @@ void decideFragmentType(
   }
 }
 
-// First non-null PartitionType's numPartitions in 'groupedLeaves', else
-// 'fallback'. All non-null entries are expected to share numPartitions()
-// (post-foldCopartition invariant) and a mismatch indicates a planning bug.
-int32_t groupedLeavesWidth(
-    const GroupedLeaves& groupedLeaves,
-    int32_t fallback) {
+// The PartitionTypes' numPartitions in 'groupedScans', or 'fallback' when
+// empty. Every entry carries a non-null PartitionType, and all entries are
+// expected to share numPartitions() (post-foldCopartition invariant); a
+// mismatch indicates a planning bug.
+int32_t groupedScansWidth(const GroupedScans& groupedScans, int32_t fallback) {
   int32_t width = -1;
-  for (const auto& [_, pt] : groupedLeaves) {
-    if (pt == nullptr) {
-      continue;
-    }
+  for (const auto& [_, pt] : groupedScans) {
     if (width < 0) {
       width = pt->numPartitions();
     } else {
       VELOX_CHECK_EQ(
           pt->numPartitions(),
           width,
-          "GroupedLeaves has non-null PartitionTypes with disagreeing numPartitions");
+          "GroupedScans has PartitionTypes with disagreeing numPartitions");
     }
   }
   return width < 0 ? fallback : width;
@@ -420,48 +416,38 @@ int32_t groupedLeavesWidth(
 
 } // namespace
 
-void ToVelox::applyGroupedLeaves(
+void ToVelox::applyGroupedScans(
     velox::core::Stage& fragment,
-    const GroupedLeaves& groupedLeaves) {
-  // A fragment is bucketed iff at least one groupedLeaves entry has a non-null
-  // PartitionType. Non-bucketed fragments leave groupedNodes empty: a
-  // fragment that consumes only hash-partitioned exchanges (all-null entries)
-  // doesn't participate in remotePartition routing.
-  bool anyNonNull = false;
-  for (const auto& [_, pt] : groupedLeaves) {
-    if (pt != nullptr) {
-      anyNonNull = true;
-      break;
-    }
-  }
-  if (!anyNonNull) {
+    const GroupedScans& groupedScans) {
+  // A fragment is bucketed iff it has grouped scans. Non-bucketed
+  // fragments leave groupedScans empty and don't participate in
+  // remotePartition routing. Every entry carries a non-null PartitionType,
+  // so no null check is needed here.
+  if (groupedScans.empty()) {
     return;
   }
-  auto& groupedNodes = scans_[fragment.id].groupedNodes;
-  for (const auto& [relOp, partitionType] : groupedLeaves) {
+  auto& fragmentGroupedScans = scans_[fragment.id].groupedScans;
+  for (const auto& [relOp, partitionType] : groupedScans) {
     auto idIt = relationOpToNodeId_.find(relOp);
     VELOX_CHECK(
         idIt != relationOpToNodeId_.end(),
-        "GroupedLeaves references a RelationOp not yet emitted by ToVelox");
-    // FragmentScans::groupedNodes' contract is non-const PartitionType
-    // (axel/runtime side); groupedLeaves are const for optimizer-side
+        "GroupedScans references a RelationOp not yet emitted by ToVelox");
+    // FragmentScans::groupedScans' contract is non-const PartitionType
+    // (axel/runtime side); groupedScans are const for optimizer-side
     // immutability. Drop-const is safe — neither consumer mutates the type.
-    groupedNodes.emplace(
+    fragmentGroupedScans.emplace(
         idIt->second,
         std::const_pointer_cast<connector::PartitionType>(partitionType));
   }
   int32_t numRemotePartitions = -1;
-  for (const auto& [_, pt] : groupedNodes) {
-    if (pt == nullptr) {
-      continue;
-    }
+  for (const auto& [_, pt] : fragmentGroupedScans) {
     if (numRemotePartitions < 0) {
       numRemotePartitions = pt->numPartitions();
     } else {
       VELOX_CHECK_EQ(
           pt->numPartitions(),
           numRemotePartitions,
-          "groupedNodes has non-null PartitionTypes with disagreeing numPartitions");
+          "groupedScans has PartitionTypes with disagreeing numPartitions");
     }
   }
   if (numRemotePartitions >= 0) {
@@ -474,7 +460,7 @@ PlanAndStats ToVelox::toVeloxPlan(
     RelationOpPtr plan,
     const MultiFragmentPlan::Options& options,
     const std::vector<OutputColumnNameMapping>& outputNames,
-    const GroupedLeavesBundle& groupedLeaves) {
+    const GroupedScansBundle& groupedScans) {
   options_ = options;
 
   stageCounter_ = 0;
@@ -482,27 +468,27 @@ PlanAndStats ToVelox::toVeloxPlan(
   prediction_.clear();
   nodeHistory_.clear();
   relationOpToNodeId_.clear();
-  currentConsumerGroupedLeaves_ = nullptr;
-  groupedLeaves_ = &groupedLeaves;
+  currentConsumerGroupedScans_ = nullptr;
+  groupedScans_ = &groupedScans;
   gatherRepartition_ = nullptr;
   SCOPE_EXIT {
-    groupedLeaves_ = nullptr;
+    groupedScans_ = nullptr;
     gatherRepartition_ = nullptr;
   };
 
   // If addGather inserts a final gather Repartition, remember it so
   // makeRepartition's consumer logic can treat it as carrying the root
-  // fragment's GroupedLeaves (the gather was not present at planning time
-  // and so has no entry in groupedLeaves_->perRepartition).
+  // fragment's GroupedScans (the gather was not present at planning time
+  // and so has no entry in groupedScans_->perRepartition).
   if (options_.maxRemotePartitions > 1 && !options_.remoteOutput) {
     plan = addGather(plan, &gatherRepartition_);
   }
 
-  // Top fragment's consumer GroupedLeaves. For non-gather single-task tests
-  // this is groupedLeaves_->root; for the gather case the gather's
+  // Top fragment's consumer GroupedScans. For non-gather single-task tests
+  // this is groupedScans_->root; for the gather case the gather's
   // PartitionedOutputNode feeds a kSingle root, so the value is unused but
   // harmless.
-  currentConsumerGroupedLeaves_ = &groupedLeaves_->root;
+  currentConsumerGroupedScans_ = &groupedScans_->root;
 
   // The final (root) fragment is not capped by a Repartition. With
   // remoteOutput, the root produces wire output; its type is whatever its
@@ -528,14 +514,14 @@ PlanAndStats ToVelox::toVeloxPlan(
   top.plan = std::move(rootNode);
 
   // For the root fragment when no addGather was inserted, apply the
-  // optimizer's root groupedLeaves directly to top's groupedNodes so the
+  // optimizer's root groupedScans directly to top's groupedScans so the
   // runtime/connector pair sees the root's bucketed-leaf routing.
   // Skip when top.type is kSingle: a single-task root has no groupId
-  // routing (local consumer) and applyGroupedLeaves would otherwise
+  // routing (local consumer) and applyGroupedScans would otherwise
   // overwrite the type with kFixed and trip the root stage check.
   if (gatherRepartition_ == nullptr &&
       top.type != velox::core::StageType::kSingle) {
-    applyGroupedLeaves(top, groupedLeaves_->root);
+    applyGroupedScans(top, groupedScans_->root);
   }
 
   stages.push_back(std::move(top));
@@ -1150,7 +1136,7 @@ velox::core::PlanNodePtr ToVelox::makeOrderBy(
       nextId(), node->outputType(), exchangeSerdeKind_, node);
   makePredictionAndHistory(source.plan->id(), &op);
 
-  applyGroupedLeaves(source, groupedLeaves_->root);
+  applyGroupedScans(source, groupedScans_->root);
 
   auto merge = std::make_shared<velox::core::MergeExchangeNode>(
       nextId(), node->outputType(), keys, sortOrder, exchangeSerdeKind_);
@@ -1181,7 +1167,7 @@ velox::core::PlanNodePtr ToVelox::makeOffset(
       nextId(), input->outputType(), exchangeSerdeKind_, input);
   makePredictionAndHistory(source.plan->id(), &op);
 
-  applyGroupedLeaves(source, groupedLeaves_->root);
+  applyGroupedScans(source, groupedScans_->root);
 
   auto exchange = std::make_shared<velox::core::ExchangeNode>(
       nextId(), input->outputType(), exchangeSerdeKind_);
@@ -1232,7 +1218,7 @@ velox::core::PlanNodePtr ToVelox::makeLimit(
       nextId(), node->outputType(), exchangeSerdeKind_, node);
   makePredictionAndHistory(source.plan->id(), &op);
 
-  applyGroupedLeaves(source, groupedLeaves_->root);
+  applyGroupedScans(source, groupedScans_->root);
 
   auto exchange = std::make_shared<velox::core::ExchangeNode>(
       nextId(), node->outputType(), exchangeSerdeKind_);
@@ -2005,29 +1991,27 @@ velox::core::PlanNodePtr ToVelox::makeRepartition(
   auto source = newFragment();
   decideFragmentType(*repartition.input(), options_, source);
 
-  // Save the outer consumer's groupedLeaves (used to size our PartitionedOutput
+  // Save the outer consumer's groupedScans (used to size our PartitionedOutput
   // below) and set the inner recursion's consumer context to source's
-  // groupedLeaves. Restore after the recursion returns.
-  const GroupedLeaves* outerConsumerGroupedLeaves =
-      currentConsumerGroupedLeaves_;
-  static const GroupedLeaves kEmptyGroupedLeaves;
-  const GroupedLeaves* sourceGroupedLeaves = nullptr;
+  // groupedScans. Restore after the recursion returns.
+  const GroupedScans* outerConsumerGroupedScans = currentConsumerGroupedScans_;
+  static const GroupedScans kEmptyGroupedScans;
+  const GroupedScans* sourceGroupedScans = nullptr;
   if (&repartition == gatherRepartition_) {
     // Synthetic gather Repartition: not present in perRepartition
-    // because it was added after planning. Treat its source-side groupedLeaves
+    // because it was added after planning. Treat its source-side groupedScans
     // as the root's.
-    sourceGroupedLeaves = &groupedLeaves_->root;
+    sourceGroupedScans = &groupedScans_->root;
   } else {
-    auto it = groupedLeaves_->perRepartition.find(&repartition);
-    if (it != groupedLeaves_->perRepartition.end()) {
-      sourceGroupedLeaves = &it->second;
+    auto it = groupedScans_->perRepartition.find(&repartition);
+    if (it != groupedScans_->perRepartition.end()) {
+      sourceGroupedScans = &it->second;
     }
   }
-  currentConsumerGroupedLeaves_ = sourceGroupedLeaves != nullptr
-      ? sourceGroupedLeaves
-      : &kEmptyGroupedLeaves;
+  currentConsumerGroupedScans_ =
+      sourceGroupedScans != nullptr ? sourceGroupedScans : &kEmptyGroupedScans;
   auto sourcePlan = makeFragment(repartition.input(), source, stages);
-  currentConsumerGroupedLeaves_ = outerConsumerGroupedLeaves;
+  currentConsumerGroupedScans_ = outerConsumerGroupedScans;
 
   // TODO Figure out a cleaner solution to setting 'columns' for TableWrite.
   auto outputType = repartition.columns().empty()
@@ -2052,8 +2036,8 @@ velox::core::PlanNodePtr ToVelox::makeRepartition(
         nextId(), outputType, exchangeSerdeKind_, sourcePlan);
   } else {
     VELOX_CHECK_NE(0, keys.size());
-    const auto numPartitions = groupedLeavesWidth(
-        *outerConsumerGroupedLeaves, options_.maxRemotePartitions);
+    const auto numPartitions = groupedScansWidth(
+        *outerConsumerGroupedScans, options_.maxRemotePartitions);
     if (numPartitions == 1) {
       source.plan = velox::core::PartitionedOutputNode::single(
           nextId(), outputType, exchangeSerdeKind_, sourcePlan);
@@ -2079,17 +2063,12 @@ velox::core::PlanNodePtr ToVelox::makeRepartition(
         nextId(), outputType, exchangeSerdeKind_);
   }
 
-  // Map this Repartition to its consumer-side ExchangeNode id so any later
-  // groupedLeaves lookup that targets &repartition translates to exchange->id()
-  // for the consumer fragment's groupedNodes entry.
-  relationOpToNodeId_.insert_or_assign(&repartition, exchange->id());
-
-  // Apply the optimizer-side groupedLeaves for this Repartition's PRODUCER
+  // Apply the optimizer-side groupedScans for this Repartition's PRODUCER
   // fragment. The map was committed in Optimization at every make<Repartition>
   // and contains the per-leaf PartitionType map for the fragment ending in
   // this Repartition.
-  if (sourceGroupedLeaves != nullptr) {
-    applyGroupedLeaves(source, *sourceGroupedLeaves);
+  if (sourceGroupedScans != nullptr) {
+    applyGroupedScans(source, *sourceGroupedScans);
   }
 
   fragment.inputs.emplace_back(exchange->id(), source.id);

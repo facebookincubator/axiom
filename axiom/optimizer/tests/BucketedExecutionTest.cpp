@@ -77,31 +77,23 @@ class BucketedExecutionTest : public test::QueryTestBase,
   static void expectBucketedFragmentWithWidth(
       const MultiFragmentPlan& plan,
       int32_t expectedWidth,
-      int32_t expectedBucketedScans = -1,
-      int32_t expectedHashExchanges = -1) {
+      int32_t expectedBucketedScans = -1) {
     bool found = false;
     for (const auto& fragment : plan.stages()) {
-      const auto& groupedNodes = plan.scans(fragment.id).groupedNodes;
-      if (groupedNodes.empty()) {
+      const auto& groupedScans = plan.scans(fragment.id).groupedScans;
+      if (groupedScans.empty()) {
         continue;
       }
       EXPECT_EQ(fragment.type, velox::core::StageType::kFixed);
       ASSERT_TRUE(fragment.numRemotePartitions.has_value());
       EXPECT_EQ(*fragment.numRemotePartitions, expectedWidth);
       int32_t bucketedScans = 0;
-      int32_t hashExchanges = 0;
-      for (const auto& [_, partitionType] : groupedNodes) {
-        if (partitionType == nullptr) {
-          ++hashExchanges;
-        } else {
-          ++bucketedScans;
-        }
+      for (const auto& [_, partitionType] : groupedScans) {
+        EXPECT_TRUE(partitionType != nullptr);
+        ++bucketedScans;
       }
       if (expectedBucketedScans >= 0) {
         EXPECT_EQ(bucketedScans, expectedBucketedScans);
-      }
-      if (expectedHashExchanges >= 0) {
-        EXPECT_EQ(hashExchanges, expectedHashExchanges);
       }
       found = true;
     }
@@ -244,7 +236,7 @@ TEST_P(BucketedExecutionTest, join) {
           .hashJoinInner(
               matchScan("j_unbucketed").aliases({"jid"}).shuffle({"jid"}))
           .projectIf(useV2_)
-          .fragment({.width = 4, .bucketedScans = 1, .bucketedExchanges = 1})
+          .fragment({.width = 4, .bucketedScans = 1})
           .gather()
           .build());
 }
@@ -282,7 +274,7 @@ TEST_P(BucketedExecutionTest, joinChoosesBucketing) {
                   .finalAggregation({"id"}, {})
                   .shuffle({"id"}),
               {.keys = {{"customer_id = id"}}})
-          .fragment({.width = 4, .bucketedScans = 1, .bucketedExchanges = 1})
+          .fragment({.width = 4, .bucketedScans = 1})
           .gather()
           .build());
 }
@@ -762,7 +754,7 @@ TEST_P(BucketedExecutionTest, mixedJoinOneBucketed) {
       matchScan("m_orders")
           .hashJoinInner(
               matchScan("m_extras").aliases({"mcid"}).shuffle({"mcid"}))
-          .fragment({.width = 4, .bucketedScans = 1, .bucketedExchanges = 1})
+          .fragment({.width = 4, .bucketedScans = 1})
           .gather()
           .project()
           .build());
@@ -784,7 +776,7 @@ TEST_P(BucketedExecutionTest, mixedJoinTwoBucketedOneNot) {
           .hashJoinInner(matchScan("m2_orders"))
           .hashJoinInner(
               matchScan("m2_extras").aliases({"m2cid"}).shuffle({"m2cid"}))
-          .fragment({.width = 4, .bucketedScans = 2, .bucketedExchanges = 1})
+          .fragment({.width = 4, .bucketedScans = 2})
           .gather()
           .project()
           .build());
@@ -806,7 +798,7 @@ TEST_P(BucketedExecutionTest, mixedJoinOneBucketedTwoNot) {
               matchScan("m3_extras1").aliases({"e1cid"}).shuffle({"e1cid"}))
           .hashJoinInner(
               matchScan("m3_extras2").aliases({"e2cid"}).shuffle({"e2cid"}))
-          .fragment({.width = 4, .bucketedScans = 1, .bucketedExchanges = 2})
+          .fragment({.width = 4, .bucketedScans = 1})
           .gather()
           .project()
           .build());
@@ -867,7 +859,7 @@ TEST_P(BucketedExecutionTest, threeWayCoBucketed) {
       matchScan("tw_a")
           .hashJoinInner(matchScan("tw_b"))
           .hashJoinInner(matchScan("tw_c"))
-          .fragment({.width = 4, .bucketedScans = 3, .bucketedExchanges = 0})
+          .fragment({.width = 4, .bucketedScans = 3})
           .gather()
           .project()
           .build());
@@ -1014,7 +1006,7 @@ TEST_P(BucketedExecutionTest, bucketedAggThenBucketedJoin) {
                              .localPartition({"customer_id"})
                              .finalAggregation())
           .projectIf(!useV2_)
-          .fragment({.width = 4, .bucketedScans = 2, .bucketedExchanges = 0})
+          .fragment({.width = 4, .bucketedScans = 2})
           .gather()
           .build());
 }
@@ -1078,7 +1070,7 @@ TEST_P(BucketedExecutionTest, fullJoinCoBucketed) {
                 matchScan("u_mismatch").shuffle({"u_k"}),
                 {.keys = {{"t_k = u_k", "t_j = u_j"}}})
             .project({"coalesce(t_k, u_k) as k"})
-            .fragment({.width = 4, .bucketedScans = 1, .bucketedExchanges = 1})
+            .fragment({.width = 4, .bucketedScans = 1})
             .gather()
             .build());
   }
@@ -1111,7 +1103,7 @@ TEST_P(BucketedExecutionTest, fullJoinCoBucketed) {
             .partialAggregation({"k"}, {"count(*) as cnt"})
             .localPartition({"k"})
             .finalAggregation({"k"}, {"count(cnt) as cnt"})
-            .fragment({.width = 4, .bucketedScans = 1, .bucketedExchanges = 1})
+            .fragment({.width = 4, .bucketedScans = 1})
             .gather()
             .build());
   }
@@ -1137,7 +1129,7 @@ TEST_P(BucketedExecutionTest, bucketedAggThenBroadcastJoin) {
             .finalAggregation()
             .hashJoinInner(
                 matchScan("bc_dim").aliases({"bcid"}).shuffle({"bcid"}))
-            .fragment({.width = 4, .bucketedScans = 1, .bucketedExchanges = 1})
+            .fragment({.width = 4, .bucketedScans = 1})
             .gather()
             .build());
   } else {
@@ -1263,7 +1255,7 @@ TEST_P(BucketedExecutionTest, incompatibleBucketingOnManyWorkers) {
                                .aliases({"customer_id"})
                                .shuffle({"customer_id"}))
             .project()
-            .fragment({.width = 4, .bucketedScans = 1, .bucketedExchanges = 1})
+            .fragment({.width = 4, .bucketedScans = 1})
             .gather()
             .build());
   }
@@ -1327,7 +1319,7 @@ TEST_P(BucketedExecutionTest, joinKeysMustCorrespondToBucketing) {
               matchScan("jk_u").aliases({"k_0", "j_1", "v_2"}).shuffle({"k_0"}),
               {.keys = {{"k = k_0", "j = j_1"}}})
           .project({"v as a_v", "v_2 as b_v"})
-          .fragment({.width = 4, .bucketedScans = 1, .bucketedExchanges = 1})
+          .fragment({.width = 4, .bucketedScans = 1})
           .gather()
           .build());
 }
@@ -1362,7 +1354,7 @@ TEST_P(BucketedExecutionTest, joinKeepsBucketedSide) {
           .shuffle({"a"})
           .hashJoinInner(matchScan("mixed_w"), {.keys = {{"a = k"}}})
           .project({"a", "a as b", "a as k"})
-          .fragment({.width = 4, .bucketedScans = 1, .bucketedExchanges = 1})
+          .fragment({.width = 4, .bucketedScans = 1})
           .gather()
           .build());
 }

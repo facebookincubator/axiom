@@ -170,13 +170,13 @@ struct NextJoin {
       PlanCost cost,
       PlanObjectSet placed,
       PlanObjectSet columns,
-      GroupedLeaves currentGroupedLeaves)
+      GroupedScans currentGroupedScans)
       : candidate{candidate},
         plan{std::move(plan)},
         cost{std::move(cost)},
         placed{std::move(placed)},
         columns{std::move(columns)},
-        currentGroupedLeaves{std::move(currentGroupedLeaves)} {}
+        currentGroupedScans{std::move(currentGroupedScans)} {}
 
   const JoinCandidate* candidate;
   RelationOpPtr plan;
@@ -184,10 +184,10 @@ struct NextJoin {
   PlanObjectSet placed;
   PlanObjectSet columns;
 
-  /// Frozen copy of PlanState::currentGroupedLeaves_ at the time addNextJoin
+  /// Frozen copy of PlanState::currentGroupedScans_ at the time addNextJoin
   /// captured this candidate. Restored alongside placed/columns/cost when
   /// tryNextJoins iterates candidates.
-  GroupedLeaves currentGroupedLeaves;
+  GroupedScans currentGroupedScans;
 
   /// If true, only 'other' should be tried. Use to compare equivalent joins
   /// with different join method or partitioning.
@@ -337,13 +337,13 @@ struct PlanState {
   ExprCP toColumn(ExprCP expr) const;
 
   /// Read-only access to the current fragment's per-leaf PartitionType map.
-  const GroupedLeaves& currentGroupedLeaves() const {
-    return currentGroupedLeaves_;
+  const GroupedScans& currentGroupedScans() const {
+    return currentGroupedScans_;
   }
 
   /// Mutable access for in-place updates at scan / join / Repartition sites.
-  GroupedLeaves& mutableCurrentGroupedLeaves() {
-    return currentGroupedLeaves_;
+  GroupedScans& mutableCurrentGroupedScans() {
+    return currentGroupedScans_;
   }
 
   /// True when this PlanState should plan with the greedy join-order
@@ -382,7 +382,7 @@ struct PlanState {
   // Per-leaf PartitionType map for the fragment containing the current top
   // operator. Updated as scans are placed (insert), as joins fold copartition
   // (per-leaf coarsening), and as Repartitions are inserted (snapshot+reset).
-  GroupedLeaves currentGroupedLeaves_;
+  GroupedScans currentGroupedScans_;
 
   const bool greedyJoinOrder_;
 };
@@ -401,7 +401,7 @@ struct PlanStateSaver {
   PlanObjectSet columns;
   PlanCost cost;
   folly::F14FastMap<ExprCP, ExprCP> exprToColumn;
-  GroupedLeaves currentGroupedLeaves;
+  GroupedScans currentGroupedScans;
   size_t numDebugPlacedTables{0};
 
  private:

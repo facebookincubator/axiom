@@ -36,13 +36,13 @@ struct OutputColumnNameMapping {
 };
 
 /// Per-fragment leaf-PartitionType maps produced by the optimizer and consumed
-/// by ToVelox to populate FragmentScans::groupedNodes.
-struct GroupedLeavesBundle {
+/// by ToVelox to populate FragmentScans::groupedScans.
+struct GroupedScansBundle {
   /// One entry per Repartition (fragment boundary).
-  folly::F14FastMap<const Repartition*, GroupedLeaves> perRepartition;
+  folly::F14FastMap<const Repartition*, GroupedScans> perRepartition;
 
   /// For the root fragment, captured after planning completes.
-  GroupedLeaves root;
+  GroupedScans root;
 };
 
 class ToVelox {
@@ -54,12 +54,12 @@ class ToVelox {
   /// Converts physical plan (a tree of RelationOp) to an executable
   /// multi-fragment Velox plan. If outputNames is non-empty, adds a
   /// final projection to rename or reorder output columns. Pass {} for
-  /// 'groupedLeaves' on plans that don't use bucketed execution.
+  /// 'groupedScans' on plans that don't use bucketed execution.
   PlanAndStats toVeloxPlan(
       RelationOpPtr plan,
       const MultiFragmentPlan::Options& options,
       const std::vector<OutputColumnNameMapping>& outputNames,
-      const GroupedLeavesBundle& groupedLeaves);
+      const GroupedScansBundle& groupedScans);
 
   /// Per-leaf-table data produced by filterUpdated().
   struct LeafTableData {
@@ -408,33 +408,33 @@ class ToVelox {
   // TableWriteMerge(kFinal) after the gather exchange.
   std::optional<velox::core::ColumnStatsSpec> finalMergeSpec_;
 
-  // Translates 'groupedLeaves' (keyed by const RelationOp*) into entries in
-  // 'fragment's groupedNodes (keyed by Velox PlanNodeId) using
-  // 'relationOpToNodeId_'. After translation, if any non-null PartitionType
-  // entry is present, sets fragment.type = kFixed and
+  // Translates 'groupedScans' (keyed by const RelationOp*) into entries in
+  // 'fragment's groupedScans (keyed by Velox PlanNodeId) using
+  // 'relationOpToNodeId_'. After translation, if 'groupedScans' is
+  // non-empty, sets fragment.type = kFixed and
   // fragment.numRemotePartitions = numPartitions().
-  void applyGroupedLeaves(
+  void applyGroupedScans(
       velox::core::Stage& fragment,
-      const GroupedLeaves& groupedLeaves);
+      const GroupedScans& groupedScans);
 
   // RelationOp identity → minted Velox PlanNodeId. Cleared at the top of
   // toVeloxPlan.
   folly::F14FastMap<const RelationOp*, velox::core::PlanNodeId>
       relationOpToNodeId_;
 
-  // GroupedLeaves of the fragment consuming the Repartition currently being
+  // GroupedScans of the fragment consuming the Repartition currently being
   // emitted; read to size that Repartition's PartitionedOutputNode.
   // Saved/restored across nested makeRepartition calls.
-  const GroupedLeaves* currentConsumerGroupedLeaves_{nullptr};
+  const GroupedScans* currentConsumerGroupedScans_{nullptr};
 
   // Per-call bundle of optimizer-produced grouped-leaf maps. Set at the top
   // of toVeloxPlan from the explicit parameter; cleared on exit.
-  const GroupedLeavesBundle* groupedLeaves_{nullptr};
+  const GroupedScansBundle* groupedScans_{nullptr};
 
   // The synthetic gather Repartition that addGather inserts at the top of
   // the plan tree, when applicable. Set by toVeloxPlan. makeRepartition
-  // treats this as carrying the same GroupedLeaves as the root fragment;
-  // it is not present in groupedLeaves_->perRepartition because
+  // treats this as carrying the same GroupedScans as the root fragment;
+  // it is not present in groupedScans_->perRepartition because
   // it was not in the plan at optimization time.
   const Repartition* gatherRepartition_{nullptr};
 };

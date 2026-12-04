@@ -973,8 +973,8 @@ void LocalRunner::makeStages(
       const auto& fragmentScans = plan_->scans(fragment.id);
       for (const auto& scan : scans) {
         std::shared_ptr<connector::PartitionType> partitionType;
-        if (auto it = fragmentScans.groupedNodes.find(scan->id());
-            it != fragmentScans.groupedNodes.end()) {
+        if (auto it = fragmentScans.groupedScans.find(scan->id());
+            it != fragmentScans.groupedScans.end()) {
           partitionType = it->second;
         }
         std::optional<double> samplePercentage;
