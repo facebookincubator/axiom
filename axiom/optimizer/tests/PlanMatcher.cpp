@@ -3612,7 +3612,7 @@ PlanMatcherBuilder& PlanMatcherBuilder::bucketed() {
       matcher_,
       [](const Stage& /*fragment*/,
          const axiom::optimizer::FragmentScans& scans) {
-        EXPECT_FALSE(scans.groupedNodes.empty())
+        EXPECT_FALSE(scans.groupedScans.empty())
             << "fragment does not run grouped";
       });
   return *this;
@@ -3624,8 +3624,8 @@ PlanMatcherBuilder& PlanMatcherBuilder::notBucketed() {
       matcher_,
       [](const Stage& /*fragment*/,
          const axiom::optimizer::FragmentScans& scans) {
-        EXPECT_TRUE(scans.groupedNodes.empty())
-            << "fragment runs grouped over " << scans.groupedNodes.size()
+        EXPECT_TRUE(scans.groupedScans.empty())
+            << "fragment runs grouped over " << scans.groupedScans.size()
             << " nodes";
       });
   return *this;
@@ -3648,39 +3648,24 @@ PlanMatcherBuilder& PlanMatcherBuilder::fragment(FragmentDetails details) {
           EXPECT_EQ(*fragment.numRemotePartitions, details.width.value())
               << "fragment numRemotePartitions";
         }
-        if (!details.bucketedScans.has_value() &&
-            !details.bucketedExchanges.has_value()) {
+        if (!details.bucketedScans.has_value()) {
           return;
         }
         int32_t scans = 0;
-        int32_t exchanges = 0;
-        for (const auto& [nodeId, partitionType] : fragmentScans.groupedNodes) {
+        for (const auto& [nodeId, partitionType] : fragmentScans.groupedScans) {
           const auto* node =
               velox::core::PlanNode::findNodeById(fragment.plan.get(), nodeId);
           ASSERT_TRUE(node != nullptr)
-              << "grouped leaf " << nodeId << " is not in this fragment";
-          if (partitionType != nullptr) {
-            ++scans;
-            EXPECT_TRUE(
-                dynamic_cast<const velox::core::TableScanNode*>(node) !=
-                nullptr)
-                << "grouped leaf " << nodeId << " is a " << node->name()
-                << ", not a scan";
-          } else {
-            ++exchanges;
-            EXPECT_TRUE(
-                dynamic_cast<const velox::core::ExchangeNode*>(node) != nullptr)
-                << "grouped leaf " << nodeId << " is a " << node->name()
-                << ", not an exchange";
-          }
+              << "grouped scan " << nodeId << " is not in this fragment";
+          ++scans;
+          EXPECT_TRUE(
+              dynamic_cast<const velox::core::TableScanNode*>(node) != nullptr)
+              << "grouped scan " << nodeId << " is a " << node->name()
+              << ", not a scan";
+          EXPECT_TRUE(partitionType != nullptr)
+              << "grouped scan " << nodeId << " has no PartitionType";
         }
-        if (details.bucketedScans.has_value()) {
-          EXPECT_EQ(scans, details.bucketedScans.value()) << "bucketed scans";
-        }
-        if (details.bucketedExchanges.has_value()) {
-          EXPECT_EQ(exchanges, details.bucketedExchanges.value())
-              << "bucketed exchanges";
-        }
+        EXPECT_EQ(scans, details.bucketedScans.value()) << "bucketed scans";
       });
   return *this;
 }
