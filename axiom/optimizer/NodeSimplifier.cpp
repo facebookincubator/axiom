@@ -854,6 +854,33 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
 }
 
 NodeSimplifier::SimplifiedNode NodeSimplifier::make(
+    Observe::Key key,
+    SimplifiedNode input) {
+  // Keeps the output columns whose substitution is a column. Other
+  // substitutions stay visible above.
+  PlanObjectSet outputs;
+  for (ColumnCP column : key.outputColumns) {
+    ExprCP replacement = input.substitutions.apply(column, exprs_);
+    if (replacement->isColumn()) {
+      outputs.add(replacement);
+    }
+  }
+  key.input = materialize(input);
+  key.aggregates = input.substitutions.apply(key.aggregates, exprs_, builder_);
+  key.outputColumns.clear();
+  for (ColumnCP column : key.input->outputColumns()) {
+    if (outputs.contains(column)) {
+      key.outputColumns.push_back(column);
+    }
+  }
+  NodeCP output = builder_.make<Observe>(std::move(key));
+  input.substitutions =
+      visibleSubstitutions(std::move(input.substitutions), output);
+  input.node = output;
+  return input;
+}
+
+NodeSimplifier::SimplifiedNode NodeSimplifier::make(
     EnforceDistinct::Key key,
     SimplifiedNode input) {
   if (input.empty()) {

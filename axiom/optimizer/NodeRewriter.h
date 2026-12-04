@@ -102,6 +102,8 @@ class NodeRewriter {
         return rewriteAssignUniqueId(node->as<AssignUniqueId>(), context);
       case NodeType::kEnforceDistinct:
         return rewriteEnforceDistinct(node->as<EnforceDistinct>(), context);
+      case NodeType::kObserve:
+        return rewriteObserve(node->as<Observe>(), context);
       case NodeType::kExchange:
         return rewriteExchange(node->as<Exchange>(), context);
       case NodeType::kTableWrite:
@@ -446,6 +448,16 @@ class NodeRewriter {
     }
     return builder_.template make<EnforceDistinct>(
         {newInput, node->distinctKeys(), node->errorMessage()});
+  }
+
+  virtual NodeCP rewriteObserve(const Observe* node, TContext& context) {
+    NodeCP newInput = rewrite(node->input(), context);
+    if (newInput == node->input()) {
+      return node;
+    }
+    auto key = node->key();
+    key.input = newInput;
+    return builder_.template make<Observe>(std::move(key));
   }
 
   virtual NodeCP rewriteExchange(const Exchange* node, TContext& context) {

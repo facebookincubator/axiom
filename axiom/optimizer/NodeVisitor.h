@@ -70,6 +70,8 @@ class NodeVisitor {
       const = 0;
   virtual void visit(const EnforceDistinct& node, NodeVisitorContext& context)
       const = 0;
+  virtual void visit(const Observe& node, NodeVisitorContext& context)
+      const = 0;
   virtual void visit(const Exchange& node, NodeVisitorContext& context)
       const = 0;
   virtual void visit(const TableWrite& node, NodeVisitorContext& context)

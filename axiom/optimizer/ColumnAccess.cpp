@@ -479,6 +479,13 @@ class Collector : public NodeVisitor {
     addAll(context, node.distinctKeys());
   }
 
+  void visit(const Observe& node, NodeVisitorContext& context) const override {
+    auto& access = accessOf(context);
+    for (const auto* call : node.aggregates()) {
+      access.add(call);
+    }
+  }
+
   void visit(const Exchange& node, NodeVisitorContext& context) const override {
     addAll(context, node.partitioning().keys);
     addAll(context, node.partitioning().orderKeys);

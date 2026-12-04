@@ -490,6 +490,13 @@ class EmptyScanSimplifier : public NodeRewriter<SimplifiedNodeContext> {
     });
   }
 
+  NodeCP rewriteObserve(const Observe* node, SimplifiedNodeContext& context)
+      override {
+    return unary(node, context, [&](auto input) {
+      return simplifier_.make(node->key(), std::move(input));
+    });
+  }
+
   NodeCP rewriteExchange(
       const Exchange* /*node*/,
       SimplifiedNodeContext& /*context*/) override {

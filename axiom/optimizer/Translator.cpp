@@ -421,6 +421,7 @@ TranslatePass::Result Translator::run(const lp::LogicalPlanNode& plan) {
       std::move(outputNames),
       connectorPushdownSupported_,
       hasRepeat_,
+      std::move(observes_),
   };
 }
 
@@ -776,6 +777,8 @@ Translated Translator::translateNode(
       return translateSort(*node.as<lp::SortNode>(), required);
     case lp::NodeKind::kSample:
       return translateSample(*node.as<lp::SampleNode>(), required);
+    case lp::NodeKind::kObserve:
+      return translateObserve(*node.as<lp::ObserveNode>(), required);
     case lp::NodeKind::kAggregate:
       return translateAggregate(*node.as<lp::AggregateNode>(), required);
     case lp::NodeKind::kValues:
@@ -1530,11 +1533,6 @@ NodeCP Translator::maybeWrapInWindow(
 Translated Translator::translateLimit(
     const lp::LimitNode& limit,
     const LpNameSet& required) {
-  if (limit.count() == 0) {
-    // LIMIT 0 returns no rows. Skip translating the input entirely and
-    // replace with an empty `Values` carrying the same schema.
-    return makeEmptyResult(*limit.outputType());
-  }
   // Limit is a pass-through with no expressions of its own.
   Translated input = translateNode(*limit.onlyInput(), required);
   auto simplified = nodeSimplifier_.make(
@@ -1782,11 +1780,10 @@ Translated Translator::translateSample(
   if (percentage == 100) {
     return translateNode(*sample.onlyInput(), required);
   }
+  Translated input = translateNode(*sample.onlyInput(), required);
   if (percentage == 0) {
     return makeEmptyResult(*sample.outputType());
   }
-
-  Translated input = translateNode(*sample.onlyInput(), required);
 
   switch (sample.sampleMethod()) {
     case lp::SampleNode::SampleMethod::kSystem: {
@@ -1888,6 +1885,60 @@ ColumnCP Translator::groupingKeyOutput(
   return key->is(PlanType::kColumnExpr)
       ? key->as<Column>()
       : columnForSymbol(toName(name), key->value());
+}
+
+Translated Translator::translateObserve(
+    const lp::ObserveNode& observe,
+    const LpNameSet& required) {
+  VELOX_USER_CHECK(
+      observationNames_.insert(observe.name()).second,
+      "Duplicate observation name: {}",
+      observe.name());
+  LpNameSet childRequired = required;
+  for (const auto& aggregate : observe.aggregates()) {
+    collectUsedNames(*aggregate, childRequired);
+  }
+  Translated input = translateNode(*observe.onlyInput(), childRequired);
+
+  NodeCP currentInput = input.node;
+  AggregateCallVector aggregates;
+  ColumnVector aggregateColumns;
+  Scope aggregateScope;
+  for (size_t i = 0; i < observe.aggregates().size(); ++i) {
+    const auto& aggregateExpr = *observe.aggregates()[i];
+    const optimizer::Aggregate* aggregateCall{nullptr};
+    currentInput = withLiftTarget(currentInput, [&](LiftTarget& target) {
+      aggregateCall = toAggregateCall(aggregateExpr, input.scope, &target);
+    });
+    const auto& aggregateName = observe.aggregateNames()[i];
+    auto* column =
+        columnForSymbol(toName(aggregateName), aggregateCall->value());
+    aggregates.push_back(aggregateCall);
+    aggregateColumns.push_back(column);
+    aggregateScope[aggregateName] = column;
+  }
+
+  ExprVector values;
+  QGVector<Name> valueNames;
+  for (size_t i = 0; i < observe.values().size(); ++i) {
+    values.push_back(translateExpr(
+        *observe.values()[i], aggregateScope, /*liftTarget=*/nullptr));
+    valueNames.push_back(toName(observe.valueNames()[i]));
+  }
+
+  auto simplified = nodeSimplifier_.make(
+      Observe::Key{
+          .input = currentInput,
+          .name = toName(observe.name()),
+          .aggregates = std::move(aggregates),
+          .aggregateColumns = std::move(aggregateColumns),
+          .values = std::move(values),
+          .valueNames = std::move(valueNames),
+          .outputColumns = currentInput->outputColumns()},
+      {currentInput, {}});
+  observes_.push_back(simplified.node->as<Observe>());
+  applySubstitutions(simplified.substitutions, input.scope);
+  return {nodeSimplifier_.materialize(simplified), std::move(input.scope)};
 }
 
 Translated Translator::translateAggregate(

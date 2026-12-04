@@ -167,6 +167,8 @@ class LocalRunner : public Runner,
     return state_;
   }
 
+  ObservedValues observedValues() const override;
+
  protected:
   // Cancels local tasks and reaps split generation, final stats, and pools.
   folly::coro::Task<void> co_cleanupImpl() override;
@@ -214,6 +216,10 @@ class LocalRunner : public Runner,
   // Creates coordinator hooks when any fragment contains a fixed point.
   const velox::exec::FixedPointOptions* prepareFixedPointOptions();
 
+  // Returns the tasks' onObserved callback, which keeps copies of the partial
+  // rows in observedPartials_.
+  velox::exec::Task::ObservedCallback observedCallback();
+
   void start();
 
   void makeStages(const std::shared_ptr<velox::exec::Task>& lastStageTask);
@@ -257,6 +263,12 @@ class LocalRunner : public Runner,
   // stats() report final stats after the tasks have been torn down.
   std::optional<std::vector<velox::exec::TaskStats>> finalStats_;
   std::exception_ptr error_;
+  // The partial rows the plan's ObserveNodes handed over, by node id. Copies
+  // in params_.outputPool.
+  folly::Synchronized<folly::F14FastMap<
+      velox::core::PlanNodeId,
+      std::vector<velox::RowVectorPtr>>>
+      observedPartials_;
   std::shared_ptr<SplitSourceFactory> splitSourceFactory_;
   // Base directory for task spill files. Empty disables spilling.
   std::string baseSpillDirectory_;

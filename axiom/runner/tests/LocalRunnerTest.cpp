@@ -271,6 +271,10 @@ class BlockingRunner : public Runner {
     return state_;
   }
 
+  ObservedValues observedValues() const override {
+    VELOX_UNREACHABLE();
+  }
+
  private:
   // Signals when the result pull starts waiting for cancellation.
   folly::coro::Baton* pending_{nullptr};
@@ -319,6 +323,10 @@ class ControlledTerminalRunner : public Runner {
 
   State state() const override {
     return state_;
+  }
+
+  ObservedValues observedValues() const override {
+    VELOX_UNREACHABLE();
   }
 
  private:

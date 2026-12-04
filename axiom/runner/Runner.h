@@ -20,11 +20,13 @@
 #include <functional>
 #include <memory>
 
+#include <folly/container/F14Map.h>
 #include <folly/coro/AsyncGenerator.h>
 #include <folly/coro/Task.h>
 
 #include "axiom/common/Enums.h"
 #include "velox/exec/TaskStats.h"
+#include "velox/type/Variant.h"
 
 namespace facebook::velox::core {
 struct Stage;
@@ -59,6 +61,11 @@ class Runner {
   enum class State { kInitialized, kRunning, kFinished, kError, kCancelled };
 
   AXIOM_DECLARE_EMBEDDED_ENUM_NAME(State);
+
+  /// The values of each observation of a plan, by name, in the order of the
+  /// observation's values.
+  using ObservedValues =
+      folly::F14FastMap<std::string, std::vector<velox::Variant>>;
 
   virtual ~Runner() = default;
 
@@ -101,6 +108,11 @@ class Runner {
 
   /// Returns the state of execution.
   virtual State state() const = 0;
+
+  /// Returns the values of each observation of the plan (see
+  /// optimizer::Observation), merged from the partial rows of all its tasks
+  /// and drivers. Call after the results have been read to the end.
+  virtual ObservedValues observedValues() const = 0;
 
   /// Synchronous convenience that drives `execute()` to completion and invokes
   /// `onBatch` for each result batch. An `onBatch` exception stops the

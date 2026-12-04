@@ -45,6 +45,7 @@ const auto& nodeKindNames() {
       {NodeKind::kLateralJoin, "LATERAL_JOIN"},
       {NodeKind::kGraphMatch, "GRAPH_MATCH"},
       {NodeKind::kVectorSearch, "VECTOR_SEARCH"},
+      {NodeKind::kObserve, "OBSERVE"},
   };
   return kNames;
 }
@@ -130,6 +131,14 @@ class SubqueryPlanVisitor : public PlanNodeVisitor {
   void visit(const SampleNode& node, PlanNodeVisitorContext& context)
       const override {
     visitExpression(*node.percentage(), context);
+  }
+
+  void visit(const ObserveNode& node, PlanNodeVisitorContext& context)
+      const override {
+    for (const auto& aggregate : node.aggregates()) {
+      visitExpression(*aggregate, context);
+    }
+    visitExpressions(node.values(), context);
   }
 
   void visit(const OutputNode& node, PlanNodeVisitorContext& context)
@@ -257,6 +266,20 @@ std::vector<ExprPtr> deserializeExprs(
   return result;
 }
 
+// Deserializes the aggregates in 'fieldName'.
+std::vector<AggregateExprPtr> deserializeAggregates(
+    const folly::dynamic& obj,
+    const std::string& fieldName,
+    void* context) {
+  std::vector<AggregateExprPtr> result;
+  for (auto& expr : deserializeExprs(obj, fieldName, context)) {
+    auto aggregate = std::dynamic_pointer_cast<const AggregateExpr>(expr);
+    VELOX_CHECK_NOT_NULL(aggregate, "Expected an aggregate: {}", fieldName);
+    result.push_back(std::move(aggregate));
+  }
+  return result;
+}
+
 /// Helper to deserialize a vector of strings.
 std::vector<std::string> deserializeStringVector(
     const folly::dynamic& obj,
@@ -354,6 +377,7 @@ void LogicalPlanNode::registerSerDe() {
   registry.Register("LogicalUnnestNode", UnnestNode::create);
   registry.Register("LogicalTableWriteNode", TableWriteNode::create);
   registry.Register("LogicalSampleNode", SampleNode::create);
+  registry.Register("LogicalObserveNode", ObserveNode::create);
   registry.Register("LogicalOutputNode", OutputNode::create);
   registry.Register("LogicalFixedPointNode", FixedPointNode::create);
   registry.Register(
@@ -550,14 +574,7 @@ LogicalPlanNodePtr AggregateNode::create(
     }
   }
 
-  std::vector<AggregateExprPtr> aggregates;
-  if (obj.count("aggregates")) {
-    for (const auto& e : obj["aggregates"]) {
-      aggregates.push_back(
-          std::dynamic_pointer_cast<const AggregateExpr>(
-              deserializeExpr(e, context)));
-    }
-  }
+  auto aggregates = deserializeAggregates(obj, "aggregates", context);
 
   return std::make_shared<AggregateNode>(
       obj["id"].asString(),
@@ -1535,6 +1552,99 @@ bool SampleNode::equalTo(const LogicalPlanNode& other) const {
   const auto* rhs = other.as<SampleNode>();
   return sampleMethod_ == rhs->sampleMethod_ &&
       *percentage_ == *rhs->percentage_;
+}
+
+ObserveNode::ObserveNode(
+    std::string id,
+    const LogicalPlanNodePtr& input,
+    std::string name,
+    std::vector<AggregateExprPtr> aggregates,
+    std::vector<std::string> aggregateNames,
+    std::vector<ExprPtr> values,
+    std::vector<std::string> valueNames)
+    : LogicalPlanNode{NodeKind::kObserve, std::move(id), {input}, input->outputType()},
+      name_{std::move(name)},
+      aggregates_{std::move(aggregates)},
+      aggregateNames_{std::move(aggregateNames)},
+      values_{std::move(values)},
+      valueNames_{std::move(valueNames)} {
+  VELOX_USER_CHECK(!name_.empty(), "Observation name must not be empty");
+  VELOX_USER_CHECK_GT(
+      aggregates_.size(), 0, "Observation must have aggregates: {}", name_);
+  VELOX_USER_CHECK_EQ(
+      aggregates_.size(),
+      aggregateNames_.size(),
+      "Observation must name each aggregate: {}",
+      name_);
+  VELOX_USER_CHECK_GT(
+      values_.size(), 0, "Observation must have values: {}", name_);
+  VELOX_USER_CHECK_EQ(
+      values_.size(),
+      valueNames_.size(),
+      "Observation must name each value: {}",
+      name_);
+  folly::F14FastSet<std::string_view> uniqueNames;
+  for (const auto& valueName : valueNames_) {
+    VELOX_USER_CHECK(
+        uniqueNames.insert(valueName).second,
+        "Observation value names must be unique: {}",
+        valueName);
+  }
+  for (const auto& aggregate : aggregates_) {
+    VELOX_USER_CHECK(
+        !aggregate->isDistinct(),
+        "DISTINCT is not supported in observed aggregates: {}",
+        aggregate->toString());
+    VELOX_USER_CHECK(
+        aggregate->ordering().empty(),
+        "ORDER BY is not supported in observed aggregates: {}",
+        aggregate->toString());
+  }
+}
+
+folly::dynamic ObserveNode::serialize() const {
+  auto obj = serializeBase("LogicalObserveNode");
+  obj["observationName"] = name_;
+  obj["aggregates"] = serializeVector(
+      aggregates_,
+      [](const AggregateExprPtr& aggregate) { return aggregate->serialize(); });
+  obj["aggregateNames"] = serializeVector(
+      aggregateNames_, [](const std::string& name) { return name; });
+  obj["values"] = serializeVector(
+      values_, [](const ExprPtr& value) { return value->serialize(); });
+  obj["valueNames"] = serializeVector(
+      valueNames_, [](const std::string& name) { return name; });
+  return obj;
+}
+
+// static
+LogicalPlanNodePtr ObserveNode::create(
+    const folly::dynamic& obj,
+    void* context) {
+  auto inputs = deserializeNodeInputs(obj, context);
+  VELOX_CHECK_EQ(inputs.size(), 1);
+  return std::make_shared<ObserveNode>(
+      obj["id"].asString(),
+      inputs[0],
+      obj["observationName"].asString(),
+      deserializeAggregates(obj, "aggregates", context),
+      deserializeStringVector(obj, "aggregateNames"),
+      deserializeExprs(obj, "values", context),
+      deserializeStringVector(obj, "valueNames"));
+}
+
+void ObserveNode::accept(
+    const PlanNodeVisitor& visitor,
+    PlanNodeVisitorContext& context) const {
+  visitor.visit(*this, context);
+}
+
+bool ObserveNode::equalTo(const LogicalPlanNode& other) const {
+  const auto* rhs = other.as<ObserveNode>();
+  return name_ == rhs->name_ && aggregateNames_ == rhs->aggregateNames_ &&
+      valueNames_ == rhs->valueNames_ &&
+      Expr::equalExprVectors(aggregates_, rhs->aggregates_) &&
+      Expr::equalExprVectors(values_, rhs->values_);
 }
 
 namespace {

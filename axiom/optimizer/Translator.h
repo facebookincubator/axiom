@@ -289,6 +289,10 @@ class Translator {
       const logical_plan::SampleNode& sample,
       const LpNameSet& required);
 
+  Translated translateObserve(
+      const logical_plan::ObserveNode& observe,
+      const LpNameSet& required);
+
   // Returns the constant sample percentage (in [0, 100]) of a SampleNode.
   double extractSamplePercentage(const logical_plan::Expr& percentage);
 
@@ -788,6 +792,13 @@ class Translator {
 
   // True while translating a plan already in 'translatedPlans_'.
   bool translatingDuplicate_{false};
+
+  // Names of the observations translated so far. The query returns each
+  // observation's values by its name.
+  folly::F14FastSet<std::string> observationNames_;
+
+  // The Observe nodes translated so far.
+  std::vector<const Observe*> observes_;
 
   // Result column of every inference call already lifted, so a call appearing
   // more than once is evaluated once. A column is reusable only where the

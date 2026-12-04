@@ -261,6 +261,9 @@ class Optimizer {
   ColumnVector outputColumns_;
   std::vector<std::string> outputNames_;
 
+  // The plan's Observe nodes, as the translate pass made them.
+  std::vector<const Observe*> observes_;
+
   // The options physical planning ran under, with the worker count the
   // optimizer chose. `optimize` emits with these, so the plan and the fragment
   // count it was made for cannot disagree.

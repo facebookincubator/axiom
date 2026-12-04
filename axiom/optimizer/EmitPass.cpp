@@ -298,6 +298,8 @@ class Emitter {
         return emitAssignUniqueId(*node->as<AssignUniqueId>());
       case NodeType::kEnforceDistinct:
         return emitEnforceDistinct(*node->as<EnforceDistinct>());
+      case NodeType::kObserve:
+        return emitObserve(*node->as<Observe>());
       case NodeType::kApply:
         VELOX_NYI("Emit not implemented for {}", node->toString());
       case NodeType::kTableWrite:
@@ -487,6 +489,11 @@ class Emitter {
   velox::core::PlanNodePtr emitEnforceSingleRow(const EnforceSingleRow& node);
   velox::core::PlanNodePtr emitAssignUniqueId(const AssignUniqueId& node);
   velox::core::PlanNodePtr emitEnforceDistinct(const EnforceDistinct& node);
+  velox::core::PlanNodePtr emitObserve(const Observe& node);
+
+  // Returns how to merge the partial rows of 'node' into its values, with no
+  // plan node id.
+  Observation toObservation(const Observe& node);
 
   // Lowers `Join(kAnti | kLeftSemiFilter)` with no equi-keys to
   // `NestedLoopJoin(kLeftSemiProject) + Filter + Project`. See
@@ -725,6 +732,9 @@ class Emitter {
   // takePrediction.
   NodePredictionMap prediction_;
 
+  // The observations of the emitted Observe nodes.
+  std::vector<Observation> observations_;
+
  public:
   // Lowers 'root' (plus the output rename to 'outputNames') into fragments,
   // returning them with the root fragment last.
@@ -747,6 +757,24 @@ class Emitter {
   // Transfers the per-node cardinality predictions collected during emit.
   NodePredictionMap takePrediction() {
     return std::move(prediction_);
+  }
+
+  // Transfers the observations of 'observes', the plan's Observe nodes as
+  // translated. An Observe that is not in the emitted plan, because the plan
+  // above it produces no rows, has no ObserveNode and observes no rows.
+  std::vector<Observation> takeObservations(
+      const std::vector<const Observe*>& observes) {
+    folly::F14FastSet<std::string_view> emitted;
+    for (const auto& observation : observations_) {
+      const bool ok = emitted.insert(observation.name).second;
+      VELOX_CHECK(ok, "Observation emitted twice: {}", observation.name);
+    }
+    for (const auto* observe : observes) {
+      if (!emitted.contains(observe->name())) {
+        observations_.push_back(toObservation(*observe));
+      }
+    }
+    return std::move(observations_);
   }
 };
 
@@ -2225,6 +2253,42 @@ velox::core::PlanNodePtr Emitter::emitEnforceDistinct(
       std::move(input));
 }
 
+Observation Emitter::toObservation(const Observe& node) {
+  Observation observation{.name = std::string{node.name()}};
+  for (size_t i = 0; i < node.aggregates().size(); ++i) {
+    observation.aggregateNames.emplace_back(
+        node.aggregateColumns()[i]->outputName());
+    observation.finalAggregates.push_back(toVeloxFinalAggregate(
+        *node.aggregates()[i],
+        observation.aggregateNames.back(),
+        exprEmitter_));
+  }
+  for (size_t i = 0; i < node.values().size(); ++i) {
+    observation.valueNames.emplace_back(node.valueNames()[i]);
+    observation.values.push_back(exprEmitter_.toTypedExpr(node.values()[i]));
+  }
+  return observation;
+}
+
+velox::core::PlanNodePtr Emitter::emitObserve(const Observe& node) {
+  velox::core::PlanNodePtr input = emit(node.input());
+  Observation observation = toObservation(node);
+  std::vector<velox::core::AggregationNode::Aggregate> partialAggregates;
+  for (const auto* aggregate : node.aggregates()) {
+    partialAggregates.push_back(toVeloxAggregate(
+        *aggregate, toTypePtr(aggregate->intermediateType()), exprEmitter_));
+  }
+  auto observe = std::make_shared<velox::core::ObserveNode>(
+      nextId(),
+      observation.aggregateNames,
+      std::move(partialAggregates),
+      ExprEmitter::toRowType(node.outputColumns()),
+      std::move(input));
+  observation.planNodeId = observe->id();
+  observations_.push_back(std::move(observation));
+  return observe;
+}
+
 // Merges two fragment-type contributions: a kSource and a kFixed coexist as
 // kFixed (split-driven scans feeding a fixed-width stage); a kCoordinator
 // pooled with single-task work stays kCoordinator (coordinator dominates
@@ -3083,7 +3147,8 @@ EmitPass::Result EmitPass::run(
     const OptimizerSession& session,
     velox::core::ExpressionEvaluator& evaluator,
     EstimateProvider& estimateProvider,
-    const MultiFragmentPlan::Options& options) {
+    const MultiFragmentPlan::Options& options,
+    const std::vector<const Observe*>& observes) {
   VELOX_CHECK_EQ(outputColumns.size(), outputNames.size());
   Emitter emitter(session, evaluator, estimateProvider, options);
   auto stages = emitter.emitFragments(root, outputColumns, outputNames);
@@ -3091,7 +3156,8 @@ EmitPass::Result EmitPass::run(
       std::move(stages),
       emitter.takeScans(),
       emitter.takeFinishWrite(),
-      emitter.takePrediction()};
+      emitter.takePrediction(),
+      emitter.takeObservations(observes)};
 }
 
 } // namespace facebook::axiom::optimizer

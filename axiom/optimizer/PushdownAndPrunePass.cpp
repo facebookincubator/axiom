@@ -659,6 +659,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       case NodeType::kTopNRowNumber:
       case NodeType::kAssignUniqueId:
       case NodeType::kEnforceDistinct:
+      case NodeType::kObserve:
       case NodeType::kExchange:
         collectThroughInput(node->inputs().front(), context);
         return;
@@ -2924,6 +2925,36 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     auto simplified = nodeSimplifier_.make(
         EnforceDistinct::Key{
             newInput, node->distinctKeys(), node->errorMessage()},
+        {newInput, std::move(childContext.outputSubstitutions)});
+    return finishSimplifiedNode(
+        std::move(simplified), std::move(pending), context);
+  }
+
+  // Conditions above stay above: the observation sees every row its input
+  // produces. The output keeps only the columns read above.
+  NodeCP rewriteObserve(const Observe* node, PushdownContext& context)
+      override {
+    PlanObjectSet readAbove = context.requiredAbove;
+    readAbove.unionColumns(context.pending);
+
+    PushdownContext childContext;
+    childContext.required = readAbove;
+    for (const auto* aggregate : node->aggregates()) {
+      childContext.required.unionColumns(aggregate);
+    }
+    childContext.requiredAbove = childContext.required;
+    NodeCP newInput = rewrite(node->input(), childContext);
+    ExprVector pending = std::move(context.pending);
+
+    auto key = node->key();
+    key.outputColumns.clear();
+    for (ColumnCP column : node->outputColumns()) {
+      if (readAbove.contains(column)) {
+        key.outputColumns.push_back(column);
+      }
+    }
+    auto simplified = nodeSimplifier_.make(
+        std::move(key),
         {newInput, std::move(childContext.outputSubstitutions)});
     return finishSimplifiedNode(
         std::move(simplified), std::move(pending), context);

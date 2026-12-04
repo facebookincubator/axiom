@@ -1045,6 +1045,77 @@ class OrderByMatcher : public PlanMatcherImpl<OrderByNode> {
   const std::optional<bool> partial_;
 };
 
+// Matches 'aggregates', named 'names', against 'expectedAggregates': the
+// call, DISTINCT, FILTER and ORDER BY of each. Binds each expected alias to
+// its aggregate's name in 'newSymbols'.
+void matchAggregates(
+    const std::vector<std::string>& names,
+    const std::vector<AggregationNode::Aggregate>& aggregates,
+    const std::vector<std::string>& expectedAggregates,
+    const std::unordered_map<std::string, std::string>& symbols,
+    std::unordered_map<std::string, std::string>& newSymbols) {
+  EXPECT_EQ(aggregates.size(), expectedAggregates.size());
+  AXIOM_TEST_RETURN_IF_FAILURE_VOID
+
+  for (auto i = 0; i < expectedAggregates.size(); ++i) {
+    auto aggregateExpr = duckdb::parseAggregateExpr(expectedAggregates[i], {});
+    auto expected = ExprMatcher::rewriteInputNames(aggregateExpr, newSymbols);
+    if (expected->alias()) {
+      newSymbols[expected->alias().value()] = names[i];
+    }
+
+    // Compare just the function call (name + args), not aggregate options
+    // (FILTER, ORDER BY, DISTINCT) which are verified separately.
+    auto expectedNoAlias = expected->dropAlias();
+    EXPECT_EQ(
+        aggregates[i].call->toString(),
+        dynamic_cast<const core::CallExpr&>(*expectedNoAlias)
+            .core::CallExpr::toString());
+    AXIOM_TEST_RETURN_IF_FAILURE_VOID
+
+    EXPECT_EQ(aggregates[i].distinct, aggregateExpr->isDistinct())
+        << "DISTINCT mismatch for aggregate " << i;
+    AXIOM_TEST_RETURN_IF_FAILURE_VOID
+
+    auto expectedMask = aggregateExpr->filter();
+    const auto& mask = aggregates[i].mask;
+    EXPECT_EQ(mask != nullptr, expectedMask != nullptr);
+    AXIOM_TEST_RETURN_IF_FAILURE_VOID
+
+    if (expectedMask) {
+      if (!symbols.empty()) {
+        expectedMask = ExprMatcher::rewriteInputNames(expectedMask, symbols);
+      }
+      EXPECT_EQ(mask->toString(), expectedMask->toString())
+          << "Mask mismatch for aggregate " << i;
+    }
+
+    // Verify ORDER BY.
+    const auto& expectedOrderBy = aggregateExpr->orderBy();
+    const auto& sortingKeys = aggregates[i].sortingKeys;
+    const auto& sortingOrders = aggregates[i].sortingOrders;
+
+    EXPECT_EQ(sortingKeys.size(), expectedOrderBy.size())
+        << "ORDER BY clause size mismatch for aggregate " << i;
+    AXIOM_TEST_RETURN_IF_FAILURE_VOID
+
+    for (auto j = 0; j < expectedOrderBy.size(); ++j) {
+      auto expectedKey = expectedOrderBy[j].expr;
+      if (!symbols.empty()) {
+        expectedKey = ExprMatcher::rewriteInputNames(expectedKey, symbols);
+      }
+
+      EXPECT_EQ(sortingKeys[j]->toString(), expectedKey->toString())
+          << "ORDER BY key mismatch for aggregate " << i << ", key " << j;
+      EXPECT_EQ(sortingOrders[j].isAscending(), expectedOrderBy[j].ascending)
+          << "ORDER BY ascending mismatch for aggregate " << i << ", key " << j;
+      EXPECT_EQ(sortingOrders[j].isNullsFirst(), expectedOrderBy[j].nullsFirst)
+          << "ORDER BY nullsFirst mismatch for aggregate " << i << ", key "
+          << j;
+    }
+  }
+}
+
 class AggregationMatcher : public PlanMatcherImpl<AggregationNode> {
  public:
   explicit AggregationMatcher(const std::shared_ptr<PlanMatcher>& matcher)
@@ -1120,72 +1191,12 @@ class AggregationMatcher : public PlanMatcherImpl<AggregationNode> {
       }
       AXIOM_TEST_RETURN_IF_FAILURE
 
-      // Verify aggregates.
-      EXPECT_EQ(plan.aggregates().size(), aggregates_.size());
-      AXIOM_TEST_RETURN_IF_FAILURE
-
-      for (auto i = 0; i < aggregates_.size(); ++i) {
-        auto aggregateExpr = duckdb::parseAggregateExpr(aggregates_[i], {});
-        auto expected =
-            ExprMatcher::rewriteInputNames(aggregateExpr, newSymbols);
-        if (expected->alias()) {
-          newSymbols[expected->alias().value()] = plan.aggregateNames()[i];
-        }
-
-        // Compare just the function call (name + args), not aggregate options
-        // (FILTER, ORDER BY, DISTINCT) which are verified separately.
-        auto expectedNoAlias = expected->dropAlias();
-        EXPECT_EQ(
-            plan.aggregates()[i].call->toString(),
-            dynamic_cast<const core::CallExpr&>(*expectedNoAlias)
-                .core::CallExpr::toString());
-        AXIOM_TEST_RETURN_IF_FAILURE
-
-        EXPECT_EQ(plan.aggregates()[i].distinct, aggregateExpr->isDistinct())
-            << "DISTINCT mismatch for aggregate " << i;
-        AXIOM_TEST_RETURN_IF_FAILURE
-
-        auto expectedMask = aggregateExpr->filter();
-        const auto& mask = plan.aggregates()[i].mask;
-        EXPECT_EQ(mask != nullptr, expectedMask != nullptr);
-        AXIOM_TEST_RETURN_IF_FAILURE
-
-        if (expectedMask) {
-          if (!symbols.empty()) {
-            expectedMask =
-                ExprMatcher::rewriteInputNames(expectedMask, symbols);
-          }
-          EXPECT_EQ(mask->toString(), expectedMask->toString())
-              << "Mask mismatch for aggregate " << i;
-        }
-
-        // Verify ORDER BY.
-        const auto& expectedOrderBy = aggregateExpr->orderBy();
-        const auto& sortingKeys = plan.aggregates()[i].sortingKeys;
-        const auto& sortingOrders = plan.aggregates()[i].sortingOrders;
-
-        EXPECT_EQ(sortingKeys.size(), expectedOrderBy.size())
-            << "ORDER BY clause size mismatch for aggregate " << i;
-        AXIOM_TEST_RETURN_IF_FAILURE
-
-        for (auto j = 0; j < expectedOrderBy.size(); ++j) {
-          auto expectedKey = expectedOrderBy[j].expr;
-          if (!symbols.empty()) {
-            expectedKey = ExprMatcher::rewriteInputNames(expectedKey, symbols);
-          }
-
-          EXPECT_EQ(sortingKeys[j]->toString(), expectedKey->toString())
-              << "ORDER BY key mismatch for aggregate " << i << ", key " << j;
-          EXPECT_EQ(
-              sortingOrders[j].isAscending(), expectedOrderBy[j].ascending)
-              << "ORDER BY ascending mismatch for aggregate " << i << ", key "
-              << j;
-          EXPECT_EQ(
-              sortingOrders[j].isNullsFirst(), expectedOrderBy[j].nullsFirst)
-              << "ORDER BY nullsFirst mismatch for aggregate " << i << ", key "
-              << j;
-        }
-      }
+      matchAggregates(
+          plan.aggregateNames(),
+          plan.aggregates(),
+          aggregates_,
+          symbols,
+          newSymbols);
       AXIOM_TEST_RETURN_IF_FAILURE
     }
 
@@ -1217,6 +1228,38 @@ class AggregationMatcher : public PlanMatcherImpl<AggregationNode> {
   const std::optional<AggregationNode::Step> step_;
   const std::optional<bool> expectPreGrouped_;
   const std::vector<std::string> groupingKeys_;
+  const std::vector<std::string> aggregates_;
+};
+
+// Matches an ObserveNode with the given aggregates. The node passes its input
+// columns through, so the symbols of the input stay valid above it.
+class ObserveMatcher : public PlanMatcherImpl<ObserveNode> {
+ public:
+  ObserveMatcher(
+      const std::shared_ptr<PlanMatcher>& matcher,
+      std::vector<std::string> aggregates)
+      : PlanMatcherImpl<ObserveNode>({matcher}),
+        aggregates_{std::move(aggregates)} {}
+
+  MatchResult matchDetails(
+      const ObserveNode& plan,
+      const std::unordered_map<std::string, std::string>& symbols)
+      const override {
+    SCOPED_TRACE(plan.toString(true, false));
+    // The aggregates' results stay out of the node's output, so their aliases
+    // are not visible above it.
+    auto aggregateSymbols = symbols;
+    matchAggregates(
+        plan.aggregateNames(),
+        plan.aggregates(),
+        aggregates_,
+        symbols,
+        aggregateSymbols);
+    AXIOM_TEST_RETURN_IF_FAILURE
+    return MatchResult::success(symbols);
+  }
+
+ private:
   const std::vector<std::string> aggregates_;
 };
 
@@ -3299,6 +3342,13 @@ PlanMatcherBuilder& PlanMatcherBuilder::tableWrite(
 PlanMatcherBuilder& PlanMatcherBuilder::tableWriteMerge() {
   VELOX_USER_CHECK_NOT_NULL(matcher_);
   matcher_ = std::make_shared<PlanMatcherImpl<TableWriteMergeNode>>(matcher_);
+  return *this;
+}
+
+PlanMatcherBuilder& PlanMatcherBuilder::observe(
+    const std::vector<std::string>& aggregates) {
+  VELOX_USER_CHECK_NOT_NULL(matcher_);
+  matcher_ = std::make_shared<ObserveMatcher>(matcher_, aggregates);
   return *this;
 }
 

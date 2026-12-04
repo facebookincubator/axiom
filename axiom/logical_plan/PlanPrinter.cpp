@@ -152,6 +152,29 @@ std::string describeVectorSearch(const VectorSearchNode& node) {
   return text;
 }
 
+// Returns 'names[i] := expressions[i]', comma-separated.
+template <typename T>
+std::string describeAssignments(
+    const std::vector<std::string>& names,
+    const std::vector<T>& expressions) {
+  std::vector<std::string> assignments;
+  assignments.reserve(names.size());
+  for (auto i = 0; i < names.size(); ++i) {
+    assignments.push_back(
+        fmt::format(
+            "{} := {}", names[i], ExprPrinter::toText(*expressions[i])));
+  }
+  return folly::join(", ", assignments);
+}
+
+std::string describeObserve(const ObserveNode& node) {
+  return fmt::format(
+      "{}: {} from {}",
+      node.name(),
+      describeAssignments(node.valueNames(), node.values()),
+      describeAssignments(node.aggregateNames(), node.aggregates()));
+}
+
 class ToTextVisitor : public PlanNodeVisitor {
  public:
   struct Context : public PlanNodeVisitorContext {
@@ -366,6 +389,11 @@ class ToTextVisitor : public PlanNodeVisitor {
     }
 
     appendInputs(node, myContext);
+  }
+
+  void visit(const ObserveNode& node, PlanNodeVisitorContext& context)
+      const override {
+    appendNode("Observe", node, describeObserve(node), context);
   }
 
   void visit(const SampleNode& node, PlanNodeVisitorContext& context)
@@ -664,6 +692,16 @@ class CollectExprStatsPlanNodeVisitor : public PlanNodeVisitor {
       const override {
     auto& stats = static_cast<Context&>(context).stats;
     collectExprStats(node.columnExpressions(), stats);
+    visitInputs(node, context);
+  }
+
+  void visit(const ObserveNode& node, PlanNodeVisitorContext& context)
+      const override {
+    auto& stats = static_cast<Context&>(context).stats;
+    for (const auto& aggregate : node.aggregates()) {
+      collectExprStats(*aggregate, stats);
+    }
+    collectExprStats(node.values(), stats);
     visitInputs(node, context);
   }
 
@@ -1067,6 +1105,19 @@ class SummarizeToTextVisitor : public PlanNodeVisitor {
                       << std::endl;
         appendExpressions(node.columnExpressions(), myContext);
       }
+    }
+
+    appendInputs(node, myContext);
+  }
+
+  void visit(const ObserveNode& node, PlanNodeVisitorContext& context)
+      const override {
+    auto& myContext = static_cast<Context&>(context);
+    appendHeader(node, myContext);
+
+    if (!myContext.skeletonOnly) {
+      myContext.out << makeIndent(myContext.indent + 3)
+                    << "observe: " << describeObserve(node) << std::endl;
     }
 
     appendInputs(node, myContext);

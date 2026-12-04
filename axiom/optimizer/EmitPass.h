@@ -41,6 +41,8 @@ class EmitPass {
     /// Per-node estimates, keyed by emitted `PlanNodeId`, for EXPLAIN. Empty
     /// when estimates are unavailable.
     NodePredictionMap prediction;
+    /// The observations of the plan, one per Observe in 'observes'.
+    std::vector<Observation> observations;
   };
 
   /// Lowers the tree-IR rooted at 'root' into fragments, projecting to the
@@ -52,7 +54,8 @@ class EmitPass {
   /// output into a single root fragment; for `maxRemotePartitions == 1` the
   /// result is one fragment. 'session' supplies the connector session for
   /// table writes. A `Scan` carries the connector handle it is read with.
-  /// 'estimateProvider' supplies the per-node predictions.
+  /// 'estimateProvider' supplies the per-node predictions. 'observes' are
+  /// the plan's Observe nodes as translated, also those no longer in the plan.
   /// Throws VELOX_NYI for unsupported node or expression types.
   static Result run(
       NodeCP root,
@@ -61,7 +64,8 @@ class EmitPass {
       const OptimizerSession& session,
       velox::core::ExpressionEvaluator& evaluator,
       EstimateProvider& estimateProvider,
-      const MultiFragmentPlan::Options& options);
+      const MultiFragmentPlan::Options& options,
+      const std::vector<const Observe*>& observes);
 };
 
 } // namespace facebook::axiom::optimizer

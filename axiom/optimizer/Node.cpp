@@ -63,6 +63,7 @@ const auto& nodeTypeNames() {
       {NodeType::kEnforceSingleRow, "EnforceSingleRow"},
       {NodeType::kAssignUniqueId, "AssignUniqueId"},
       {NodeType::kEnforceDistinct, "EnforceDistinct"},
+      {NodeType::kObserve, "Observe"},
       {NodeType::kExchange, "Exchange"},
       {NodeType::kTableWrite, "TableWrite"},
       {NodeType::kFixedPoint, "FixedPoint"},
@@ -4483,6 +4484,95 @@ bool EnforceDistinct::KeyEq::operator()(
   return (*this)(key, node);
 }
 
+Partitioning Observe::globalPartition(
+    std::span<const Partitioning> inputPartitions,
+    Builder& /*builder*/) const {
+  return inheritedPartition(inputPartitions[0]);
+}
+
+Observe::Observe(Key key)
+    : Node(
+          NodeType::kObserve,
+          std::move(key.outputColumns),
+          derivedProperties(
+              {key.input},
+              [&] { return passThroughPhysical(key.input); },
+              [&] { return sameRowsRelational(key.input); })),
+      input_(key.input),
+      name_(key.name),
+      aggregates_(std::move(key.aggregates)),
+      aggregateColumns_(std::move(key.aggregateColumns)),
+      values_(std::move(key.values)),
+      valueNames_(std::move(key.valueNames)) {
+  VELOX_CHECK_NOT_NULL(input_);
+  VELOX_CHECK_NOT_NULL(name_);
+  VELOX_CHECK(!aggregates_.empty(), "Observe must have an aggregate");
+  VELOX_CHECK_EQ(aggregates_.size(), aggregateColumns_.size());
+  VELOX_CHECK(!values_.empty(), "Observe must have a value");
+  VELOX_CHECK_EQ(values_.size(), valueNames_.size());
+  for (const auto* aggregate : aggregates_) {
+    VELOX_CHECK(
+        !aggregate->isDistinct(),
+        "Observe aggregate must not be DISTINCT: {}",
+        aggregate->toString());
+    VELOX_CHECK(
+        aggregate->orderKeys().empty(),
+        "Observe aggregate must have no ORDER BY: {}",
+        aggregate->toString());
+  }
+  const PlanObjectSet inputColumns =
+      PlanObjectSet::fromObjects(input_->outputColumns());
+  for (ColumnCP column : outputColumns()) {
+    VELOX_CHECK(
+        inputColumns.contains(column),
+        "Observe output column must be an input column: {}",
+        column->toString());
+  }
+}
+
+Observe::Key Observe::key() const {
+  return {
+      .input = input_,
+      .name = name_,
+      .aggregates = aggregates_,
+      .aggregateColumns = aggregateColumns_,
+      .values = values_,
+      .valueNames = valueNames_,
+      .outputColumns = outputColumns()};
+}
+
+size_t Observe::KeyHash::operator()(const Observe* node) const {
+  return (*this)(node->key());
+}
+
+size_t Observe::KeyHash::operator()(const Key& key) const {
+  return hashOf(
+      key.input,
+      key.name,
+      key.aggregates,
+      key.aggregateColumns,
+      key.values,
+      key.valueNames,
+      key.outputColumns);
+}
+
+bool Observe::KeyEq::operator()(const Observe* left, const Observe* right)
+    const {
+  return (*this)(left->key(), right);
+}
+
+bool Observe::KeyEq::operator()(const Key& key, const Observe* node) const {
+  return key.input == node->input() && key.name == node->name() &&
+      key.aggregates == node->aggregates() &&
+      key.aggregateColumns == node->aggregateColumns() &&
+      key.values == node->values() && key.valueNames == node->valueNames() &&
+      key.outputColumns == node->outputColumns();
+}
+
+bool Observe::KeyEq::operator()(const Observe* node, const Key& key) const {
+  return (*this)(key, node);
+}
+
 Partitioning Exchange::globalPartition(
     std::span<const Partitioning> /*inputPartitions*/,
     Builder& /*builder*/) const {
@@ -6186,6 +6276,7 @@ V2_DEFINE_ACCEPT(Apply)
 V2_DEFINE_ACCEPT(EnforceSingleRow)
 V2_DEFINE_ACCEPT(AssignUniqueId)
 V2_DEFINE_ACCEPT(EnforceDistinct)
+V2_DEFINE_ACCEPT(Observe)
 V2_DEFINE_ACCEPT(Exchange)
 V2_DEFINE_ACCEPT(TableWrite)
 V2_DEFINE_ACCEPT(WorkingTable)
