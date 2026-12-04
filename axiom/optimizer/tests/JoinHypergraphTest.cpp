@@ -138,16 +138,13 @@ TEST_F(JoinHypergraphTest, connectivity) {
   ASSERT_NO_THROW(graph.checkConsistency());
 }
 
-// Equalities enforced within a relation participate in the transitive closure
-// used to validate a plan's join equalities.
+// An equality that holds within a relation participates in the transitive
+// closure used to validate a plan's join equalities.
 TEST_F(JoinHypergraphTest, inputEquality) {
   ColumnCP leftKey = makeColumn("left_key", velox::BIGINT());
   ColumnCP rightKey = makeColumn("right_key", velox::BIGINT());
   ColumnCP firstInputKey = makeColumn("first_input_key", velox::BIGINT());
   ColumnCP secondInputKey = makeColumn("second_input_key", velox::BIGINT());
-  leftKey->equals(rightKey);
-  leftKey->equals(firstInputKey);
-  leftKey->equals(secondInputKey);
 
   JoinHypergraph graph;
   const auto addRelation = [&](const ColumnVector& columns) {
@@ -180,6 +177,7 @@ TEST_F(JoinHypergraphTest, inputEquality) {
   };
   addEdge(left, input, leftKey, firstInputKey);
   addEdge(right, input, rightKey, secondInputKey);
+  graph.addEquality({firstInputKey, secondInputKey, input});
 
   VELOX_ASSERT_THROW(
       graph.checkEdgesEnforced({0}), "Plan does not enforce a join equality");

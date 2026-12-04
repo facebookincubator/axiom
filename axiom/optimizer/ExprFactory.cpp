@@ -120,17 +120,24 @@ ExprCP ExprFactory::makeNotDistinctFrom(ExprCP lhs, ExprCP rhs) {
   return makeNot(makeBooleanCall(name, {lhs, rhs}, /*specialForm=*/false));
 }
 
-std::optional<std::pair<ExprCP, ExprCP>> ExprFactory::literalEquality(
-    ExprCP expr) {
+std::optional<std::pair<ExprCP, ExprCP>> ExprFactory::equality(ExprCP expr) {
   if (expr->isNot(PlanType::kCallExpr)) {
     return std::nullopt;
   }
   const auto* call = expr->as<Call>();
-  if (call->name() != queryCtx()->functionNames().equality ||
-      call->args()[1]->isNot(PlanType::kLiteralExpr)) {
+  if (call->name() != queryCtx()->functionNames().equality) {
     return std::nullopt;
   }
   return std::pair{call->args()[0], call->args()[1]};
+}
+
+std::optional<std::pair<ExprCP, ExprCP>> ExprFactory::literalEquality(
+    ExprCP expr) {
+  const auto sides = equality(expr);
+  if (!sides.has_value() || sides->second->isNot(PlanType::kLiteralExpr)) {
+    return std::nullopt;
+  }
+  return sides;
 }
 
 ExprCP ExprFactory::makeLessThan(ExprCP lhs, ExprCP rhs) {

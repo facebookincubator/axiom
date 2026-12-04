@@ -76,6 +76,10 @@ class ExprFactory {
   /// Builds `lhs IS NOT DISTINCT FROM rhs`.
   ExprCP makeNotDistinctFrom(ExprCP lhs, ExprCP rhs);
 
+  /// Returns the two sides of an equality, or nullopt for any other
+  /// expression.
+  static std::optional<std::pair<ExprCP, ExprCP>> equality(ExprCP expr);
+
   /// Returns the non-literal and literal sides of a canonical equality, or
   /// nullopt for any other expression.
   static std::optional<std::pair<ExprCP, ExprCP>> literalEquality(ExprCP expr);

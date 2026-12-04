@@ -88,7 +88,8 @@ MemoOpCP FallbackJoinPlanner::buildComponent(const RelationSet& component) {
     for (const auto& edge : ready->joinEdges) {
       keyEdges.push_back(edge.index);
     }
-    keyEdges = graph_.canonicalKeyEdges(std::move(keyEdges));
+    keyEdges = graph_.canonicalKeyEdges(
+        std::move(keyEdges), placed, RelationSet::singleton(nextId));
 
     MemoOpCP right = makeLeaf(nextId);
     auto join = std::make_unique<JoinOp>(
