@@ -39,8 +39,10 @@ target_link_libraries(
 
 add_library(
   axiom_logical_plan_builder
+  AggregateCalls.cpp
   GraphBuilder.cpp
   GraphMatchBuilder.cpp
+  IExprRewriter.cpp
   PlanBuilder.cpp
   NameAllocator.cpp
   NameMappings.cpp

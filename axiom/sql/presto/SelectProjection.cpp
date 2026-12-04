@@ -15,6 +15,7 @@
  */
 #include "axiom/sql/presto/SelectProjection.h"
 
+#include "axiom/logical_plan/IExprRewriter.h"
 #include "axiom/sql/presto/ExpressionPlanner.h"
 #include "axiom/sql/presto/PrestoSqlError.h"
 #include "axiom/sql/presto/ast/AstLiterals.h"
@@ -116,7 +117,7 @@ void forEachReference(
     onReference(item.value());
     return;
   }
-  ExpressionPlanner::rewriteInputs(expr, [&](const core::ExprPtr& input) {
+  lp::IExprRewriter::rewriteInputs(expr, [&](const core::ExprPtr& input) {
     forEachReference(projection, input, onReference);
     return input;
   });
@@ -155,7 +156,7 @@ core::ExprPtr SelectProjection::inlineReferences(
     VELOX_CHECK_LT(item.value(), items.size());
     return inlineReferences(items[item.value()].expr(), items);
   }
-  return ExpressionPlanner::rewriteInputs(
+  return lp::IExprRewriter::rewriteInputs(
       expr, [&](const core::ExprPtr& input) {
         return inlineReferences(input, items);
       });
@@ -345,7 +346,7 @@ class Lowering {
     }
     // Inputs first: a window can match a computed one only once the
     // placeholders in it are replaced.
-    auto rewritten = ExpressionPlanner::rewriteInputs(
+    auto rewritten = lp::IExprRewriter::rewriteInputs(
         expr, [&](const core::ExprPtr& input) { return substitute(input); });
     if (rewritten->is(core::IExpr::Kind::kWindow)) {
       if (auto it = windowColumns_.find(rewritten);

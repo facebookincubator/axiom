@@ -16,6 +16,7 @@
 
 #include "axiom/sql/presto/ColumnsExpansion.h"
 
+#include "axiom/logical_plan/IExprRewriter.h"
 #include "axiom/sql/presto/ExpressionPlanner.h"
 
 #include <re2/re2.h>
@@ -37,7 +38,7 @@ core::ExprPtr replaceInputs(
   if (it != replacements.end()) {
     return it->second;
   }
-  return ExpressionPlanner::rewriteInputs(
+  return lp::IExprRewriter::rewriteInputs(
       expr, [&](const core::ExprPtr& input) {
         return replaceInputs(input, replacements);
       });
