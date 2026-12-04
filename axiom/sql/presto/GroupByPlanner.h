@@ -16,6 +16,7 @@
 #pragma once
 
 #include <unordered_map>
+#include "axiom/logical_plan/AggregateCalls.h"
 #include "axiom/logical_plan/ExprApi.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/sql/presto/ExpressionPlanner.h"
@@ -141,9 +142,8 @@ class GroupByPlanner {
   facebook::velox::core::ExprMap<int32_t> groupingKeyToIndex_;
   std::vector<lp::ExprApi> projections_;
 
-  // Deduplicated aggregate expressions. Aggregate options are embedded in
-  // AggregateCallExpr nodes within the IExpr tree.
-  std::vector<lp::ExprApi> aggregates_;
+  // Aggregate calls of SELECT, HAVING, ORDER BY and window definitions.
+  lp::AggregateCalls aggregates_;
 
   // 'aggregates_' with the references to SELECT items replaced.
   std::vector<lp::ExprApi> loweredAggregates_;

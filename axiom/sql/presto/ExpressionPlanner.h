@@ -169,16 +169,6 @@ class ExpressionPlanner {
           facebook::velox::core::ExprPtr>& windowExprs,
       std::vector<const facebook::velox::core::IExpr*>& traversalOrder);
 
-  /// Returns 'expr' with 'rewrite' applied to each of its inputs, including
-  /// those IExpr keeps outside inputs(): a lambda's body, an aggregate's
-  /// FILTER and ORDER BY, and a window function's PARTITION BY keys, ORDER BY
-  /// keys and frame bounds. Returns 'expr' itself when 'rewrite' changes no
-  /// input.
-  static facebook::velox::core::ExprPtr rewriteInputs(
-      const facebook::velox::core::ExprPtr& expr,
-      const std::function<facebook::velox::core::ExprPtr(
-          const facebook::velox::core::ExprPtr&)>& rewrite);
-
   /// Translates an AST expression into an ExprApi. Aggregate options
   /// (DISTINCT, FILTER, ORDER BY) are embedded in the returned ExprApi via
   /// AggregateCallExpr. Window functions are embedded via WindowCallExpr.
