@@ -17,6 +17,7 @@
 #include "axiom/optimizer/HypergraphBuilder.h"
 
 #include <map>
+#include <optional>
 
 #include <folly/container/F14Map.h>
 #include <folly/container/F14Set.h>
@@ -342,17 +343,33 @@ std::pair<int8_t, int8_t> orderedPair(int8_t a, int8_t b) {
 //
 // One representative equality per class and relation pair completes the
 // relation-level closure. Written predicates remain on their original edges.
+// Classes are the graph's key classes, so a computed key equated with two
+// columns implies their equality. A defined column that reads one relation
+// represents that relation in its class.
 void addTransitiveInnerEdges(
     JoinHypergraph& graph,
     const folly::F14FastMap<ColumnCP, int8_t>& columnToLeaf) {
   using RelationPair = std::pair<int8_t, int8_t>;
-  folly::F14FastMap<EquivalenceP, folly::F14FastSet<RelationPair>>
+  folly::F14FastMap<ColumnCP, folly::F14FastSet<RelationPair>>
       coveredRelationPairs;
   // Keep one representative per relation and preserve first-seen class order.
   // Derived edge indices participate in DPhyp's candidate tiebreak, so they
   // must not depend on pointer-keyed hash iteration.
-  folly::F14FastMap<EquivalenceP, std::map<int8_t, ColumnCP>> classReps;
-  std::vector<EquivalenceP> classOrder;
+  folly::F14FastMap<ColumnCP, std::map<int8_t, ColumnCP>> classReps;
+  std::vector<ColumnCP> classOrder;
+  const auto keyClasses = graph.keyClasses();
+
+  // The relation whose output holds `column`, if one does.
+  const auto relationOf = [&](ColumnCP column) -> std::optional<int8_t> {
+    if (const auto it = columnToLeaf.find(column); it != columnToLeaf.end()) {
+      return it->second;
+    }
+    const DefinedColumn* defined = graph.definition(column);
+    if (defined != nullptr && defined->relations.size() == 1) {
+      return static_cast<int8_t>(defined->relations.min());
+    }
+    return std::nullopt;
+  };
 
   // Record written coverage per equality class. An edge for another class on
   // the same relation pair does not cover this class.
@@ -370,38 +387,37 @@ void addTransitiveInnerEdges(
 
       const ColumnCP leftColumn = leftKey->as<Column>();
       const ColumnCP rightColumn = rightKey->as<Column>();
-      // A defined column is local to the graph and has no equivalence class.
-      if (graph.definition(leftColumn) != nullptr ||
-          graph.definition(rightColumn) != nullptr) {
+      // The IR equates the columns of an inner key. A defined column, which
+      // only the graph knows, has no IR class.
+      if (graph.definition(leftColumn) == nullptr &&
+          graph.definition(rightColumn) == nullptr) {
+        VELOX_CHECK_NOT_NULL(
+            leftColumn->equivalence(),
+            "Inner equi-join column has no equivalence class: {}",
+            leftColumn->toString());
+        VELOX_CHECK(
+            rightColumn->equivalence() == leftColumn->equivalence(),
+            "Inner equi-join columns have different equivalence classes: {}, {}",
+            leftColumn->toString(),
+            rightColumn->toString());
+      }
+
+      const auto leftRelation = relationOf(leftColumn);
+      const auto rightRelation = relationOf(rightColumn);
+      if (!leftRelation.has_value() || !rightRelation.has_value()) {
         continue;
       }
-      const EquivalenceP equivalence = leftColumn->equivalence();
-      VELOX_CHECK_NOT_NULL(
-          equivalence,
-          "Inner equi-join column has no equivalence class: {}",
-          leftColumn->toString());
-      VELOX_CHECK(
-          rightColumn->equivalence() == equivalence,
-          "Inner equi-join columns have different equivalence classes: {}, {}",
-          leftColumn->toString(),
-          rightColumn->toString());
+      VELOX_DCHECK_NE(*leftRelation, *rightRelation);
 
-      const auto leftRelation = columnToLeaf.find(leftColumn);
-      const auto rightRelation = columnToLeaf.find(rightColumn);
-      if (leftRelation == columnToLeaf.end() ||
-          rightRelation == columnToLeaf.end()) {
-        continue;
-      }
-      VELOX_DCHECK_NE(leftRelation->second, rightRelation->second);
-
-      auto [classIt, inserted] = classReps.try_emplace(equivalence);
+      const ColumnCP keyClass = keyClasses.at(leftColumn);
+      auto [classIt, inserted] = classReps.try_emplace(keyClass);
       if (inserted) {
-        classOrder.push_back(equivalence);
+        classOrder.push_back(keyClass);
       }
-      classIt->second.try_emplace(leftRelation->second, leftColumn);
-      classIt->second.try_emplace(rightRelation->second, rightColumn);
-      coveredRelationPairs[equivalence].insert(
-          orderedPair(leftRelation->second, rightRelation->second));
+      classIt->second.try_emplace(*leftRelation, leftColumn);
+      classIt->second.try_emplace(*rightRelation, rightColumn);
+      coveredRelationPairs[keyClass].insert(
+          orderedPair(*leftRelation, *rightRelation));
     }
   }
 
@@ -414,9 +430,9 @@ void addTransitiveInnerEdges(
   std::vector<DerivedEdgeSpec> derivedEdges;
   folly::F14FastMap<RelationPair, size_t> derivedEdgeByRelations;
 
-  for (EquivalenceP equivalence : classOrder) {
-    const auto& reps = classReps.at(equivalence);
-    const auto& coveredPairs = coveredRelationPairs.at(equivalence);
+  for (ColumnCP keyClass : classOrder) {
+    const auto& reps = classReps.at(keyClass);
+    const auto& coveredPairs = coveredRelationPairs.at(keyClass);
     for (auto left = reps.begin(); left != reps.end(); ++left) {
       auto right = left;
       for (++right; right != reps.end(); ++right) {
@@ -897,9 +913,25 @@ KeyColumns defineKeyColumns(const JoinCluster& cluster) {
   return defined;
 }
 
+// Records `predicate` as an equality over `relations` when it equates two
+// expressions that each read a column.
+void addColumnEquality(
+    ExprCP predicate,
+    const RelationSet& relations,
+    JoinHypergraph& graph) {
+  const auto sides = ExprFactory::equality(predicate);
+  if (sides.has_value() && !sides->first->columns().empty() &&
+      !sides->second->columns().empty()) {
+    graph.addEquality({sides->first, sides->second, relations});
+  }
+}
+
 // Adds the cluster's Filter predicates as graph conjuncts, marked 'absorbed'
 // for those of the Filter above the root. Each reads the defined column of a
-// computed key it contains.
+// computed key it contains. An equality conjunct over two or more relations is
+// also recorded as an equality: the join that combines them applies it. One
+// over a single relation is not, since that relation's leaf does not apply
+// it.
 void addClusterConjuncts(
     const ExprVector& predicates,
     bool absorbed,
@@ -910,10 +942,41 @@ void addClusterConjuncts(
     ExprFactory& exprs,
     JoinHypergraph& graph) {
   for (ExprCP predicate : predicates) {
-    graph.addFilterConjunct(
-        {exprs.replace(predicate, keyColumns),
-         readRelations(predicate, freshOutputs, outerEligibility, columnToLeaf),
-         absorbed});
+    ExprCP conjunct = exprs.replace(predicate, keyColumns);
+    const RelationSet relations =
+        readRelations(predicate, freshOutputs, outerEligibility, columnToLeaf);
+    graph.addFilterConjunct({conjunct, relations, absorbed});
+    if (relations.size() > 1) {
+      addColumnEquality(conjunct, relations, graph);
+    }
+  }
+}
+
+// Records what holds within each relation, an already-built input: its
+// columns in one IR equivalence class are equal, and so are the sides of each
+// equality the Filters topping it apply. Each reads a computed key as its
+// defined column.
+void addRelationEqualities(
+    const ExprFactory::ExprSubstitution& keyColumns,
+    ExprFactory& exprs,
+    JoinHypergraph& graph) {
+  for (const auto& relation : graph.relations()) {
+    const RelationSet relations = RelationSet::singleton(relation.id());
+    folly::F14FastMap<EquivalenceP, ColumnCP> representatives;
+    relation.columns().forEach<Column>([&](ColumnCP column) {
+      const EquivalenceP equivalence = column->equivalence();
+      if (equivalence == nullptr) {
+        return;
+      }
+      const auto [it, inserted] =
+          representatives.try_emplace(equivalence, column);
+      if (!inserted) {
+        graph.addEquality({it->second, column, relations});
+      }
+    });
+    for (ExprCP predicate : Filter::stackedPredicates(relation.node())) {
+      addColumnEquality(exprs.replace(predicate, keyColumns), relations, graph);
+    }
   }
 }
 
@@ -975,7 +1038,7 @@ JoinHypergraph HypergraphBuilder::build(
     }
   }
 
-  // Before the transitive edges, which skip keys that are defined columns.
+  // Before the transitive edges, which read defined columns' relations.
   for (ExprCP key : keyColumns.keys) {
     graph.addDefinedColumn(
         {keyColumns.columns.at(key)->as<Column>(),
@@ -984,6 +1047,7 @@ JoinHypergraph HypergraphBuilder::build(
   }
 
   addTransitiveInnerEdges(graph, columnToLeaf);
+  addRelationEqualities(keyColumns.columns, exprs, graph);
 
   addClusterConjuncts(
       cluster.filterPredicates,

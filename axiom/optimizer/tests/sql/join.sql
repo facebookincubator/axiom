@@ -11,6 +11,11 @@ WHERE source.a < 3
 CREATE TABLE t_huge AS
 SELECT l.k, l.v
 FROM t_large l CROSS JOIN t multiplier
+----
+-- 't_huge' with a stored column equal to 'k + 1' on some rows only.
+CREATE TABLE t_huge_x AS
+SELECT k, if(v < 30, k + 1, k) AS x
+FROM t_huge
 -- end_setup
 
 -- A join condition no row satisfies keeps every left row and reads NULL for
@@ -178,6 +183,21 @@ SELECT count(*), sum(x.b), sum(y.b), sum(z.b)
 FROM t x
 JOIN t y ON x.a + 1 = y.a
 JOIN t z ON x.a + 1 = z.a
+----
+-- Joins of a much larger relation on the same computed key, which imply that
+-- the other two relations' keys are equal.
+SELECT count(*), sum(y.b), sum(z.b)
+FROM t_huge x
+JOIN t y ON x.k + 1 = y.a
+JOIN t z ON x.k + 1 = z.a
+----
+-- Two joins on columns of a much larger relation, one through a computed key,
+-- that the third join equates. A row whose 'x.x' differs from 'x.k + 1'
+-- matches no row.
+SELECT count(*), sum(y.b), sum(z.b)
+FROM t_huge_x x
+JOIN t y ON x.k + 1 = y.a
+JOIN t z ON x.x = z.a AND z.a = y.a
 ----
 -- Left joins on the same computed key of the preserved side, with shuffled
 -- inputs.

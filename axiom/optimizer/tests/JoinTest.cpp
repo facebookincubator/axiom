@@ -160,18 +160,18 @@ TEST_P(JoinTest, expressionJoinKey) {
 
   const auto matcher =
       matchScan("t")
-          .aliases({"t2_a", "t2_b", "t2_c"})
-          .filter("t2_c <> 4")
-          .project({"t2_a", "t2_b"})
+          .aliases({"t1_a", "t1_b"})
           .hashJoinInner(
               matchScan("t")
-                  .aliases({"t1_a", "t1_b"})
+                  .aliases({"t2_a", "t2_b", "t2_c"})
+                  .filter("t2_c <> 4")
+                  .project({"t2_a", "t2_b"})
                   .hashJoinInner(
                       matchScan("u")
                           .aliases({"x", "y"})
                           .project({"y", "x + 1 as u_key"}),
-                      {.keys = {{"t1_a = u_key", "t1_b = y"}}}),
-              {.keys = {{"t2_a = t1_a", "t2_b = t1_b"}}})
+                      {.keys = {{"t2_a = u_key", "t2_b = y"}}}),
+              {.keys = {{"t1_a = t2_a", "t1_b = t2_b"}}})
           .build();
 
   AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(query), matcher);
@@ -331,6 +331,45 @@ TEST_P(JoinTest, repeatedJoinKey) {
               {.keys = {{"k = u_k"}}})
           .project({"t_k", "k as u_k", "k"})
           .gather()
+          .build());
+}
+
+// Two joins on the same computed key imply that their other keys are equal,
+// so the two relations they join can join first.
+TEST_P(JoinTest, impliedEqualityThroughComputedKey) {
+  addTableWithStats(
+      "t", {"t_k", "t_x"}, 1'000'000, {{"t_k", 100}, {"t_x", 100}});
+  addTableWithStats("u", {"u_k"}, 100);
+  addTableWithStats("v", {"k"}, 100);
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT count(*) FROM t "
+          "JOIN v ON t_k + 1 = k "
+          "JOIN u ON t_k + 1 = u_k"),
+      matchScan("t")
+          .project({"t_k + 1 as k1"})
+          .hashJoinInner(
+              matchScan("v").hashJoinInner(
+                  matchScan("u"), {.keys = {{"k = u_k"}}}),
+              {.keys = {{"k1 = k"}}})
+          .singleAggregation({}, {"count(*)"})
+          .build());
+
+  // The joins imply that 't_x' equals the computed key on every row of 't'
+  // that matches. 't' joins 'v' and 'u' on one key, read from 't_x'.
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT count(*) FROM t "
+          "JOIN v ON t_k + 1 = k "
+          "JOIN u ON t_x = u_k AND u_k = k"),
+      matchScan("t")
+          .filter("t_x = t_k + 1")
+          .hashJoinInner(
+              matchScan("v").hashJoinInner(
+                  matchScan("u"), {.keys = {{"k = u_k"}}}),
+              {.keys = {{"t_x = k"}}})
+          .singleAggregation({}, {"count(*)"})
           .build());
 }
 

@@ -3375,12 +3375,8 @@ class Pushdown : public NodeRewriter<PushdownContext> {
   // `t.x = t.x`. That says only that the key is not null, which an equi-join
   // already guarantees, so it adds nothing.
   bool isSelfEquality(ExprCP expr) {
-    if (!expr->is(PlanType::kCallExpr)) {
-      return false;
-    }
-    const auto* call = expr->as<Call>();
-    return call->name() == builder().functionNames().equality &&
-        call->args().size() == 2 && call->args()[0] == call->args()[1];
+    const auto sides = ExprFactory::equality(expr);
+    return sides.has_value() && sides->first == sides->second;
   }
 
   // Derives new pending conjuncts via each cross-side

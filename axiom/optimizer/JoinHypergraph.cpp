@@ -90,52 +90,6 @@ std::optional<JoinHypergraph::CrossingEdges> JoinHypergraph::crossingEdges(
   return result;
 }
 
-std::vector<size_t> JoinHypergraph::canonicalKeyEdges(
-    std::vector<size_t> edgeIndices) const {
-  std::ranges::sort(edgeIndices);
-  folly::F14FastSet<EquivalenceP> seenClasses;
-  const auto pairClass = [](const JoinEdge& edge,
-                            size_t keyIndex) -> EquivalenceP {
-    ExprCP left = edge.leftKeys()[keyIndex];
-    ExprCP right = edge.rightKeys()[keyIndex];
-    if (!left->isColumn() || !right->isColumn()) {
-      return nullptr;
-    }
-    const EquivalenceP equivalenceClass = left->as<Column>()->equivalence();
-    return equivalenceClass == right->as<Column>()->equivalence()
-        ? equivalenceClass
-        : nullptr;
-  };
-
-  std::vector<size_t> result;
-  result.reserve(edgeIndices.size());
-  for (size_t edgeIndex : edgeIndices) {
-    const JoinEdge& edge = edges_[edgeIndex];
-    VELOX_CHECK(
-        edge.joinType() == velox::core::JoinType::kInner && !edge.isUnnest(),
-        "Canonical key edge is not a plain inner join: {}",
-        edge.joinTypeName());
-    bool redundant{!edge.leftKeys().empty()};
-    for (size_t i = 0; i < edge.leftKeys().size(); ++i) {
-      const EquivalenceP equivalenceClass = pairClass(edge, i);
-      if (equivalenceClass == nullptr ||
-          !seenClasses.contains(equivalenceClass)) {
-        redundant = false;
-      }
-    }
-    if (redundant) {
-      continue;
-    }
-    result.push_back(edgeIndex);
-    for (size_t i = 0; i < edge.leftKeys().size(); ++i) {
-      if (const EquivalenceP equivalenceClass = pairClass(edge, i)) {
-        seenClasses.insert(equivalenceClass);
-      }
-    }
-  }
-  return result;
-}
-
 RelationSet JoinHypergraph::connectedComponent(
     RelationSet seed,
     RelationSet bound) const {
@@ -191,6 +145,23 @@ void JoinHypergraph::addFilterConjunct(FilterConjunct conjunct) {
       conjunct.relations.isSubset(relationIds_),
       "Filter conjunct references unknown relations");
   filterConjuncts_.push_back(std::move(conjunct));
+  invalidateCoverCaches();
+}
+
+void JoinHypergraph::addEquality(Equality equality) {
+  VELOX_CHECK_NOT_NULL(equality.left);
+  VELOX_CHECK_NOT_NULL(equality.right);
+  // An expression without columns, such as a literal, is shared by every
+  // input, so it would equate columns of inputs no join connects.
+  VELOX_CHECK(
+      !equality.left->columns().empty() && !equality.right->columns().empty(),
+      "Equality side must read a column: {} = {}",
+      equality.left->toString(),
+      equality.right->toString());
+  VELOX_CHECK(
+      equality.relations.isSubset(relationIds_),
+      "Equality references unknown relations");
+  equalities_.push_back(std::move(equality));
   invalidateCoverCaches();
 }
 
@@ -282,7 +253,117 @@ bool provesKeyEquality(velox::core::JoinType joinType) {
       joinType == JoinType::kCountingLeftSemiFilter;
 }
 
+// Calls `visit` with the operands of each equality that holds on every row of
+// a subplan over `relations`: each of `equalities` whose relations it
+// contains, and the keys of each edge inside it whose join emits matched rows
+// only (an unmatched or null-padded row has unequal keys). With
+// `appliedEdges`, only those edges count.
+template <typename Visit>
+void forEachEquality(
+    const std::vector<Equality>& equalities,
+    const std::vector<JoinEdge>& edges,
+    const RelationSet& relations,
+    const folly::F14FastSet<size_t>* appliedEdges,
+    Visit visit) {
+  for (const auto& equality : equalities) {
+    if (equality.relations.isSubset(relations)) {
+      visit(equality.left, equality.right);
+    }
+  }
+  for (size_t index = 0; index < edges.size(); ++index) {
+    const JoinEdge& edge = edges[index];
+    if (edge.isUnnest() || !provesKeyEquality(edge.joinType()) ||
+        !edge.totalEligibility().isSubset(relations) ||
+        (appliedEdges != nullptr && !appliedEdges->contains(index))) {
+      continue;
+    }
+    for (size_t i = 0; i < edge.leftKeys().size(); ++i) {
+      visit(edge.leftKeys()[i], edge.rightKeys()[i]);
+    }
+  }
+}
+
 } // namespace
+
+std::vector<size_t> JoinHypergraph::canonicalKeyEdges(
+    std::vector<size_t> edgeIndices,
+    const RelationSet& left,
+    const RelationSet& right) const {
+  if (edgeIndices.size() == 1) {
+    return edgeIndices;
+  }
+  std::ranges::sort(edgeIndices);
+
+  EquivalenceClosure<ExprCP> closure;
+  const auto merge = [&](ExprCP leftExpr, ExprCP rightExpr) {
+    closure.merge(leftExpr, rightExpr);
+  };
+  forEachEquality(equalities_, edges_, left, nullptr, merge);
+  forEachEquality(equalities_, edges_, right, nullptr, merge);
+
+  std::vector<size_t> result;
+  result.reserve(edgeIndices.size());
+  for (size_t edgeIndex : edgeIndices) {
+    const JoinEdge& edge = edges_[edgeIndex];
+    VELOX_CHECK(
+        edge.joinType() == velox::core::JoinType::kInner && !edge.isUnnest(),
+        "Canonical key edge is not a plain inner join: {}",
+        edge.joinTypeName());
+    bool redundant{!edge.leftKeys().empty()};
+    for (size_t i = 0; i < edge.leftKeys().size(); ++i) {
+      if (closure.find(edge.leftKeys()[i]) !=
+          closure.find(edge.rightKeys()[i])) {
+        redundant = false;
+      }
+    }
+    if (redundant) {
+      continue;
+    }
+    result.push_back(edgeIndex);
+    for (size_t i = 0; i < edge.leftKeys().size(); ++i) {
+      closure.merge(edge.leftKeys()[i], edge.rightKeys()[i]);
+    }
+  }
+  VELOX_CHECK(!result.empty(), "Every crossing edge was dropped as redundant");
+  return result;
+}
+
+folly::F14FastMap<ColumnCP, ColumnCP> JoinHypergraph::keyClasses() const {
+  EquivalenceClosure<ColumnCP> closure;
+  folly::F14FastMap<EquivalenceP, ColumnCP> irClassMembers;
+  std::vector<ColumnCP> keyColumns;
+  const auto addKeyColumn = [&](ColumnCP keyColumn) {
+    keyColumns.push_back(keyColumn);
+    closure.add(keyColumn);
+    if (const EquivalenceP equivalence = keyColumn->equivalence()) {
+      const auto [it, inserted] =
+          irClassMembers.try_emplace(equivalence, keyColumn);
+      if (!inserted) {
+        closure.merge(it->second, keyColumn);
+      }
+    }
+  };
+  for (const auto& edge : edges_) {
+    if (edge.isUnnest() || edge.joinType() != velox::core::JoinType::kInner) {
+      continue;
+    }
+    for (size_t i = 0; i < edge.leftKeys().size(); ++i) {
+      ExprCP left = edge.leftKeys()[i];
+      ExprCP right = edge.rightKeys()[i];
+      if (!left->isColumn() || !right->isColumn()) {
+        continue;
+      }
+      addKeyColumn(left->as<Column>());
+      addKeyColumn(right->as<Column>());
+      closure.merge(left->as<Column>(), right->as<Column>());
+    }
+  }
+  folly::F14FastMap<ColumnCP, ColumnCP> classes;
+  for (ColumnCP keyColumn : keyColumns) {
+    classes.emplace(keyColumn, closure.find(keyColumn));
+  }
+  return classes;
+}
 
 PlanObjectSet JoinHypergraph::coverColumns(const RelationSet& cover) const {
   PlanObjectSet columns;
@@ -335,29 +416,21 @@ folly::F14FastMap<ColumnCP, ColumnCP> JoinHypergraph::coverColumnReps(
     return a->id() < b->id();
   };
 
-  for (const auto& edge : edges_) {
-    // Only a join that proves its keys equal on every emitted row lets the two
-    // columns collapse. Where the join emits one side only, the representative
-    // may be the column it does not produce; the emitter projects it back.
-    if (!provesKeyEquality(edge.joinType())) {
-      continue;
-    }
-    const RelationSet edgeTes = edge.totalEligibility();
-    if (!edgeTes.isSubset(cover)) {
-      continue;
-    }
-    const auto& leftKeys = edge.leftKeys();
-    const auto& rightKeys = edge.rightKeys();
-    for (size_t i = 0; i < leftKeys.size() && i < rightKeys.size(); ++i) {
-      ColumnCP left = asColumn(leftKeys[i]);
-      ColumnCP right = asColumn(rightKeys[i]);
-      if (left == nullptr || right == nullptr || !columns.contains(left) ||
-          !columns.contains(right)) {
-        continue;
-      }
-      closure.merge(left, right, betterRep);
-    }
-  }
+  // Where a join emits one side only, the representative may be the column it
+  // does not produce; the emitter projects it back.
+  forEachEquality(
+      equalities_,
+      edges_,
+      cover,
+      nullptr,
+      [&](ExprCP leftExpr, ExprCP rightExpr) {
+        ColumnCP left = asColumn(leftExpr);
+        ColumnCP right = asColumn(rightExpr);
+        if (left != nullptr && right != nullptr && columns.contains(left) &&
+            columns.contains(right)) {
+          closure.merge(left, right, betterRep);
+        }
+      });
 
   folly::F14FastMap<ColumnCP, ColumnCP> reps;
   reps.reserve(columns.size());
@@ -449,33 +522,12 @@ void JoinHypergraph::addEdge(JoinEdge edge) {
 void JoinHypergraph::checkEdgesEnforced(
     const folly::F14FastSet<size_t>& appliedEdges) const {
   EquivalenceClosure<ExprCP> closure;
-
-  // A relation is an already-built input. Columns from one equivalence class
-  // within it have therefore been made equal before any graph edge is applied.
-  for (const auto& relation : relations_) {
-    folly::F14FastMap<EquivalenceP, ColumnCP> representatives;
-    relation.columns().forEach<Column>([&](ColumnCP column) {
-      const EquivalenceP equivalence = column->equivalence();
-      if (equivalence == nullptr) {
-        return;
-      }
-      const auto [it, inserted] =
-          representatives.try_emplace(equivalence, column);
-      if (!inserted) {
-        closure.merge(it->second, column);
-      }
-    });
-  }
-
-  for (size_t index : appliedEdges) {
-    const JoinEdge& edge = edges_[index];
-    if (edge.isUnnest() || !provesKeyEquality(edge.joinType())) {
-      continue;
-    }
-    for (size_t i = 0; i < edge.leftKeys().size(); ++i) {
-      closure.merge(edge.leftKeys()[i], edge.rightKeys()[i]);
-    }
-  }
+  forEachEquality(
+      equalities_,
+      edges_,
+      relationIds_,
+      &appliedEdges,
+      [&](ExprCP left, ExprCP right) { closure.merge(left, right); });
 
   for (size_t index = 0; index < edges_.size(); ++index) {
     const JoinEdge& edge = edges_[index];
