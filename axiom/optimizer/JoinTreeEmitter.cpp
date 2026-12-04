@@ -34,8 +34,7 @@ namespace {
 
 // Appends the columns of `side` that a node over `cover` emits: those `needed`
 // demands, plus any column outside `coverColumns` (e.g. a semijoin mark
-// synthesized below, or a key a shuffle materialized). Demand never names such
-// a column, so it is always kept.
+// synthesized below). Demand never names such a column, so it is always kept.
 void appendNarrowed(
     ColumnVector& columns,
     NodeCP side,
@@ -142,17 +141,7 @@ struct EmitState {
   std::vector<bool> fired;
 };
 
-// A subtree's root node together with the key expressions its shuffles
-// materialized into columns. A consumer rewrites its own keys and filter
-// through `materialized`, so it reads the column the shuffle already computed
-// instead of evaluating the same expression a second time. An entry is carried
-// upward only while its column stays in the emitting node's output.
-struct Emitted {
-  NodeCP node;
-  ExprFactory::ExprSubstitution materialized;
-};
-
-Emitted emitOp(MemoOpCP op, EmitState& state);
+NodeCP emitOp(MemoOpCP op, EmitState& state);
 
 // A join's children each emit one representative per equivalence group, so a
 // column equated and collapsed in a child is gone from that child's output.
@@ -181,20 +170,6 @@ ExprFactory::ExprSubstitution collapsedColumns(
   return substitution;
 }
 
-// Returns the union of two substitutions. A recorded key reads columns of one
-// cover only and sibling covers are disjoint, so the same `ExprCP` cannot be
-// materialized on two sides.
-ExprFactory::ExprSubstitution merge(
-    ExprFactory::ExprSubstitution into,
-    const ExprFactory::ExprSubstitution& from) {
-  for (const auto& [expr, column] : from) {
-    const bool inserted = into.emplace(expr, column).second;
-    VELOX_CHECK(
-        inserted, "Two inputs materialized the same key: {}", expr->toString());
-  }
-  return into;
-}
-
 ExprVector rewrite(
     const ExprVector& exprs,
     const ExprFactory::ExprSubstitution& substitution,
@@ -205,46 +180,81 @@ ExprVector rewrite(
   return state.exprs.replace(exprs, substitution);
 }
 
-// Drops entries whose column `node` does not emit: a semi/anti join keeps only
-// one side's columns, so a key the other side materialized is unreadable above.
-void retainVisible(ExprFactory::ExprSubstitution& substitution, NodeCP node) {
-  if (substitution.empty()) {
-    return;
-  }
-  folly::F14FastSet<ExprCP> visible;
-  visible.reserve(node->outputColumns().size());
-  for (ColumnCP column : node->outputColumns()) {
-    visible.insert(column);
-  }
-  for (auto it = substitution.begin(); it != substitution.end();) {
-    it = visible.contains(it->second) ? std::next(it) : substitution.erase(it);
-  }
-}
+// How a node over a cover reads defined columns. The node outputs the cover's
+// `coverOutputColumns`. In one Project above itself, it computes each of them
+// that is a defined column no input outputs. An expression placed below that
+// Project reads the column's definition. One placed above reads the column.
+struct DefinedColumnReads {
+  // Rewrites an expression placed below the Project: a column a child
+  // collapsed reads as its representative, and a defined column no input
+  // outputs reads as its expression.
+  ExprFactory::ExprSubstitution belowProject;
+  // Rewrites an expression placed above the Project. Same as `belowProject`,
+  // except that a column the Project computes reads as itself.
+  ExprFactory::ExprSubstitution aboveProject;
+  // The defined columns the Project computes.
+  ColumnVector columns;
+  // The definition of each of `columns`, over what the node outputs below the
+  // Project.
+  ExprVector definitions;
+  // The columns `definitions` read. The node outputs them below the Project.
+  PlanObjectSet readColumns;
+};
 
-// Discards saved expressions whose value may change when their input is
-// null-extended. Generated columns used only by discarded substitutions do not
-// need to cross the join.
-void invalidateNullExtended(
-    ExprFactory::ExprSubstitution& materialized,
-    const ExprFactory::ExprSubstitution& inputMaterialized,
-    ColumnVector& outputColumns,
-    const PlanObjectSet& coverColumns) {
-  PlanObjectSet invalidatedColumns;
-  for (const auto& [expr, column] : inputMaterialized) {
-    if (expr->containsNonDefaultNullBehavior()) {
-      materialized.erase(expr);
-      invalidatedColumns.add(column);
+// Returns how a node over `cover` reads defined columns. `collapsed` maps each
+// column the inputs collapsed to its representative. `inputColumns` are the
+// columns the inputs output.
+DefinedColumnReads definedColumnReads(
+    const RelationSet& cover,
+    ExprFactory::ExprSubstitution collapsed,
+    const PlanObjectSet& inputColumns,
+    EmitState& state) {
+  const PlanObjectSet needed = state.graph.coverOutputColumns(cover);
+  DefinedColumnReads reads{.belowProject = std::move(collapsed)};
+  for (const auto& defined : state.graph.definedColumns()) {
+    if (!defined.relations.isSubset(cover) ||
+        inputColumns.contains(defined.column)) {
+      continue;
+    }
+    ExprCP expr = reads.belowProject
+                      .try_emplace(
+                          defined.column,
+                          state.exprs.replace(defined.expr, reads.belowProject))
+                      .first->second;
+    if (needed.contains(defined.column)) {
+      reads.columns.push_back(defined.column);
+      reads.definitions.push_back(expr);
+      reads.readColumns.unionColumns(expr);
     }
   }
-
-  PlanObjectSet retainedColumns{coverColumns};
-  for (const auto& [expr, column] : materialized) {
-    retainedColumns.add(column);
+  reads.aboveProject = reads.belowProject;
+  for (ColumnCP column : reads.columns) {
+    reads.aboveProject.erase(column);
   }
-  std::erase_if(outputColumns, [&](ColumnCP column) {
-    return invalidatedColumns.contains(column) &&
-        !retainedColumns.contains(column);
-  });
+  return reads;
+}
+
+// Wraps `node` in the Project that computes `reads.columns`. Drops a column of
+// `node` read only to compute them, unless `needed` contains it.
+NodeCP projectDefined(
+    NodeCP node,
+    const DefinedColumnReads& reads,
+    const PlanObjectSet& needed,
+    EmitState& state) {
+  if (reads.columns.empty()) {
+    return node;
+  }
+  PrecomputeProjections project{
+      node, state.builder, state.simplifier, /*projectAllInputs=*/false};
+  for (ColumnCP column : node->outputColumns()) {
+    if (needed.contains(column) || !reads.readColumns.contains(column)) {
+      project.toColumn(column);
+    }
+  }
+  for (size_t i = 0; i < reads.columns.size(); ++i) {
+    project.toColumn(reads.definitions[i], reads.columns[i]);
+  }
+  return std::move(project).narrowedNode();
 }
 
 // True when an equivalence collapse replaced one of `targets` by a
@@ -314,7 +324,7 @@ void checkRootOutput(NodeCP root, const ColumnVector& expected) {
       "Emitted join tree must preserve root output columns");
 }
 
-NodeCP emitLeaf(const LeafOp* leaf, EmitState& state) {
+NodeCP leafNode(const LeafOp* leaf, EmitState& state) {
   NodeCP node = state.graph.relation(leaf->relationId).node();
   // An Unnest leaf includes its complete, physically planned input subtree.
   if (node->is(NodeType::kUnnest)) {
@@ -346,33 +356,49 @@ NodeCP emitLeaf(const LeafOp* leaf, EmitState& state) {
   return grouped;
 }
 
+// Emits a relation and the defined columns over it that a consumer above reads.
+NodeCP emitLeaf(const LeafOp* leaf, EmitState& state) {
+  NodeCP node = leafNode(leaf, state);
+  return projectDefined(
+      node,
+      definedColumnReads(
+          leaf->cover(),
+          /*collapsed=*/{},
+          PlanObjectSet::fromObjects(node->outputColumns()),
+          state),
+      state.graph.coverOutputColumns(leaf->cover()),
+      state);
+}
+
 // Builds a new `Unnest` IR node over the plan `unnest` expands.
 // `unnestExpressions`, `unnestColumns`, and `ordinalityColumn` come from the
 // original Unnest IR node stored on the Unnest relation.
-Emitted buildUnnest(const UnnestOp* unnest, Emitted input, EmitState& state) {
+NodeCP buildUnnest(const UnnestOp* unnest, NodeCP input, EmitState& state) {
   const auto& edge = state.graph.edges()[unnest->edgeIndex];
   const int8_t unnestRelId = edge.rightEndpoints().min();
   const auto* origUnnest =
       state.graph.relation(unnestRelId).node()->as<Unnest>();
 
-  const auto substitution = merge(
+  const DefinedColumnReads reads = definedColumnReads(
+      unnest->cover(),
       collapsedColumns(state.graph.coverColumnReps(unnest->input->cover())),
-      input.materialized);
+      PlanObjectSet::fromObjects(input->outputColumns()),
+      state);
   ExprVector unnestExpressions =
-      rewrite(origUnnest->unnestExpressions(), substitution, state);
+      rewrite(origUnnest->unnestExpressions(), reads.belowProject, state);
 
   // Inner edges that crossed alongside the Unnest constrain what it produced,
   // so they filter its output: both sides of each equality are columns of this
   // node. Conjuncts from the filter pool that this cover makes ready are
   // applied here too — after the expansion, since one may read an unnested
-  // column.
+  // column. The Filter sits above the Project that computes defined columns.
   ExprVector predicates = rewrite(
       takeReadyConjuncts(state.graph, unnest->cover(), state.fired),
-      substitution,
+      reads.aboveProject,
       state);
   appendAll(
       predicates,
-      filterEdgeEqualities(unnest->filterEdges, substitution, state));
+      filterEdgeEqualities(unnest->filterEdges, reads.aboveProject, state));
 
   // The expansion replicates the columns a consumer above the cover demands,
   // plus those the predicates above read: the Filter sits on this node's
@@ -380,11 +406,13 @@ Emitted buildUnnest(const UnnestOp* unnest, Emitted input, EmitState& state) {
   // above wants them.
   PlanObjectSet needed = state.graph.coverOutputColumns(unnest->cover());
   needed.unionColumns(predicates);
+  PlanObjectSet replicated{needed};
+  replicated.unionSet(reads.readColumns);
   ColumnVector replicatedColumns;
   appendNarrowed(
       replicatedColumns,
-      input.node,
-      needed,
+      input,
+      replicated,
       state.graph.coverColumns(unnest->cover()));
 
   ColumnVector outputColumns{replicatedColumns};
@@ -401,7 +429,7 @@ Emitted buildUnnest(const UnnestOp* unnest, Emitted input, EmitState& state) {
   }
 
   NodeCP node = PhysicalJoin::makeUnnest(
-      {input.node,
+      {input,
        std::move(unnestExpressions),
        std::move(replicatedColumns),
        origUnnest->unnestColumns(),
@@ -411,12 +439,11 @@ Emitted buildUnnest(const UnnestOp* unnest, Emitted input, EmitState& state) {
       state.builder,
       state.simplifier);
 
+  node = projectDefined(node, reads, needed, state);
   if (!predicates.empty()) {
     node = state.builder.make<Filter>({node, std::move(predicates)});
   }
-
-  retainVisible(input.materialized, node);
-  return {node, std::move(input.materialized)};
+  return node;
 }
 
 // Narrows `outputColumns` for semi/anti joins to columns from the semi'd side,
@@ -461,59 +488,95 @@ std::optional<ColumnVector> narrowSemiAntiOutput(
   }
 }
 
+// Returns the expression of the defined column that is `column`, or that
+// `column` represents under the join, read through `throughKeys`. `throughKeys`
+// maps each build-side key column to the probe-side key it equals on every
+// emitted row, and `overInputs` reads an expression over the join's inputs.
+// Returns nullptr when no such expression reads only `emitted`.
+ExprCP definedThroughKeys(
+    ColumnCP column,
+    const ExprFactory::ExprSubstitution& throughKeys,
+    const ExprFactory::ExprSubstitution& overInputs,
+    const folly::F14FastMap<ColumnCP, ColumnCP>& representatives,
+    const PlanObjectSet& emitted,
+    EmitState& state) {
+  for (const auto& defined : state.graph.definedColumns()) {
+    const auto it = representatives.find(defined.column);
+    if (defined.column != column &&
+        (it == representatives.end() || it->second != column)) {
+      continue;
+    }
+    ExprCP expr = state.exprs.replace(
+        state.exprs.replace(defined.expr, overInputs), throughKeys);
+    if (emitted.containsColumns(expr)) {
+      return expr;
+    }
+  }
+  return nullptr;
+}
+
 // Produces the demanded columns above a node that emitted the other member of
 // an equated pair, binding each absent column to the equal one that is
-// present. The keys are oriented: `leftKeys` is the emitted (probe) side.
+// present, or a defined column to its expression over what is present. The
+// keys are oriented: `leftKeys` is the emitted (probe) side. `overInputs` reads
+// an expression over the join's inputs, and `representatives` are the join
+// cover's column representatives.
 NodeCP projectDemanded(
     NodeCP node,
     const ColumnVector& demanded,
     const ExprVector& leftKeys,
     const ExprVector& rightKeys,
+    const ExprFactory::ExprSubstitution& overInputs,
+    const folly::F14FastMap<ColumnCP, ColumnCP>& representatives,
     EmitState& state) {
-  const auto emitted = PlanObjectSet::fromObjects(node->outputColumns());
   if (node->outputColumns() == demanded) {
     return node;
   }
   VELOX_CHECK_EQ(leftKeys.size(), rightKeys.size());
+  const auto emitted = PlanObjectSet::fromObjects(node->outputColumns());
+  ExprFactory::ExprSubstitution throughKeys;
+  for (size_t i = 0; i < rightKeys.size(); ++i) {
+    if (rightKeys[i]->isColumn()) {
+      throughKeys.emplace(rightKeys[i], leftKeys[i]);
+    }
+  }
 
   ExprVector exprs;
   exprs.reserve(demanded.size());
   for (ColumnCP column : demanded) {
-    ExprCP replacement = column;
-    if (!emitted.contains(column)) {
-      for (size_t i = 0; i < rightKeys.size(); ++i) {
-        if (rightKeys[i] == column) {
-          replacement = leftKeys[i];
-          break;
-        }
-      }
-      VELOX_CHECK(
-          replacement != column,
-          "Demanded column is absent from the join output and is not equated "
-          "to one that is present: {}",
-          column->toString());
-      VELOX_CHECK(
-          replacement->isColumn(),
-          "Replacement for a demanded column is not a column: {}",
-          column->toString());
-      VELOX_CHECK(
-          emitted.contains(replacement->as<Column>()),
-          "Replacement for a demanded column is not emitted by the join: {}",
-          column->toString());
+    if (emitted.contains(column)) {
+      exprs.push_back(column);
+      continue;
     }
+    if (const auto it = throughKeys.find(column); it != throughKeys.end()) {
+      VELOX_CHECK(
+          emitted.containsColumns(it->second),
+          "Key equated with a demanded column must read only columns the join "
+          "emits: {}",
+          column->toString());
+      exprs.push_back(it->second);
+      continue;
+    }
+    ExprCP replacement = definedThroughKeys(
+        column, throughKeys, overInputs, representatives, emitted, state);
+    VELOX_CHECK_NOT_NULL(
+        replacement,
+        "Demanded column is absent from the join output and is neither equated "
+        "to an emitted column nor computable from one: {}",
+        column->toString());
     exprs.push_back(replacement);
   }
   return state.builder.make<Project>(
       {node, std::move(exprs), ColumnVector{demanded}});
 }
 
-Emitted buildJoin(
+NodeCP buildJoin(
     const JoinOp* join,
-    const Emitted& left,
-    const Emitted& right,
+    NodeCP left,
+    NodeCP right,
     ColumnVector outputColumns,
-    const ExprFactory::ExprSubstitution& childReps,
-    const ExprFactory::ExprSubstitution& beforeJoin,
+    const PlanObjectSet& inputColumns,
+    const DefinedColumnReads& reads,
     const ColumnVector& sources,
     EmitState& state) {
   const auto& edge = state.graph.edges()[join->edgeIndex];
@@ -527,12 +590,22 @@ Emitted buildJoin(
   if (mayNeedProject) {
     demanded = outputColumns;
   }
+
+  // A semi-project join outputs its mark last.
+  const auto insertBeforeMark = [&](ColumnCP column) {
+    outputColumns.insert(
+        std::ranges::find(outputColumns, edge.markColumn()), column);
+  };
+
+  // The join outputs what the defined columns computed above it read.
+  PlanObjectSet needed = PlanObjectSet::fromObjects(outputColumns);
+  reads.readColumns.forEach<Column>([&](ColumnCP column) {
+    if (!needed.contains(column)) {
+      insertBeforeMark(column);
+    }
+  });
   if (auto narrowed = narrowSemiAntiOutput(
-          join->joinType,
-          outputColumns,
-          left.node,
-          right.node,
-          edge.markColumn())) {
+          join->joinType, outputColumns, left, right, edge.markColumn())) {
     outputColumns = std::move(*narrowed);
   }
 
@@ -564,43 +637,32 @@ Emitted buildJoin(
     appendAll(rightKeys, keyEdgeRightKeys);
   }
 
-  ExprVector filter;
-  if (isInner) {
-    filter = takeReadyConjuncts(state.graph, join->cover(), state.fired);
-  } else {
-    filter = ExprVector{edge.filter()};
-  }
-
-  auto materialized = merge(left.materialized, right.materialized);
-  leftKeys = rewrite(leftKeys, beforeJoin, state);
-  rightKeys = rewrite(rightKeys, beforeJoin, state);
-  filter = rewrite(filter, beforeJoin, state);
-
-  const auto preservedSides = Join::preservedSides(join->joinType);
-  const PlanObjectSet coverColumns = state.graph.coverColumns(join->cover());
-  if (!preservedSides.left) {
-    invalidateNullExtended(
-        materialized, left.materialized, outputColumns, coverColumns);
-  }
-  if (!preservedSides.right) {
-    invalidateNullExtended(
-        materialized, right.materialized, outputColumns, coverColumns);
-  }
-  const auto afterJoin = merge(childReps, materialized);
   // A non-inner join applies its edge filter as the join condition. Conjuncts
   // newly eligible at this cover and filter-edge equalities run above the
   // join; putting them in a non-inner condition would null-pad rejected rows
-  // instead of dropping them.
-  ExprVector aboveJoin =
-      filterEdgeEqualities(join->filterEdges, afterJoin, state);
-  if (!isInner) {
-    appendAll(
-        aboveJoin,
-        rewrite(
-            takeReadyConjuncts(state.graph, join->cover(), state.fired),
-            afterJoin,
-            state));
+  // instead of dropping them. An inner join's conjunct also runs above when it
+  // reads a defined column computed there.
+  ExprVector filter;
+  ExprVector readyAbove;
+  if (isInner) {
+    const auto computed = PlanObjectSet::fromObjects(reads.columns);
+    for (ExprCP conjunct :
+         takeReadyConjuncts(state.graph, join->cover(), state.fired)) {
+      (conjunct->columns().hasIntersection(computed) ? readyAbove : filter)
+          .push_back(conjunct);
+    }
+  } else {
+    filter = ExprVector{edge.filter()};
+    readyAbove = takeReadyConjuncts(state.graph, join->cover(), state.fired);
   }
+
+  leftKeys = rewrite(leftKeys, reads.belowProject, state);
+  rightKeys = rewrite(rightKeys, reads.belowProject, state);
+  filter = rewrite(filter, reads.belowProject, state);
+
+  ExprVector aboveJoin =
+      filterEdgeEqualities(join->filterEdges, reads.aboveProject, state);
+  appendAll(aboveJoin, rewrite(readyAbove, reads.aboveProject, state));
 
   // The cover collapses the equated columns of a filter edge to one
   // representative, so the narrowed output carries only that one. The filter
@@ -614,15 +676,14 @@ Emitted buildJoin(
     }
     const auto addFilterColumn = [&](ColumnCP column) {
       if (extraColumns.contains(column) && !present.contains(column)) {
-        const auto mark = std::ranges::find(outputColumns, edge.markColumn());
-        outputColumns.insert(mark, column);
+        insertBeforeMark(column);
         present.add(column);
       }
     };
     for (size_t i = 0; i < edge.outputColumns().size(); ++i) {
       addFilterColumn(edge.outputColumns()[i]);
     }
-    for (NodeCP side : {left.node, right.node}) {
+    for (NodeCP side : {left, right}) {
       for (ColumnCP column : side->outputColumns()) {
         addFilterColumn(column);
       }
@@ -630,9 +691,6 @@ Emitted buildJoin(
   }
 
   ColumnVector sourceColumns;
-  PlanObjectSet inputColumns =
-      PlanObjectSet::fromObjects(left.node->outputColumns());
-  inputColumns.unionObjects(right.node->outputColumns());
   sourceColumns.reserve(outputColumns.size());
   for (ColumnCP output : outputColumns) {
     const auto it = std::ranges::find(edge.outputColumns(), output);
@@ -649,8 +707,8 @@ Emitted buildJoin(
   }
 
   NodeCP node = state.joinFactory(
-      {left.node,
-       right.node,
+      {left,
+       right,
        join->joinType,
        // The projection below reads these, so they outlive the Join.
        leftKeys,
@@ -660,6 +718,8 @@ Emitted buildJoin(
        edge.nullAsValue(),
        std::move(outputColumns),
        std::move(sourceColumns)});
+  needed.unionColumns(aboveJoin);
+  node = projectDefined(node, reads, needed, state);
   if (!aboveJoin.empty()) {
     node = state.builder.make<Filter>({node, std::move(aboveJoin)});
   }
@@ -667,10 +727,16 @@ Emitted buildJoin(
   // equated class placed on the other side is absent. Both hold the same value
   // on every emitted row, so bind it to its partner through the keys.
   if (mayNeedProject) {
-    node = projectDemanded(node, demanded, leftKeys, rightKeys, state);
+    node = projectDemanded(
+        node,
+        demanded,
+        leftKeys,
+        rightKeys,
+        reads.belowProject,
+        state.graph.coverColumnReps(join->cover()),
+        state);
   }
-  retainVisible(materialized, node);
-  return {node, std::move(materialized)};
+  return node;
 }
 
 // Lowers an antijoin played in its reversed (build-on-the-preserved-side)
@@ -685,39 +751,38 @@ Emitted buildJoin(
 // TODO: Replace this synthesis (and the reversedAnti orientation marker)
 // with a plain kRightAnti relabel once Velox adds that join type:
 // https://github.com/facebookincubator/velox/issues/17815.
-Emitted buildReversedAnti(
+NodeCP buildReversedAnti(
     const JoinOp* join,
-    const Emitted& probe,
-    const Emitted& build,
+    NodeCP probe,
+    NodeCP build,
     const ColumnVector& outputColumns,
-    const ExprFactory::ExprSubstitution& beforeJoin,
+    const ExprFactory::ExprSubstitution& substitution,
     EmitState& state) {
   const auto& edge = state.graph.edges()[join->edgeIndex];
 
-  NodeCP buildNode = build.node;
+  NodeCP buildNode = build;
   ExprVector ready = rewrite(
       takeReadyConjuncts(state.graph, join->cover(), state.fired),
-      beforeJoin,
+      substitution,
       state);
   if (!ready.empty()) {
     buildNode = state.builder.make<Filter>({buildNode, std::move(ready)});
   }
 
-  const ColumnVector antiOutput = build.node->outputsAmong(outputColumns);
+  const ColumnVector antiOutput = build->outputsAmong(outputColumns);
   ColumnCP mark = Column::createBoolean("mark");
   ColumnVector joinOutput{antiOutput};
   joinOutput.push_back(mark);
 
   // edge.leftKeys reference the preserved (build) side, rightKeys the probe
   // side. The IR Join's leftKeys must reference its left (probe) input.
-  auto materialized = merge(probe.materialized, build.materialized);
   NodeCP marked = state.joinFactory(
-      {probe.node,
+      {probe,
        buildNode,
        JoinOp::emittedJoinType(join->joinType, join->reversedAnti),
-       rewrite(ExprVector{edge.rightKeys()}, beforeJoin, state),
-       rewrite(ExprVector{edge.leftKeys()}, beforeJoin, state),
-       rewrite(ExprVector{edge.filter()}, beforeJoin, state),
+       rewrite(ExprVector{edge.rightKeys()}, substitution, state),
+       rewrite(ExprVector{edge.leftKeys()}, substitution, state),
+       rewrite(ExprVector{edge.filter()}, substitution, state),
        edge.nullAware(),
        edge.nullAsValue(),
        std::move(joinOutput)});
@@ -732,74 +797,83 @@ Emitted buildReversedAnti(
   for (ColumnCP column : antiOutput) {
     projectExprs.push_back(column);
   }
-  NodeCP node = state.builder.make<Project>(
+  return state.builder.make<Project>(
       {filtered, std::move(projectExprs), antiOutput});
-  retainVisible(materialized, node);
-  return {node, std::move(materialized)};
 }
 
 // Restores the cluster root's exact output schema. An equivalence collapse may
 // require binding a target name to its representative; a filter above a join
 // may only require dropping its temporary input columns.
-Emitted restoreRootOutput(
-    Emitted result,
+NodeCP restoreRootOutput(
+    NodeCP result,
     const folly::F14FastMap<ColumnCP, ColumnCP>& rootReps,
     const ColumnVector& rootOutputColumns,
     EmitState& state) {
-  if (result.node->outputColumns() == rootOutputColumns) {
+  if (result->outputColumns() == rootOutputColumns) {
     return result;
   }
-  result.node = restoreTargets(result.node, rootReps, rootOutputColumns, state);
-  retainVisible(result.materialized, result.node);
-  return result;
+  return restoreTargets(result, rootReps, rootOutputColumns, state);
 }
 
 // Emits a join op and everything below it. `rootOutputColumns` is non-null only
 // for the cluster root, whose exact output is restored by a Project when
 // necessary.
-Emitted emitJoin(
+NodeCP emitJoin(
     const JoinOp* join,
     EmitState& state,
     const ColumnVector* rootOutputColumns) {
-  Emitted left = emitOp(join->left, state);
-  Emitted right = emitOp(join->right, state);
+  NodeCP left = emitOp(join->left, state);
+  NodeCP right = emitOp(join->right, state);
+
+  PlanObjectSet inputColumns =
+      PlanObjectSet::fromObjects(left->outputColumns());
+  inputColumns.unionObjects(right->outputColumns());
+  const DefinedColumnReads reads = definedColumnReads(
+      join->cover(),
+      collapsedColumns(mergedChildReps(join, state)),
+      inputColumns,
+      state);
 
   // The join edge records each output's source as the column it was before
-  // the children collapsed or materialized it.
-  const auto childReps = collapsedColumns(mergedChildReps(join, state));
-  const auto beforeJoin =
-      merge(childReps, merge(left.materialized, right.materialized));
+  // the children collapsed it.
   const auto& edge = state.graph.edges()[join->edgeIndex];
   ColumnVector sources;
   sources.reserve(edge.sourceColumns().size());
   for (ColumnCP source : edge.sourceColumns()) {
-    const auto it = beforeJoin.find(source);
+    const auto it = reads.belowProject.find(source);
     sources.push_back(
-        it == beforeJoin.end() ? source : it->second->as<Column>());
+        it == reads.belowProject.end() ? source : it->second->as<Column>());
   }
 
+  // A reversed anti join outputs its preserved side, whose own subtree computes
+  // the defined columns it outputs.
+  VELOX_CHECK(
+      !join->reversedAnti || reads.columns.empty(),
+      "Reversed anti join must not compute a defined column: {}",
+      reads.columns.front()->toString());
   const auto buildWithOutput = [&](ColumnVector outputColumns) {
     return join->reversedAnti
-        ? buildReversedAnti(join, left, right, outputColumns, beforeJoin, state)
+        ? buildReversedAnti(
+              join, left, right, outputColumns, reads.belowProject, state)
         : buildJoin(
               join,
               left,
               right,
               std::move(outputColumns),
-              childReps,
-              beforeJoin,
+              inputColumns,
+              reads,
               sources,
               state);
   };
 
   if (rootOutputColumns == nullptr) {
     return buildWithOutput(
-        joinOutputColumns(join, state.graph, left.node, right.node, sources));
+        joinOutputColumns(join, state.graph, left, right, sources));
   }
 
   const auto rootReps = state.graph.coverColumnReps(join->cover());
   ColumnVector outputColumns = hasCollapsedTarget(rootReps, *rootOutputColumns)
-      ? joinOutputColumns(join, state.graph, left.node, right.node, sources)
+      ? joinOutputColumns(join, state.graph, left, right, sources)
       : ColumnVector{*rootOutputColumns};
   return restoreRootOutput(
       buildWithOutput(std::move(outputColumns)),
@@ -810,54 +884,44 @@ Emitted emitJoin(
 
 // Emits an Unnest op and everything below it. `rootOutputColumns` as in
 // `emitJoin`.
-Emitted emitUnnest(
+NodeCP emitUnnest(
     const UnnestOp* unnest,
     EmitState& state,
     const ColumnVector* rootOutputColumns) {
-  Emitted result = buildUnnest(unnest, emitOp(unnest->input, state), state);
+  NodeCP result = buildUnnest(unnest, emitOp(unnest->input, state), state);
   if (rootOutputColumns == nullptr) {
     return result;
   }
   const auto rootReps = state.graph.coverColumnReps(unnest->cover());
-  return restoreRootOutput(
-      std::move(result), rootReps, *rootOutputColumns, state);
+  return restoreRootOutput(result, rootReps, *rootOutputColumns, state);
 }
 
-// A shuffle partitions on columns of the row it shuffles. Reuse columns its
-// input already materialized, then compute and record the remaining keys.
-Emitted emitExchange(const ExchangeOp* exchange, EmitState& state) {
-  Emitted input = emitOp(exchange->input, state);
-  const auto& logicalKeys = exchange->outputPartitioning().keys;
+// A shuffle partitions on columns of the row it shuffles. A key that reads
+// columns is a column of the graph, so only a constant key is computed here.
+NodeCP emitExchange(const ExchangeOp* exchange, EmitState& state) {
   Partitioning partitioning = exchange->outputPartitioning();
-  partitioning.keys = rewrite(logicalKeys, input.materialized, state);
-  auto [keyed, columnKeys] = PrecomputeProjections::materializeKeys(
-      input.node, partitioning.keys, state.builder, state.simplifier);
-  for (size_t i = 0; i < logicalKeys.size(); ++i) {
-    // A constant key is cheap to compute again, and each side of a join can
-    // compute its own, so only a key that reads columns is recorded.
-    if (columnKeys[i] == partitioning.keys[i] ||
-        logicalKeys[i]->columns().empty()) {
-      continue;
-    }
-    const bool inserted =
-        input.materialized.emplace(logicalKeys[i], columnKeys[i]).second;
+  for (ExprCP key : partitioning.keys) {
     VELOX_CHECK(
-        inserted,
-        "Key already materialized below: {}",
-        logicalKeys[i]->toString());
+        key->isColumn() || key->columns().empty(),
+        "Shuffle key must be a column or a constant: {}",
+        key->toString());
   }
+  auto [keyed, columnKeys] = PrecomputeProjections::materializeKeys(
+      emitOp(exchange->input, state),
+      partitioning.keys,
+      state.builder,
+      state.simplifier);
   partitioning.keys = std::move(columnKeys);
   const Placement placement =
       Exchange::placementAfter(keyed, partitioning, state.oneDriverPerTask);
-  NodeCP node =
-      state.builder.make<Exchange>({keyed, std::move(partitioning), placement});
-  return {node, std::move(input.materialized)};
+  return state.builder.make<Exchange>(
+      {keyed, std::move(partitioning), placement});
 }
 
-Emitted emitOp(MemoOpCP op, EmitState& state) {
+NodeCP emitOp(MemoOpCP op, EmitState& state) {
   switch (op->kind()) {
     case MemoOpKind::kLeaf:
-      return {emitLeaf(op->as<LeafOp>(), state), {}};
+      return emitLeaf(op->as<LeafOp>(), state);
     case MemoOpKind::kJoin:
       return emitJoin(op->as<JoinOp>(), state, /*rootOutputColumns=*/nullptr);
     case MemoOpKind::kUnnest:
@@ -889,10 +953,10 @@ NodeCP JoinTreeEmitter::emit(
       result = emitLeaf(root->as<LeafOp>(), state);
       break;
     case MemoOpKind::kJoin:
-      result = emitJoin(root->as<JoinOp>(), state, &rootOutputColumns).node;
+      result = emitJoin(root->as<JoinOp>(), state, &rootOutputColumns);
       break;
     case MemoOpKind::kUnnest:
-      result = emitUnnest(root->as<UnnestOp>(), state, &rootOutputColumns).node;
+      result = emitUnnest(root->as<UnnestOp>(), state, &rootOutputColumns);
       break;
     case MemoOpKind::kExchange:
       // The chosen join-tree root is never an exchange: a final gather is added
@@ -924,7 +988,7 @@ NodeCP JoinTreeEmitter::emitComponents(
 
   // Emit each component subtree first, sharing one `fired` vector so a
   // cross-component conjunct is placed once, at a fold below.
-  std::vector<Emitted> emitted;
+  std::vector<NodeCP> emitted;
   emitted.reserve(componentRoots.size());
   for (MemoOpCP root : componentRoots) {
     emitted.push_back(emitOp(root, state));
@@ -963,15 +1027,10 @@ NodeCP JoinTreeEmitter::emitComponents(
   const auto rootReps = graph.coverColumnReps(fullCover);
   const bool collapsed = hasCollapsedTarget(rootReps, rootOutputColumns);
 
-  NodeCP result = emitted[order[0]].node;
+  NodeCP result = emitted[order[0]];
   RelationSet cover{componentRoots[order[0]]->cover()};
-  // Grows with the fold, so a conjunct is rewritten only through what is
-  // already below it.
-  auto materialized = emitted[order[0]].materialized;
   for (size_t i = 1; i < order.size(); ++i) {
-    NodeCP build = emitted[order[i]].node;
-    materialized =
-        merge(std::move(materialized), emitted[order[i]].materialized);
+    NodeCP build = emitted[order[i]];
     // A cross product is keyless: replicate the build so the probe keeps its
     // partitioning and a single-task (Values / global-aggregate) or scan build
     // is isolated in its own fragment instead of co-locating with a parallel
@@ -1004,8 +1063,7 @@ NodeCP JoinTreeEmitter::emitComponents(
           output->toString());
       sourceColumns.push_back(output);
     }
-    const auto substitution =
-        merge(collapsedColumns(graph.coverColumnReps(cover)), materialized);
+    const auto substitution = collapsedColumns(graph.coverColumnReps(cover));
     result = crossJoinFactory(
         {result,
          build,

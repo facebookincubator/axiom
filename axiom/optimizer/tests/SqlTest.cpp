@@ -668,7 +668,8 @@ int main(int argc, char** argv) {
   registerQueryFile<"groupingsets">();
   registerQueryFile<"hiveSampleRate">(/*v2Only=*/true);
   registerQueryFile<"informationSchema">(/*v2Only=*/true);
-  registerQueryFile<"join">();
+  registerQueryFile<"join">(
+      /*v2Only=*/false, /*singleNodeAndDistributed=*/true);
   registerQueryFile<"limit">();
   registerQueryFile<"metadataAggregate">(/*v2Only=*/true);
   registerQueryFile<"nondeterministic">();

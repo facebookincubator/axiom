@@ -54,6 +54,22 @@ struct FilterConjunct {
   bool absorbed{false};
 };
 
+/// A column the graph defines for a computed join key: a key that is not a
+/// column and reads at least one. Edges, edge filters and filter conjuncts read
+/// the column in place of the key, so a key shared by several joins is computed
+/// once and read as a column above.
+struct DefinedColumn {
+  /// The column edges, edge filters and conjuncts read in place of `expr`.
+  ColumnCP column{nullptr};
+  /// The key. Reads columns of relations and fresh outputs of joins, never
+  /// another defined column.
+  ExprCP expr{nullptr};
+  /// The relations whose columns `expr` reads, including the eligibility of
+  /// each outer join that makes a column it reads. A subplan whose cover
+  /// contains them can compute `column`.
+  RelationSet relations;
+};
+
 /// The hypergraph DPhyp enumerates over: a set of relations
 /// (atomic join inputs) connected by hyperedges (predicates).
 ///
@@ -143,10 +159,23 @@ class JoinHypergraph {
     return targetColumns_;
   }
 
+  /// Appends a defined column. `column.relations` must be a subset of the
+  /// relations already in `relations()`, and each column is defined once.
+  void addDefinedColumn(DefinedColumn column);
+
+  /// Defined columns in the order they were added.
+  const std::vector<DefinedColumn>& definedColumns() const {
+    return definedColumns_;
+  }
+
+  /// Returns the definition of `column`, or nullptr if the graph does not
+  /// define it.
+  const DefinedColumn* definition(ColumnCP column) const;
+
   /// The columns a subplan over `cover` can supply: the output columns of every
-  /// relation in `cover`, plus each output of an edge within `cover` that
-  /// differs from its source column, the copy a join makes of a column it
-  /// null-extends.
+  /// relation in `cover`, each output of an edge within `cover` that differs
+  /// from its source column, the copy a join makes of a column it null-extends,
+  /// and each defined column whose relations `cover` contains.
   PlanObjectSet coverColumns(const RelationSet& cover) const;
 
   /// Maps each column of `cover` to the representative of its equivalence group
@@ -154,25 +183,27 @@ class JoinHypergraph {
   /// `cover` — only an inner join makes its keys equal in the output (an outer
   /// join's null-padded key is not). Columns equated to nothing map to
   /// themselves. The representative is the group's target column if any, else
-  /// the column with the smallest name, with id breaking final ties; name
-  /// rather than id because ids come from a process-global counter, which would
-  /// make the choice non-reproducible across runs and query forms. The order is
-  /// total, so `best(A∪B) = best(best A, best B)`: a join's representative is
-  /// always one of its children's representatives, hence present in a child's
-  /// output, independent of join order. Where a child emits one side only, the
-  /// representative is made present by the projection the emitter places above
-  /// it.
+  /// a column that is not a defined column, then the smallest name, then the
+  /// smallest id; name rather than id because ids come from a process-global
+  /// counter, which would make the choice non-reproducible across runs and
+  /// query forms. The order is total, so `best(A∪B) = best(best A, best B)`: a
+  /// join's representative is always one of its children's representatives,
+  /// hence present in a child's output, independent of join order. Where a
+  /// child emits one side only, the representative is made present by the
+  /// projection the emitter places above it.
   /// Used to collapse provably-equal columns to one, consistently for costing
   /// (row width) and emission (output columns and key/filter references).
   folly::F14FastMap<ColumnCP, ColumnCP> coverColumnReps(
       const RelationSet& cover) const;
 
   /// The columns a subplan over `cover` must output: its `coverColumns` that
-  /// are either target columns or referenced by an edge / filter conjunct
-  /// crossing the cover boundary. This demand depends only on `cover`'s
-  /// boundary, not on the internal join order, so it is the precise output
-  /// set both for costing a candidate (row width) and for setting the emitted
-  /// join's output columns.
+  /// are target columns, or that an edge or filter conjunct crossing the cover
+  /// boundary reads. Conjuncts are placed at joins, so a single relation also
+  /// outputs what a conjunct reading only it reads. A demanded defined column
+  /// that `cover` cannot compute demands the columns its expression reads
+  /// instead. This demand depends only on `cover`'s boundary, not on the
+  /// internal join order, so it is the precise output set both for costing a
+  /// candidate (row width) and for setting the emitted join's output columns.
   PlanObjectSet coverOutputColumns(const RelationSet& cover) const;
 
   const std::vector<Relation>& relations() const {
@@ -219,6 +250,9 @@ class JoinHypergraph {
   std::vector<Relation> relations_;
   std::vector<JoinEdge> edges_;
   std::vector<FilterConjunct> filterConjuncts_;
+  std::vector<DefinedColumn> definedColumns_;
+  // Index of each defined column in `definedColumns_`.
+  folly::F14FastMap<ColumnCP, size_t> definitionIndex_;
   // Bitset of every relation id currently in the hypergraph.
   RelationSet relationIds_;
   // Bitset of relations registered via `addUnnestRelation`.
