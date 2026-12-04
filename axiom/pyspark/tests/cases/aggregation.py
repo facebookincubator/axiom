@@ -73,6 +73,15 @@ def cases(employees: DataFrame, sales: DataFrame, spark: SparkSession) -> None:
         )
     )
 
+    # Expressions over aggregates and grouping keys.
+    case(
+        e.groupBy("department").agg(
+            (F.max("age") - F.min("age")).alias("age_range"),
+            F.count("name").alias("employee_count"),
+            F.concat("department", F.count("name").cast("string")).alias("label"),
+        )
+    )
+
     case(sales.groupBy("category", "active").count())
 
     case(

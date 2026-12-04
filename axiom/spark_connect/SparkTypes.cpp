@@ -18,8 +18,10 @@
 #include <fmt/format.h>
 #include <folly/String.h>
 #include <folly/json.h>
+#include <functional>
 #include <string>
 #include "velox/common/base/Exceptions.h"
+#include "velox/type/DecimalUtil.h"
 
 using namespace facebook;
 
@@ -115,6 +117,133 @@ velox::TypePtr SparkTypes::toVeloxType(
           "Literal type conversion not implemented yet for '{}'",
           fmt::underlying(literal.literal_type_case()));
   }
+}
+
+namespace {
+
+using Literal = spark::connect::Expression::Literal;
+
+// Writes a value of one Velox type, null or not, into a Spark literal. Resolves
+// the type once, so that writing many values, such as the elements of an
+// array, does not repeat the work.
+class LiteralWriter {
+ public:
+  explicit LiteralWriter(const velox::TypePtr& type)
+      : nullType_{SparkTypes::toSparkType(type)},
+        writeValue_{makeValueWriter(type)} {}
+
+  void write(const velox::Variant& value, Literal& literal) const {
+    if (value.isNull()) {
+      *literal.mutable_null() = nullType_;
+      return;
+    }
+    writeValue_(value, literal);
+  }
+
+ private:
+  // Writes a non-null value.
+  using ValueWriter = std::function<void(const velox::Variant&, Literal&)>;
+
+  static ValueWriter makeValueWriter(const velox::TypePtr& type);
+
+  // The literal of a null value.
+  const spark::connect::DataType nullType_;
+
+  const ValueWriter writeValue_;
+};
+
+// static
+LiteralWriter::ValueWriter LiteralWriter::makeValueWriter(
+    const velox::TypePtr& type) {
+  if (type->isDate()) {
+    return [](const velox::Variant& value, Literal& literal) {
+      literal.set_date(value.value<int32_t>());
+    };
+  }
+  if (type->isDecimal()) {
+    const auto [precision, scale] = velox::getDecimalPrecisionScale(*type);
+    return [type, precision, scale](
+               const velox::Variant& value, Literal& literal) {
+      auto* decimal = literal.mutable_decimal();
+      decimal->set_value(
+          velox::DecimalUtil::toString(
+              type->isShortDecimal() ? value.value<int64_t>()
+                                     : value.value<velox::int128_t>(),
+              *type));
+      decimal->set_precision(precision);
+      decimal->set_scale(scale);
+    };
+  }
+  switch (type->kind()) {
+    case velox::TypeKind::BOOLEAN:
+      return [](const velox::Variant& value, Literal& literal) {
+        literal.set_boolean(value.value<bool>());
+      };
+    case velox::TypeKind::TINYINT:
+      return [](const velox::Variant& value, Literal& literal) {
+        literal.set_byte(value.value<int8_t>());
+      };
+    case velox::TypeKind::SMALLINT:
+      return [](const velox::Variant& value, Literal& literal) {
+        literal.set_short_(value.value<int16_t>());
+      };
+    case velox::TypeKind::INTEGER:
+      return [](const velox::Variant& value, Literal& literal) {
+        literal.set_integer(value.value<int32_t>());
+      };
+    case velox::TypeKind::BIGINT:
+      return [](const velox::Variant& value, Literal& literal) {
+        literal.set_long_(value.value<int64_t>());
+      };
+    case velox::TypeKind::REAL:
+      return [](const velox::Variant& value, Literal& literal) {
+        literal.set_float_(value.value<float>());
+      };
+    case velox::TypeKind::DOUBLE:
+      return [](const velox::Variant& value, Literal& literal) {
+        literal.set_double_(value.value<double>());
+      };
+    case velox::TypeKind::VARCHAR:
+      return [](const velox::Variant& value, Literal& literal) {
+        literal.set_string(value.value<std::string>());
+      };
+    case velox::TypeKind::VARBINARY:
+      return [](const velox::Variant& value, Literal& literal) {
+        literal.set_binary(value.value<velox::TypeKind::VARBINARY>());
+      };
+    case velox::TypeKind::TIMESTAMP:
+      return [](const velox::Variant& value, Literal& literal) {
+        literal.set_timestamp(value.value<velox::Timestamp>().toMicros());
+      };
+    case velox::TypeKind::ARRAY: {
+      auto elementType = SparkTypes::toSparkType(type->childAt(0));
+      auto element = std::make_shared<LiteralWriter>(type->childAt(0));
+      return
+          [elementType = std::move(elementType), element = std::move(element)](
+              const velox::Variant& value, Literal& literal) {
+            auto* array = literal.mutable_array();
+            *array->mutable_element_type() = elementType;
+            for (const auto& item : value.value<velox::TypeKind::ARRAY>()) {
+              element->write(item, *array->add_elements());
+            }
+          };
+    }
+    default:
+      VELOX_NYI(
+          "Spark Connect literals cannot carry this type: {}",
+          type->toString());
+  }
+}
+
+} // namespace
+
+// static
+spark::connect::Expression::Literal SparkTypes::toLiteral(
+    const velox::Variant& value,
+    const velox::TypePtr& type) {
+  Literal literal;
+  LiteralWriter(type).write(value, literal);
+  return literal;
 }
 
 // static

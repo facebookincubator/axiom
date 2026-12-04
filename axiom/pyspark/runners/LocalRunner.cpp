@@ -59,7 +59,7 @@ class LocalRunner : public Runner {
     return queryCtx_;
   }
 
-  void execute(
+  facebook::axiom::runner::Runner::ObservedValues execute(
       ::facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
       ::facebook::axiom::optimizer::FinishWrite finishWrite,
       const std::function<void(::facebook::velox::RowVectorPtr)>& onBatch)
@@ -130,11 +130,13 @@ std::shared_ptr<facebook::axiom::runner::LocalRunner> LocalRunner::makeRunner(
       /*baseSpillDirectory=*/"");
 }
 
-void LocalRunner::execute(
+facebook::axiom::runner::Runner::ObservedValues LocalRunner::execute(
     ::facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
     ::facebook::axiom::optimizer::FinishWrite finishWrite,
     const std::function<void(velox::RowVectorPtr)>& onBatch) {
-  makeRunner(std::move(plan), std::move(finishWrite))->drain(onBatch);
+  const auto runner = makeRunner(std::move(plan), std::move(finishWrite));
+  runner->drain(onBatch);
+  return runner->observedValues();
 }
 
 std::string LocalRunner::analyze(
