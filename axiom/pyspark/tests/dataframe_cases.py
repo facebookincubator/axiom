@@ -18,8 +18,10 @@ README.md for how to write a case file."""
 from __future__ import annotations
 
 import ast
+import contextlib
 import dataclasses
 import inspect
+import io
 import os
 import sys
 import tempfile
@@ -152,6 +154,13 @@ def _show_string(df: Any, show: ShowOptions) -> str:
     if hasattr(df, "_show_string"):
         return df._show_string(show.num_rows, show.truncate, show.vertical)
     return df._jdf.showString(show.num_rows, show.truncate, show.vertical)
+
+
+def print_schema(df: Any) -> str:
+    """Returns the text df.printSchema() prints."""
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        df.printSchema()
+    return out.getvalue()
 
 
 def _to_python(value: Any) -> Any:

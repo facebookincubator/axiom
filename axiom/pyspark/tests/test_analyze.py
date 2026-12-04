@@ -14,16 +14,14 @@
 
 # Analyze requests other than explain, which test_explain.py covers.
 
-import contextlib
 import datetime
-import io
 
 from pyspark.errors.exceptions.connect import SparkConnectGrpcException
 from pyspark.sql import DataFrame
 from pyspark.sql.connect.dataframe import DataFrame as ConnectDataFrame
 
 from .collagen_test_base import CollagenTest
-from .dataframe_cases import get_local_spark, Session
+from .dataframe_cases import get_local_spark, print_schema, Session
 
 _SCHEMA = (
     "id bigint, "
@@ -66,17 +64,11 @@ def _frame(spark: Session) -> DataFrame | ConnectDataFrame:
     return df.selectExpr(*df.columns, "cast(id as decimal(10, 2)) as price")
 
 
-def _print_schema(df: DataFrame | ConnectDataFrame) -> str:
-    with contextlib.redirect_stdout(io.StringIO()) as out:
-        df.printSchema()
-    return out.getvalue()
-
-
 class AnalyzeTest(CollagenTest):
     def test_print_schema(self) -> None:
         """printSchema prints the same tree as Spark."""
         self.assertEqual(
-            _print_schema(_frame(self._spark)), _print_schema(_frame(get_local_spark()))
+            print_schema(_frame(self._spark)), print_schema(_frame(get_local_spark()))
         )
 
     def test_ddl_schema_constraints(self) -> None:
