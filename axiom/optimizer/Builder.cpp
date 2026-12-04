@@ -364,11 +364,8 @@ NodeCP withNewConjuncts(Builder& builder, NodeCP input, ExprVector conjuncts) {
   // pointer. Skipping it keeps a second join deriving the same equality from
   // stacking a duplicate Filter.
   PlanObjectSet applied;
-  for (NodeCP node = input; node->is(NodeType::kFilter);
-       node = node->as<Filter>()->input()) {
-    for (ExprCP predicate : node->as<Filter>()->predicates()) {
-      applied.add(predicate);
-    }
+  for (ExprCP predicate : Filter::stackedPredicates(input)) {
+    applied.add(predicate);
   }
 
   ExprVector fresh;

@@ -546,7 +546,8 @@ class Enumerator {
     for (const auto& crossingEdge : crossing->joinEdges) {
       edgeIndices.push_back(crossingEdge.index);
     }
-    edgeIndices = graph_.canonicalKeyEdges(std::move(edgeIndices));
+    edgeIndices =
+        graph_.canonicalKeyEdges(std::move(edgeIndices), subgraph, complement);
     const size_t primary{edgeIndices.front()};
     std::vector<size_t> keyEdges{edgeIndices.begin() + 1, edgeIndices.end()};
     considerOrientations(

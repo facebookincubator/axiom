@@ -70,6 +70,16 @@ struct DefinedColumn {
   RelationSet relations;
 };
 
+/// Two expressions equal on every row of a subplan whose cover contains
+/// `relations`: columns a relation holds equal, an equality a relation's
+/// Filter applies, or an equality conjunct over two or more relations. Each
+/// side reads a column, and reads a computed key as its defined column.
+struct Equality {
+  ExprCP left{nullptr};
+  ExprCP right{nullptr};
+  RelationSet relations;
+};
+
 /// The hypergraph DPhyp enumerates over: a set of relations
 /// (atomic join inputs) connected by hyperedges (predicates).
 ///
@@ -149,6 +159,10 @@ class JoinHypergraph {
     return filterConjuncts_;
   }
 
+  /// Appends an equality. `equality.relations` must be a subset of the
+  /// relations already in `relations()`, and each side must read a column.
+  void addEquality(Equality equality);
+
   /// Columns the cluster's plan must output (the cluster root's output
   /// columns). Used to decide which of a subplan's columns survive past it: a
   /// cover's output columns are its columns that are either targets or
@@ -179,20 +193,22 @@ class JoinHypergraph {
   PlanObjectSet coverColumns(const RelationSet& cover) const;
 
   /// Maps each column of `cover` to the representative of its equivalence group
-  /// under the equi-join keys of the INNER-join edges lying entirely within
-  /// `cover` — only an inner join makes its keys equal in the output (an outer
-  /// join's null-padded key is not). Columns equated to nothing map to
-  /// themselves. The representative is the group's target column if any, else
-  /// a column that is not a defined column, then the smallest name, then the
-  /// smallest id; name rather than id because ids come from a process-global
-  /// counter, which would make the choice non-reproducible across runs and
-  /// query forms. The order is total, so `best(A∪B) = best(best A, best B)`: a
-  /// join's representative is always one of its children's representatives,
-  /// hence present in a child's output, independent of join order. Where a
-  /// child emits one side only, the representative is made present by the
-  /// projection the emitter places above it.
-  /// Used to collapse provably-equal columns to one, consistently for costing
-  /// (row width) and emission (output columns and key/filter references).
+  /// under the equalities that hold on every row of a subplan over `cover`:
+  /// the keys of the edges within `cover` whose joins emit matched rows only
+  /// (an outer join's null-padded key is not equal), and the graph's
+  /// equalities whose relations `cover` contains. Columns equated to nothing
+  /// map to themselves. The representative is the group's target column if
+  /// any, else a column that is not a defined column, then the smallest name,
+  /// then the smallest id; name rather than id because ids come from a
+  /// process-global counter, which would make the choice non-reproducible
+  /// across runs and query forms. The order is total, so
+  /// `best(A∪B) = best(best A, best B)`: a join's representative is always one
+  /// of its children's representatives, hence present in a child's output,
+  /// independent of join order. Where a child emits one side only, the
+  /// representative is made present by the projection the emitter places above
+  /// it. Used to collapse provably-equal columns to one, consistently for
+  /// costing (row width) and emission (output columns and key/filter
+  /// references).
   folly::F14FastMap<ColumnCP, ColumnCP> coverColumnReps(
       const RelationSet& cover) const;
 
@@ -226,11 +242,23 @@ class JoinHypergraph {
       const RelationSet& left,
       const RelationSet& right) const;
 
-  /// Returns `edgeIndices` in edge-index order after removing inner equi-join
-  /// edges whose key equalities are already implied by earlier edges. Each
-  /// input must have already applied the first edge for every equivalence class
-  /// it contains, making same-class columns within that input equal.
-  std::vector<size_t> canonicalKeyEdges(std::vector<size_t> edgeIndices) const;
+  /// Maps each column an inner equi-join edge reads as a key to its class
+  /// among those columns. Columns of one class hold equal values on every row
+  /// the inner edges between them emit. A class extends the IR's equivalence
+  /// class of its columns with the equalities the inner edges state through
+  /// defined columns.
+  folly::F14FastMap<ColumnCP, ColumnCP> keyClasses() const;
+
+  /// Returns `edgeIndices`, the inner equi-join edges crossing from `left` to
+  /// `right`, in edge-index order after removing each edge whose key
+  /// equalities are already implied by earlier edges and by the equalities
+  /// that hold within each input: the keys of its edges whose joins emit
+  /// matched rows only, and the graph's equalities whose relations it
+  /// contains. The first edge is always kept.
+  std::vector<size_t> canonicalKeyEdges(
+      std::vector<size_t> edgeIndices,
+      const RelationSet& left,
+      const RelationSet& right) const;
 
   /// Returns the set of relations reachable from `seed` by repeatedly
   /// following edges whose eligibility sides are entirely within `bound`.
@@ -250,6 +278,7 @@ class JoinHypergraph {
   std::vector<Relation> relations_;
   std::vector<JoinEdge> edges_;
   std::vector<FilterConjunct> filterConjuncts_;
+  std::vector<Equality> equalities_;
   std::vector<DefinedColumn> definedColumns_;
   // Index of each defined column in `definedColumns_`.
   folly::F14FastMap<ColumnCP, size_t> definitionIndex_;

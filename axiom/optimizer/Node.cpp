@@ -1094,6 +1094,15 @@ QGVector<PlanObjectSet> uniqueKeysAfterFilter(
 
 } // namespace
 
+ExprVector Filter::stackedPredicates(NodeCP node) {
+  ExprVector predicates;
+  for (; node->is(NodeType::kFilter); node = node->as<Filter>()->input()) {
+    const auto& own = node->as<Filter>()->predicates();
+    predicates.insert(predicates.end(), own.begin(), own.end());
+  }
+  return predicates;
+}
+
 Filter::Filter(Key key)
     : Node(
           NodeType::kFilter,

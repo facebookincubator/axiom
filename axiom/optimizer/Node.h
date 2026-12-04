@@ -489,6 +489,10 @@ class Filter : public Node {
     return predicates_;
   }
 
+  /// Returns the predicates of the chain of Filters topping `node`, outermost
+  /// first. Every row `node` emits satisfies them.
+  static ExprVector stackedPredicates(NodeCP node);
+
   std::span<const NodeCP> inputs() const override {
     return {&input_, 1};
   }
