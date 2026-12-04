@@ -253,6 +253,8 @@ class LimitAndOrderRewriter : public NodeRewriter<LimitContext> {
   LIMIT_BARRIER(Unnest, rewriteUnnest, true)
   LIMIT_BARRIER(Apply, rewriteApply, false)
   LIMIT_BARRIER(EnforceDistinct, rewriteEnforceDistinct, false)
+  // A bound below an Observe would hide rows from the observation.
+  LIMIT_BARRIER(Observe, rewriteObserve, true)
   LIMIT_BARRIER(TopNRowNumber, rewriteTopNRowNumber, false)
   LIMIT_BARRIER(Exchange, rewriteExchange, false)
   LIMIT_BARRIER(WorkingTable, rewriteWorkingTable, true)

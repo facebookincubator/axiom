@@ -184,11 +184,11 @@ class ControlNodeVisitor : public velox::core::PlanNodeVisitor {
   }
 
   void visit(const velox::core::MarkSortedNode& node, Ctx& ctx) const override {
-    skip(node, ctx);
+    visitOther(node, std::nullopt, estimate(node, ctx), summary(ctx));
   }
 
   void visit(const velox::core::ObserveNode& node, Ctx& ctx) const override {
-    skip(node, ctx);
+    visitOther(node, std::nullopt, estimate(node, ctx), summary(ctx));
   }
 
   void visit(const velox::core::MergeExchangeNode& node, Ctx& ctx)

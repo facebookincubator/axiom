@@ -45,7 +45,8 @@ EmitPass::Result physicalPlanAndEmit(
       session,
       evaluator,
       estimateProvider,
-      options);
+      options,
+      /*observes=*/{});
 }
 
 } // namespace facebook::axiom::optimizer

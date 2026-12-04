@@ -670,13 +670,43 @@ void checkScansNameStages(
 
 } // namespace
 
+velox::RowTypePtr Observation::partialType() const {
+  std::vector<velox::TypePtr> types;
+  types.reserve(finalAggregates.size());
+  for (const auto& aggregate : finalAggregates) {
+    types.push_back(aggregate.call->inputs().front()->type());
+  }
+  return ROW(std::vector<std::string>(aggregateNames), std::move(types));
+}
+
+velox::core::PlanNodePtr Observation::mergePlan(
+    std::vector<velox::RowVectorPtr> partials) const {
+  VELOX_CHECK(!partials.empty());
+  auto partialRows =
+      std::make_shared<velox::core::ValuesNode>("v0", std::move(partials));
+  auto aggregation = std::make_shared<velox::core::AggregationNode>(
+      "a1",
+      velox::core::AggregationNode::Step::kFinal,
+      /*groupingKeys=*/std::vector<velox::core::FieldAccessTypedExprPtr>{},
+      /*preGroupedKeys=*/std::vector<velox::core::FieldAccessTypedExprPtr>{},
+      aggregateNames,
+      finalAggregates,
+      /*ignoreNullKeys=*/false,
+      /*noGroupsSpanBatches=*/false,
+      std::move(partialRows));
+  return std::make_shared<velox::core::ProjectNode>(
+      "p2", valueNames, values, std::move(aggregation));
+}
+
 MultiFragmentPlan::MultiFragmentPlan(
     std::vector<velox::core::Stage> stages,
     folly::F14FastMap<int32_t, FragmentScans> scans,
-    Options options)
+    Options options,
+    std::vector<Observation> observations)
     : stagePlan_{makeStagePlan(std::move(stages))},
       scans_{std::move(scans)},
-      options_{std::move(options)} {
+      options_{std::move(options)},
+      observations_{std::move(observations)} {
   checkScansNameStages(scans_, this->stages().size());
   if (empty()) {
     return;

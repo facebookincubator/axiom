@@ -431,6 +431,15 @@ class Printer : public NodeVisitor {
     visitInputs(node, ctx);
   }
 
+  void visit(const Observe& node, NodeVisitorContext& context) const override {
+    auto& ctx = static_cast<Context&>(context);
+    header(ctx, node, fmt::format("[{}]", node.name()));
+    const auto pad = spaces(ctx.indent + 2);
+    ctx.out << pad << "aggregates: " << formatExprs(node.aggregates()) << '\n';
+    ctx.out << pad << "values: " << formatExprs(node.values()) << '\n';
+    visitInputs(node, ctx);
+  }
+
   void visit(const EnforceDistinct& node, NodeVisitorContext& context)
       const override {
     auto& ctx = static_cast<Context&>(context);

@@ -97,6 +97,12 @@ class PlanNodeVisitor {
     VELOX_NYI("PlanNodeVisitor does not support VectorSearchNode");
   }
 
+  virtual void visit(
+      const ObserveNode& /*node*/,
+      PlanNodeVisitorContext& /*context*/) const {
+    VELOX_NYI("PlanNodeVisitor does not support ObserveNode");
+  }
+
  protected:
   void visitInputs(const LogicalPlanNode& node, PlanNodeVisitorContext& ctx)
       const {

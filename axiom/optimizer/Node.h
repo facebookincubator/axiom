@@ -72,6 +72,7 @@ enum class NodeType : uint8_t {
   kEnforceSingleRow,
   kAssignUniqueId,
   kEnforceDistinct,
+  kObserve,
   kExchange,
   kTableWrite,
   kFixedPoint,
@@ -2952,6 +2953,100 @@ class EnforceDistinct : public Node {
 };
 
 using EnforceDistinctCP = const EnforceDistinct*;
+
+/// Passes `outputColumns`, a subset of the input's columns, through unchanged
+/// and computes the observation `name` over its input: global `aggregates`,
+/// whose results `aggregateColumns` hold, and `values` over them. The query
+/// returns the values separately from its rows.
+///
+/// The observation covers the rows that reach it. When the plan above it can
+/// produce no rows, such as under LIMIT 0, the optimizer may remove it; the
+/// query then reports its values over no rows. Rows that a filter above drops
+/// at runtime still reach it.
+class Observe : public Node {
+ public:
+  struct Key {
+    /// Input node.
+    NodeCP input;
+    /// The observation's name.
+    Name name;
+    /// Global aggregates over the input. No DISTINCT or ORDER BY.
+    AggregateCallVector aggregates;
+    /// The aggregates' results, positionally; read by `values` only.
+    ColumnVector aggregateColumns;
+    /// The observed values, over `aggregateColumns`.
+    ExprVector values;
+    /// The values' names, positionally.
+    QGVector<Name> valueNames;
+    /// The input columns passed through.
+    ColumnVector outputColumns;
+  };
+
+  /// Transparent hasher for interning `Observe`s by identity.
+  struct KeyHash {
+    using is_transparent = void;
+    size_t operator()(const Observe* node) const;
+    size_t operator()(const Key& key) const;
+  };
+
+  /// Transparent equality for interning `Observe`s by identity.
+  struct KeyEq {
+    using is_transparent = void;
+    bool operator()(const Observe* left, const Observe* right) const;
+    bool operator()(const Key& key, const Observe* node) const;
+    bool operator()(const Observe* node, const Key& key) const;
+  };
+
+  explicit Observe(Key key);
+
+  /// Returns the key this node was built from.
+  Key key() const;
+
+  NodeCP input() const {
+    return input_;
+  }
+
+  Name name() const {
+    return name_;
+  }
+
+  const AggregateCallVector& aggregates() const {
+    return aggregates_;
+  }
+
+  const ColumnVector& aggregateColumns() const {
+    return aggregateColumns_;
+  }
+
+  const ExprVector& values() const {
+    return values_;
+  }
+
+  const QGVector<Name>& valueNames() const {
+    return valueNames_;
+  }
+
+  std::span<const NodeCP> inputs() const override {
+    return {&input_, 1};
+  }
+
+  Partitioning globalPartition(
+      std::span<const Partitioning> inputPartitions,
+      Builder& builder) const override;
+
+  void accept(const NodeVisitor& visitor, NodeVisitorContext& context)
+      const override;
+
+ private:
+  const NodeCP input_;
+  const Name name_;
+  const AggregateCallVector aggregates_;
+  const ColumnVector aggregateColumns_;
+  const ExprVector values_;
+  const QGVector<Name> valueNames_;
+};
+
+using ObserveCP = const Observe*;
 
 /// Redistributes input rows at the scope specified by `partitioning`. A global
 /// exchange lowers to a `PartitionedOutput`/`Exchange` pair across a fragment

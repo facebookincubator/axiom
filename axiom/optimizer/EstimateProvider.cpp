@@ -756,6 +756,7 @@ Estimate EstimateProvider::compute(NodeCP node) {
     case NodeType::kMarkDistinct:
     case NodeType::kAssignUniqueId:
     case NodeType::kEnforceDistinct:
+    case NodeType::kObserve:
     case NodeType::kExchange: {
       const auto inputs = node->inputs();
       if (inputs.empty()) {

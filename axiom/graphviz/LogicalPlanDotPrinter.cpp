@@ -367,6 +367,36 @@ class DotPrinterVisitor : public PlanNodeVisitor {
     visitInputs(node, ctx);
   }
 
+  void visit(const ObserveNode& node, PlanNodeVisitorContext& ctx)
+      const override {
+    auto& context = static_cast<Context&>(ctx);
+    printNodeStart(
+        context.out,
+        node,
+        fmt::format("Observe ({})", escapeHtml(node.name())),
+        kPalette.header);
+    for (size_t i = 0; i < node.aggregates().size(); ++i) {
+      printRow(
+          context.out,
+          fmt::format(
+              "{} := {}",
+              escapeHtml(node.aggregateNames()[i]),
+              escapeHtml(
+                  truncate(ExprPrinter::toText(*node.aggregates()[i])))));
+    }
+    for (size_t i = 0; i < node.values().size(); ++i) {
+      printHighlightedRow(
+          context.out,
+          fmt::format(
+              "{} := {}",
+              escapeHtml(node.valueNames()[i]),
+              escapeHtml(truncate(ExprPrinter::toText(*node.values()[i])))));
+    }
+    printNodeEnd(context.out);
+    printEdgeToInputs(context.out, node);
+    visitInputs(node, ctx);
+  }
+
   void visit(const SampleNode& node, PlanNodeVisitorContext& ctx)
       const override {
     auto& context = static_cast<Context&>(ctx);

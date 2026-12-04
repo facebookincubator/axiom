@@ -783,6 +783,48 @@ TEST_F(PlanBuilderTest, groupingSetsEmptyAggregatesAndKeys) {
       "Aggregation node must specify at least one aggregate or grouping key");
 }
 
+TEST_F(PlanBuilderTest, observeErrors) {
+  auto rowType = ROW({"a", "b"}, INTEGER());
+  std::vector<Variant> data{
+      Variant::row({1, 10}),
+  };
+
+  VELOX_ASSERT_THROW(
+      PlanBuilder()
+          .values(rowType, data)
+          .observe("stats", {"sum(a) AS total"}, {"total"})
+          .build(),
+      "Observed value must have an alias: \"total\"");
+
+  VELOX_ASSERT_THROW(
+      PlanBuilder()
+          .values(rowType, data)
+          .observe("stats", {"sum(a) AS total"}, {"b AS v"})
+          .build(),
+      "Observed value must read the observation's aggregates: b");
+
+  VELOX_ASSERT_THROW(
+      PlanBuilder()
+          .values(rowType, data)
+          .observe("stats", {"sum(a) AS total"}, {"total AS v", "total AS v"})
+          .build(),
+      "Observation value names must be unique: v");
+
+  VELOX_ASSERT_THROW(
+      PlanBuilder()
+          .values(rowType, data)
+          .observe("stats", {"count(DISTINCT a) AS n"}, {"n AS n"})
+          .build(),
+      "DISTINCT is not supported in observed aggregates");
+
+  VELOX_ASSERT_THROW(
+      PlanBuilder()
+          .values(rowType, data)
+          .observe("stats", {"array_agg(a ORDER BY b) AS a"}, {"a AS a"})
+          .build(),
+      "ORDER BY is not supported in observed aggregates");
+}
+
 TEST_F(PlanBuilderTest, groupingSetsOutOfBoundIndices) {
   auto rowType = ROW({"a", "b", "c"}, INTEGER());
   std::vector<Variant> data{

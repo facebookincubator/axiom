@@ -295,6 +295,8 @@ class Builder {
       return assignUniqueIds_;
     } else if constexpr (std::is_same_v<T, EnforceDistinct>) {
       return enforceDistincts_;
+    } else if constexpr (std::is_same_v<T, Observe>) {
+      return observes_;
     } else if constexpr (std::is_same_v<T, Exchange>) {
       return exchanges_;
     } else if constexpr (std::is_same_v<T, TableWrite>) {
@@ -356,6 +358,7 @@ class Builder {
   DedupSet<EnforceSingleRow> enforceSingleRows_;
   DedupSet<AssignUniqueId> assignUniqueIds_;
   DedupSet<EnforceDistinct> enforceDistincts_;
+  DedupSet<Observe> observes_;
   DedupSet<Exchange> exchanges_;
   DedupSet<TableWrite> tableWrites_;
   DedupSet<WorkingTable> workingTables_;

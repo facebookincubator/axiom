@@ -1011,6 +1011,11 @@ class PlanMatcherBuilder {
   /// produces exactly one row. Used for scalar subqueries.
   PlanMatcherBuilder& enforceSingleRow();
 
+  /// Matches an ObserveNode with the specified aggregate expressions (e.g.,
+  /// "count(1)", "sum(a) FILTER (WHERE b)"), which it computes over its input
+  /// on the side.
+  PlanMatcherBuilder& observe(const std::vector<std::string>& aggregates);
+
   /// Matches an AssignUniqueId node, which assigns unique identifiers to
   /// each input row. Used for decorrelating subqueries with non-equi
   /// correlation conditions.

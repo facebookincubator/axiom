@@ -145,6 +145,10 @@ class NodeSimplifier {
   /// Builds an EnforceDistinct after removing redundant distinct keys.
   SimplifiedNode make(EnforceDistinct::Key key, SimplifiedNode input);
 
+  /// Builds an Observe over 'input'. An Observe over no rows stays in the
+  /// plan and reports its values over no rows.
+  SimplifiedNode make(Observe::Key key, SimplifiedNode input);
+
   /// Builds a MarkDistinct after dropping constant and duplicate keys while
   /// retaining one key when all keys are constant.
   SimplifiedNode make(MarkDistinct::Key key, SimplifiedNode input);

@@ -140,6 +140,7 @@ const PlanObjectSet& NonNullOutput::get(NodeCP node) {
     case NodeType::kTopNRowNumber:
     case NodeType::kAssignUniqueId:
     case NodeType::kEnforceDistinct:
+    case NodeType::kObserve:
     case NodeType::kExchange:
       VELOX_DCHECK_EQ(node->inputs().size(), 1);
       propagate(get(node->inputs()[0]), node->outputColumns(), result);

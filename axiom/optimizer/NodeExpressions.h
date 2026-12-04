@@ -45,6 +45,17 @@ namespace facebook::axiom::optimizer {
 /// derives from `Expr`, the upcast is implicit.
 template <typename Visit>
 void forEachExpressionInNode(NodeCP node, Visit&& visit) {
+  const auto visitAggregateCall = [&](const auto* aggregateCall) {
+    for (ExprCP argument : aggregateCall->args()) {
+      visit(argument);
+    }
+    if (aggregateCall->condition() != nullptr) {
+      visit(aggregateCall->condition());
+    }
+    for (ExprCP orderKey : aggregateCall->orderKeys()) {
+      visit(orderKey);
+    }
+  };
   switch (node->nodeType()) {
     case NodeType::kFilter:
       for (ExprCP predicate : node->as<Filter>()->predicates()) {
@@ -62,15 +73,7 @@ void forEachExpressionInNode(NodeCP node, Visit&& visit) {
         visit(groupingKey);
       }
       for (const auto* aggregateCall : aggregate->aggregates()) {
-        for (ExprCP argument : aggregateCall->args()) {
-          visit(argument);
-        }
-        if (aggregateCall->condition() != nullptr) {
-          visit(aggregateCall->condition());
-        }
-        for (ExprCP orderKey : aggregateCall->orderKeys()) {
-          visit(orderKey);
-        }
+        visitAggregateCall(aggregateCall);
       }
       break;
     }
@@ -168,6 +171,11 @@ void forEachExpressionInNode(NodeCP node, Visit&& visit) {
     case NodeType::kEnforceDistinct:
       for (ExprCP key : node->as<EnforceDistinct>()->distinctKeys()) {
         visit(key);
+      }
+      break;
+    case NodeType::kObserve:
+      for (const auto* aggregateCall : node->as<Observe>()->aggregates()) {
+        visitAggregateCall(aggregateCall);
       }
       break;
     case NodeType::kExchange:

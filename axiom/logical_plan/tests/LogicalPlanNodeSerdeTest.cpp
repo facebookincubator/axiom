@@ -348,6 +348,19 @@ TEST_F(LogicalPlanNodeSerdeTest, sampleNode) {
   testRoundTrip(plan);
 }
 
+TEST_F(LogicalPlanNodeSerdeTest, observeNode) {
+  auto plan = PlanBuilder()
+                  .values(
+                      ROW({"a"}, {BIGINT()}),
+                      std::vector<Variant>{Variant::row({123LL})})
+                  .observe(
+                      "stats",
+                      {"count(1) AS n", "sum(a) AS total"},
+                      {"n AS rows", "total * 2 AS doubled"})
+                  .build();
+  testRoundTrip(plan);
+}
+
 TEST_F(LogicalPlanNodeSerdeTest, tableWriteNode) {
   auto plan = PlanBuilder(context_)
                   .tableScan("test_table", {"a", "b"})

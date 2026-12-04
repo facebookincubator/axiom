@@ -46,6 +46,7 @@ enum class NodeKind {
   kLateralJoin = 15,
   kGraphMatch = 16,
   kVectorSearch = 17,
+  kObserve = 18,
 };
 
 AXIOM_DECLARE_ENUM_NAME(NodeKind)
@@ -1197,6 +1198,80 @@ class SampleNode : public LogicalPlanNode {
 };
 
 using SampleNodePtr = std::shared_ptr<const SampleNode>;
+
+/// Passes its input through unchanged and computes a named observation over
+/// it: global aggregates over the input, and values that are expressions over
+/// the aggregates' results. The query returns the values under the
+/// observation's name, separately from its rows. For example, an observation
+/// with
+///
+///   aggregates: total := sum(x), n := count(1)
+///   values: rows := n, average := total / n
+///
+/// returns 'rows' and 'average'.
+///
+/// Invariants:
+/// - 'name' is not empty.
+/// - 'aggregates' is not empty and aligned with 'aggregateNames'.
+/// - 'values' is not empty and aligned with 'valueNames'.
+/// - 'valueNames' are unique.
+/// - 'aggregates' have no DISTINCT and no ORDER BY.
+class ObserveNode : public LogicalPlanNode {
+ public:
+  /// @param name The observation's name, unique within the plan.
+  /// @param aggregates Global aggregates over the input. Must be aligned with
+  /// 'aggregateNames'.
+  /// @param aggregateNames Names the values read the aggregates' results by.
+  /// @param values Expressions over the aggregates' results, which they read
+  /// by 'aggregateNames'. Must be aligned with 'valueNames'.
+  /// @param valueNames Names of the observed values. Must be unique.
+  ObserveNode(
+      std::string id,
+      const LogicalPlanNodePtr& input,
+      std::string name,
+      std::vector<AggregateExprPtr> aggregates,
+      std::vector<std::string> aggregateNames,
+      std::vector<ExprPtr> values,
+      std::vector<std::string> valueNames);
+
+  const std::string& name() const {
+    return name_;
+  }
+
+  const std::vector<AggregateExprPtr>& aggregates() const {
+    return aggregates_;
+  }
+
+  const std::vector<std::string>& aggregateNames() const {
+    return aggregateNames_;
+  }
+
+  const std::vector<ExprPtr>& values() const {
+    return values_;
+  }
+
+  const std::vector<std::string>& valueNames() const {
+    return valueNames_;
+  }
+
+  void accept(const PlanNodeVisitor& visitor, PlanNodeVisitorContext& context)
+      const override;
+
+  folly::dynamic serialize() const override;
+
+  static LogicalPlanNodePtr create(const folly::dynamic& obj, void* context);
+
+ private:
+  bool equalTo(const LogicalPlanNode& other) const override;
+
+  const std::string name_;
+  const std::vector<AggregateExprPtr> aggregates_;
+  const std::vector<std::string> aggregateNames_;
+  const std::vector<ExprPtr> values_;
+  const std::vector<std::string> valueNames_;
+};
+
+using ObserveNodePtr = std::shared_ptr<const ObserveNode>;
 
 /// Root-only node that names and reorders input columns for the final query
 /// output. Can drop or duplicate columns but cannot compute anything new.

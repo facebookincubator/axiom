@@ -2162,6 +2162,68 @@ PlanBuilder& PlanBuilder::tableDelete(std::string tableName) {
       std::move(tableName));
 }
 
+PlanBuilder& PlanBuilder::observe(
+    std::string_view name,
+    const std::vector<std::string>& aggregates,
+    const std::vector<std::string>& values) {
+  std::vector<ExprApi> parsedAggregates;
+  parseAggregates(*context_.sqlParser, aggregates, parsedAggregates);
+  return observe(name, parsedAggregates, parse(values));
+}
+
+PlanBuilder& PlanBuilder::observe(
+    std::string_view name,
+    const std::vector<ExprApi>& aggregates,
+    const std::vector<ExprApi>& values) {
+  VELOX_USER_CHECK_NOT_NULL(node_, "Observe node cannot be a leaf node");
+
+  std::vector<std::string> aggregateNames;
+  std::vector<AggregateExprPtr> aggregateExprs;
+  NameMappings aggregateMapping;
+  resolveAggregates(
+      aggregates, aggregateNames, aggregateExprs, aggregateMapping);
+  aggregateMapping.enableUnqualifiedAccess();
+
+  // The values read the aggregates' results by their aliases.
+  const auto resolveAggregate = [&](const std::optional<std::string>& alias,
+                                    const std::string& columnName) -> ExprPtr {
+    const auto id =
+        alias.has_value() ? std::nullopt : aggregateMapping.lookup(columnName);
+    VELOX_USER_CHECK(
+        id.has_value(),
+        "Observed value must read the observation's aggregates: {}",
+        columnName);
+    const auto index =
+        std::find(aggregateNames.begin(), aggregateNames.end(), id.value()) -
+        aggregateNames.begin();
+    return makeInputRef(aggregateExprs[index]->type(), id.value());
+  };
+
+  std::vector<ExprPtr> valueExprs;
+  std::vector<std::string> valueNames;
+  valueExprs.reserve(values.size());
+  valueNames.reserve(values.size());
+  for (const auto& value : values) {
+    VELOX_USER_CHECK(
+        value.name().has_value() && !value.name()->empty(),
+        "Observed value must have an alias: {}",
+        value.expr()->toString());
+    valueExprs.push_back(
+        resolver_.resolveScalarTypes(value.expr(), resolveAggregate));
+    valueNames.push_back(value.name().value());
+  }
+
+  node_ = std::make_shared<ObserveNode>(
+      nextId(),
+      std::move(node_),
+      std::string(name),
+      std::move(aggregateExprs),
+      std::move(aggregateNames),
+      std::move(valueExprs),
+      std::move(valueNames));
+  return *this;
+}
+
 PlanBuilder& PlanBuilder::sample(
     double percentage,
     SampleNode::SampleMethod sampleMethod) {

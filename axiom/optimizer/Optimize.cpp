@@ -187,6 +187,7 @@ NodeCP Optimizer::planTo(
       constantPlanRunner);
   outputColumns_ = translated.outputColumns;
   outputNames_ = translated.outputNames;
+  observes_ = translated.observes;
   notifyAfterPass(Pass::kTranslate, translated.root);
   if (pass == Pass::kTranslate) {
     return translated.root;
@@ -319,11 +320,15 @@ PlanAndStats Optimizer::optimize(
       session_,
       evaluator_,
       estimateProvider_,
-      planOptions_);
+      planOptions_,
+      observes_);
 
   PlanAndStats result;
   result.plan = std::make_shared<MultiFragmentPlan>(
-      std::move(emitted.stages), std::move(emitted.scans), planOptions_);
+      std::move(emitted.stages),
+      std::move(emitted.scans),
+      planOptions_,
+      std::move(emitted.observations));
   result.finishWrite = std::move(emitted.finishWrite);
   result.prediction = std::move(emitted.prediction);
 

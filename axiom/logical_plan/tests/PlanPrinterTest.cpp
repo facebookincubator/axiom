@@ -196,6 +196,31 @@ TEST_F(PlanPrinterTest, values) {
           testing::Eq("- VALUES [0]: 2 fields"), testing::Eq("")));
 }
 
+TEST_F(PlanPrinterTest, observe) {
+  auto plan = PlanBuilder(context_)
+                  .tableScan("test", {"a", "b"})
+                  .observe("stats", {"sum(a) AS total"}, {"total AS t"})
+                  .build();
+
+  EXPECT_THAT(
+      toLines(plan),
+      testing::ElementsAre(
+          testing::Eq(
+              "- Observe: stats: t := total from total := sum(a) -> ROW<a:BIGINT,b:DOUBLE>"),
+          testing::StartsWith("  - TableScan: test.\"default\".\"test\""),
+          testing::Eq("")));
+
+  EXPECT_THAT(
+      toSummaryLines(plan),
+      testing::ElementsAre(
+          testing::Eq("- OBSERVE [1]: 2 fields: a BIGINT, b DOUBLE"),
+          testing::Eq("      observe: stats: t := total from total := sum(a)"),
+          testing::Eq("  - TABLE_SCAN [0]: 2 fields: a BIGINT, b DOUBLE"),
+          testing::Eq("        table: \"default\".\"test\""),
+          testing::Eq("        connector: test"),
+          testing::Eq("")));
+}
+
 TEST_F(PlanPrinterTest, tablesample) {
   auto plan = PlanBuilder(context_)
                   .tableScan("test", {"a", "b"})

@@ -70,6 +70,24 @@ struct TestResult {
   /// LocalRunner::stats() for details.
   std::vector<velox::exec::TaskStats> stats;
 
+  /// The values of each observation of the plan: by observation name, then by
+  /// value name.
+  folly::F14FastMap<std::string, folly::F14FastMap<std::string, velox::Variant>>
+      observations;
+
+  /// Returns the value 'valueName' of the observation 'name'.
+  const velox::Variant& observation(
+      std::string_view name,
+      std::string_view valueName) const {
+    return observations.at(name).at(valueName);
+  }
+
+  /// Returns the non-null value 'valueName' of the observation 'name'.
+  template <typename T>
+  T observation(std::string_view name, std::string_view valueName) const {
+    return observation(name, valueName).value<T>();
+  }
+
   /// Return total number of rows in 'results'.
   size_t countRows() const {
     size_t numRows = 0;

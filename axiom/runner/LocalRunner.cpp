@@ -500,6 +500,72 @@ std::string producerTaskId(
 
 } // namespace
 
+velox::exec::Task::ObservedCallback LocalRunner::observedCallback() {
+  if (plan_->observations().empty()) {
+    return nullptr;
+  }
+  return [this](
+             const velox::core::PlanNodeId& planNodeId,
+             const velox::RowVector& partial) {
+    (*observedPartials_.wlock())[planNodeId].push_back(
+        velox::BaseVector::copy<velox::RowVector>(
+            partial, params_.outputPool.get()));
+  };
+}
+
+namespace {
+
+// Merges 'partials', the partial rows of the ObserveNode of 'observation',
+// into its values.
+std::vector<velox::Variant> mergeObservation(
+    const optimizer::Observation& observation,
+    std::vector<velox::RowVectorPtr> partials,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
+    velox::memory::MemoryPool* pool) {
+  if (partials.empty()) {
+    partials.push_back(
+        velox::RowVector::createEmpty(observation.partialType(), pool));
+  }
+  auto task = velox::exec::Task::create(
+      fmt::format(
+          "local://{}/observe.{}", queryCtx->queryId(), observation.planNodeId),
+      velox::core::PlanFragment{observation.mergePlan(std::move(partials))},
+      /*destination=*/0,
+      queryCtx,
+      velox::exec::Task::ExecutionMode::kSerial);
+  std::optional<std::vector<velox::Variant>> result;
+  while (auto batch = task->next()) {
+    VELOX_CHECK(!result.has_value());
+    VELOX_CHECK_EQ(batch->size(), 1);
+    result = batch->variantAt(0).row();
+  }
+  VELOX_CHECK(result.has_value());
+  return std::move(result.value());
+}
+
+} // namespace
+
+Runner::ObservedValues LocalRunner::observedValues() const {
+  ObservedValues result;
+  for (const auto& observation : plan_->observations()) {
+    std::vector<velox::RowVectorPtr> partials;
+    {
+      auto locked = observedPartials_.rlock();
+      if (auto it = locked->find(observation.planNodeId); it != locked->end()) {
+        partials = it->second;
+      }
+    }
+    result.emplace(
+        observation.name,
+        mergeObservation(
+            observation,
+            std::move(partials),
+            params_.queryCtx,
+            params_.outputPool.get()));
+  }
+  return result;
+}
+
 const velox::exec::FixedPointOptions* LocalRunner::prepareFixedPointOptions() {
   if (std::none_of(
           fragments_.begin(), fragments_.end(), [](const auto& fragment) {
@@ -570,6 +636,7 @@ void LocalRunner::start() {
   params_.serialExecution = !params_.queryCtx->isExecutorSupplied();
 
   params_.fixedPointOptions = prepareFixedPointOptions();
+  params_.onObserved = observedCallback();
   auto cursor = velox::exec::TaskCursor::create(params_);
   makeStages(cursor->task());
 
@@ -879,7 +946,7 @@ void LocalRunner::makeStages(
           /*memoryArbitrationPriority=*/0,
           makeSpillDiskOptions(baseSpillDirectory_, taskId),
           onError,
-          /*onObserved=*/nullptr,
+          observedCallback(),
           fixedPointOptions_.get());
       {
         std::lock_guard<std::mutex> lock(mutex_);

@@ -268,6 +268,11 @@ class PlanBuilder {
   /// @overload Takes pre-built RowVectors.
   PlanBuilder& values(const std::vector<velox::RowVectorPtr>& values);
 
+  /// @overload Takes one pre-built RowVector.
+  PlanBuilder& values(const velox::RowVectorPtr& values) {
+    return this->values(std::vector<velox::RowVectorPtr>{values});
+  }
+
   /// @overload Takes column names and per-row expressions.
   PlanBuilder& values(
       const std::vector<std::string>& names,
@@ -786,6 +791,33 @@ class PlanBuilder {
   PlanBuilder& sample(
       const ExprApi& percentage,
       SampleNode::SampleMethod sampleMethod);
+
+  /// Adds an Observe node named 'name' that computes 'aggregates' over the
+  /// input and 'values' over the aggregates' results, which the values read
+  /// by the aggregates' aliases. Each value must have an alias. For example,
+  /// observe("stats", {"sum(x) AS total", "count(1) AS n"}, {"total / n AS
+  /// average"}).
+  PlanBuilder& observe(
+      std::string_view name,
+      const std::vector<std::string>& aggregates,
+      const std::vector<std::string>& values);
+
+  /// @overload
+  PlanBuilder& observe(
+      std::string_view name,
+      std::initializer_list<std::string> aggregates,
+      std::initializer_list<std::string> values) {
+    return observe(
+        name,
+        std::vector<std::string>(aggregates),
+        std::vector<std::string>(values));
+  }
+
+  /// @overload
+  PlanBuilder& observe(
+      std::string_view name,
+      const std::vector<ExprApi>& aggregates,
+      const std::vector<ExprApi>& values);
 
   /// Assigns a relation alias, enabling qualified column references like
   /// "alias.column" in subsequent operations.

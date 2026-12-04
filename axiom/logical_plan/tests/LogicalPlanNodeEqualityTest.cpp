@@ -489,6 +489,38 @@ TEST_F(LogicalPlanNodeEqualityTest, sample) {
   EXPECT_NE(*makeNode(), *sampleSystem);
 }
 
+TEST_F(LogicalPlanNodeEqualityTest, observe) {
+  std::vector<std::vector<std::string>> rows = {{"1", "10"}, {"2", "20"}};
+  auto makeNode = [&rows](
+                      const std::string& name,
+                      const std::string& aggregate,
+                      const std::string& value) {
+    return PlanBuilder()
+        .values({"x", "y"}, rows)
+        .observe(name, {aggregate}, {value})
+        .planNode();
+  };
+
+  EXPECT_EQ(
+      *makeNode("stats", "sum(x) AS s", "s AS v"),
+      *makeNode("stats", "sum(x) AS s", "s AS v"));
+  EXPECT_NE(
+      *makeNode("stats", "sum(x) AS s", "s AS v"),
+      *makeNode("other", "sum(x) AS s", "s AS v"));
+  EXPECT_NE(
+      *makeNode("stats", "sum(x) AS s", "s AS v"),
+      *makeNode("stats", "sum(y) AS s", "s AS v"));
+  EXPECT_NE(
+      *makeNode("stats", "sum(x) AS s", "s AS v"),
+      *makeNode("stats", "sum(x) AS s", "s + 1 AS v"));
+  EXPECT_NE(
+      *makeNode("stats", "sum(x) AS s", "s AS v"),
+      *makeNode("stats", "sum(x) AS t", "t AS v"));
+  EXPECT_NE(
+      *makeNode("stats", "sum(x) AS s", "s AS v"),
+      *makeNode("stats", "sum(x) AS s", "s AS w"));
+}
+
 TEST_F(LogicalPlanNodeEqualityTest, output) {
   std::vector<std::vector<std::string>> rows = {{"1", "10"}, {"2", "20"}};
   auto makeNode = [&rows] {

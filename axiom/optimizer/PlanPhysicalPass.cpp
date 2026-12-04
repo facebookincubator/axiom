@@ -3228,6 +3228,26 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
     return builder().make<EnforceSingleRow>({input, node->outputColumns()});
   }
 
+  // The precompute Project passes all input columns through, as Observe's
+  // output columns must be columns of its input.
+  NodeCP rewriteObserve(const Observe* node, NoContext& context) override {
+    PrecomputeProjections precompute{
+        rewrite(node->input(), context),
+        builder(),
+        simplifier_,
+        /*projectAllInputs=*/true};
+    AggregateCallVector aggregates = precomputeAggregateArgs(
+        node->aggregates(), AggregateStep::kPartial, precompute, builder());
+    NodeCP input = std::move(precompute).node();
+    if (input == node->input() && aggregates == node->aggregates()) {
+      return node;
+    }
+    auto key = node->key();
+    key.input = input;
+    key.aggregates = std::move(aggregates);
+    return builder().make<Observe>(std::move(key));
+  }
+
   // EnforceDistinct asserts at most one row per distinct key across all input.
   // A per-task check only sees duplicates that share a task, so the input must
   // be co-located on the distinct keys.

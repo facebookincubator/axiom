@@ -45,6 +45,9 @@ class TranslatePass {
     std::vector<std::string> outputNames;
     bool connectorPushdownSupported{false};
     bool hasRepeat{false};
+    /// Every Observe the plan has, also those a later pass may remove when
+    /// the plan above them produces no rows.
+    std::vector<const Observe*> observes;
   };
 
   /// Translates 'plan' into a tree-IR plus its user-visible output layout.

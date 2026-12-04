@@ -169,6 +169,44 @@ struct FragmentScans {
   folly::F14FastMap<velox::core::PlanNodeId, double> sampledScans;
 };
 
+/// An observation that a Velox ObserveNode in a plan computes: how to merge
+/// the partial rows its operators hand to Task's onObserved callback into the
+/// observed values. The runner collects the rows of all drivers and tasks and
+/// runs the plan mergePlan() makes over them:
+///
+///   auto plan = observation.mergePlan(std::move(partials));
+///   // One row: the observed values, in the order of 'valueNames'.
+struct Observation {
+  /// Id of the ObserveNode. Empty when the optimizer removed the observation
+  /// because the plan above it produces no rows; the values are then over no
+  /// rows.
+  velox::core::PlanNodeId planNodeId;
+  /// The observation's name.
+  std::string name;
+  /// Names of the aggregates, which 'values' read their results by. The
+  /// partial rows carry each aggregate's state under the same name.
+  std::vector<std::string> aggregateNames;
+  /// Final aggregates, one per aggregate, each over its partial state.
+  std::vector<velox::core::AggregationNode::Aggregate> finalAggregates;
+  /// Names of the observed values.
+  std::vector<std::string> valueNames;
+  /// Expressions that compute the observed values from the aggregates'
+  /// results, which they read by 'aggregateNames'. A value that is an
+  /// aggregate's result is a reference to that aggregate's name.
+  std::vector<velox::core::TypedExprPtr> values;
+
+  /// Returns the type of the partial rows: each aggregate's state, under the
+  /// aggregate's name.
+  velox::RowTypePtr partialType() const;
+
+  /// Returns a plan that merges 'partials' into one row of the observed
+  /// values: a final aggregation of the partial rows, then 'values' over its
+  /// results. 'partials' must not be empty; an observation over no rows has
+  /// one empty vector of partialType().
+  velox::core::PlanNodePtr mergePlan(
+      std::vector<velox::RowVectorPtr> partials) const;
+};
+
 /// Describes a distributed plan handed to a Runner for parallel/distributed
 /// execution: a velox::core::MultiStagePlan, what Axiom adds about reading the
 /// scans of its stages, and the options the plan was made for. A write the
@@ -233,7 +271,8 @@ class MultiFragmentPlan {
   MultiFragmentPlan(
       std::vector<velox::core::Stage> stages,
       folly::F14FastMap<int32_t, FragmentScans> scans,
-      Options options);
+      Options options,
+      std::vector<Observation> observations = {});
 
   /// Returns true for a plan that runs no stage.
   bool empty() const {
@@ -252,6 +291,11 @@ class MultiFragmentPlan {
 
   const Options& options() const {
     return options_;
+  }
+
+  /// Returns the observations of the plan's ObserveNodes.
+  const std::vector<Observation>& observations() const {
+    return observations_;
   }
 
   /// Returns the largest id of this plan's nodes, or firstPlanNodeId - 1 for
@@ -279,6 +323,7 @@ class MultiFragmentPlan {
   const std::optional<velox::core::MultiStagePlan> stagePlan_;
   const folly::F14FastMap<int32_t, FragmentScans> scans_;
   const Options options_;
+  const std::vector<Observation> observations_;
 };
 
 using MultiFragmentPlanPtr = std::shared_ptr<const MultiFragmentPlan>;

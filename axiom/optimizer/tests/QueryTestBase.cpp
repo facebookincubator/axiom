@@ -319,6 +319,14 @@ TestResult QueryTestBase::runFragmentedPlan(PlannedQuery& query) {
     result.results.push_back(std::move(batch));
   });
   result.stats = result.runner->stats();
+  const auto observedValues = result.runner->observedValues();
+  for (const auto& observation : query.plan->observations()) {
+    const auto& values = observedValues.at(observation.name);
+    auto& namedValues = result.observations[observation.name];
+    for (size_t i = 0; i < values.size(); ++i) {
+      namedValues.emplace(observation.valueNames[i], values[i]);
+    }
+  }
   history_->recordVeloxExecution(query, result.stats);
 
   return result;
