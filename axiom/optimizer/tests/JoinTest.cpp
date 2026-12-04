@@ -576,7 +576,8 @@ TEST_P(JoinTest, computedKeyUnderCrossProduct) {
 }
 
 // Without statistics, a join graph written with a cross join first is reordered
-// to join connected relations, and those joins compute each key once.
+// to join connected relations, and those joins compute each key once. Left
+// joins keep their written order and compute each key once too.
 TEST_P(JoinTest, computedKeyWithoutStats) {
   testConnector_->addTable("t", ROW({"a"}, BIGINT()));
   testConnector_->addTable("u", ROW({"b"}, BIGINT()));
@@ -596,6 +597,18 @@ TEST_P(JoinTest, computedKeyWithoutStats) {
               matchScan("u").project({"b + 5 as k3"}), {.keys = {{"d = k3"}}})
           .hashJoinInner(
               matchScan("w").project({"e * 2 as k4"}), {.keys = {{"k2 = k4"}}})
+          .singleAggregation({}, {"count(*)"})
+          .build());
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT count(*) FROM t "
+          "LEFT JOIN u ON a + 1 = b "
+          "LEFT JOIN w ON a + 1 = e"),
+      matchScan("t")
+          .project({"a + 1 as k"})
+          .hashJoinLeft(matchScan("u"), {.keys = {{"k = b"}}})
+          .hashJoinLeft(matchScan("w"), {.keys = {{"k = e"}}})
           .singleAggregation({}, {"count(*)"})
           .build());
 }
@@ -1953,7 +1966,7 @@ TEST_P(JoinTest, coalesceJoinKeys) {
     AXIOM_ASSERT_PLAN_V2(
         plan,
         matchScan("t")
-            .project({"t_k + 1 as joined_t_k", "t_k"})
+            .project({"t_k", "t_k + 1 as joined_t_k"})
             .hashJoinFull(matchScan("u"), {.keys = {{"joined_t_k = u_k"}}})
             .project({"coalesce(u_k, t_k + 1)", "coalesce(u_k, t_k + 1)"})
             .build());
@@ -2037,11 +2050,9 @@ TEST_P(JoinTest, coalesceNullBehavior) {
     const auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN_V2(
         plan,
-        matchScan("t")
-            .hashJoinLeft(
-                matchScan("u").project(
-                    {"coalesce(u_k, 0) as joined_u_k", "u_k"}),
-                {.keys = {{"t_k = joined_u_k"}}})
+        matchScan("u")
+            .project({"u_k", "coalesce(u_k, 0) as joined_u_k"})
+            .hashJoinRight(matchScan("t"), {.keys = {{"joined_u_k = t_k"}}})
             .project({"coalesce(t_k, coalesce(u_k, 0))"})
             .build());
   }
@@ -2054,11 +2065,9 @@ TEST_P(JoinTest, coalesceNullBehavior) {
     const auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN_V2(
         plan,
-        matchScan("t")
-            .hashJoinInner(
-                matchScan("u").project(
-                    {"coalesce(u_k, 0) as joined_u_k", "u_k"}),
-                {.keys = {{"t_k = joined_u_k"}}})
+        matchScan("u")
+            .project({"u_k", "coalesce(u_k, 0) as joined_u_k"})
+            .hashJoinInner(matchScan("t"), {.keys = {{"joined_u_k = t_k"}}})
             .project({"t_k"})
             .build());
   }
@@ -2074,7 +2083,7 @@ TEST_P(JoinTest, coalesceNullBehavior) {
         matchScan("t")
             .hashJoinFull(
                 matchScan("u").project(
-                    {"coalesce(u_k, 0) as joined_u_k", "u_k"}),
+                    {"u_k", "coalesce(u_k, 0) as joined_u_k"}),
                 {.keys = {{"t_k = joined_u_k"}}})
             .project(
                 {"coalesce(t_k, coalesce(u_k, 0))",

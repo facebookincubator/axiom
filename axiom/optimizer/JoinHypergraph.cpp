@@ -386,9 +386,31 @@ PlanObjectSet JoinHypergraph::coverColumns(const RelationSet& cover) const {
   return columns;
 }
 
+namespace {
+
+// Adds to `columns` the source of each edge output it contains. Repeats because
+// nested outer joins chain outputs to sources.
+void addSources(const std::vector<JoinEdge>& edges, PlanObjectSet& columns) {
+  size_t previousSize;
+  do {
+    previousSize = columns.size();
+    for (const auto& edge : edges) {
+      for (size_t i = 0; i < edge.outputColumns().size(); ++i) {
+        if (columns.contains(edge.outputColumns()[i])) {
+          columns.add(edge.sourceColumns()[i]);
+        }
+      }
+    }
+  } while (columns.size() != previousSize);
+}
+
+} // namespace
+
 folly::F14FastMap<ColumnCP, ColumnCP> JoinHypergraph::coverColumnReps(
     const RelationSet& cover) const {
   const PlanObjectSet columns = coverColumns(cover);
+  PlanObjectSet reachTargets = targetColumns_;
+  addSources(edges_, reachTargets);
   EquivalenceClosure<ColumnCP> closure;
   columns.forEach<Column>([&](ColumnCP column) { closure.add(column); });
 
@@ -398,8 +420,8 @@ folly::F14FastMap<ColumnCP, ColumnCP> JoinHypergraph::coverColumnReps(
 
   // The representative order the header documents.
   auto betterRep = [&](ColumnCP a, ColumnCP b) {
-    const bool aTarget = targetColumns_.contains(a);
-    const bool bTarget = targetColumns_.contains(b);
+    const bool aTarget = reachTargets.contains(a);
+    const bool bTarget = reachTargets.contains(b);
     if (aTarget != bTarget) {
       return aTarget;
     }
@@ -452,7 +474,6 @@ PlanObjectSet JoinHypergraph::coverOutputColumns(
       neededAbove.unionColumns(edge.leftKeys());
       neededAbove.unionColumns(edge.rightKeys());
       neededAbove.unionColumns(edge.filter());
-      neededAbove.unionObjects(edge.sourceColumns());
       if (edge.isUnnest()) {
         // An Unnest not yet applied reads what it expands from below.
         neededAbove.unionColumns(relation(edge.rightEndpoints().min())
@@ -462,20 +483,6 @@ PlanObjectSet JoinHypergraph::coverOutputColumns(
       }
     }
   }
-  // A demanded column produced at a value-changing join boundary requires
-  // the corresponding source below that edge. Repeat because nested outer
-  // joins can form a chain of output-to-source mappings.
-  size_t previousSize;
-  do {
-    previousSize = neededAbove.size();
-    for (const auto& edge : edges_) {
-      for (size_t i = 0; i < edge.outputColumns().size(); ++i) {
-        if (neededAbove.contains(edge.outputColumns()[i])) {
-          neededAbove.add(edge.sourceColumns()[i]);
-        }
-      }
-    }
-  } while (neededAbove.size() != previousSize);
   for (const auto& conjunct : filterConjuncts_) {
     if (!conjunct.relations.isSubset(cover) || cover.size() == 1) {
       neededAbove.unionColumns(conjunct.expr);
@@ -487,6 +494,9 @@ PlanObjectSet JoinHypergraph::coverOutputColumns(
       neededAbove.unionColumns(defined.expr);
     }
   }
+  // A demanded column produced at a value-changing join boundary requires
+  // the corresponding source below that edge.
+  addSources(edges_, neededAbove);
   PlanObjectSet demand = coverColumns(cover);
   demand.intersect(neededAbove);
 

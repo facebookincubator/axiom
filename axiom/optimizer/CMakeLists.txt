@@ -87,7 +87,6 @@ add_library(
   ExprEmitter.cpp
   ExprFactory.cpp
   ExprSimplifier.cpp
-  FallbackJoinPlanner.cpp
   FoldMetadataAggregatePass.cpp
   GroupedRead.cpp
   HypergraphBuilder.cpp

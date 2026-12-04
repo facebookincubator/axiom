@@ -197,14 +197,15 @@ class JoinHypergraph {
   /// the keys of the edges within `cover` whose joins emit matched rows only
   /// (an outer join's null-padded key is not equal), and the graph's
   /// equalities whose relations `cover` contains. Columns equated to nothing
-  /// map to themselves. The representative is the group's target column if
-  /// any, else a column that is not a defined column, then the smallest name,
-  /// then the smallest id; name rather than id because ids come from a
-  /// process-global counter, which would make the choice non-reproducible
-  /// across runs and query forms. The order is total, so
-  /// `best(A∪B) = best(best A, best B)`: a join's representative is always one
-  /// of its children's representatives, hence present in a child's output,
-  /// independent of join order. Where a child emits one side only, the
+  /// map to themselves. The representative is the group's column that reaches
+  /// a target by its own name if any — a target, or the source an outer join
+  /// copies into one, so the copy needs no rename — else a column that is not a
+  /// defined column, then the smallest name, then the smallest id; name rather
+  /// than id because ids come from a process-global counter, which would make
+  /// the choice non-reproducible across runs and query forms. The order is
+  /// total, so `best(A∪B) = best(best A, best B)`: a join's representative is
+  /// always one of its children's representatives, hence present in a child's
+  /// output, independent of join order. Where a child emits one side only, the
   /// representative is made present by the projection the emitter places above
   /// it. Used to collapse provably-equal columns to one, consistently for
   /// costing (row width) and emission (output columns and key/filter
