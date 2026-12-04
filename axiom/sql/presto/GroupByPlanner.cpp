@@ -17,6 +17,7 @@
 #include "axiom/sql/presto/GroupByPlanner.h"
 
 #include <set>
+#include "axiom/logical_plan/IExprRewriter.h"
 #include "axiom/sql/presto/ColumnExprs.h"
 #include "axiom/sql/presto/ColumnsExpansion.h"
 #include "axiom/sql/presto/PrestoSqlError.h"
@@ -35,145 +36,6 @@ using namespace facebook::velox;
 namespace lp = facebook::axiom::logical_plan;
 
 namespace {
-
-template <typename V>
-using ExprMap =
-    folly::F14FastMap<core::ExprPtr, V, core::IExprHash, core::IExprEqual>;
-
-// Set of aggregate expressions for deduplication. Uses IExpr equality which
-// includes AggregateCallExpr options (DISTINCT, FILTER, ORDER BY).
-using AggregateExprSet =
-    folly::F14FastSet<core::ExprPtr, core::IExprHash, core::IExprEqual>;
-
-// Maps aggregate expressions to their rewritten output columns.
-using AggregateExprMap = folly::
-    F14FastMap<core::ExprPtr, core::ExprPtr, core::IExprHash, core::IExprEqual>;
-
-// Given an expression, and pairs of search-and-replace sub-expressions,
-// produces a new expression with sub-expressions replaced. Uses keyReplacements
-// for grouping keys and aggregateReplacements for aggregates. If
-// 'onUnreplacedLeaf' is provided, invokes the callback for any
-// FieldAccessExpr that is not in the replacement map and whose children were
-// not replaced either. Used to detect invalid column references in HAVING.
-core::ExprPtr replaceInputs(
-    const core::ExprPtr& expr,
-    const ExprMap<core::ExprPtr>& keyReplacements,
-    const AggregateExprMap& aggregateReplacements,
-    const std::function<void(const core::FieldAccessExpr&)>& onUnreplacedLeaf =
-        nullptr) {
-  // First try grouping keys.
-  auto keyIt = keyReplacements.find(expr);
-  if (keyIt != keyReplacements.end()) {
-    return keyIt->second;
-  }
-
-  // Then try aggregates.
-  auto aggIt = aggregateReplacements.find(expr);
-  if (aggIt != aggregateReplacements.end()) {
-    return aggIt->second;
-  }
-
-  auto result =
-      ExpressionPlanner::rewriteInputs(expr, [&](const core::ExprPtr& input) {
-        return replaceInputs(
-            input, keyReplacements, aggregateReplacements, onUnreplacedLeaf);
-      });
-
-  if (result == expr && onUnreplacedLeaf &&
-      expr->is(core::IExpr::Kind::kFieldAccess)) {
-    onUnreplacedLeaf(*expr->as<core::FieldAccessExpr>());
-  }
-
-  return result;
-}
-
-// Walks the expression tree looking for aggregate function calls and appending
-// these calls to 'aggregates' after deduplication through 'aggregateSet'.
-// Window functions (kWindow) are not treated as aggregates — their children
-// and window spec keys are recursed into to find nested aggregates.
-void findAggregates(
-    const core::ExprPtr& expr,
-    std::vector<lp::ExprApi>& aggregates,
-    AggregateExprSet& aggregateSet) {
-  switch (expr->kind()) {
-    case core::IExpr::Kind::kInput:
-      return;
-    case core::IExpr::Kind::kFieldAccess:
-      // Field access can wrap any expression (e.g. 'max(x).y'), so recurse
-      // into children to find aggregates nested under a dereference.
-      for (const auto& input : expr->inputs()) {
-        findAggregates(input, aggregates, aggregateSet);
-      }
-      return;
-    case core::IExpr::Kind::kAggregate: {
-      if (aggregateSet.emplace(expr).second) {
-        aggregates.emplace_back(expr);
-      }
-      return;
-    }
-    case core::IExpr::Kind::kCall: {
-      // Plain CallExpr that is registered as an aggregate (no DISTINCT/FILTER/
-      // ORDER BY). This happens for simple aggregates like count(*).
-      if (exec::getAggregateFunctionEntry(expr->as<core::CallExpr>()->name())) {
-        if (aggregateSet.emplace(expr).second) {
-          aggregates.emplace_back(expr);
-        }
-      } else {
-        for (const auto& input : expr->inputs()) {
-          findAggregates(input, aggregates, aggregateSet);
-        }
-      }
-      return;
-    }
-    case core::IExpr::Kind::kCast:
-      findAggregates(
-          expr->as<core::CastExpr>()->input(), aggregates, aggregateSet);
-      return;
-    case core::IExpr::Kind::kConstant:
-    case core::IExpr::Kind::kPlaceholder:
-      return;
-    case core::IExpr::Kind::kLambda:
-      // TODO: Reject aggregates in lambda expressions.
-      return;
-    case core::IExpr::Kind::kSubquery:
-      // TODO: Handle aggregates in subqueries.
-      return;
-    case core::IExpr::Kind::kWindow: {
-      // Recurse into function inputs, partition keys, order by keys, and frame
-      // bounds to find nested aggregates. A RANGE offset frame bound is
-      // rewritten to `<order_by> +/- <offset>`, so it embeds the ORDER BY
-      // expression and can carry an aggregate.
-      auto* window = expr->as<core::WindowCallExpr>();
-      for (const auto& input : window->inputs()) {
-        findAggregates(input, aggregates, aggregateSet);
-      }
-      for (const auto& key : window->partitionKeys()) {
-        findAggregates(key, aggregates, aggregateSet);
-      }
-      for (const auto& key : window->orderByKeys()) {
-        findAggregates(key.expr, aggregates, aggregateSet);
-      }
-      if (window->frame().has_value()) {
-        if (window->frame()->startValue) {
-          findAggregates(window->frame()->startValue, aggregates, aggregateSet);
-        }
-        if (window->frame()->endValue) {
-          findAggregates(window->frame()->endValue, aggregates, aggregateSet);
-        }
-      }
-      return;
-    }
-    case core::IExpr::Kind::kConcat:
-      for (const auto& input : expr->inputs()) {
-        findAggregates(input, aggregates, aggregateSet);
-      }
-      return;
-    default:
-      VELOX_UNSUPPORTED(
-          "Unsupported expression kind in findAggregates: {}",
-          expr->toString());
-  }
-}
 
 // Analyzes the expression to find out whether there are any aggregate function
 // calls and to verify that aggregate calls are not nested, e.g. sum(count(x))
@@ -343,7 +205,7 @@ core::ExprPtr planMarkers(
     return subquery->expr();
   }
 
-  return ExpressionPlanner::rewriteInputs(
+  return lp::IExprRewriter::rewriteInputs(
       expr, [&](const core::ExprPtr& input) {
         return planMarkers(input, exprPlanner, planned);
       });
@@ -442,7 +304,7 @@ void GroupByPlanner::buildAggregationPlan(
     const std::vector<lp::ExprApi>& selectExprs,
     const OrderByPtr& orderBy,
     std::vector<lp::ExprApi> windowDefinitionExprs) {
-  for (const auto& agg : aggregates_) {
+  for (const auto& agg : aggregates_.calls()) {
     rejectGroupingInAggregates(agg.expr());
   }
 
@@ -491,7 +353,7 @@ bool GroupByPlanner::tryPlanGlobalAgg(
     const OrderByPtr& orderBy,
     const std::vector<lp::ExprApi>& windowDefinitionExprs) && {
   collectAggregates(selectExprs, having, orderBy, windowDefinitionExprs);
-  if (aggregates_.empty()) {
+  if (aggregates_.calls().empty()) {
     return false;
   }
 
@@ -502,7 +364,7 @@ bool GroupByPlanner::tryPlanGlobalAgg(
 
 void GroupByPlanner::lowerBelowAggregate() {
   // A key in several grouping sets is one grouping key, evaluated once.
-  ExprMap<size_t> keyIndex;
+  core::ExprMap<size_t> keyIndex;
   std::vector<lp::ExprApi> readers;
   for (const auto& groupingSet : groupingSets_) {
     for (const auto& key : groupingSet) {
@@ -512,7 +374,8 @@ void GroupByPlanner::lowerBelowAggregate() {
     }
   }
   const auto numKeys = readers.size();
-  readers.insert(readers.end(), aggregates_.begin(), aggregates_.end());
+  readers.insert(
+      readers.end(), aggregates_.calls().begin(), aggregates_.calls().end());
 
   // An item computed below the aggregate evaluates its subqueries there.
   PlannedMarkers planned;
@@ -649,7 +512,7 @@ bool containsAggregateOrWindow(const core::ExprPtr& expr) {
     return true;
   }
   bool found{false};
-  ExpressionPlanner::rewriteInputs(expr, [&](const core::ExprPtr& input) {
+  lp::IExprRewriter::rewriteInputs(expr, [&](const core::ExprPtr& input) {
     found = found || containsAggregateOrWindow(input);
     return input;
   });
@@ -670,30 +533,20 @@ void GroupByPlanner::collectAggregates(
   // Collect all individual aggregates. A single select item 'sum(x) /
   // sum(y)' will produce 2 aggregates: sum(x), sum(y).
 
-  AggregateExprSet aggregateSet;
   for (const auto& selectExpr : selectExprs) {
-    findAggregates(selectExpr.expr(), aggregates_, aggregateSet);
-
-    if (!aggregates_.empty() &&
-        aggregates_.back().expr().get() == selectExpr.expr().get()) {
-      // Preserve the alias.
-      if (selectExpr.alias().has_value()) {
-        aggregates_.back() = aggregates_.back().as(selectExpr.alias().value());
-      }
-    }
-
+    aggregates_.collect(selectExpr);
     projections_.emplace_back(selectExpr);
   }
 
   // An aggregate can read another item through a lateral column alias. That
   // item must not compute an aggregate or a window function itself.
-  for (const auto& aggregate : aggregates_) {
+  for (const auto& aggregate : aggregates_.calls()) {
     if (!selectProjection_.readsItem(aggregate.expr())) {
       continue;
     }
     const auto inlined =
         selectProjection_.inlineReferences(aggregate.expr(), selectExprs);
-    ExpressionPlanner::rewriteInputs(inlined, [&](const core::ExprPtr& input) {
+    lp::IExprRewriter::rewriteInputs(inlined, [&](const core::ExprPtr& input) {
       VELOX_USER_CHECK(
           !containsAggregateOrWindow(input),
           "Cannot nest an aggregate or a window function inside aggregation: {}",
@@ -703,13 +556,13 @@ void GroupByPlanner::collectAggregates(
   }
 
   for (const auto& expr : windowDefinitionExprs) {
-    findAggregates(expr.expr(), aggregates_, aggregateSet);
+    aggregates_.collect(lp::ExprApi(expr.expr()));
   }
 
   if (having != nullptr) {
     lp::ExprApi expr = exprPlanner_.toExpr(
         having, {.allowGrouping = true, .deferSubqueries = true});
-    findAggregates(expr.expr(), aggregates_, aggregateSet);
+    aggregates_.collect(lp::ExprApi(expr.expr()));
     filter_ = expr;
   }
 
@@ -732,17 +585,16 @@ void GroupByPlanner::collectAggregates(
       }
 
       const auto& expr = resolved.expr.value();
-      std::vector<lp::ExprApi> keyAggregates;
-      AggregateExprSet keyAggregateSet;
-      findAggregates(expr.expr(), keyAggregates, keyAggregateSet);
-      for (const auto& aggregate : keyAggregates) {
+      lp::AggregateCalls keyAggregates;
+      keyAggregates.collect(lp::ExprApi(expr.expr()));
+      for (const auto& aggregate : keyAggregates.calls()) {
         AXIOM_PRESTO_SEMANTIC_CHECK(
             !selectProjection_.readsItem(aggregate.expr()),
             sortKey->location(),
             std::nullopt,
             "Invalid reference to output projection attribute from ORDER BY aggregation");
       }
-      findAggregates(expr.expr(), aggregates_, aggregateSet);
+      aggregates_.collect(lp::ExprApi(expr.expr()));
       sortingKeyExprs_.push_back(expr);
     }
   }
@@ -819,20 +671,21 @@ void GroupByPlanner::addAggregate(bool useGroupingSets) {
 
 void GroupByPlanner::rewritePostAggregateExprs(
     const std::vector<lp::ExprApi>& windowDefinitionExprs) {
-  ExprMap<core::ExprPtr> keyInputs;
-  AggregateExprMap aggregateInputs;
+  // Grouping keys and aggregates, each mapped to the column it is read from
+  // above the aggregate.
+  core::ExprMap<core::ExprPtr> inputs;
 
   size_t index = 0;
   for (const auto& key : groupingKeys_) {
     flatInputs_.emplace_back(outputColumns_.at(index).toCol());
-    keyInputs.emplace(key.expr(), flatInputs_.back().expr());
+    inputs.emplace(key.expr(), flatInputs_.back().expr());
     ++index;
   }
 
   // SELECT, HAVING and ORDER BY read the aggregates as written.
-  for (const auto& agg : aggregates_) {
+  for (const auto& agg : aggregates_.calls()) {
     flatInputs_.emplace_back(outputColumns_.at(index).toCol());
-    aggregateInputs.emplace(agg.expr(), flatInputs_.back().expr());
+    inputs.emplace(agg.expr(), flatInputs_.back().expr());
     ++index;
   }
 
@@ -847,7 +700,7 @@ void GroupByPlanner::rewritePostAggregateExprs(
   // GROUPING() resolution introduces Col(kGroupingSetIdColumn) references
   // before the aggregate names the column. Point them at its ID.
   if (groupingSetsIndices_.size() > 1) {
-    keyInputs.emplace(
+    inputs.emplace(
         lp::Col(kGroupingSetIdColumn).expr(),
         ColumnExprs::column(*builder_, kGroupingSetIdColumn).expr());
   }
@@ -874,7 +727,7 @@ void GroupByPlanner::rewritePostAggregateExprs(
   PlannedMarkers planned;
   auto substituteAndPlan = [&](const core::ExprPtr& expr) {
     return planMarkers(
-        replaceInputs(expr, keyInputs, aggregateInputs, checkGrouped),
+        lp::IExprRewriter::replace(expr, inputs, checkGrouped),
         exprPlanner_,
         planned);
   };
@@ -1066,7 +919,7 @@ core::ExprPtr GroupByPlanner::rewriteGroupingMarker(const core::ExprPtr& expr) {
         .expr();
   }
 
-  return ExpressionPlanner::rewriteInputs(
+  return lp::IExprRewriter::rewriteInputs(
       expr, [this](const core::ExprPtr& input) {
         return rewriteGroupingMarker(input);
       });
