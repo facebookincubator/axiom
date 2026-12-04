@@ -34,7 +34,6 @@
 #include "axiom/optimizer/EstimateProvider.h"
 #include "axiom/optimizer/ExprFactory.h"
 #include "axiom/optimizer/ExprSimplifier.h"
-#include "axiom/optimizer/FallbackJoinPlanner.h"
 #include "axiom/optimizer/GroupedRead.h"
 #include "axiom/optimizer/HypergraphBuilder.h"
 #include "axiom/optimizer/JoinCluster.h"
@@ -2263,8 +2262,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
           crossJoinFactory);
     }
 
-    FallbackJoinPlanner fallbackPlanner{graph};
-    roots = fallbackPlanner.build(components);
+    roots = dphyp.joinInWrittenOrder(components);
     const auto fallbackJoinFactory = [&](Join::Key join) {
       return makePhysicalJoin(chooseBuildSide(std::move(join)));
     };

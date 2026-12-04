@@ -1290,7 +1290,7 @@ TEST_P(SubqueryTest, multiTableInSubquery) {
   auto matcher =
       matchScan("t")
           .hashJoin(matchScan("u"), velox::core::JoinType::kInner)
-          .project({"row_constructor(b, d) as key", "a", "b", "d"})
+          .project({"a", "b", "d", "row_constructor(b, d) as key"})
           .hashJoin(
               matchScan("v").project({"row_constructor(e, f) as lookup"}),
               velox::core::JoinType::kLeftSemiFilter,
@@ -3190,9 +3190,9 @@ TEST_P(SubqueryTest, inSubqueryWithCorrelatedNotExists) {
       "WHERE NOT EXISTS (SELECT 1 FROM v WHERE v.y = t.a)";
 
   auto matcher =
-      matchScan("u")
+      matchScan("t")
+          .hashJoinInner(matchScan("u"))
           .hashJoinLeftSemiProject(matchScan("v"), {.nullAware = true})
-          .hashJoinInner(matchScan("t"))
           .hashJoinAnti(matchScan("v"), {.nullAware = false})
           .project()
           .build();

@@ -170,7 +170,8 @@ class Enumerator {
       int32_t numWorkers,
       int32_t hashStageTasks,
       int64_t broadcastSizeLimit,
-      std::vector<std::unique_ptr<MemoOp>>& enforcementOps)
+      std::vector<std::unique_ptr<MemoOp>>& enforcementOps,
+      bool uncosted)
       : graph_{graph},
         costModel_{costModel},
         builder_{builder},
@@ -179,7 +180,10 @@ class Enumerator {
         numWorkers_{numWorkers},
         hashStageTasks_{hashStageTasks},
         broadcastSizeLimit_{broadcastSizeLimit},
-        enforcementOps_{enforcementOps} {}
+        enforcementOps_{enforcementOps},
+        uncosted_{uncosted} {
+    VELOX_CHECK(!uncosted_ || numWorkers_ == 1);
+  }
 
   // Runs the DP enumeration over `component` (a connected relation set).
   // Returns true if it gave up after exceeding the enumeration budget (the
@@ -206,11 +210,100 @@ class Enumerator {
     return budget_.exceeded();
   }
 
+  // Returns the plan for `component`, or nullptr when it has none: the
+  // cheapest plan DP finds, the greedy plan when DP overflows its budget, or,
+  // uncosted, the greedy plan. Components are budgeted independently, so a
+  // single dense component falls back to greedy without forcing greedy on the
+  // others. The memo holds only valid subplans, so greedy reuses whatever DP
+  // already produced for the overflowed component.
+  MemoOpCP planComponent(RelationSet component) {
+    if (uncosted_ || solveComponent(component)) {
+      return greedy(component);
+    }
+    const auto it = memo_.find(component);
+    return it == memo_.end() ? nullptr : it->second.cheapest();
+  }
+
   // Runs the DP enumeration over the whole graph (a single connected
   // component).
   bool solve() {
     return solveComponent(
         RelationSet::prefixThrough(graph_.relations().back().id()));
+  }
+
+  // Whether every relation of `component` that is not an expanded Unnest has
+  // a known cardinality.
+  bool allCardinalitiesKnown(RelationSet component) const {
+    bool known{true};
+    component.forEach([&](int32_t id) {
+      if (graph_.expandedRelationIds().contains(id)) {
+        return;
+      }
+      const auto it = memo_.find(RelationSet::singleton(id));
+      if (it == memo_.end() || !it->second.cardinality().has_value()) {
+        known = false;
+      }
+    });
+    return known;
+  }
+
+  // Two fragments `greedy` merges, and the set they cover together.
+  struct FragmentPair {
+    size_t left;
+    size_t right;
+    RelationSet combined;
+  };
+
+  // Joins `fragments[left]` and `fragments[right]`. Returns the pair and the
+  // plans for it, or nullptr plans when no valid join connects them.
+  std::pair<FragmentPair, const PlanSet*> joinFragments(
+      const std::vector<RelationSet>& fragments,
+      size_t left,
+      size_t right) {
+    emitCsgCmp(fragments[left], fragments[right]);
+    FragmentPair pair{left, right, fragments[left]};
+    pair.combined.unionSet(fragments[right]);
+    const auto it = memo_.find(pair.combined);
+    return {pair, it == memo_.end() ? nullptr : &it->second};
+  }
+
+  // The first pair of fragments, in relation order, that a valid join
+  // connects.
+  std::optional<FragmentPair> firstJoinablePair(
+      const std::vector<RelationSet>& fragments) {
+    for (size_t i = 0; i < fragments.size(); ++i) {
+      for (size_t j = i + 1; j < fragments.size(); ++j) {
+        const auto [pair, plans] = joinFragments(fragments, i, j);
+        if (plans != nullptr) {
+          return pair;
+        }
+      }
+    }
+    return std::nullopt;
+  }
+
+  // The pair of fragments whose join has the smallest output cardinality.
+  std::optional<FragmentPair> smallestJoinablePair(
+      const std::vector<RelationSet>& fragments) {
+    std::optional<FragmentPair> best;
+    float bestCardinality{0};
+    for (size_t i = 0; i < fragments.size(); ++i) {
+      for (size_t j = i + 1; j < fragments.size(); ++j) {
+        const auto [pair, plans] = joinFragments(fragments, i, j);
+        if (plans == nullptr) {
+          continue;
+        }
+        // emitCsgCmp records a pair only when it is valid and costable —
+        // considerCandidate drops uncostable plans — so a present entry always
+        // has a known cardinality.
+        const float cardinality = *plans->cardinality();
+        if (!best.has_value() || cardinality < bestCardinality) {
+          bestCardinality = cardinality;
+          best = pair;
+        }
+      }
+    }
+    return best;
   }
 
   // Greedy operator ordering (GOO) for `component`: repeatedly merge the
@@ -223,23 +316,17 @@ class Enumerator {
   // or nullptr if a relation's cardinality is unknown. Reuses any matching
   // subplans already in the memo (all memoized subplans are valid), so a
   // partially-filled memo from an overflowed `solveComponent` is fine.
+  //
+  // Uncosted, it merges the first connected pair in relation order instead and
+  // needs no cardinality.
   MemoOpCP greedy(RelationSet component) {
     budget_.disable();
     initLeaves(component);
     // A join touching a relation of unknown cardinality has unknown cardinality
-    // too, so a component with any such relation can never be assembled. Bail
-    // before doing merge work; the caller selects a fallback plan.
-    bool allCardinalitiesKnown = true;
-    component.forEach([&](int32_t id) {
-      if (graph_.expandedRelationIds().contains(id)) {
-        return;
-      }
-      const auto it = memo_.find(RelationSet::singleton(id));
-      if (it == memo_.end() || !it->second.cardinality().has_value()) {
-        allCardinalitiesKnown = false;
-      }
-    });
-    if (!allCardinalitiesKnown) {
+    // too, so a costed component with any such relation can never be
+    // assembled. Bail before doing merge work; the caller selects a fallback
+    // plan.
+    if (!uncosted_ && !allCardinalitiesKnown(component)) {
       return nullptr;
     }
     // An expanded relation is never a fragment of its own: it is applied to
@@ -251,32 +338,9 @@ class Enumerator {
       }
     });
     while (fragments.size() > 1) {
-      std::optional<float> bestCardinality;
-      size_t bestLeft = 0;
-      size_t bestRight = 0;
-      RelationSet bestCombined;
-      for (size_t i = 0; i < fragments.size(); ++i) {
-        for (size_t j = i + 1; j < fragments.size(); ++j) {
-          RelationSet combined{fragments[i]};
-          combined.unionSet(fragments[j]);
-          emitCsgCmp(fragments[i], fragments[j]);
-          const auto it = memo_.find(combined);
-          // emitCsgCmp records a pair only when it is valid and costable —
-          // considerCandidate drops uncostable plans — so a present entry
-          // always has a known cardinality.
-          if (it == memo_.end()) {
-            continue;
-          }
-          const float cardinality = *it->second.cardinality();
-          if (!bestCardinality.has_value() || cardinality < *bestCardinality) {
-            bestCardinality = cardinality;
-            bestLeft = i;
-            bestRight = j;
-            bestCombined = combined;
-          }
-        }
-      }
-      if (!bestCardinality.has_value()) {
+      const auto pair = uncosted_ ? firstJoinablePair(fragments)
+                                  : smallestJoinablePair(fragments);
+      if (!pair.has_value()) {
         // An edge may read columns an Unnest has yet to produce, and until it
         // does nothing connects across it. Expand one fragment and retry.
         if (expandOneFragment(fragments)) {
@@ -286,8 +350,8 @@ class Enumerator {
         // caller selects a fallback plan.
         return nullptr;
       }
-      fragments[bestLeft] = bestCombined;
-      fragments.erase(fragments.begin() + bestRight);
+      fragments[pair->left] = pair->combined;
+      fragments.erase(fragments.begin() + pair->right);
     }
     // Apply any Unnest no join step consumed on top of the finished tree. An
     // Unnest chain roots at a relation nothing expands, so a fragment remains.
@@ -673,11 +737,23 @@ class Enumerator {
     // The memo is keyed by cover, so a candidate filed under a set it does not
     // cover would claim relations no operator below it reads.
     VELOX_DCHECK_EQ(candidate->cover().bits(), combined.bits());
-    candidate->cost = costModel_.cost(candidate.get(), graph_);
-    if (!candidate->cost.cost.has_value()) {
+    addCandidate(std::move(candidate), combined);
+  }
+
+  // Files `candidate` under `combined`. An uncostable candidate cannot be
+  // ranked or built on, so it is dropped. Uncosted, the first candidate for a
+  // set is its plan.
+  void addCandidate(std::unique_ptr<MemoOp> candidate, RelationSet combined) {
+    if (uncosted_) {
+      if (!memo_.contains(combined)) {
+        memo_[combined].addPlan(std::move(candidate), graph_, costModel_);
+      }
       return;
     }
-    memo_[combined].addPlan(std::move(candidate), graph_, costModel_);
+    candidate->cost = costModel_.cost(candidate.get(), graph_);
+    if (candidate->cost.cost.has_value()) {
+      memo_[combined].addPlan(std::move(candidate), graph_, costModel_);
+    }
   }
 
   // Emits join candidates for a single edge crossing the partition,
@@ -1017,12 +1093,7 @@ class Enumerator {
         std::move(keyEdges),
         std::move(filterEdges),
         std::move(outputPartitioning));
-    candidate->cost = costModel_.cost(candidate.get(), graph_);
-    // An uncostable subplan cannot be ranked or built on; drop it.
-    if (!candidate->cost.cost.has_value()) {
-      return;
-    }
-    memo_[combined].addPlan(std::move(candidate), graph_, costModel_);
+    addCandidate(std::move(candidate), combined);
   }
 
   // Adds a distributed candidate and derives the partitioning its join
@@ -1530,6 +1601,10 @@ class Enumerator {
   const int64_t broadcastSizeLimit_;
   // Owner of enforcement exchanges created during candidate generation.
   std::vector<std::unique_ptr<MemoOp>>& enforcementOps_;
+  // True when candidates are kept without a cost: the first valid candidate
+  // for a set is its plan, and `greedy` merges the first connected pair.
+  // Requires a single worker, whose candidates need no exchange.
+  const bool uncosted_;
   // Grouped-read partitioning per relation; see groupedRelationPartition.
   folly::F14FastMap<int32_t, Partitioning> groupedPartitions_;
 };
@@ -1589,7 +1664,8 @@ const MemoOp* DPhyp::enumerate() {
       numWorkers_,
       hashStageTasks_,
       broadcastSizeLimit_,
-      enforcementOps_};
+      enforcementOps_,
+      /*uncosted=*/false};
   const bool budgetExceeded = enumerator.solve();
 
   RelationSet allRelations;
@@ -1618,6 +1694,17 @@ const MemoOp* DPhyp::enumerate() {
 
 std::vector<MemoOpCP> DPhyp::enumerate(
     const std::vector<RelationSet>& components) {
+  return planComponents(components, /*uncosted=*/false);
+}
+
+std::vector<MemoOpCP> DPhyp::joinInWrittenOrder(
+    const std::vector<RelationSet>& components) {
+  return planComponents(components, /*uncosted=*/true);
+}
+
+std::vector<MemoOpCP> DPhyp::planComponents(
+    const std::vector<RelationSet>& components,
+    bool uncosted) {
   memo_.clear();
   Enumerator enumerator{
       graph_,
@@ -1625,28 +1712,19 @@ std::vector<MemoOpCP> DPhyp::enumerate(
       builder_,
       memo_,
       enumerationBudget_,
-      numWorkers_,
+      uncosted ? 1 : numWorkers_,
       hashStageTasks_,
       broadcastSizeLimit_,
-      enforcementOps_};
+      enforcementOps_,
+      uncosted};
 
   std::vector<MemoOpCP> roots;
   roots.reserve(components.size());
   for (const RelationSet& component : components) {
-    // Enumerate and budget each component independently, so a single dense
-    // component falls back to greedy without forcing greedy on the others. The
-    // shared memo holds only valid subplans, so greedy reuses whatever DP
-    // already produced for the overflowed component.
-    MemoOpCP root;
-    if (enumerator.solveComponent(component)) {
-      root = enumerator.greedy(component);
-    } else {
-      const auto it = memo_.find(component);
-      root = it == memo_.end() ? nullptr : it->second.cheapest();
-    }
+    MemoOpCP root = enumerator.planComponent(component);
     if (root == nullptr) {
-      // A component has no valid costable plan. Signal whole-cluster fallback
-      // by returning empty.
+      // A component has no valid plan. Signal whole-cluster fallback by
+      // returning empty.
       return {};
     }
     roots.push_back(root);

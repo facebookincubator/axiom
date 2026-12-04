@@ -1400,7 +1400,7 @@ TEST_P(UnnestTest, nestedArrayJoin) {
       matchScan("t")
           .unnest({}, {"items"})
           .aliases({"inner_items"})
-          .project({"cardinality(inner_items) as n", "inner_items"})
+          .project({"inner_items", "cardinality(inner_items) as n"})
           .hashJoinInner(
               matchScan("u").aliases({"u_n"}), {.keys = {{"n = u_n"}}})
           .unnest({}, {"inner_items"})

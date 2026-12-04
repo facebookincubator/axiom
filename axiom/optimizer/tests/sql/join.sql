@@ -269,6 +269,13 @@ SELECT count(*), sum(y.b), sum(w.b)
 FROM t_no_stats x, t_no_stats y, t_no_stats z, t_no_stats w
 WHERE y.a * 10 = z.b AND x.a + 1 = z.a - 1 AND x.a + 1 = w.a * 2
 ----
+-- Left joins over tables without statistics on the same computed key of the
+-- preserved side.
+SELECT count(*), sum(y.b), sum(z.b)
+FROM t_no_stats x
+LEFT JOIN t_no_stats y ON x.a + 1 = y.a
+LEFT JOIN t_no_stats z ON x.a + 1 = z.a
+----
 -- A computed key over an unnested value, equated with a computed key of the
 -- relation joined below the expansion, and joined on again above it.
 SELECT count(*), sum(v.v), sum(u.b)

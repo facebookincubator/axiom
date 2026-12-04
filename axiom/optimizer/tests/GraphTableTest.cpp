@@ -643,15 +643,14 @@ TEST_F(GraphTableTest, optionalSubpath) {
       matchPerson()
           .project({"id", "null"})
           .localPartition({
-              matchPerson({"a_id"})
+              matchScan("knows")
                   .hashJoinInner(
-                      matchScan("knows")
-                          .hashJoinInner(
-                              matchPerson({"x_id"}), {.keys = {{"src = x_id"}}})
-                          .hashJoinInner(
-                              matchPerson({"m_id", "m_name"}),
-                              {.keys = {{"dst = m_id"}}}),
-                      {.keys = {{"a_id = src"}}})
+                      matchPerson({"x_id"}), {.keys = {{"src = x_id"}}})
+                  .hashJoinInner(
+                      matchPerson({"a_id"}), {.keys = {{"x_id = a_id"}}})
+                  .hashJoinInner(
+                      matchPerson({"m_id", "m_name"}),
+                      {.keys = {{"dst = m_id"}}})
                   .project({"dst", "m_name"}),
           })
           .aliases({"vertex", "via"})
@@ -726,18 +725,16 @@ TEST_F(GraphTableTest, edgeRows) {
       "MATCH (a IS Employee) -[IS ReportsTo]-> (m IS Employee) "
       "-[IS ReportsTo]-> (b IS Employee) "
       "COLUMNS (a.name AS a, m.name AS m, b.name AS b)"));
-  auto matcher =
-      matchScan("employee")
-          .aliases({"a_manager", "a_name"})
-          .hashJoinInner(
-              matchScan("employee")
-                  .aliases({"m_id", "m_manager", "m_name"})
-                  .hashJoinInner(
-                      matchScan("employee").aliases({"b_id", "b_name"}),
-                      {.keys = {{"m_manager = b_id"}}}),
-              {.keys = {{"a_manager = m_id"}}})
-          .project({"a_name", "m_name", "b_name"})
-          .build();
+  auto matcher = matchScan("employee")
+                     .aliases({"m_id", "m_manager", "m_name"})
+                     .hashJoinInner(
+                         matchScan("employee").aliases({"a_manager", "a_name"}),
+                         {.keys = {{"m_id = a_manager"}}})
+                     .hashJoinInner(
+                         matchScan("employee").aliases({"b_id", "b_name"}),
+                         {.keys = {{"m_manager = b_id"}}})
+                     .project({"a_name", "m_name", "b_name"})
+                     .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 

@@ -463,7 +463,8 @@ class Emitter {
   // join's filter and projects its source columns to its output names.
   // 'columns' are the columns the filter can read: the probe's, then the
   // table's. The table's keys are not in the probe's output, so a reference
-  // to one reads the probe key 'probeKeyOf' maps it to.
+  // to one reads the probe key 'probeKeyOf' maps it to; only a filter that
+  // reads one needs 'columns' projected below it.
   velox::core::PlanNodePtr finishStateHashJoin(
       const InvariantHashJoin& join,
       velox::core::PlanNodePtr probe,
@@ -1581,10 +1582,16 @@ velox::core::PlanNodePtr Emitter::finishStateHashJoin(
         std::move(plan));
   };
   if (!join.filter().empty()) {
-    plan = project(columns, namesOf(columns));
+    const auto filterColumns = PlanObjectSet::columnsOf(join.filter());
+    const bool readsTableKey = std::ranges::any_of(
+        probeKeyOf,
+        [&](const auto& entry) { return filterColumns.contains(entry.first); });
+    if (readsTableKey) {
+      plan = project(columns, namesOf(columns));
+      probeKeyOf.clear();
+    }
     plan = std::make_shared<velox::core::FilterNode>(
         nextId(), exprEmitter_.makeAnd(join.filter()), std::move(plan));
-    probeKeyOf.clear();
   }
   auto outputNames = namesOf(join.outputColumns());
   if (plan->outputType()->names() == outputNames &&

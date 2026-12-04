@@ -234,8 +234,8 @@ DefinedColumnReads definedColumnReads(
   return reads;
 }
 
-// Wraps `node` in the Project that computes `reads.columns`. Drops a column of
-// `node` read only to compute them, unless `needed` contains it.
+// Wraps `node` in the Project that computes `reads.columns` and keeps the
+// columns of `node` that `needed` contains.
 NodeCP projectDefined(
     NodeCP node,
     const DefinedColumnReads& reads,
@@ -247,7 +247,7 @@ NodeCP projectDefined(
   PrecomputeProjections project{
       node, state.builder, state.simplifier, /*projectAllInputs=*/false};
   for (ColumnCP column : node->outputColumns()) {
-    if (needed.contains(column) || !reads.readColumns.contains(column)) {
+    if (needed.contains(column)) {
       project.toColumn(column);
     }
   }
@@ -459,14 +459,12 @@ std::optional<ColumnVector> narrowSemiAntiOutput(
     ColumnCP markColumn) {
   using velox::core::JoinType;
   switch (joinType) {
+    // A counting semi join is its own mirror, so the semi'd side is the probe
+    // in either orientation.
     case JoinType::kLeftSemiFilter:
     case JoinType::kAnti:
-      return leftNode->outputsAmong(outputColumns);
-    // A counting semi join is its own mirror, so the semi'd side is the probe
-    // in either orientation. It keeps the probe keys until the demanded output
-    // can restore a name from the equated build key.
     case JoinType::kCountingLeftSemiFilter:
-      return ColumnVector{leftNode->outputColumns()};
+      return leftNode->outputsAmong(outputColumns);
     case JoinType::kRightSemiFilter:
       return rightNode->outputsAmong(outputColumns);
     case JoinType::kLeftSemiProject: {
@@ -660,6 +658,18 @@ NodeCP buildJoin(
   rightKeys = rewrite(rightKeys, reads.belowProject, state);
   filter = rewrite(filter, reads.belowProject, state);
 
+  // A counting semi join keeps the probe keys, from which `projectDemanded`
+  // restores a demanded column the cover collapsed onto the build key.
+  if (mayNeedProject) {
+    const PlanObjectSet present = PlanObjectSet::fromObjects(outputColumns);
+    const PlanObjectSet keyColumns = PlanObjectSet::columnsOf(leftKeys);
+    for (ColumnCP column : left->outputColumns()) {
+      if (!present.contains(column) && keyColumns.contains(column)) {
+        outputColumns.push_back(column);
+      }
+    }
+  }
+
   ExprVector aboveJoin =
       filterEdgeEqualities(join->filterEdges, reads.aboveProject, state);
   appendAll(aboveJoin, rewrite(readyAbove, reads.aboveProject, state));
@@ -719,6 +729,10 @@ NodeCP buildJoin(
        std::move(outputColumns),
        std::move(sourceColumns)});
   needed.unionColumns(aboveJoin);
+  // `projectDemanded` binds a demanded column through the probe-side keys.
+  if (mayNeedProject) {
+    needed.unionColumns(leftKeys);
+  }
   node = projectDefined(node, reads, needed, state);
   if (!aboveJoin.empty()) {
     node = state.builder.make<Filter>({node, std::move(aboveJoin)});

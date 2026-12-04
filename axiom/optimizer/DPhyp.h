@@ -77,7 +77,23 @@ class DPhyp {
   /// to use its automatic fallback.
   std::vector<MemoOpCP> enumerate(const std::vector<RelationSet>& components);
 
+  /// Returns a plan for each connected component in `components` without
+  /// costing, for when missing statistics leave `enumerate` without one. Joins
+  /// the first connected pair of subplans in relation order until one remains.
+  /// Leaves are numbered in written order, so the plan keeps that order except
+  /// where an edge requires otherwise, such as to avoid a cross join.
+  /// Plans are single-fragment: the caller distributes each join. Returns an
+  /// empty vector when a component cannot be assembled.
+  std::vector<MemoOpCP> joinInWrittenOrder(
+      const std::vector<RelationSet>& components);
+
  private:
+  // Implements `enumerate(components)` and, when `uncosted`,
+  // `joinInWrittenOrder`.
+  std::vector<MemoOpCP> planComponents(
+      const std::vector<RelationSet>& components,
+      bool uncosted);
+
   const JoinHypergraph& graph_;
   const CostModel& costModel_;
   Builder& builder_;
