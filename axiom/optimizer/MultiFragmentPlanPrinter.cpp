@@ -187,6 +187,10 @@ class ControlNodeVisitor : public velox::core::PlanNodeVisitor {
     skip(node, ctx);
   }
 
+  void visit(const velox::core::ObserveNode& node, Ctx& ctx) const override {
+    skip(node, ctx);
+  }
+
   void visit(const velox::core::MergeExchangeNode& node, Ctx& ctx)
       const override {
     exchange(node, ctx);
