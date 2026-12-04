@@ -219,8 +219,8 @@ TEST_F(JoinHypergraphTest, nonInnerEligibility) {
         .joins = {root, bx},
     };
     EstimateProvider estimateProvider;
-    const JoinHypergraph graph =
-        HypergraphBuilder::build(cluster, cluster.leaves, estimateProvider);
+    const JoinHypergraph graph = HypergraphBuilder::build(
+        cluster, cluster.leaves, estimateProvider, *builder_);
 
     const JoinEdge* rootEdge = nullptr;
     for (const auto& edge : graph.edges()) {
@@ -261,7 +261,8 @@ TEST_F(JoinHypergraphTest, unsupportedJoinType) {
   EstimateProvider estimateProvider;
 
   VELOX_ASSERT_THROW(
-      HypergraphBuilder::build(cluster, cluster.leaves, estimateProvider),
+      HypergraphBuilder::build(
+          cluster, cluster.leaves, estimateProvider, *builder_),
       "Unsupported join type in join cluster");
 }
 

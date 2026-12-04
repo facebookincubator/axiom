@@ -21,6 +21,7 @@
 
 namespace facebook::axiom::optimizer {
 
+class Builder;
 class EstimateProvider;
 
 /// Converts a `JoinCluster` into the `JoinHypergraph` consumed by
@@ -36,13 +37,17 @@ class HypergraphBuilder {
   /// align 1:1 with `cluster.leaves[i]` and output the same logical
   /// columns.
   ///
+  /// Gives each computed join key a column the edges read, built through
+  /// `builder`; see `DefinedColumn`.
+  ///
   /// Throws if the cluster has more leaves than
   /// `RelationSet::kMaxRelations`, or if any cluster Join references
   /// a join key that does not resolve to a leaf column.
   static JoinHypergraph build(
       const JoinCluster& cluster,
       const std::vector<NodeCP>& rewrittenLeaves,
-      EstimateProvider& estimateProvider);
+      EstimateProvider& estimateProvider,
+      Builder& builder);
 };
 
 } // namespace facebook::axiom::optimizer
