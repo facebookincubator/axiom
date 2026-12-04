@@ -24,7 +24,9 @@
 #include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/connectors/hive/HiveConnectorMetadata.h"
+#include "axiom/logical_plan/AggregateCalls.h"
 #include "axiom/logical_plan/Expr.h"
+#include "axiom/logical_plan/IExprRewriter.h"
 #include "axiom/logical_plan/NameMappings.h"
 #include "axiom/spark_connect/ArrowIpc.h"
 #include "axiom/spark_connect/SparkTypes.h"
@@ -558,6 +560,21 @@ void SparkToAxiom::visit(
   finishRelation(context);
 }
 
+namespace {
+
+// Returns the calls collected in 'calls', named aggregate0, aggregate1 and so
+// on.
+std::vector<lp::ExprApi> namedCalls(const lp::AggregateCalls& calls) {
+  std::vector<lp::ExprApi> named;
+  named.reserve(calls.calls().size());
+  for (const auto& call : calls.calls()) {
+    named.emplace_back(call.expr(), fmt::format("aggregate{}", named.size()));
+  }
+  return named;
+}
+
+} // namespace
+
 void SparkToAxiom::visit(
     const spark::connect::Aggregate& aggregate,
     SparkPlanVisitorContext& context) {
@@ -569,13 +586,51 @@ void SparkToAxiom::visit(
     groupingKeys.push_back(toExpr(expression, context));
   }
 
-  std::vector<ExprApi> aggregates;
-  aggregates.reserve(aggregate.aggregate_expressions().size());
+  std::vector<ExprApi> expressions;
+  expressions.reserve(aggregate.aggregate_expressions().size());
+  lp::AggregateCalls calls;
   for (const auto& expression : aggregate.aggregate_expressions()) {
-    aggregates.push_back(toExpr(expression, context));
+    expressions.push_back(toExpr(expression, context));
+    calls.collect(expressions.back());
   }
 
+  // When each expression is an aggregate call, the Aggregate computes them as
+  // is. Otherwise, it computes the calls, and a Project the expressions over
+  // the calls' results and the grouping keys.
+  if (calls.calls().size() == expressions.size() &&
+      std::equal(
+          expressions.begin(),
+          expressions.end(),
+          calls.calls().begin(),
+          [](const ExprApi& expression, const ExprApi& call) {
+            return expression.expr().get() == call.expr().get();
+          })) {
+    builder_->aggregate(groupingKeys, expressions);
+    finishRelation(context);
+    return;
+  }
+
+  const auto aggregates = namedCalls(calls);
   builder_->aggregate(groupingKeys, aggregates);
+
+  const auto columns = builder_->findOrAssignOutputNames();
+  velox::core::ExprMap<velox::core::ExprPtr> inputs;
+  std::vector<ExprApi> projections;
+  projections.reserve(groupingKeys.size() + expressions.size());
+  for (size_t i = 0; i < groupingKeys.size(); ++i) {
+    projections.push_back(columns[i].toCol());
+    inputs.emplace(groupingKeys[i].expr(), projections.back().expr());
+  }
+  for (size_t i = 0; i < aggregates.size(); ++i) {
+    inputs.emplace(
+        aggregates[i].expr(), columns[groupingKeys.size() + i].toCol().expr());
+  }
+  for (const auto& expression : expressions) {
+    projections.emplace_back(
+        lp::IExprRewriter::replace(expression.expr(), inputs, nullptr),
+        expression.alias());
+  }
+  builder_->project(projections);
   finishRelation(context);
 }
 
@@ -592,6 +647,39 @@ void SparkToAxiom::visit(
     SparkPlanVisitorContext& context) {
   SparkPlanVisitor::visit(offset.input(), context);
   builder_->offset(offset.offset());
+  finishRelation(context);
+}
+
+void SparkToAxiom::visit(
+    const spark::connect::CollectMetrics& collectMetrics,
+    SparkPlanVisitorContext& context) {
+  SparkPlanVisitor::visit(collectMetrics.input(), context);
+
+  // A metric is an expression over aggregate calls, such as sum(a) * 2. The
+  // calls become the observation's aggregates and the metrics its values.
+  std::vector<velox::core::ExprPtr> metrics;
+  metrics.reserve(collectMetrics.metrics().size());
+  lp::AggregateCalls calls;
+  for (const auto& metric : collectMetrics.metrics()) {
+    metrics.push_back(toExpr(metric, context).expr());
+    calls.collect(ExprApi(metrics.back()));
+  }
+
+  const auto aggregates = namedCalls(calls);
+  velox::core::ExprMap<velox::core::ExprPtr> results;
+  for (const auto& aggregate : aggregates) {
+    results.emplace(aggregate.expr(), lp::Col(*aggregate.alias()).expr());
+  }
+
+  std::vector<ExprApi> values;
+  values.reserve(metrics.size());
+  for (const auto& metric : metrics) {
+    values.emplace_back(
+        lp::IExprRewriter::replace(metric, results, nullptr),
+        fmt::format("metric{}", values.size()));
+  }
+
+  builder_->observe(collectMetrics.name(), aggregates, values);
   finishRelation(context);
 }
 

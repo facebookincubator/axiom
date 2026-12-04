@@ -22,6 +22,7 @@
 #include "axiom/connectors/ConnectorSession.h"
 #include "axiom/optimizer/MultiFragmentPlan.h"
 #include "axiom/optimizer/NodePrediction.h"
+#include "axiom/runner/Runner.h"
 #include "velox/core/QueryCtx.h"
 #include "velox/vector/ComplexVector.h"
 
@@ -52,8 +53,8 @@ class Runner {
 
   /// Runs 'plan' and calls 'onBatch' with each result batch as it is produced,
   /// one batch at a time, on the calling thread. An exception from 'onBatch'
-  /// stops the run and is rethrown.
-  virtual void execute(
+  /// stops the run and is rethrown. Returns the plan's observed values.
+  virtual facebook::axiom::runner::Runner::ObservedValues execute(
       facebook::axiom::optimizer::MultiFragmentPlanPtr plan,
       facebook::axiom::optimizer::FinishWrite finishWrite,
       const std::function<void(::facebook::velox::RowVectorPtr)>& onBatch) = 0;

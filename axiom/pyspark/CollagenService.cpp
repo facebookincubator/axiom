@@ -296,9 +296,29 @@ grpc::Status CollagenService::ExecutePlan(
     return toStatus(e);
   }
 
+  // Runs the plan and sends its observed values after its rows, one
+  // ObservedMetrics per observation, with the values in the order of the
+  // observation's metrics.
   auto run = [&](const std::function<void(velox::RowVectorPtr)>& onBatch) {
-    query.runner->execute(
+    const auto observed = query.runner->execute(
         planAndStats.plan, std::move(planAndStats.finishWrite), onBatch);
+    if (planAndStats.plan->observations().empty()) {
+      return;
+    }
+    spark::connect::ExecutePlanResponse metricsResponse;
+    metricsResponse.set_session_id(request->session_id());
+    for (const auto& observation : planAndStats.plan->observations()) {
+      const auto& values = observed.at(observation.name);
+      auto* metrics = metricsResponse.add_observed_metrics();
+      metrics->set_name(observation.name);
+      for (size_t i = 0; i < values.size(); ++i) {
+        *metrics->add_values() = spark_connect::SparkTypes::toLiteral(
+            values[i], observation.values[i]->type());
+      }
+    }
+    if (!writer->Write(metricsResponse)) {
+      VELOX_FAIL("Client stopped reading the result");
+    }
   };
 
   try {

@@ -93,6 +93,12 @@ class SparkToAxiom : public SparkPlanVisitor {
       const spark::connect::Offset& offset,
       SparkPlanVisitorContext& context) override;
 
+  // Each metric is an expression over aggregate calls, such as sum(a) * 2.
+  // The observation's values are the metrics, in their order.
+  void visit(
+      const spark::connect::CollectMetrics& collectMetrics,
+      SparkPlanVisitorContext& context) override;
+
   void visit(const spark::connect::ToDF& toDF, SparkPlanVisitorContext& context)
       override;
 

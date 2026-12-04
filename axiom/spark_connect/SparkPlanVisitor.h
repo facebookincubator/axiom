@@ -132,6 +132,12 @@ class SparkPlanVisitor {
   }
 
   virtual void visit(
+      const spark::connect::CollectMetrics& collectMetrics,
+      SparkPlanVisitorContext& context) {
+    visit(collectMetrics.input(), context);
+  }
+
+  virtual void visit(
       const spark::connect::ShowString& showString,
       SparkPlanVisitorContext& context) {
     visit(showString.input(), context);
@@ -277,6 +283,10 @@ class SparkPlanVisitor {
 
       case spark::connect::Relation::kToDf:
         visit(relation.to_df(), context);
+        break;
+
+      case spark::connect::Relation::kCollectMetrics:
+        visit(relation.collect_metrics(), context);
         break;
 
       case spark::connect::Relation::kShowString:

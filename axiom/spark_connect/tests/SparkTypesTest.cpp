@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 
 #include "axiom/spark_connect/SparkTypes.h"
+#include "velox/common/base/tests/GTestUtils.h"
 #include "velox/type/Type.h"
 
 using namespace facebook;
@@ -155,6 +156,69 @@ TEST_F(SparkTypesTest, toVariant) {
   // logical types.
   literal.set_date(0);
   EXPECT_EQ(SparkTypes::toVariant(literal)->kind(), velox::TypeKind::INTEGER);
+}
+
+TEST_F(SparkTypesTest, toLiteral) {
+  using Literal = spark::connect::Expression::Literal;
+
+  auto literal = SparkTypes::toLiteral(int64_t{42}, velox::BIGINT());
+  EXPECT_EQ(literal.literal_type_case(), Literal::kLong);
+  EXPECT_EQ(literal.long_(), 42);
+
+  literal = SparkTypes::toLiteral(1.5, velox::DOUBLE());
+  EXPECT_EQ(literal.literal_type_case(), Literal::kDouble);
+  EXPECT_EQ(literal.double_(), 1.5);
+
+  literal = SparkTypes::toLiteral("hello", velox::VARCHAR());
+  EXPECT_EQ(literal.literal_type_case(), Literal::kString);
+  EXPECT_EQ(literal.string(), "hello");
+
+  literal = SparkTypes::toLiteral(
+      velox::Variant::binary("bytes"), velox::VARBINARY());
+  EXPECT_EQ(literal.literal_type_case(), Literal::kBinary);
+  EXPECT_EQ(literal.binary(), "bytes");
+
+  literal = SparkTypes::toLiteral(int32_t{10}, velox::DATE());
+  EXPECT_EQ(literal.literal_type_case(), Literal::kDate);
+  EXPECT_EQ(literal.date(), 10);
+
+  // Spark timestamps are in microseconds.
+  literal =
+      SparkTypes::toLiteral(velox::Timestamp(2, 3'000), velox::TIMESTAMP());
+  EXPECT_EQ(literal.literal_type_case(), Literal::kTimestamp);
+  EXPECT_EQ(literal.timestamp(), 2'000'003);
+
+  literal = SparkTypes::toLiteral(
+      velox::Variant::null(velox::TypeKind::BIGINT), velox::BIGINT());
+  EXPECT_EQ(literal.literal_type_case(), Literal::kNull);
+  EXPECT_EQ(SparkTypes::toVeloxType(literal.null()), velox::BIGINT());
+
+  literal = SparkTypes::toLiteral(int64_t{12'345}, velox::DECIMAL(18, 2));
+  EXPECT_EQ(literal.literal_type_case(), Literal::kDecimal);
+  EXPECT_EQ(literal.decimal().value(), "123.45");
+  EXPECT_EQ(literal.decimal().precision(), 18);
+  EXPECT_EQ(literal.decimal().scale(), 2);
+
+  literal = SparkTypes::toLiteral(
+      velox::HugeInt::build(0, 12'345), velox::DECIMAL(38, 3));
+  EXPECT_EQ(literal.decimal().value(), "12.345");
+
+  literal = SparkTypes::toLiteral(
+      velox::Variant::array(
+          {int64_t{1}, velox::Variant::null(velox::TypeKind::BIGINT)}),
+      velox::ARRAY(velox::BIGINT()));
+  EXPECT_EQ(literal.literal_type_case(), Literal::kArray);
+  EXPECT_EQ(
+      SparkTypes::toVeloxType(literal.array().element_type()), velox::BIGINT());
+  ASSERT_EQ(literal.array().elements_size(), 2);
+  EXPECT_EQ(literal.array().elements(0).long_(), 1);
+  EXPECT_EQ(literal.array().elements(1).literal_type_case(), Literal::kNull);
+
+  VELOX_ASSERT_THROW(
+      SparkTypes::toLiteral(
+          velox::Variant::map({}),
+          velox::MAP(velox::BIGINT(), velox::BIGINT())),
+      "Spark Connect literals cannot carry this type: MAP<BIGINT,BIGINT>");
 }
 
 TEST_F(SparkTypesTest, parseJsonType) {

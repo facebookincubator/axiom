@@ -42,6 +42,13 @@ class SparkTypes {
   static std::shared_ptr<facebook::velox::Variant> toVariant(
       const spark::connect::Expression::Literal& literal);
 
+  /// Returns the Spark literal of 'value', of Velox type 'type'. Spark
+  /// Connect's literals carry every type toSparkType supports except MAP and
+  /// ROW.
+  static spark::connect::Expression::Literal toLiteral(
+      const facebook::velox::Variant& value,
+      const facebook::velox::TypePtr& type);
+
   /// Returns the Velox type for the JSON form of a Spark data type, the form a
   /// local relation's schema takes.
   static facebook::velox::TypePtr parseJsonType(std::string_view json);
