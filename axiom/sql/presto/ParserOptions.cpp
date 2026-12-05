@@ -67,6 +67,13 @@ std::vector<ConfigProperty> buildProperties(
           "a stack overflow.",
       },
       {
+          std::string(ParserOptions::kMaxSubqueries),
+          ConfigPropertyType::kInteger,
+          fmt::to_string(ParserOptions::kMaxSubqueriesDefault),
+          "Maximum number of subqueries one statement plans, counting each CTE "
+          "or view reference; more are rejected to avoid exhausting memory.",
+      },
+      {
           std::string(ParserOptions::kInformationSchemaConnectorId),
           ConfigPropertyType::kString,
           std::string(ParserOptions::kInformationSchemaConnectorIdDefault),
@@ -143,6 +150,7 @@ ParserOptions ParserOptions::from(
   setBool(kParseDecimalLiteralAsDouble, options.parseDecimalLiteralAsDouble);
   setUint32(kMaxExpressionDepth, options.maxExpressionDepth);
   setUint32(kMaxSubqueryDepth, options.maxSubqueryDepth);
+  setUint32(kMaxSubqueries, options.maxSubqueries);
   setUint32(kMaxExpressionWidth, options.maxExpressionWidth);
 
   setString(

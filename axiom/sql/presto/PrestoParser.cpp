@@ -1593,6 +1593,14 @@ class RelationPlanner : public AstVisitor {
         query->location(),
         /*token=*/std::nullopt,
         "Subquery exceeds maximum nesting depth");
+    AXIOM_PRESTO_SEMANTIC_CHECK_LT(
+        numSubqueries_,
+        options_.maxSubqueries,
+        query->location(),
+        /*token=*/std::nullopt,
+        "Query exceeds maximum number of subqueries, counting each CTE or view "
+        "reference");
+    ++numSubqueries_;
     ++subqueryDepth_;
     SCOPE_EXIT {
       --subqueryDepth_;
@@ -2033,6 +2041,8 @@ class RelationPlanner : public AstVisitor {
   ParserOptions options_;
   // Current processQuery recursion depth.
   uint32_t subqueryDepth_{0};
+  // Number of processQuery calls so far.
+  uint32_t numSubqueries_{0};
   ExpressionPlanner exprPlanner_{
       session_,
       [this](Query* query) { return planSubquery(query); },
