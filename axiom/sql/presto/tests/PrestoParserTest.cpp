@@ -669,6 +669,18 @@ TEST_F(PrestoParserTest, selectStar) {
   }
 
   VELOX_ASSERT_THROW(parseSql("SELECT r.* FROM region"), "Alias not found: r");
+  VELOX_ASSERT_THROW(parseSql("SELECT r.*"), "Alias not found: r");
+
+  // A query without FROM has no columns for * to expand to.
+  for (const auto* sql :
+       {"SELECT *",
+        "SELECT 1, *",
+        "SELECT count(*), *",
+        "SELECT * FROM (VALUES (1)) t(a) CROSS JOIN LATERAL (SELECT *) u"}) {
+    SCOPED_TRACE(sql);
+    AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+        parseSql(sql), "SELECT * not allowed in queries without FROM clause");
+  }
 }
 
 // Tests for star expansion with duplicate column names from joins.
@@ -2294,6 +2306,14 @@ TEST_F(PrestoParserTest, outputNamesPreserveAliasCase) {
   EXPECT_THAT(
       outputNames("SELECT sum(z) AS Total FROM (SELECT 1 AS z) s"),
       testing::ElementsAre("Total"));
+
+  // Aliases stay on their own columns when an aggregate expands to several
+  // columns.
+  EXPECT_THAT(
+      outputNames(
+          "SELECT max(COLUMNS('n_nationkey|n_regionkey')), count(*) AS Total "
+          "FROM nation"),
+      testing::ElementsAre("max", "max_0", "Total"));
 
   // An IN/scalar subquery in WHERE does not affect the outer SELECT's
   // output names.
