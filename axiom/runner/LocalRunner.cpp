@@ -17,6 +17,7 @@
 #include "axiom/runner/LocalRunner.h"
 #include <folly/CancellationToken.h>
 #include <folly/OperationCancelled.h>
+#include <folly/container/F14Map.h>
 #include <folly/coro/AsyncGenerator.h>
 #include <folly/coro/AsyncScope.h>
 #include <folly/coro/BlockingWait.h>
@@ -1035,6 +1036,50 @@ std::vector<velox::exec::TaskStats> LocalRunner::stats() const {
   return aggregatedStats();
 }
 
+namespace {
+
+// Identifies a pipeline within a task by its first operator.
+std::pair<velox::core::PlanNodeId, std::string> pipelineKey(
+    const velox::exec::PipelineStats& pipeline) {
+  const auto& first = pipeline.operatorStats.front();
+  return {first.planNodeId, first.operatorType};
+}
+
+// Adds the operator stats of 'other', another task of the same stage, to
+// 'stats'. The tasks share their own pipelines, but a fixed point appends the
+// pipelines of the plans it ran, and its workers run different plans, so
+// pipelines are matched by their first operator rather than by position.
+void addTaskStats(
+    velox::exec::TaskStats& stats,
+    const velox::exec::TaskStats& other) {
+  folly::F14FastMap<std::pair<velox::core::PlanNodeId, std::string>, size_t>
+      indices;
+  for (size_t i = 0; i < stats.pipelineStats.size(); ++i) {
+    if (!stats.pipelineStats[i].operatorStats.empty()) {
+      VELOX_CHECK(
+          indices.emplace(pipelineKey(stats.pipelineStats[i]), i).second);
+    }
+  }
+  for (const auto& pipeline : other.pipelineStats) {
+    if (pipeline.operatorStats.empty()) {
+      continue;
+    }
+    const auto [it, inserted] =
+        indices.try_emplace(pipelineKey(pipeline), stats.pipelineStats.size());
+    if (inserted) {
+      stats.pipelineStats.push_back(pipeline);
+      continue;
+    }
+    auto& operators = stats.pipelineStats[it->second].operatorStats;
+    VELOX_CHECK_EQ(operators.size(), pipeline.operatorStats.size());
+    for (size_t op = 0; op < operators.size(); ++op) {
+      operators[op].add(pipeline.operatorStats[op]);
+    }
+  }
+}
+
+} // namespace
+
 std::vector<velox::exec::TaskStats> LocalRunner::aggregatedStats() const {
   std::vector<velox::exec::TaskStats> result;
   for (const auto& tasks : stages_) {
@@ -1042,15 +1087,7 @@ std::vector<velox::exec::TaskStats> LocalRunner::aggregatedStats() const {
 
     auto stats = tasks[0]->taskStats();
     for (auto i = 1; i < tasks.size(); ++i) {
-      const auto moreStats = tasks[i]->taskStats();
-      for (auto pipeline = 0; pipeline < stats.pipelineStats.size();
-           ++pipeline) {
-        auto& pipelineStats = stats.pipelineStats[pipeline];
-        for (auto op = 0; op < pipelineStats.operatorStats.size(); ++op) {
-          pipelineStats.operatorStats[op].add(
-              moreStats.pipelineStats[pipeline].operatorStats[op]);
-        }
-      }
+      addTaskStats(stats, tasks[i]->taskStats());
     }
     result.push_back(std::move(stats));
   }
