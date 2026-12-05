@@ -399,6 +399,11 @@ ExprApi Col(std::string_view name);
 
 ExprApi Col(std::string_view name, const ExprApi& input);
 
+/// The column 'name' of the relation aliased 'alias'.
+inline ExprApi QualifiedCol(std::string_view alias, std::string_view name) {
+  return Col(name, Col(alias));
+}
+
 ExprApi Call(std::string name, const std::vector<ExprApi>& args);
 
 template <typename... T>

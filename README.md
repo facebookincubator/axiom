@@ -259,6 +259,8 @@ Design docs of features built across several components are in
 
 - [EXPLAIN](axiom/docs/Explain.md) - what EXPLAIN prints for each type,
   format and setting, and EXPLAIN ANALYZE.
+- [Table Functions](axiom/docs/TableFunctions.md) - functions a query calls
+  like a table, which expand into logical plans.
 - [Vector Search](axiom/docs/VectorSearch.md) - vector indexes on tables, built
   by REFRESH and searched by `vector_search`.
 

@@ -22,13 +22,18 @@
 #include "axiom/session/BaseSession.h"
 #include "axiom/sql/presto/ParserOptions.h"
 
+namespace facebook::axiom::logical_plan {
+class TableFunctionRegistry;
+} // namespace facebook::axiom::logical_plan
+
 namespace axiom::sql::presto {
 
 class VectorIndexCodecTrainer;
 
 /// What the parser is given for one query: the query's context and its writer,
 /// plus the typed ParserOptions parsed from the parser's slice of the query's
-/// session properties, and the engine's vector index codec trainer.
+/// session properties, the engine's vector index codec trainer, and the table
+/// functions the query can call.
 class ParserSession final : public facebook::axiom::BaseSession {
  public:
   ParserSession(
@@ -36,13 +41,17 @@ class ParserSession final : public facebook::axiom::BaseSession {
       std::shared_ptr<facebook::velox::BaseRuntimeStatWriter> statsWriter,
       facebook::axiom::connector::Properties properties,
       ParserOptions options,
-      std::shared_ptr<const VectorIndexCodecTrainer> vectorIndexCodecTrainer)
+      std::shared_ptr<const VectorIndexCodecTrainer> vectorIndexCodecTrainer,
+      std::shared_ptr<
+          const facebook::axiom::logical_plan::TableFunctionRegistry>
+          tableFunctions = nullptr)
       : BaseSession(
             std::move(context),
             std::move(statsWriter),
             std::move(properties)),
         options_{std::move(options)},
-        vectorIndexCodecTrainer_{std::move(vectorIndexCodecTrainer)} {}
+        vectorIndexCodecTrainer_{std::move(vectorIndexCodecTrainer)},
+        tableFunctions_{std::move(tableFunctions)} {}
 
   const ParserOptions& options() const {
     return options_;
@@ -55,9 +64,20 @@ class ParserSession final : public facebook::axiom::BaseSession {
     return vectorIndexCodecTrainer_;
   }
 
+  /// The table functions a query can call besides vector_search, or null for
+  /// none.
+  const std::shared_ptr<
+      const facebook::axiom::logical_plan::TableFunctionRegistry>&
+  tableFunctions() const {
+    return tableFunctions_;
+  }
+
  private:
   const ParserOptions options_;
   const std::shared_ptr<const VectorIndexCodecTrainer> vectorIndexCodecTrainer_;
+  const std::shared_ptr<
+      const facebook::axiom::logical_plan::TableFunctionRegistry>
+      tableFunctions_;
 };
 
 using ParserSessionPtr = std::shared_ptr<ParserSession>;

@@ -1,0 +1,152 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and its affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "axiom/logical_plan/tests/TestTableFunctions.h"
+
+namespace facebook::axiom::logical_plan::test {
+using namespace velox;
+
+// static
+void TestTableFunctions::registerFunction(
+    TableFunctionRegistry& registry,
+    std::string_view name,
+    std::vector<TableFunctionSignature::Builder> signatures,
+    TableFunction::Expander expand) {
+  TableFunction function{
+      .expand = std::move(expand),
+      .metadata = {.owner = "test"},
+  };
+  for (auto& signature : signatures) {
+    function.signatures.push_back(signature.build());
+  }
+  VELOX_CHECK(registry.registerFunction(name, std::move(function)));
+}
+
+// static
+void TestTableFunctions::registerFunction(
+    TableFunctionRegistry& registry,
+    std::string_view name,
+    TableFunctionSignature::Builder signature,
+    TableFunction::Expander expand) {
+  registerFunction(
+      registry,
+      name,
+      std::vector<TableFunctionSignature::Builder>{std::move(signature)},
+      std::move(expand));
+}
+
+// static
+std::shared_ptr<TableFunctionRegistry> TestTableFunctions::makeRegistry() {
+  auto registry = std::make_shared<TableFunctionRegistry>();
+  registerFunction(
+      *registry,
+      "above_then_all",
+      TableFunctionSignature::Builder()
+          .table("input", "row(k bigint)")
+          .constant("threshold", "bigint", Variant(int64_t{0}))
+          .outputType("row(k bigint)"),
+      [](const TableFunctionArguments& arguments) {
+        return arguments.table("input")
+            .filter(Col("k") > arguments.constant("threshold"))
+            .unionAll(arguments.table("input"));
+      });
+
+  registerFunction(
+      *registry,
+      "row_sum",
+      TableFunctionSignature::Builder()
+          .table("input", "row(bigint, bigint)")
+          .outputType("row(total bigint)"),
+      [](const TableFunctionArguments& arguments) {
+        return arguments.table("input").project(
+            {(Col("c0") + Col("c1")).as("total")});
+      });
+
+  registerFunction(
+      *registry,
+      "repeat",
+      {TableFunctionSignature::Builder()
+           .typeVariable("T")
+           .table("input", "row(k T)")
+           .constant("count", "integer")
+           .outputType("row(k array(T))"),
+       TableFunctionSignature::Builder()
+           .typeVariable("T")
+           .table("input", "row(k T, count integer)")
+           .outputType("row(k array(T))")},
+      [](const TableFunctionArguments& arguments) {
+        const auto count =
+            arguments.has("count") ? arguments.constant("count") : Col("count");
+        return arguments.table("input").project(
+            {Call("repeat", Col("k"), count).as("k")});
+      });
+
+  registerFunction(
+      *registry,
+      "sequence",
+      {TableFunctionSignature::Builder()
+           .constant("stop", "bigint")
+           .outputType("row(sequential_number bigint)"),
+       TableFunctionSignature::Builder()
+           .constant("start", "bigint")
+           .constant("stop", "bigint")
+           .constant("step", "bigint", Variant(int64_t{1}))
+           .outputType("row(sequential_number bigint)")},
+      [](const TableFunctionArguments& arguments) {
+        const auto start = arguments.has("start") ? arguments.constant("start")
+                                                  : Lit(int64_t{1});
+        const auto step = arguments.has("step") ? arguments.constant("step")
+                                                : Lit(int64_t{1});
+        return arguments.newPlan()
+            .values(
+                ROW("one", BIGINT()),
+                std::vector<Variant>{Variant::row({int64_t{1}})})
+            .project({Call("sequence", start, arguments.constant("stop"), step)
+                          .as("numbers")})
+            .unnest({Col("numbers").unnestAs("sequential_number")})
+            .project({Col("sequential_number")});
+      });
+
+  registerFunction(
+      *registry,
+      "reachable",
+      TableFunctionSignature::Builder()
+          .table("edges", "row(src bigint, dst bigint)")
+          .constant("source", "bigint")
+          .outputType("row(vertex bigint)"),
+      [](const TableFunctionArguments& arguments) {
+        static constexpr auto kReached = "reached";
+        auto anchor = arguments.newPlan()
+                          .values(
+                              ROW("one", BIGINT()),
+                              std::vector<Variant>{Variant::row({int64_t{1}})})
+                          .project({arguments.constant("source").as("vertex")});
+        auto step = arguments.newPlan()
+                        .fixedPointState(kReached, anchor)
+                        .as("r")
+                        .join(
+                            arguments.table("edges").as("e"),
+                            Eq(QualifiedCol("r", "vertex").expr(),
+                               QualifiedCol("e", "src").expr()),
+                            JoinType::kInner)
+                        .project({QualifiedCol("e", "dst").as("vertex")});
+        anchor.recursiveCte(kReached, step).distinct();
+        return anchor;
+      });
+  return registry;
+}
+
+} // namespace facebook::axiom::logical_plan::test

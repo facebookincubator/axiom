@@ -19,10 +19,29 @@
 #include <vector>
 #include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/logical_plan/NameMappings.h"
+#include "axiom/logical_plan/TableFunction.h"
 #include "velox/expression/FunctionSignature.h"
 #include "velox/type/TypeCoercer.h"
 
 namespace facebook::axiom::logical_plan {
+
+PlanBuilder& PlanBuilder::tableFunction(TableFunctionCall call) {
+  VELOX_USER_CHECK_NULL(node_, "Table function call must be the leaf node");
+  VELOX_USER_CHECK_NOT_NULL(
+      context_.tableFunctions,
+      "Table function calls are not supported: {}",
+      call.name);
+
+  const auto* function = context_.tableFunctions->find(call.name);
+  VELOX_USER_CHECK_NOT_NULL(
+      function, "Table function not found: {}", call.name);
+
+  const auto plan =
+      TableFunctionArguments(*function, context_, std::move(call)).expand();
+  node_ = plan.node_;
+  outputMapping_ = plan.outputMapping_;
+  return *this;
+}
 
 PlanBuilder& PlanBuilder::values(
     const velox::RowTypePtr& rowType,

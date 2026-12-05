@@ -12,6 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+add_library(axiom_logical_plan_test_table_functions TestTableFunctions.cpp)
+
+target_link_libraries(axiom_logical_plan_test_table_functions axiom_logical_plan_builder)
+
 add_executable(
   axiom_logical_plan_tests
   ExprEqualityTest.cpp
@@ -25,6 +29,7 @@ add_executable(
   PlanBuilderTest.cpp
   PlanPrinterTest.cpp
   ReferencedTableCollectorTest.cpp
+  TableFunctionTest.cpp
 )
 
 add_test(axiom_logical_plan_tests axiom_logical_plan_tests)
@@ -33,6 +38,7 @@ target_link_libraries(
   axiom_logical_plan_tests
   axiom_logical_plan_builder
   axiom_logical_plan
+  axiom_logical_plan_test_table_functions
   axiom_logical_plan_matcher
   axiom_functions_prestosql
   axiom_test_connector

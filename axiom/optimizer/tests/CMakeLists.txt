@@ -36,6 +36,7 @@ add_library(axiom_optimizer_tests_query_test_base QueryTestBase.cpp)
 
 target_link_libraries(
   axiom_optimizer_tests_query_test_base
+  axiom_logical_plan_test_table_functions
   axiom_optimizer_core
   axiom_optimizer_v1
   velox_functions_axiom
@@ -153,6 +154,7 @@ if(AXIOM_BUILD_TESTING)
     SubqueryTest.cpp
     SubqueryFoldTest.cpp
     SyntacticJoinOrderTest.cpp
+    TableFunctionTest.cpp
     TableSampleTest.cpp
     FeatureGen.cpp
     GraphTableTest.cpp
@@ -230,6 +232,7 @@ add_library(axiom_optimizer_tests_sql_test_base SqlTestBase.cpp)
 target_link_libraries(
   axiom_optimizer_tests_sql_test_base
   axiom_application
+  axiom_logical_plan_test_table_functions
   axiom_common
   axiom_optimizer_core
   axiom_optimizer_v1

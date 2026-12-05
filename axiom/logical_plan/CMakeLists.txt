@@ -44,6 +44,7 @@ add_library(
   GraphMatchBuilder.cpp
   IExprRewriter.cpp
   PlanBuilder.cpp
+  TableFunction.cpp
   NameAllocator.cpp
   NameMappings.cpp
 )

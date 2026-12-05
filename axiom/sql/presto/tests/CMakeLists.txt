@@ -45,6 +45,7 @@ if(AXIOM_BUILD_TESTING)
     axiom_functions_prestosql
     axiom_logical_plan_matcher
     axiom_logical_plan_builder
+    axiom_logical_plan_test_table_functions
     axiom_sql_presto_parser
     axiom_system_connector
     axiom_test_connector
