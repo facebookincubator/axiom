@@ -76,6 +76,20 @@ FROM arrays a
 CROSS JOIN UNNEST(a.ys) AS _(y)
 JOIN (VALUES (7), (8)) AS u(k) ON u.k = a.x
 ----
+-- A self-join of an unnested relation on a replicated column and an unnested
+-- one matches on both.
+WITH v AS (
+  SELECT a, array_agg(b) AS bs
+  FROM (VALUES (1, 11), (1, 12), (2, 21)) AS t(a, b)
+  GROUP BY a
+),
+u AS (
+  SELECT a, x FROM v CROSS JOIN UNNEST(bs) AS _(x)
+)
+SELECT u1.a, u1.x
+FROM u u1
+JOIN u u2 ON u1.a = u2.a AND u1.x = u2.x
+----
 -- An unnest on the preserved side of a LEFT join commutes above the join for
 -- multi-element, empty, and NULL arrays.
 -- duckdb: VALUES (1, 10, 1), (1, 20, 1)

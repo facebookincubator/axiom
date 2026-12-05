@@ -514,7 +514,8 @@ class PlanMatcherBuilder {
   /// row. Supports symbol rewriting from child matchers (see class
   /// documentation).
   /// @param unnestExprs Array/map expressions to unnest. Supports symbol
-  /// rewriting from child matchers (see class documentation).
+  /// rewriting from child matchers (see class documentation). An alias on an
+  /// array, as in "a AS e", names its element for downstream matchers.
   /// @param ordinalityName Optional name for the ordinality column.
   PlanMatcherBuilder& unnest(
       const std::vector<std::string>& replicateExprs,
