@@ -1718,6 +1718,16 @@ class RelationPlanner : public AstVisitor {
     blockScope_ = snapshot(builder_);
 
     const auto& selectItems = node->select()->selectItems();
+    if (node->from() == nullptr) {
+      for (const auto& item : selectItems) {
+        AXIOM_PRESTO_SEMANTIC_CHECK(
+            !item->is(NodeType::kAllColumns) ||
+                item->as<AllColumns>()->prefix() != nullptr,
+            item->location(),
+            "*",
+            "SELECT * not allowed in queries without FROM clause");
+      }
+    }
     const bool distinct = node->select()->isDistinct();
     const auto groupBy = node->groupBy();
     const bool hasAggregate = GroupByPlanner::containsAggregate(
@@ -1789,13 +1799,9 @@ class RelationPlanner : public AstVisitor {
                     windows.definitionExprs());
       }
 
-      if (plannedGlobalAggregation) {
-        // GroupByPlanner does not go through buildSelectProjections, so
-        // stage display names from the SELECT items directly. It also plans
-        // ORDER BY over the aggregates. DISTINCT is a no-op since a global
-        // aggregation without a GROUP BY produces one row.
-        displayNames_.captureLastNames(selectItems);
-      } else {
+      // GroupByPlanner plans ORDER BY over a global aggregation. DISTINCT is a
+      // no-op since a global aggregation without a GROUP BY produces one row.
+      if (!plannedGlobalAggregation) {
         // Without an aggregation, HAVING filters rows like WHERE.
         addFilter(node->having());
 
