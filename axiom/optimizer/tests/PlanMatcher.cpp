@@ -842,17 +842,32 @@ class UnnestMatcher : public PlanMatcherImpl<UnnestNode> {
       AXIOM_TEST_RETURN_IF_FAILURE
     }
 
+    std::unordered_map<std::string, std::string> unnestedAliases;
     if (unnestExprs_.has_value()) {
       EXPECT_EQ(plan.unnestVariables().size(), unnestExprs_->size());
       AXIOM_TEST_RETURN_IF_FAILURE
 
+      // Unnested columns follow the replicated ones: one per array, a key and
+      // a value per map.
+      auto column = plan.replicateVariables().size();
       for (auto i = 0; i < unnestExprs_->size(); ++i) {
+        const auto& variable = plan.unnestVariables()[i];
         auto expected = parseExpr((*unnestExprs_)[i]);
+        if (expected->alias()) {
+          VELOX_CHECK(
+              variable->type()->isArray(),
+              "An alias names the element of an array unnest only: {}",
+              (*unnestExprs_)[i]);
+          unnestedAliases.emplace(
+              expected->alias().value(), plan.outputType()->nameOf(column));
+        }
+        column += variable->type()->isMap() ? 2 : 1;
+
         if (!symbols.empty()) {
           expected = ExprMatcher::rewriteInputNames(expected, symbols);
         }
 
-        EXPECT_EQ(plan.unnestVariables()[i]->toString(), expected->toString());
+        EXPECT_EQ(variable->toString(), expected->dropAlias()->toString());
       }
       AXIOM_TEST_RETURN_IF_FAILURE
     }
@@ -873,6 +888,9 @@ class UnnestMatcher : public PlanMatcherImpl<UnnestNode> {
       if (replicated.contains(name)) {
         passedThrough.emplace(alias, name);
       }
+    }
+    for (const auto& [alias, name] : unnestedAliases) {
+      passedThrough[alias] = name;
     }
     return MatchResult::success(std::move(passedThrough));
   }

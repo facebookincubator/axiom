@@ -1037,6 +1037,37 @@ TEST_P(UnnestTest, joinEdgeCrossingWithUnnest) {
   AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(logicalPlan), matcher);
 }
 
+// A self-join of an unnested relation on a replicated column and an unnested
+// one, planned by the greedy fallback, applies both equalities.
+TEST_P(UnnestTest, joinBetweenUnnests) {
+  if (!useV2_) {
+    return;
+  }
+  addJoinTables(1'000);
+  optimizerOptions_.dphypEnumerationBudget = 1;
+
+  auto query =
+      "WITH v AS (SELECT k, e FROM t CROSS JOIN UNNEST(items) AS w(e)) "
+      "SELECT v1.k, v1.e "
+      "FROM v v1 "
+      "JOIN v v2 ON v1.k = v2.k AND v1.e = v2.e";
+  SCOPED_TRACE(query);
+  auto logicalPlan = parseSelect(query);
+
+  auto matcher =
+      matchScan("t")
+          .aliases({"k1", "items1"})
+          .hashJoinInner(
+              matchScan("t").aliases({"k2", "items2"}), {.keys = {{"k1 = k2"}}})
+          .unnest({"k1", "items2"}, {"items1 AS e1"})
+          .unnest({"k1", "e1"}, {"items2 AS e2"})
+          .filter("e1 = e2")
+          .project({"k1", "e1"})
+          .build();
+
+  AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
+}
+
 // An IN subquery whose source unnests a column of another relation. The IN
 // test is applied above the unnest, and the outer column reaches the output.
 TEST_P(UnnestTest, inSubqueryOverUnnest) {

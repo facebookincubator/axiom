@@ -424,21 +424,21 @@ class Enumerator {
 
   // Applies every Unnest whose input `set` covers, repeatedly, since one
   // expansion can make another's input ready. Grows `set` by the relations
-  // expanded and records a plan for each step.
+  // expanded and records a plan for each step, applying every edge between
+  // `set` and the expanded relation. Requires a disabled budget: `emitCsgCmp`
+  // records nothing once the budget is spent.
   void expandThroughUnnests(RelationSet& set) {
     bool grown{true};
     while (grown) {
       grown = false;
-      for (size_t edgeIndex{0}; edgeIndex < graph_.edges().size();
-           ++edgeIndex) {
-        const auto& edge = graph_.edges()[edgeIndex];
+      for (const auto& edge : graph_.edges()) {
         if (!edge.isUnnest() || !edge.leftEligibility().isSubset(set) ||
             edge.rightEligibility().isSubset(set)) {
           continue;
         }
         RelationSet expanded{set};
         expanded.unionSet(edge.rightEligibility());
-        emitUnnest(set, edgeIndex, expanded, {});
+        emitCsgCmp(set, edge.rightEligibility());
         if (cheapestPlan(expanded) == nullptr) {
           continue;
         }
