@@ -205,12 +205,43 @@ TEST_F(PrestoParserTest, unnest) {
 }
 
 TEST_F(PrestoParserTest, tableFunction) {
+  connector_->addTable("e", ROW({"src", "dst"}, BIGINT()));
+
+  // Arguments bind by position or by name. The function reads its table twice.
+  for (
+      const auto* sql : {
+          "SELECT * FROM TABLE(above_then_all(TABLE(SELECT src AS k FROM e), 5))",
+          "SELECT * FROM TABLE(above_then_all("
+          "  threshold => 5, input => TABLE(SELECT src AS k FROM e)))",
+      }) {
+    SCOPED_TRACE(sql);
+    testSelect(
+        sql,
+        matchScan("e")
+            .aliases({"s"})
+            .project({"s AS k"})
+            .project({"k"})
+            .filter("k > CAST(5 AS BIGINT)")
+            .unionAll(matchScan("e")
+                          .aliases({"s"})
+                          .project({"s AS k"})
+                          .project({"k"})
+                          .build())
+            .output({"k"}));
+  }
+
   AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
       parseSql("SELECT * FROM TABLE(f(x => 1))"),
       "Table function not found: f");
   AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
       parseSql("SELECT * FROM TABLE(s.f(x => 1))"),
       "Qualified table function names are not supported yet");
+  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+      parseSql("SELECT * FROM TABLE(sequence(stop => 1 + 1))"),
+      "Table function argument must be a table or a literal: sequence");
+  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+      parseSql("SELECT * FROM TABLE(row_sum(DESCRIPTOR(a)))"),
+      "Descriptor arguments are not supported: row_sum");
 }
 
 TEST_F(PrestoParserTest, vectorSearch) {

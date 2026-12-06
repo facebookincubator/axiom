@@ -332,7 +332,8 @@ std::shared_ptr<runner::LocalRunner> SqlTestBase::makeRunner(
           connector::makeTestStatWriter(),
           std::move(parserProperties),
           std::move(parserOptions),
-          /*vectorIndexCodecTrainer=*/nullptr));
+          /*vectorIndexCodecTrainer=*/nullptr,
+          tableFunctions_));
   auto statement = parser.parse(sql);
 
   VELOX_CHECK(

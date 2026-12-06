@@ -685,6 +685,7 @@ int main(int argc, char** argv) {
   registerQueryFile<"subqueryInBody">();
   registerQueryFile<"subqueryLateral">();
   registerQueryFile<"subqueryOuterRef">();
+  registerQueryFile<"tableFunction">(/*v2Only=*/true);
   registerQueryFile<"unionAll">();
   registerQueryFile<"unionAllFlatten">();
   registerQueryFile<"unnest">();

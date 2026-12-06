@@ -21,6 +21,7 @@
 #include <gtest/gtest.h>
 #include "axiom/connectors/tests/TestConnector.h"
 #include "axiom/connectors/tests/TestConnectorContext.h"
+#include "axiom/logical_plan/tests/TestTableFunctions.h"
 #include "axiom/sql/presto/PrestoParser.h"
 #include "axiom/sql/presto/PrestoSqlError.h"
 #include "axiom/sql/presto/tests/ExpectPrestoSqlError.h"
@@ -161,7 +162,8 @@ class PrestoParserTestBase : public testing::Test {
         facebook::axiom::connector::makeTestStatWriter(),
         facebook::axiom::connector::Properties{},
         std::move(options),
-        vectorIndexCodecTrainer_);
+        vectorIndexCodecTrainer_,
+        tableFunctions_);
   }
 
   /// Creates a PrestoParser configured with the test connector and
@@ -189,6 +191,12 @@ class PrestoParserTestBase : public testing::Test {
   /// The codec trainer of the parser sessions makeParserSession() creates, or
   /// null.
   std::shared_ptr<const VectorIndexCodecTrainer> vectorIndexCodecTrainer_;
+
+  /// The table functions of the parser sessions makeParserSession() creates:
+  /// TestTableFunctions.
+  std::shared_ptr<const facebook::axiom::logical_plan::TableFunctionRegistry>
+      tableFunctions_{facebook::axiom::logical_plan::test::TestTableFunctions::
+                          makeRegistry()};
 };
 
 } // namespace axiom::sql::presto::test

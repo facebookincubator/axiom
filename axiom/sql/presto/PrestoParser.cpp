@@ -31,6 +31,7 @@
 #include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/connectors/system/InformationSchema.h"
 #include "axiom/logical_plan/PlanBuilder.h"
+#include "axiom/logical_plan/TableFunction.h"
 #include "axiom/sql/presto/ColumnExprs.h"
 #include "axiom/sql/presto/ColumnsExpansion.h"
 #include "axiom/sql/presto/CteScope.h"
@@ -182,6 +183,7 @@ class RelationPlanner : public AstVisitor {
     ctx.connectorContext = session->context();
     ctx.columnsById = true;
     ctx.equalityFunction = "eq";
+    ctx.tableFunctions = session->tableFunctions();
     ctx.sqlFunctionResolver =
         makeSqlFunctionResolver(session, parseSql, ctx.coercer);
     return ctx;
@@ -735,7 +737,8 @@ class RelationPlanner : public AstVisitor {
     }
   }
 
-  // Plans a call of a table function. vector_search is the only one.
+  // Plans a call of a table function: vector_search, or one of the session's
+  // table functions.
   void processTableFunction(const TableFunctionInvocation& call) {
     const auto& name = *call.name();
     AXIOM_PRESTO_SEMANTIC_CHECK_EQ(
@@ -745,8 +748,11 @@ class RelationPlanner : public AstVisitor {
         name.suffix(),
         "Qualified table function names are not supported yet: {}",
         name.fullyQualifiedName());
+    const auto functionName = canonicalizeName(name.suffix());
     AXIOM_PRESTO_SEMANTIC_CHECK(
-        canonicalizeName(name.suffix()) == "vector_search",
+        functionName == "vector_search" ||
+            (context_.tableFunctions != nullptr &&
+             context_.tableFunctions->find(functionName) != nullptr),
         call.location(),
         name.suffix(),
         "Table function not found: {}",
@@ -770,9 +776,63 @@ class RelationPlanner : public AstVisitor {
       return *builder_;
     };
     displayNames_.lastNames.clear();
-    builder_ = std::make_shared<lp::PlanBuilder>(
-        VectorSearchPlanner::plan(call, planTable, planRow));
+    if (functionName == "vector_search") {
+      builder_ = std::make_shared<lp::PlanBuilder>(
+          VectorSearchPlanner::plan(call, planTable, planRow));
+    } else {
+      auto builder = newBuilder(outerNames);
+      builder->tableFunction(
+          {.name = functionName,
+           .arguments = toTableFunctionArguments(call, planTable)});
+      builder_ = std::move(builder);
+    }
     setBindingParent(builder_, outerNames);
+  }
+
+  // The arguments of 'call', a call of a session's table function. A table
+  // argument is planned by 'planTable' each time the function reads it. Any
+  // other argument must be a literal.
+  std::vector<lp::TableFunctionCall::Argument> toTableFunctionArguments(
+      const TableFunctionInvocation& call,
+      const std::function<lp::PlanBuilder(const RelationPtr&)>& planTable) {
+    std::vector<lp::TableFunctionCall::Argument> arguments;
+    arguments.reserve(call.arguments().size());
+    for (const auto& argument : call.arguments()) {
+      std::optional<std::string> name;
+      if (argument->name() != nullptr) {
+        name = canonicalizeName(argument->name()->value());
+      }
+
+      AXIOM_PRESTO_SEMANTIC_CHECK(
+          argument->descriptor().empty(),
+          argument->location(),
+          "DESCRIPTOR",
+          "Descriptor arguments are not supported: {}",
+          call.name()->fullyQualifiedName());
+      if (argument->table() != nullptr) {
+        arguments.push_back(
+            {.name = std::move(name),
+             .value = [planTable, table = argument->table()] {
+               return planTable(table);
+             }});
+        continue;
+      }
+
+      const auto value = toExpr(argument->expression());
+      AXIOM_PRESTO_SEMANTIC_CHECK(
+          value.expr()->is(core::IExpr::Kind::kConstant),
+          argument->location(),
+          name.value_or(call.name()->suffix()),
+          "Table function argument must be a table or a literal: {}",
+          call.name()->fullyQualifiedName());
+      const auto* constant = value.expr()->as<core::ConstantExpr>();
+      arguments.push_back(
+          {.name = std::move(name),
+           .value = std::make_shared<lp::ConstantExpr>(
+               constant->type(),
+               std::make_shared<Variant>(constant->value()))});
+    }
+    return arguments;
   }
 
   // Adds the GraphMatch node 'graphTable' describes, over a graph a WITH

@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <variant>
+
 #include "axiom/connectors/ConnectorContext.h"
 #include "axiom/logical_plan/ExprApi.h"
 #include "axiom/logical_plan/ExprResolver.h"
@@ -28,6 +30,34 @@
 namespace facebook::axiom::logical_plan {
 
 class NameMappings;
+class PlanBuilder;
+class TableFunctionRegistry;
+
+/// A table function call as the caller writes it, before binding: the
+/// function's name and the arguments, positional or named. PlanBuilder::
+/// tableFunction() binds it to a function of Context::tableFunctions.
+struct TableFunctionCall {
+  /// An argument of the call: a table or a constant.
+  struct Argument {
+    /// Plans a table argument as a new subtree over the caller's context, each
+    /// time it is called. The builder it returns may resolve columns by name
+    /// or by ID (see Context::columnsById); the function's plans see it by
+    /// name.
+    using TablePlanner = std::function<PlanBuilder()>;
+
+    /// The parameter it binds to, or std::nullopt for a positional argument.
+    std::optional<std::string> name;
+
+    /// A table argument's planner or a constant argument, with its type.
+    std::variant<TablePlanner, ConstantExprPtr> value;
+  };
+
+  /// The function's name, as the call writes it.
+  std::string name;
+
+  /// Positional arguments first, then named ones.
+  std::vector<Argument> arguments;
+};
 
 /// Placeholder SQL parser that always throws. Used as a fallback when SQL
 /// parsing is not available.
@@ -168,6 +198,10 @@ class PlanBuilder {
     /// null.
     connector::ConnectorContextPtr connectorContext;
 
+    /// The table functions tableFunction() calls. Null if the caller offers
+    /// none.
+    std::shared_ptr<const TableFunctionRegistry> tableFunctions;
+
     /// How a builder resolves an unqualified column reference, Col(x):
     ///  - By name (default): 'x' is a user-visible name, looked up in the
     ///    builder's names, then in the enclosing builder's scope. This is the
@@ -258,6 +292,12 @@ class PlanBuilder {
   PlanBuilder newPlan() const {
     return PlanBuilder{context_, allowAmbiguousOutputNames_};
   }
+
+  /// Starts the plan with 'call': binds it to a function of
+  /// Context::tableFunctions (see TableFunctionArguments) and adds the plan
+  /// the function expands to, with its output columns. Must be the first node
+  /// in the plan.
+  PlanBuilder& tableFunction(TableFunctionCall call);
 
   /// Adds a leaf Values node producing literal rows. Must be the first node
   /// in the plan.
@@ -854,6 +894,12 @@ class PlanBuilder {
     };
 
     return *this;
+  }
+
+  /// Returns true if the builder resolves column references by ID (see
+  /// Context::columnsById).
+  bool columnsById() const {
+    return context_.columnsById;
   }
 
   /// Returns a Scope that resolves column names against this builder's output.

@@ -20,6 +20,7 @@
 #include "axiom/connectors/SchemaResolver.h"
 #include "axiom/connectors/tests/TestConnector.h"
 #include "axiom/logical_plan/PlanBuilder.h"
+#include "axiom/logical_plan/TableFunction.h"
 #include "axiom/optimizer/Optimize.h"
 #include "axiom/optimizer/OptimizerSession.h"
 #include "axiom/optimizer/QueryGraphContext.h"
@@ -561,6 +562,10 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
   inline static int32_t gQueryCounter{0};
   inline static std::unique_ptr<v1::VeloxHistory> gSuiteHistory;
   inline static std::shared_ptr<optimizer::FunctionRegistry> functionRegistry_;
+  // The table functions the suite's plans and SQL can call:
+  // logical_plan::test::TestTableFunctions.
+  inline static std::shared_ptr<logical_plan::TableFunctionRegistry>
+      tableFunctions_;
 };
 
 /// Filters on BIGINT columns.
