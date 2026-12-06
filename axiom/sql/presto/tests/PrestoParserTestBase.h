@@ -196,7 +196,7 @@ class PrestoParserTestBase : public testing::Test {
   /// TestTableFunctions.
   std::shared_ptr<const facebook::axiom::logical_plan::TableFunctionRegistry>
       tableFunctions_{facebook::axiom::logical_plan::test::TestTableFunctions::
-                          makeRegistry()};
+                          makePrestoRegistry()};
 };
 
 } // namespace axiom::sql::presto::test

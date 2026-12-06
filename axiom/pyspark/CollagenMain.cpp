@@ -24,6 +24,7 @@
 
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/functions/sparksql/SparkFunctions.h"
+#include "axiom/logical_plan/TableFunction.h"
 #include "axiom/pyspark/runners/LocalRunner.h"
 #include "velox/common/base/Exceptions.h"
 #include "velox/common/file/FileSystems.h"
@@ -70,7 +71,9 @@ void CollagenMain::init() {
   initMemory();
   registerFileSystems();
   registerCatalogs();
-  registerFunctions();
+  auto tableFunctions =
+      std::make_shared<facebook::axiom::logical_plan::TableFunctionRegistry>();
+  registerFunctions(*tableFunctions);
 
   std::string serverAddress(fmt::format("0.0.0.0:{}", port_));
   auto functionRegistry =
@@ -81,7 +84,8 @@ void CollagenMain::init() {
       catalog_,
       schema_,
       pythonEnvironment_,
-      std::move(functionRegistry));
+      std::move(functionRegistry),
+      std::move(tableFunctions));
 
   grpc::ServerBuilder builder;
   builder.AddListeningPort(serverAddress, grpc::InsecureServerCredentials());
@@ -121,7 +125,8 @@ void CollagenMain::registerCatalogs() {
       catalog_);
 }
 
-void CollagenMain::registerFunctions() {
+void CollagenMain::registerFunctions(
+    facebook::axiom::logical_plan::TableFunctionRegistry& /*tableFunctions*/) {
   // Velox's Spark aggregate and window functions lack count, bool_or, lead,
   // lag and others. The Presto ones provide them, and the Spark ones override
   // the rest.

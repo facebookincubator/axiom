@@ -157,7 +157,7 @@ class SqlTestBase : public velox::exec::test::OperatorTestBase {
   // The table functions queries can call:
   // logical_plan::test::TestTableFunctions.
   std::shared_ptr<const logical_plan::TableFunctionRegistry> tableFunctions_{
-      logical_plan::test::TestTableFunctions::makeRegistry()};
+      logical_plan::test::TestTableFunctions::makePrestoRegistry()};
 
   // When true, makeRunner routes queries through the v2 optimizer
   // (axiom/optimizer) instead of v1.

@@ -122,11 +122,14 @@ jobs:
           # The client of Axiom's EXPLAIN imports the module generated from
           # its message.
           python -m grpc_tools.protoc -I. --python_out=. axiom/pyspark/explain.proto
-          export COLLAGEN_SERVER="$GITHUB_WORKSPACE/_build/release/axiom/pyspark/collagen_server"
+          # So does the table function client.
+          python -m grpc_tools.protoc -I. --python_out=. axiom/spark_connect/table_function.proto
+          export COLLAGEN_SERVER="$GITHUB_WORKSPACE/_build/release/axiom/pyspark/collagen_test_server"
           python -m unittest -v \
             axiom.pyspark.tests.test_analyze \
             axiom.pyspark.tests.test_dataframe_cases \
-            axiom.pyspark.tests.test_explain
+            axiom.pyspark.tests.test_explain \
+            axiom.pyspark.tests.test_table_function
 
       # The Makefile always configures AXIOM_BUILD_TESTING=ON, so the run above
       # never exercises what a consumer gets. Configure the other combination

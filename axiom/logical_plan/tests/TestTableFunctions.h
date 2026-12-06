@@ -20,8 +20,8 @@
 
 namespace facebook::axiom::logical_plan::test {
 
-/// Table functions for tests, over Presto functions. Each exercises a part of
-/// the table function API:
+/// Table functions for tests. Each exercises a part of the table function
+/// API:
 ///
 ///  - above_then_all(input row(k bigint), threshold bigint = 0)
 ///      -> row(k bigint): the rows of 'input' whose k exceeds 'threshold',
@@ -36,11 +36,25 @@ namespace facebook::axiom::logical_plan::test {
 ///    'start', or 1, to 'stop', 'step' apart.
 ///  - reachable(edges row(src bigint, dst bigint), source bigint)
 ///      -> row(vertex bigint): the vertices reachable from 'source' along
-///    'edges', including 'source'. Expands into a recursive loop.
+///    'edges', including 'source'. Expands into a recursive loop, which ends
+///    only if no cycle is reachable from 'source'.
 class TestTableFunctions {
  public:
-  /// Returns a registry of the functions.
-  static std::shared_ptr<TableFunctionRegistry> makeRegistry();
+  /// Registers the functions in 'registry', with expansions that call
+  /// Presto's scalar functions, such as gt.
+  static void registerPrestoFunctions(TableFunctionRegistry& registry);
+
+  /// Registers the functions in 'registry', with expansions that call Spark's
+  /// scalar functions, such as greaterthan.
+  static void registerSparkFunctions(TableFunctionRegistry& registry);
+
+  /// Returns a new registry with the functions registerPrestoFunctions()
+  /// registers.
+  static std::shared_ptr<TableFunctionRegistry> makePrestoRegistry();
+
+  /// Returns a new registry with the functions registerSparkFunctions()
+  /// registers.
+  static std::shared_ptr<TableFunctionRegistry> makeSparkRegistry();
 
   /// Registers a function of 'signatures' and 'expand', owned by "test", under
   /// 'name'. Fails if 'name' is taken.

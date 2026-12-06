@@ -88,18 +88,18 @@ std::shared_ptr<arrow::Buffer> ArrowIpc::serialize(
 
 // static
 std::vector<velox::RowVectorPtr> ArrowIpc::deserialize(
-    const std::shared_ptr<arrow::Buffer>& buffer,
+    std::string_view stream,
     velox::memory::MemoryPool* pool) {
-  if (buffer->size() == 0) {
+  if (stream.empty()) {
     return {};
   }
 
+  // The batches read slices of this buffer, which the imported vectors keep
+  // alive.
   auto reader = valueOrThrow(
       arrow::ipc::RecordBatchStreamReader::Open(
-          std::make_shared<arrow::io::BufferReader>(buffer)));
-
-  ArrowSchema arrowSchema;
-  checkOk(arrow::ExportSchema(*reader->schema(), &arrowSchema));
+          std::make_shared<arrow::io::BufferReader>(
+              arrow::Buffer::FromString(std::string(stream)))));
 
   std::vector<velox::RowVectorPtr> outputVectors;
 
@@ -110,10 +110,12 @@ std::vector<velox::RowVectorPtr> ArrowIpc::deserialize(
       break;
     }
 
+    ArrowSchema arrowSchema;
+    checkOk(arrow::ExportSchema(*reader->schema(), &arrowSchema));
     ArrowArray arrowArray;
     checkOk(arrow::ExportRecordBatch(*arrowBatch, &arrowArray));
 
-    auto vector = velox::importFromArrowAsViewer(arrowSchema, arrowArray, pool);
+    auto vector = velox::importFromArrowAsOwner(arrowSchema, arrowArray, pool);
     outputVectors.emplace_back(
         std::dynamic_pointer_cast<velox::RowVector>(vector));
   }

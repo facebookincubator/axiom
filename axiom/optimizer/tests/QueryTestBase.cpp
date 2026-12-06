@@ -77,7 +77,8 @@ void QueryTestBase::SetUpTestCase() {
   velox::functions::axiom::registerFunctions("axiom_");
   functionRegistry_->registerInternalPrefix("axiom_");
 
-  tableFunctions_ = logical_plan::test::TestTableFunctions::makeRegistry();
+  tableFunctions_ =
+      logical_plan::test::TestTableFunctions::makePrestoRegistry();
 }
 
 // static

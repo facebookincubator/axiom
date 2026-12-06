@@ -49,7 +49,7 @@ class TableFunctionTest : public testing::Test {
     connector_->addTable("t", ROW({"a", "b"}, BIGINT()));
     connector_->addTable("s", ROW({"a", "b"}, {INTEGER(), VARCHAR()}));
 
-    registry_ = test::TestTableFunctions::makeRegistry();
+    registry_ = test::TestTableFunctions::makePrestoRegistry();
     context_.connectorContext = connector::makeTestContext(kConnectorId);
     context_.coercer = &TypeCoercer::defaults();
     context_.tableFunctions = registry_;

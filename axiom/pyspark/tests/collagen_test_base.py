@@ -25,7 +25,7 @@ import unittest
 import psutil
 from pyspark.sql.connect.session import SparkSession
 
-COLLAGEN_SERVER = "collagen_server"
+COLLAGEN_SERVER = "collagen_test_server"
 PYTHON_INTERPRETER = "python_interpreter"
 
 # The tests run in a time zone that is ahead of UTC by a fraction of an hour,

@@ -56,7 +56,10 @@ class CollagenService final
       std::string schema,
       std::string pythonEnvironment,
       std::shared_ptr<const facebook::axiom::optimizer::FunctionRegistry>
-          functionRegistry);
+          functionRegistry,
+      std::shared_ptr<
+          const facebook::axiom::logical_plan::TableFunctionRegistry>
+          tableFunctions);
 
   ~CollagenService() = default;
 
@@ -190,6 +193,11 @@ class CollagenService final
   // Function semantics the optimizer plans with.
   const std::shared_ptr<const facebook::axiom::optimizer::FunctionRegistry>
       functionRegistry_;
+
+  // Table functions a DataFrame can call (table_function.proto).
+  const std::shared_ptr<
+      const facebook::axiom::logical_plan::TableFunctionRegistry>
+      tableFunctions_;
 
   using MemoryPool = facebook::velox::memory::MemoryPool;
 
