@@ -426,35 +426,68 @@ TEST_F(PlanBuilderTest, unnestOrdinality) {
       {"a", "elem", "ord"});
 }
 
-TEST_F(PlanBuilderTest, mixedUnnestAliases) {
-  auto plan =
-      PlanBuilder()
-          .values(
-              ROW({"a", "m"}, {ARRAY(BIGINT()), MAP(BIGINT(), BIGINT())}),
-              ValuesNode::Variants{})
-          .unnest(
-              {Col("a").unnestAs("element"), Col("m")},
-              std::nullopt,
-              "u",
-              {"key", "value"})
-          .build();
+// A list names the unnested columns in order across the expressions, as SQL's
+// UNNEST(...) AS u(c1, c2, ...) does.
+TEST_F(PlanBuilderTest, unnestColumnList) {
+  auto makeValues = [] {
+    return PlanBuilder().values(
+        ROW({"a", "m"}, {ARRAY(BIGINT()), MAP(BIGINT(), BIGINT())}),
+        ValuesNode::Variants{});
+  };
+  auto outputNames = [](PlanBuilder builder) {
+    return builder.build()->outputType()->names();
+  };
 
   EXPECT_THAT(
-      plan->outputType()->names(),
-      testing::ElementsAre("a", "m", "element", "key", "value"));
-}
+      outputNames(
+          makeValues().unnest(
+              {Col("a"), Col("m")}, std::nullopt, "u", {"x", "k", "v"})),
+      testing::ElementsAre("a", "m", "x", "k", "v"));
+  EXPECT_THAT(
+      outputNames(
+          makeValues()
+              .unnest({Col("a"), Col("m")}, std::nullopt, "u", {"x", "k", "v"})
+              .project({"u.x", "u.k", "u.v"})),
+      testing::ElementsAre("x", "k", "v"));
 
-TEST_F(PlanBuilderTest, unusedUnnestAlias) {
-  PlanBuilder::Context context;
-  auto plan =
-      PlanBuilder(context, /*allowAmbiguousOutputNames=*/true)
-          .values(ROW("a", ARRAY(BIGINT())), ValuesNode::Variants{})
-          .unnest(
-              {Col("a").unnestAs("element")}, std::nullopt, "u", {"element"})
-          .project({Col("element")})
-          .build();
+  // With ordinality, the list names the ordinality column last.
+  EXPECT_THAT(
+      outputNames(
+          makeValues().unnest({Col("a")}, Ordinality(), "u", {"x", "i"})),
+      testing::ElementsAre("a", "m", "x", "i"));
 
-  EXPECT_THAT(plan->outputType()->names(), testing::ElementsAre("element"));
+  // The list must name every unnested column, then the ordinality column.
+  const std::vector<std::pair<bool, std::vector<std::string>>> wrongSizes = {
+      {false, {"x", "k"}},
+      {false, {"x", "k", "v", "w"}},
+      {true, {"x", "k", "v"}},
+  };
+  for (const auto& [withOrdinality, aliases] : wrongSizes) {
+    SCOPED_TRACE(
+        std::to_string(aliases.size()) + " aliases" +
+        (withOrdinality ? ", with ordinality" : ""));
+    VELOX_ASSERT_THROW(
+        makeValues().unnest(
+            {Col("a"), Col("m")},
+            withOrdinality ? std::make_optional(Ordinality()) : std::nullopt,
+            "u",
+            aliases),
+        "Column alias list size does not match the number of unnest output "
+        "columns: u");
+  }
+
+  VELOX_ASSERT_THROW(
+      makeValues().unnest(
+          {Col("a").unnestAs("x"), Col("m")}, std::nullopt, "u", {"k", "v"}),
+      "Unnested columns must be named either per expression or as one list, "
+      "not both");
+  VELOX_ASSERT_THROW(
+      makeValues().unnest({Col("a")}, Ordinality().as("i"), "u", {"x", "j"}),
+      "The ordinality column must be named either by Ordinality().as() or by "
+      "the column list, not both");
+  VELOX_ASSERT_THROW(
+      makeValues().unnest({Col("a")}, std::nullopt, std::nullopt, {"x"}),
+      "A column alias list requires a relation alias");
 }
 
 TEST_F(PlanBuilderTest, setOperationTypeCoercion) {

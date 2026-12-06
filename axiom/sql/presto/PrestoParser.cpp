@@ -401,13 +401,8 @@ class RelationPlanner : public AstVisitor {
         canonicalColumnNames.emplace_back(canonicalizeIdentifier(*name));
       }
 
-      auto ordinality = toOrdinality();
-      if (ordinality.has_value() && !canonicalColumnNames.empty()) {
-        ordinality = ordinality->as(canonicalColumnNames.back());
-        canonicalColumnNames.pop_back();
-      }
-
-      builder_->unnest(inputs, ordinality, relationAlias, canonicalColumnNames);
+      builder_->unnest(
+          inputs, toOrdinality(), relationAlias, canonicalColumnNames);
     } else {
       builder_->unnest(inputs, toOrdinality());
     }
