@@ -74,38 +74,38 @@ class TableFunctionSignature {
   /// scalar function's.
   class Builder {
    public:
-    Builder& typeVariable(const std::string& name);
+    Builder& typeVariable(std::string_view name);
 
-    Builder& knownTypeVariable(const std::string& name);
+    Builder& knownTypeVariable(std::string_view name);
 
-    Builder& comparableTypeVariable(const std::string& name);
+    Builder& comparableTypeVariable(std::string_view name);
 
-    Builder& orderableTypeVariable(const std::string& name);
+    Builder& orderableTypeVariable(std::string_view name);
 
     Builder& integerVariable(
-        const std::string& name,
+        std::string_view name,
         std::optional<std::string> constraint);
 
     /// Adds a table parameter. 'type' is a row of the columns the function
     /// receives (see Parameter::type).
-    Builder& table(std::string name, const std::string& type);
+    Builder& table(std::string_view name, std::string_view type);
 
     /// Adds a constant parameter that must not be NULL. A call that omits it
     /// passes 'defaultValue', or fails without one.
     Builder& constant(
-        std::string name,
-        const std::string& type,
+        std::string_view name,
+        std::string_view type,
         std::optional<velox::Variant> defaultValue = std::nullopt);
 
     /// Adds a constant parameter that may be NULL. A call that omits it passes
     /// 'defaultValue', or fails without one.
     Builder& nullableConstant(
-        std::string name,
-        const std::string& type,
+        std::string_view name,
+        std::string_view type,
         std::optional<velox::Variant> defaultValue = std::nullopt);
 
     /// Sets the relation the function returns (see outputType()).
-    Builder& outputType(const std::string& type);
+    Builder& outputType(std::string_view type);
 
     /// Throws a user error if no output type was set.
     TableFunctionSignature build();
