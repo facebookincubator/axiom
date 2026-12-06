@@ -886,6 +886,30 @@ TEST_F(PrestoParserTest, subqueryDepthCapped) {
       "Subquery exceeds maximum nesting depth");
 }
 
+TEST_F(PrestoParserTest, subqueryCountCapped) {
+  // A CTE body counts once per reference: the statement, v once, u twice and
+  // t four times make 8 subqueries.
+  static constexpr auto kDoublingCtes =
+      "WITH t AS (SELECT 1 AS a), "
+      "u AS (SELECT a FROM t UNION ALL SELECT a FROM t), "
+      "v AS (SELECT a FROM u UNION ALL SELECT a FROM u) "
+      "SELECT a FROM v";
+
+  parserOptions_.maxSubqueries = 8;
+  EXPECT_NO_THROW(makeParser().parse(kDoublingCtes));
+
+  parserOptions_.maxSubqueries = 7;
+  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+      makeParser().parse(kDoublingCtes),
+      "Query exceeds maximum number of subqueries");
+
+  // Each sibling subquery counts.
+  parserOptions_.maxSubqueries = 3;
+  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+      makeParser().parse("SELECT (SELECT 1), (SELECT 2), (SELECT 3)"),
+      "Query exceeds maximum number of subqueries");
+}
+
 TEST_F(PrestoParserTest, parseDepthCapped) {
   // Deeply nested parentheses recurse the parser before any AST exists.
   const std::string sql =
