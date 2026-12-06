@@ -112,6 +112,17 @@ const Value* const* Value::makeChildren(
   return result;
 }
 
+const Value* const* Value::makeChildren(
+    TypeCP type,
+    std::span<const Value> children) {
+  std::vector<const Value*> pointers;
+  pointers.reserve(children.size());
+  for (const Value& child : children) {
+    pointers.push_back(&child);
+  }
+  return makeChildren(type, pointers);
+}
+
 float Value::byteSize() const {
   if (type->isFixedWidth()) {
     return static_cast<float>(type->cppSizeInBytes());
@@ -224,11 +235,7 @@ Value Value::fromColumnStatistics(
       childValues.push_back(
           fromColumnStatistics(type->childAt(i).get(), stats.children[i]));
     }
-    std::vector<const Value*> pointers;
-    for (const Value& child : childValues) {
-      pointers.push_back(&child);
-    }
-    value.children = makeChildren(type, pointers);
+    value.children = makeChildren(type, childValues);
   }
   // The connector must report bounds whose kind matches the column type.
   if (value.min != nullptr) {

@@ -92,6 +92,12 @@ struct Value {
       TypeCP type,
       std::span<const Value* const> children);
 
+  /// Returns 'children' for a value of 'type' whose child i has the statistics
+  /// 'children[i]'. Copies them into the query arena.
+  static const Value* const* makeChildren(
+      TypeCP type,
+      std::span<const Value> children);
+
   /// Returns a string representation of this Value.
   std::string toString() const;
 

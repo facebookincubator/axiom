@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <fmt/format.h>
 #include <folly/String.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -1135,6 +1136,78 @@ TEST_F(EstimateProviderTest, drawnFrom) {
         const Value& x = column(root, estimate, "x");
         EXPECT_EQ(x.cardinality, 3);
         AXIOM_ASSERT_RANGE(x, 1, 3);
+      });
+
+  // A function that returns one of several arguments' values, or collects
+  // them, draws from all of them: 'a' has 10 values here and 'b' another 10,
+  // without a range, so the result has 20 and no range.
+  for (const auto* expr :
+       {"least(a, b)",
+        "greatest(a, b)",
+        "coalesce(b, a)",
+        "if(a > 5, a, b)",
+        "CASE WHEN a > 5 THEN a ELSE b END",
+        "CASE a WHEN 1 THEN b ELSE a END"}) {
+    SCOPED_TRACE(expr);
+    verifyEstimate(
+        fmt::format("SELECT {} AS x FROM t WHERE a < 10", expr),
+        100,
+        [&](NodeCP root, const Estimate& estimate) {
+          const Value& x = column(root, estimate, "x");
+          EXPECT_EQ(x.cardinality, 20);
+          AXIOM_ASSERT_NORANGE(x);
+        });
+  }
+  // These draw from 'a' alone, 10 values from 0 to 9: a CASE without an ELSE
+  // draws from its THEN results alone.
+  for (const auto* expr :
+       {"try(a)",
+        "nullif(a, b)",
+        "CASE WHEN b > 5 THEN a END",
+        "CASE b WHEN 1 THEN a END"}) {
+    SCOPED_TRACE(expr);
+    verifyEstimate(
+        fmt::format("SELECT {} AS x FROM t WHERE a < 10", expr),
+        100,
+        [&](NodeCP root, const Estimate& estimate) {
+          const Value& x = column(root, estimate, "x");
+          EXPECT_EQ(x.cardinality, 10);
+          AXIOM_ASSERT_RANGE(x, 0, 9);
+        });
+  }
+
+  // A value of a literal map is one of its 2 values, 10 or 20, and an element
+  // of a literal array read by subscript is one of its 3 values.
+  verifyEstimate(
+      "SELECT element_at("
+      "  MAP(ARRAY[CAST(1 AS BIGINT), CAST(2 AS BIGINT)],"
+      "      ARRAY[CAST(10 AS BIGINT), CAST(20 AS BIGINT)]),"
+      "  a % 2 + 1) AS x "
+      "FROM t",
+      10'000,
+      [&](NodeCP root, const Estimate& estimate) {
+        const Value& x = column(root, estimate, "x");
+        EXPECT_EQ(x.cardinality, 2);
+        AXIOM_ASSERT_RANGE(x, 10, 20);
+      });
+  verifyEstimate(
+      "SELECT ARRAY[CAST(1 AS BIGINT), CAST(2 AS BIGINT), CAST(3 AS BIGINT)]"
+      "[a % 3 + 1] AS x "
+      "FROM t",
+      10'000,
+      [&](NodeCP root, const Estimate& estimate) {
+        const Value& x = column(root, estimate, "x");
+        EXPECT_EQ(x.cardinality, 3);
+        AXIOM_ASSERT_RANGE(x, 1, 3);
+      });
+
+  verifyEstimate(
+      "SELECT x FROM t CROSS JOIN UNNEST(ARRAY[a, b]) AS u(x) WHERE a < 10",
+      1'000,
+      [&](NodeCP root, const Estimate& estimate) {
+        const Value& x = column(root, estimate, "x");
+        EXPECT_EQ(x.cardinality, 20);
+        AXIOM_ASSERT_NORANGE(x);
       });
 }
 
