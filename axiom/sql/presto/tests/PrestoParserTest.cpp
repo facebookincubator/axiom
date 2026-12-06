@@ -90,38 +90,40 @@ TEST_F(PrestoParserTest, unnest) {
           matchValues().unnest().output()),
       "Column alias list size does not match");
 
-  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+  // CROSS JOIN UNNEST's column list must name every unnested column and the
+  // ordinality column.
+  VELOX_ASSERT_THROW(
       parseSelect(
           "SELECT * FROM (SELECT ARRAY[1] AS a) "
           "CROSS JOIN UNNEST(a) AS u(x, y)"),
       "Column alias list size does not match");
 
-  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+  VELOX_ASSERT_THROW(
       parseSelect(
           "SELECT * FROM (SELECT MAP(ARRAY[1], ARRAY[2]) AS m) "
           "CROSS JOIN UNNEST(m) AS u(k)"),
       "Column alias list size does not match");
 
-  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+  VELOX_ASSERT_THROW(
       parseSelect(
           "SELECT * FROM (SELECT ARRAY[1] AS a) "
           "CROSS JOIN UNNEST(a) WITH ORDINALITY AS u(x)"),
       "Column alias list size does not match");
 
-  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+  VELOX_ASSERT_THROW(
       parseSelect(
           "SELECT * FROM (SELECT MAP(ARRAY[1], ARRAY[2]) AS m, "
           "ARRAY[ROW(1, 2)] AS a) "
           "CROSS JOIN UNNEST(m, a) AS u(k)"),
       "Column alias list size does not match");
 
-  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+  VELOX_ASSERT_THROW(
       parseSelect(
           "SELECT * FROM (SELECT ARRAY[ROW(1, 2)] AS a) "
           "CROSS JOIN UNNEST(a) WITH ORDINALITY AS u(x)"),
       "Column alias list size does not match");
 
-  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+  VELOX_ASSERT_THROW(
       parseSelect(
           "SELECT * FROM (SELECT ARRAY[ROW(1, 2)] AS a) "
           "CROSS JOIN UNNEST(a) AS u(x, y)"),
@@ -167,11 +169,12 @@ TEST_F(PrestoParserTest, unnest) {
       "CROSS JOIN (unnest(array[n_nationkey, n_regionkey]) as t(x)) AS u",
       matchScan().unnest().project().output({"n_nationkey", "x"}));
 
-  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+  VELOX_ASSERT_THROW(
       parseSelect(
           "SELECT * FROM nation "
           "CROSS JOIN (unnest(array[n_nationkey]) as t(x)) AS u(a, b)"),
-      "Column alias list size does not match");
+      "Column alias list size does not match the number of unnest output "
+      "columns: u");
 
   // An inner column list must fit even when an outer one overrides it.
   AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(

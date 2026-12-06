@@ -535,12 +535,6 @@ class NameTracker {
     }
   }
 
-  void track(const std::vector<std::string>& names) {
-    for (const auto& name : names) {
-      track(name);
-    }
-  }
-
   // Tracks a single name for duplicate detection.
   void track(const std::string& name) {
     if (allowDuplicates_ && !name.empty() && !seen_.insert(name).second) {
@@ -1231,134 +1225,121 @@ PlanBuilder& PlanBuilder::unnest(
     values(velox::ROW({}), {velox::Variant::row({})});
   }
 
-  static const std::string kElementHint = "e";
-  static const std::string kKeyHint = "k";
-  static const std::string kValueHint = "v";
-
+  // An array unnests into one column, a map into two.
   std::vector<ExprPtr> exprs;
   exprs.reserve(unnestExprs.size());
-  size_t numRelationAliases{0};
+  size_t numColumns{0};
   for (const auto& unnestExpr : unnestExprs) {
     auto expr = resolveScalarTypes(unnestExpr.expr());
-    switch (expr->type()->kind()) {
-      case velox::TypeKind::ARRAY:
-      case velox::TypeKind::MAP:
-        if (unnestExpr.unnestedAliases().empty()) {
-          numRelationAliases += expr->type()->size();
-        }
-        break;
-      default:
-        VELOX_USER_FAIL(
-            "Unsupported type to unnest: {}", expr->type()->toString());
-    }
+    VELOX_USER_CHECK(
+        expr->type()->isArray() || expr->type()->isMap(),
+        "Unsupported type to unnest: {}",
+        expr->type()->toString());
+    numColumns += expr->type()->size();
     exprs.push_back(std::move(expr));
+  }
+
+  // User-given names of the unnested columns and of the ordinality column.
+  // An unset name means generate one.
+  std::vector<std::optional<std::string>> columnAliases;
+  columnAliases.reserve(numColumns);
+  std::optional<std::string> ordinalityAlias;
+  if (!unnestAliases.empty()) {
+    VELOX_USER_CHECK(
+        alias.has_value(), "A column alias list requires a relation alias");
+    for (const auto& unnestExpr : unnestExprs) {
+      VELOX_USER_CHECK(
+          unnestExpr.unnestedAliases().empty(),
+          "Unnested columns must be named either per expression or as one "
+          "list, not both");
+    }
+    VELOX_USER_CHECK(
+        !ordinality.has_value() || !ordinality->alias().has_value(),
+        "The ordinality column must be named either by Ordinality().as() or "
+        "by the column list, not both");
+    VELOX_USER_CHECK_EQ(
+        unnestAliases.size(),
+        numColumns + (ordinality.has_value() ? 1 : 0),
+        "Column alias list size does not match the number of unnest output "
+        "columns: {}",
+        *alias);
+    columnAliases.assign(
+        unnestAliases.begin(), unnestAliases.begin() + numColumns);
+    if (ordinality.has_value()) {
+      ordinalityAlias = unnestAliases.back();
+    }
+  } else {
+    for (size_t i = 0; i < unnestExprs.size(); ++i) {
+      const auto& aliases = unnestExprs[i].unnestedAliases();
+      const auto numExprColumns = exprs[i]->type()->size();
+      if (aliases.empty()) {
+        columnAliases.resize(columnAliases.size() + numExprColumns);
+      } else {
+        VELOX_USER_CHECK_EQ(
+            aliases.size(),
+            numExprColumns,
+            "Number of unnestAs names must match the number of columns the "
+            "expression unnests into");
+        columnAliases.insert(
+            columnAliases.end(), aliases.begin(), aliases.end());
+      }
+    }
+    if (ordinality.has_value()) {
+      ordinalityAlias = ordinality->alias();
+    }
   }
 
   // Create new mappings for unnested columns, then merge with existing.
   NameMappings unnestMapping;
   NameTracker tracker(allowAmbiguousOutputNames_, unnestMapping);
-
-  for (const auto& unnestExpr : unnestExprs) {
-    tracker.track(unnestExpr.unnestedAliases());
-  }
-  for (size_t i = 0; i < numRelationAliases && i < unnestAliases.size(); ++i) {
-    tracker.track(unnestAliases[i]);
-  }
-
-  if (ordinality.has_value() && ordinality->alias().has_value()) {
-    tracker.track(*ordinality->alias());
-  }
-
-  size_t unnestAliasIndex = 0;
-
-  std::vector<std::vector<std::string>> outputNames;
-
-  // A column the query did not name. The relation alias still names it, so
-  // `alias.*` finds it; it has no name of its own to reference it by.
-  auto addUnnamedUnnestOutput = [&](const std::string& hint) {
-    outputNames.back().emplace_back(newName(hint));
-    if (alias.has_value()) {
-      unnestMapping.add(
-          NameMappings::QualifiedName{alias, outputNames.back().back()},
-          outputNames.back().back());
+  for (const auto& name : columnAliases) {
+    if (name.has_value()) {
+      tracker.track(*name);
     }
-  };
+  }
+  if (ordinalityAlias.has_value()) {
+    tracker.track(*ordinalityAlias);
+  }
 
-  auto addUnnestOutput = [&](const std::string& name, const std::string& hint) {
-    if (name.empty()) {
+  // Returns the output column for 'name'. An unset name gets a generated one,
+  // which the relation alias still reaches, so `alias.*` finds the column.
+  const auto addOutput = [&](const std::optional<std::string>& name,
+                             const std::string& hint) {
+    if (!name.has_value()) {
+      auto output = newName(hint);
+      if (alias.has_value()) {
+        unnestMapping.add(NameMappings::QualifiedName{alias, output}, output);
+      }
+      return output;
+    }
+    if (name->empty()) {
       VELOX_USER_CHECK(
           allowAmbiguousOutputNames_, "Empty column alias is not allowed");
-      outputNames.back().emplace_back(newName(hint));
-      unnestMapping.addUserName(outputNames.back().back(), "");
-    } else {
-      outputNames.back().emplace_back(newName(name));
-      tracker.add(name, outputNames.back().back(), alias);
+      auto output = newName(hint);
+      unnestMapping.addUserName(output, "");
+      return output;
     }
+    auto output = newName(*name);
+    tracker.add(*name, output, alias);
+    return output;
   };
 
-  const auto addRelationAliasOrUnnamed = [&](const std::string& hint) {
-    if (unnestAliasIndex < unnestAliases.size()) {
-      addUnnestOutput(unnestAliases[unnestAliasIndex++], hint);
+  std::vector<std::vector<std::string>> outputNames;
+  outputNames.reserve(exprs.size());
+  size_t column{0};
+  for (const auto& expr : exprs) {
+    auto& exprNames = outputNames.emplace_back();
+    if (expr->type()->isArray()) {
+      exprNames.push_back(addOutput(columnAliases[column++], "e"));
     } else {
-      addUnnamedUnnestOutput(hint);
-    }
-  };
-
-  for (size_t i = 0; i < unnestExprs.size(); ++i) {
-    const auto& unnestExpr = unnestExprs[i];
-    const auto& expr = exprs[i];
-    outputNames.emplace_back();
-
-    // Per-expression aliases (unnestedAliases) take priority over per-relation
-    // aliases (unnestAliases). When neither is provided, generate default
-    // names.
-    const auto& aliases = unnestExpr.unnestedAliases();
-
-    switch (expr->type()->kind()) {
-      case velox::TypeKind::ARRAY:
-        if (!aliases.empty()) {
-          VELOX_USER_CHECK_EQ(aliases.size(), 1);
-          addUnnestOutput(aliases[0], kElementHint);
-        } else {
-          addRelationAliasOrUnnamed(kElementHint);
-        }
-        break;
-
-      case velox::TypeKind::MAP:
-        if (!aliases.empty()) {
-          VELOX_USER_CHECK_EQ(aliases.size(), 2);
-          addUnnestOutput(aliases[0], kKeyHint);
-          addUnnestOutput(aliases[1], kValueHint);
-        } else {
-          addRelationAliasOrUnnamed(kKeyHint);
-          addRelationAliasOrUnnamed(kValueHint);
-        }
-        break;
-
-      default:
-        VELOX_UNREACHABLE();
+      exprNames.push_back(addOutput(columnAliases[column++], "k"));
+      exprNames.push_back(addOutput(columnAliases[column++], "v"));
     }
   }
 
   std::optional<std::string> ordinalityName;
   if (ordinality.has_value()) {
-    const auto& ordinalityAlias = ordinality->alias();
-    if (ordinalityAlias.has_value() && !ordinalityAlias->empty()) {
-      ordinalityName = newName(*ordinalityAlias);
-      tracker.add(*ordinalityAlias, *ordinalityName, alias);
-    } else if (ordinalityAlias.has_value()) {
-      VELOX_USER_CHECK(
-          allowAmbiguousOutputNames_, "Empty column alias is not allowed");
-      ordinalityName = newName("ordinality");
-      unnestMapping.addUserName(*ordinalityName, "");
-    } else {
-      ordinalityName = newName("ordinality");
-      if (alias.has_value()) {
-        unnestMapping.add(
-            NameMappings::QualifiedName{alias, *ordinalityName},
-            *ordinalityName);
-      }
-    }
+    ordinalityName = addOutput(ordinalityAlias, "ordinality");
   }
 
   node_ = std::make_shared<UnnestNode>(

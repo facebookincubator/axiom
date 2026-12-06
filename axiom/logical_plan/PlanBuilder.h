@@ -550,18 +550,18 @@ class PlanBuilder {
   /// Adds an Aggregate node that deduplicates rows on all output columns.
   PlanBuilder& distinct();
 
-  /// Starts or continues the plan with an Unnest node. Uses auto-generated
-  /// names for unnested columns. Use the version of 'unnest' API that takes
-  /// ExprApi together with ExprApi::unnestAs to provide aliases for unnested
-  /// columns.
+  /// Starts or continues the plan with an Unnest node. Takes the expressions to
+  /// unnest as SQL and uses auto-generated names for the unnested columns.
   ///
-  /// Example:
+  /// Examples, where column 'a' of 't' is an array:
   ///
-  ///     PlanBuilder()
-  ///       .unnest({Lit(Variant::array({1, 2, 3})).unnestAs("x")})
-  ///       .build();
+  ///     PlanBuilder().unnest({"array[1, 2, 3]"}).build();
   ///
-  /// @param unnestExprs A list of constant expressions to unnest.
+  ///     PlanBuilder(context).tableScan("t").unnest({"a"}).build();
+  ///
+  /// @param unnestExprs Arrays or maps to unnest. An Unnest that starts the
+  /// plan takes constant expressions; one that continues it may read the
+  /// input's columns, which it replicates for each element.
   /// @param ordinality If set, adds an ordinality column. Must be created
   /// using the Ordinality() factory function. Use Ordinality().as("name") to
   /// specify a custom alias.
@@ -571,21 +571,64 @@ class PlanBuilder {
     return unnest(parse(unnestExprs), ordinality);
   }
 
+  /// Same as the version above, but takes the expressions to unnest as
+  /// ExprApi, where ExprApi::unnestAs names the unnested columns.
+  ///
+  /// Examples, where column 'a' of 't' is an array:
+  ///
+  ///     PlanBuilder()
+  ///       .unnest({Lit(Variant::array({1, 2, 3})).unnestAs("x")})
+  ///       .build();
+  ///
+  ///     PlanBuilder(context)
+  ///       .tableScan("t")
+  ///       .unnest({Col("a").unnestAs("x")}, Ordinality().as("i"))
+  ///       .build();
+  ///
+  /// The second has the columns of 't', then 'x' and 'i'. Ordinality counts
+  /// from 1. A row of 't' with a = [10, 20] becomes two rows:
+  ///   - x = 10, i = 1
+  ///   - x = 20, i = 2
+  /// A row with an empty array produces no rows.
   PlanBuilder& unnest(
       const std::vector<ExprApi>& unnestExprs,
       const std::optional<ExprApi>& ordinality = std::nullopt) {
     return unnest(unnestExprs, ordinality, std::nullopt, {});
   }
 
-  /// An alternative way to specify aliases for unnested columns. A preferred
-  /// way is by using ExprApi::unnestAs.
+  /// Mirrors SQL's UNNEST(...) AS u(c1, c2, ...): 'alias' names the relation
+  /// (u), and 'unnestAliases' name the unnested columns (c1, c2, ...) in order
+  /// across all expressions. How many columns an expression produces depends on
+  /// its type (one for an array, two for a map), which a caller such as a SQL
+  /// parser does not know before PlanBuilder resolves it. Callers that know it
+  /// name each expression's columns with ExprApi::unnestAs instead.
   ///
+  /// Examples, where column 'a' of 't' is an array and 'm' a map:
+  ///
+  ///     PlanBuilder(context)
+  ///       .tableScan("t")
+  ///       .unnest({Col("a"), Col("m")}, std::nullopt, "u", {"x", "k", "v"})
+  ///       .build();
+  ///
+  ///     PlanBuilder(context)
+  ///       .tableScan("t")
+  ///       .unnest({Col("a")}, Ordinality(), "u", {"x", "n"})
+  ///       .build();
+  ///
+  /// The first is SQL's `FROM t CROSS JOIN UNNEST(a, m) AS u(x, k, v)`: the
+  /// array gives 'x', the map 'k' and 'v', each also readable as 'u.x', 'u.k'
+  /// and 'u.v'. The second is `FROM t CROSS JOIN UNNEST(a) WITH ORDINALITY AS
+  /// u(x, n)`: the list names the element 'x', then the ordinality column 'n'.
+  ///
+  /// @param unnestExprs Arrays or maps to unnest. With 'unnestAliases', none
+  /// may name its columns with ExprApi::unnestAs.
   /// @param ordinality If set, adds an ordinality column. Must be created
   /// using the Ordinality() factory function.
-  /// @param alias Optional alias for the relation produced by unnest.
-  /// @param unnestAliases Aliases to apply in order to columns produced by
-  /// expressions that do not have per-expression aliases. Missing aliases use
-  /// generated names and excess aliases are ignored.
+  /// @param alias Optional alias for the relation produced by unnest. Required
+  /// with 'unnestAliases'.
+  /// @param unnestAliases Names of the unnested columns, then of the
+  /// ordinality column if there is one, which then must not have its own
+  /// alias; or empty to generate the names.
   PlanBuilder& unnest(
       const std::vector<ExprApi>& unnestExprs,
       const std::optional<ExprApi>& ordinality,
