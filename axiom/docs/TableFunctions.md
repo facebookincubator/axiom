@@ -159,7 +159,8 @@ needs a subtree of its own. Its plan may resolve columns by name or by ID.
 
 The Presto parser calls the functions of its ParserSession's registry. A
 `TABLE(t)` or `TABLE(query)` argument becomes a table argument. Any other
-argument must be a literal.
+argument must be a literal. SHOW FUNCTIONS lists the registry's functions, with
+the type `table`, one row per signature.
 
 A PySpark client calls the functions a Collagen server registers in
 CollagenMain::registerFunctions:
@@ -189,4 +190,3 @@ SparkToAxiom translates into a TableFunctionCall for PlanBuilder.
 - **Constant expressions as arguments**: the Presto parser takes literals
   only, and fails on other expressions with "Table function argument must be a
   table or a literal". The PySpark client takes Python values only.
-- **SHOW FUNCTIONS**: table functions do not appear in its output.

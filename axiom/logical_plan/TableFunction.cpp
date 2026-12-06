@@ -158,11 +158,28 @@ TableFunctionSignature::TableFunctionSignature(
       outputType_.toString());
 }
 
+namespace {
+
+// 'row', a row type signature, as a relation: "table(a bigint)" for
+// "row(a bigint)".
+std::string toTableString(const velox::exec::TypeSignature& row) {
+  const auto text = row.toString();
+  VELOX_CHECK(text.starts_with("row("), "Expected a row: {}", text);
+  return "table" + text.substr(3);
+}
+
+} // namespace
+
 std::string TableFunctionSignature::toString() const {
   std::vector<std::string> parameters;
   parameters.reserve(parameters_.size());
   for (const auto& parameter : parameters_) {
-    auto text = fmt::format("{} {}", parameter.name, parameter.type.toString());
+    auto text = fmt::format(
+        "{} {}",
+        parameter.name,
+        parameter.kind == Parameter::Kind::kTable
+            ? toTableString(parameter.type)
+            : parameter.type.toString());
     if (parameter.defaultValue.has_value()) {
       text += fmt::format(
           " = {}",
@@ -171,7 +188,7 @@ std::string TableFunctionSignature::toString() const {
     parameters.push_back(std::move(text));
   }
   return fmt::format(
-      "({}) -> {}", folly::join(", ", parameters), outputType_.toString());
+      "({}) -> {}", folly::join(", ", parameters), toTableString(outputType_));
 }
 
 TableFunctionSignature::Builder& TableFunctionSignature::Builder::typeVariable(
@@ -734,6 +751,15 @@ bool TableFunctionRegistry::registerFunction(
 const TableFunction* TableFunctionRegistry::find(std::string_view name) const {
   const auto it = functions_.find(name);
   return it == functions_.end() ? nullptr : it->second.get();
+}
+
+std::vector<std::string> TableFunctionRegistry::names() const {
+  std::vector<std::string> names;
+  names.reserve(functions_.size());
+  for (const auto& [name, function] : functions_) {
+    names.push_back(name);
+  }
+  return names;
 }
 
 } // namespace facebook::axiom::logical_plan

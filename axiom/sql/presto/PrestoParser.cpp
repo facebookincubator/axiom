@@ -3032,6 +3032,7 @@ SqlStatementPtr parseShowStats(
 }
 
 SqlStatementPtr parseShowFunctions(
+    const ParserSessionPtr& session,
     const ShowFunctions& showFunctions,
     const std::string& defaultConnectorId) {
   std::vector<Variant> rows;
@@ -3073,6 +3074,19 @@ SqlStatementPtr parseShowFunctions(
                 name,
                 "window",
                 signature->toString(),
+            }));
+      }
+    }
+  }
+
+  if (const auto& tableFunctions = session->tableFunctions()) {
+    for (const auto& name : tableFunctions->names()) {
+      for (const auto& signature : tableFunctions->find(name)->signatures) {
+        rows.emplace_back(
+            Variant::row({
+                name,
+                "table",
+                signature.toString(),
             }));
       }
     }
@@ -4115,7 +4129,8 @@ SqlStatementPtr doPlan(
   }
 
   if (query->is(NodeType::kShowFunctions)) {
-    return parseShowFunctions(*query->as<ShowFunctions>(), defaultConnectorId);
+    return parseShowFunctions(
+        parserSession, *query->as<ShowFunctions>(), defaultConnectorId);
   }
 
   if (query->is(NodeType::kQuery)) {
