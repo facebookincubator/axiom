@@ -203,7 +203,9 @@ struct FunctionMetadata {
   /// argument's subfield. For an aggregate, the argument's values are taken
   /// across the group's rows. A subfield is a number: 0 is the value itself;
   /// for an array, 1 is its elements; for a map, 1 is its keys and 2 its
-  /// values; for a row, i + 1 is field i.
+  /// values; for a row, i + 1 is field i. Several entries for the same subfield
+  /// of the result draw it from the union of their arguments' subfields: each
+  /// non-null value is one of the values of one of them.
   ///
   /// For example, map_values(m) returns an array whose elements are some of
   /// m's values: DrawnFrom::resultElement().drawnFromMapValue(0).
@@ -240,6 +242,11 @@ struct FunctionMetadata {
       return {resultSubfield, arg, 2};
     }
 
+    /// Returns 'this' drawn from the value of each of 'numArgs' arguments,
+    /// for a function that returns one of its arguments' values, as least(a,
+    /// b) does, or collects them into an array.
+    std::vector<DrawnFrom> fromEachArgument(size_t numArgs) const;
+
     uint32_t resultSubfield{0};
     uint32_t arg{0};
     uint32_t argSubfield{0};
@@ -251,6 +258,14 @@ struct FunctionMetadata {
   /// Returns where the result's values come from for a call with 'argTypes'.
   /// Unset when nothing is known.
   DrawnFromFunction drawnFrom;
+
+  /// Returns a 'drawnFrom' that draws 'result' from the value of every
+  /// argument (see DrawnFrom::fromEachArgument).
+  static DrawnFromFunction drawnFromEachArgument(DrawnFrom result);
+
+  /// Returns a 'drawnFrom' for a function whose result is an element of the
+  /// array, or a value of the map, that is its first argument.
+  static DrawnFromFunction drawnFromElementOrMapValue();
 };
 
 using FunctionMetadataCP = const FunctionMetadata*;

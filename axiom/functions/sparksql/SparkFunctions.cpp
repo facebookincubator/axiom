@@ -94,6 +94,24 @@ void registerDrawnFrom(optimizer::FunctionRegistry& registry) {
        {"min", "max", "min_by", "max_by", "arbitrary"}) {
     add(name, DrawnFrom::resultValue().drawnFromValue(0));
   }
+
+  // Registers a function whose draws depend on its argument types.
+  const auto addTyped = [&](std::string_view name,
+                            FunctionMetadata::DrawnFromFunction drawnFrom) {
+    auto metadata = std::make_unique<FunctionMetadata>();
+    metadata->drawnFrom = std::move(drawnFrom);
+    registry.registerFunction(name, std::move(metadata));
+  };
+  // These return, or collect, the values of all their arguments.
+  for (std::string_view name : {"least", "greatest"}) {
+    addTyped(
+        name,
+        FunctionMetadata::drawnFromEachArgument(DrawnFrom::resultValue()));
+  }
+  addTyped(
+      "array",
+      FunctionMetadata::drawnFromEachArgument(DrawnFrom::resultElement()));
+  addTyped("element_at", FunctionMetadata::drawnFromElementOrMapValue());
 }
 
 } // namespace
