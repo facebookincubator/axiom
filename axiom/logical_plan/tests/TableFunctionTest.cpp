@@ -158,12 +158,12 @@ TEST_F(TableFunctionTest, invalidArguments) {
           "above_then_all",
           {{.value = input},
            {.value = ConstantExpr::fromVariant(Variant("high"))}}),
-      "Arguments do not match the signature: above_then_all(input row(k bigint)");
+      "Arguments do not match the signature: above_then_all(input table(k bigint)");
   VELOX_ASSERT_USER_THROW(
       call(
           "above_then_all",
           {{.value = planner("t", {"cast(b AS varchar) AS k"})}}),
-      "Arguments do not match the signature: above_then_all(input row(k bigint)");
+      "Arguments do not match the signature: above_then_all(input table(k bigint)");
   VELOX_ASSERT_USER_THROW(
       call("above_then_all", {{.value = planner("t", {})}}),
       "Cannot resolve column: k");
@@ -183,8 +183,8 @@ TEST_F(TableFunctionTest, invalidArguments) {
   VELOX_ASSERT_USER_THROW(
       call("sequence", {}),
       "Arguments match none of the signatures: sequence(stop bigint) -> "
-      "row(sequential_number bigint); sequence(start bigint, stop bigint, step "
-      "bigint = 1) -> row(sequential_number bigint)");
+      "table(sequential_number bigint); sequence(start bigint, stop bigint, step "
+      "bigint = 1) -> table(sequential_number bigint)");
 
   // Without a coercer, types must match exactly.
   context_.coercer = nullptr;
@@ -193,7 +193,7 @@ TEST_F(TableFunctionTest, invalidArguments) {
           "above_then_all",
           {{.value = planner("s", {"a AS k"})},
            {.value = ConstantExpr::fromVariant(Variant(int32_t{5}))}}),
-      "Arguments do not match the signature: above_then_all(input row(k bigint)");
+      "Arguments do not match the signature: above_then_all(input table(k bigint)");
   context_.coercer = &TypeCoercer::defaults();
 
   // A type variable keeps its constraint: an orderable one rejects a MAP.
@@ -210,7 +210,7 @@ TEST_F(TableFunctionTest, invalidArguments) {
       call(
           "ordered",
           {{.value = planner("t", {"map(array[a], array[b]) AS k"})}}),
-      "Arguments do not match the signature: ordered(input row(k T))");
+      "Arguments do not match the signature: ordered(input table(k T))");
 
   // Arguments that match two signatures equally well are ambiguous.
   const auto signature = [](std::string parameter) {

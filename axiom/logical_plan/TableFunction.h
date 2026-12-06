@@ -152,8 +152,9 @@ class TableFunctionSignature {
     return *argumentSignature_;
   }
 
-  /// For example, "(edges row(src T, dst T), max_iterations integer,
-  /// bidirectional boolean = false) -> row(vertex_id T, component_id T)".
+  /// Tables and the output print as table(...). For example, "(edges table(src
+  /// T, dst T), max_iterations integer, bidirectional boolean = false) ->
+  /// table(vertex_id T, component_id T)".
   std::string toString() const;
 
  private:
@@ -288,6 +289,10 @@ class TableFunctionRegistry {
 
   /// Returns nullptr for an unknown name.
   const TableFunction* find(std::string_view name) const;
+
+  /// Returns the names functions are registered under, aliases included, in
+  /// no particular order.
+  std::vector<std::string> names() const;
 
  private:
   folly::F14FastMap<std::string, std::shared_ptr<const TableFunction>>

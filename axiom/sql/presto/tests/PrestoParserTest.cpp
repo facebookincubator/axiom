@@ -2025,6 +2025,35 @@ TEST_F(PrestoParserTest, showFunctions) {
     auto matcher = matchValues().filter();
     testSelect("SHOW FUNCTIONS LIKE 'array%'", matcher);
   }
+
+  // Table functions are listed one row per signature.
+  {
+    auto plan = parseSelect("SHOW FUNCTIONS");
+    const auto& rows =
+        std::get<lp::ValuesNode::Variants>(plan->as<lp::ValuesNode>()->data());
+    EXPECT_THAT(
+        rows,
+        testing::IsSupersetOf({
+            Variant::row(
+                {"above_then_all",
+                 "table",
+                 "(input table(k bigint), threshold bigint = 0) -> "
+                 "table(k bigint)"}),
+            Variant::row(
+                {"row_sum",
+                 "table",
+                 "(input table(bigint,bigint)) -> table(total bigint)"}),
+            Variant::row(
+                {"sequence",
+                 "table",
+                 "(stop bigint) -> table(sequential_number bigint)"}),
+            Variant::row(
+                {"sequence",
+                 "table",
+                 "(start bigint, stop bigint, step bigint = 1) -> "
+                 "table(sequential_number bigint)"}),
+        }));
+  }
 }
 
 TEST_F(PrestoParserTest, showStats) {
