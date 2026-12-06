@@ -175,50 +175,48 @@ std::string TableFunctionSignature::toString() const {
 }
 
 TableFunctionSignature::Builder& TableFunctionSignature::Builder::typeVariable(
-    const std::string& name) {
-  variables_.typeVariable(name);
+    std::string_view name) {
+  variables_.typeVariable(std::string(name));
   return *this;
 }
 
 TableFunctionSignature::Builder&
-TableFunctionSignature::Builder::knownTypeVariable(const std::string& name) {
-  variables_.knownTypeVariable(name);
+TableFunctionSignature::Builder::knownTypeVariable(std::string_view name) {
+  variables_.knownTypeVariable(std::string(name));
   return *this;
 }
 
 TableFunctionSignature::Builder&
-TableFunctionSignature::Builder::comparableTypeVariable(
-    const std::string& name) {
-  variables_.comparableTypeVariable(name);
+TableFunctionSignature::Builder::comparableTypeVariable(std::string_view name) {
+  variables_.comparableTypeVariable(std::string(name));
   return *this;
 }
 
 TableFunctionSignature::Builder&
-TableFunctionSignature::Builder::orderableTypeVariable(
-    const std::string& name) {
-  variables_.orderableTypeVariable(name);
+TableFunctionSignature::Builder::orderableTypeVariable(std::string_view name) {
+  variables_.orderableTypeVariable(std::string(name));
   return *this;
 }
 
 TableFunctionSignature::Builder&
 TableFunctionSignature::Builder::integerVariable(
-    const std::string& name,
+    std::string_view name,
     std::optional<std::string> constraint) {
-  variables_.integerVariable(name, std::move(constraint));
+  variables_.integerVariable(std::string(name), std::move(constraint));
   return *this;
 }
 
 namespace {
 
 TableFunctionSignature::Parameter makeConstant(
-    std::string name,
-    const std::string& type,
+    std::string_view name,
+    std::string_view type,
     bool nullable,
     std::optional<velox::Variant> defaultValue) {
   return {
-      .name = std::move(name),
+      .name = std::string(name),
       .kind = TableFunctionSignature::Parameter::Kind::kConstant,
-      .type = velox::exec::parseTypeSignature(type),
+      .type = velox::exec::parseTypeSignature(std::string(type)),
       .nullable = nullable,
       .defaultValue = std::move(defaultValue),
   };
@@ -227,12 +225,12 @@ TableFunctionSignature::Parameter makeConstant(
 } // namespace
 
 TableFunctionSignature::Builder& TableFunctionSignature::Builder::table(
-    std::string name,
-    const std::string& type) {
+    std::string_view name,
+    std::string_view type) {
   parameters_.push_back({
-      .name = std::move(name),
+      .name = std::string(name),
       .kind = TableFunctionSignature::Parameter::Kind::kTable,
-      .type = velox::exec::parseTypeSignature(type),
+      .type = velox::exec::parseTypeSignature(std::string(type)),
       .nullable = false,
       .defaultValue = std::nullopt,
   });
@@ -240,27 +238,27 @@ TableFunctionSignature::Builder& TableFunctionSignature::Builder::table(
 }
 
 TableFunctionSignature::Builder& TableFunctionSignature::Builder::constant(
-    std::string name,
-    const std::string& type,
+    std::string_view name,
+    std::string_view type,
     std::optional<velox::Variant> defaultValue) {
-  parameters_.push_back(makeConstant(
-      std::move(name), type, /*nullable=*/false, std::move(defaultValue)));
+  parameters_.push_back(
+      makeConstant(name, type, /*nullable=*/false, std::move(defaultValue)));
   return *this;
 }
 
 TableFunctionSignature::Builder&
 TableFunctionSignature::Builder::nullableConstant(
-    std::string name,
-    const std::string& type,
+    std::string_view name,
+    std::string_view type,
     std::optional<velox::Variant> defaultValue) {
-  parameters_.push_back(makeConstant(
-      std::move(name), type, /*nullable=*/true, std::move(defaultValue)));
+  parameters_.push_back(
+      makeConstant(name, type, /*nullable=*/true, std::move(defaultValue)));
   return *this;
 }
 
 TableFunctionSignature::Builder& TableFunctionSignature::Builder::outputType(
-    const std::string& type) {
-  outputType_.emplace(velox::exec::parseTypeSignature(type));
+    std::string_view type) {
+  outputType_.emplace(velox::exec::parseTypeSignature(std::string(type)));
   return *this;
 }
 
@@ -628,7 +626,10 @@ TableFunctionArguments::TableFunctionArguments(
               .planner = std::get<TableFunctionCall::Argument::TablePlanner>(
                   call.arguments[*index].value),
               .parameter = &parameters[i],
-              .type = velox::asRowType(type),
+              // The coercion's row has no field names; the argument's has.
+              .type = velox::ROW(
+                  velox::asRowType(binding.actualTypes[i])->names(),
+                  velox::asRowType(type)->children()),
               .firstPlan = std::move(binding.firstPlans[i]),
           });
     } else {

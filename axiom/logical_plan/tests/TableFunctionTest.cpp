@@ -304,12 +304,37 @@ TEST_F(TableFunctionTest, constantTypes) {
   expectConstant("echo", {}, "7");
 }
 
+// A table argument whose columns need a coercion is cast to its bound types,
+// also when the columns bind one type variable.
+TEST_F(TableFunctionTest, tableCoercion) {
+  VELOX_EXPECT_EQ_TYPES(
+      call("above_then_all", {{.value = planner("s", {"a AS k"})}})
+          ->outputType(),
+      ROW("k", BIGINT()));
+
+  registerFunction(
+      "first",
+      TableFunctionSignature::Builder()
+          .typeVariable("T")
+          .table("input", "row(x T, y T)")
+          .outputType("row(x T)"),
+      [](const TableFunctionArguments& arguments) {
+        return arguments.table("input").project({"x"});
+      });
+  VELOX_EXPECT_EQ_TYPES(
+      call(
+          "first",
+          {{.value = planner("t", {"cast(a AS integer) AS x", "b AS y"})}})
+          ->outputType(),
+      ROW("x", BIGINT()));
+}
+
 // A planner may return a plan that resolves columns by ID.
 TEST_F(TableFunctionTest, plannerColumnsById) {
   const auto plan = call(
       "above_then_all",
       {{.value = [&] { return planner("t", {"b AS k"})().byColumnId(); }}});
-  EXPECT_EQ(plan->outputType()->toString(), "ROW<k:BIGINT>");
+  VELOX_EXPECT_EQ_TYPES(plan->outputType(), ROW("k", BIGINT()));
 }
 
 TEST_F(TableFunctionTest, invalidCall) {
