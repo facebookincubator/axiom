@@ -31,6 +31,34 @@ FunctionMetadataCP FunctionRegistry::metadata(std::string_view name) const {
   return it->second.get();
 }
 
+std::vector<FunctionMetadata::DrawnFrom>
+FunctionMetadata::DrawnFrom::fromEachArgument(size_t numArgs) const {
+  std::vector<DrawnFrom> result;
+  result.reserve(numArgs);
+  for (uint32_t i = 0; i < numArgs; ++i) {
+    result.push_back(drawnFromValue(i));
+  }
+  return result;
+}
+
+// static
+FunctionMetadata::DrawnFromFunction FunctionMetadata::drawnFromEachArgument(
+    DrawnFrom result) {
+  return [result](std::span<const velox::Type* const> argTypes) {
+    return result.fromEachArgument(argTypes.size());
+  };
+}
+
+// static
+FunctionMetadata::DrawnFromFunction
+FunctionMetadata::drawnFromElementOrMapValue() {
+  return [](std::span<const velox::Type* const> argTypes) {
+    return std::vector<DrawnFrom>{
+        argTypes[0]->isArray() ? DrawnFrom::resultValue().drawnFromElement(0)
+                               : DrawnFrom::resultValue().drawnFromMapValue(0)};
+  };
+}
+
 bool FunctionRegistry::registerFunction(
     std::string_view name,
     std::unique_ptr<FunctionMetadata> metadata) {

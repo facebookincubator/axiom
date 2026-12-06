@@ -23,6 +23,7 @@
 #include "axiom/optimizer/EstimateMath.h"
 #include "axiom/optimizer/FunctionRegistry.h"
 #include "axiom/optimizer/PlanUtils.h"
+#include "axiom/optimizer/UnionConstraints.h"
 
 namespace facebook::axiom::optimizer {
 
@@ -102,11 +103,7 @@ Value literalStatistics(
     children.push_back(
         literalStatistics(type->childAt(i).get(), childValues[i]));
   }
-  std::vector<const Value*> pointers;
-  for (const Value& child : children) {
-    pointers.push_back(&child);
-  }
-  result.children = Value::makeChildren(type, pointers);
+  result.children = Value::makeChildren(type, children);
   return result;
 }
 
@@ -164,24 +161,61 @@ Value argument(const Call& call, uint32_t index, Value estimate) {
   return result;
 }
 
+// Returns where the result values of special form 'form' with 'numArgs'
+// arguments come from (see FunctionMetadata::DrawnFrom).
+std::vector<FunctionMetadata::DrawnFrom> specialFormDrawnFrom(
+    logical_plan::SpecialForm form,
+    size_t numArgs) {
+  using DrawnFrom = FunctionMetadata::DrawnFrom;
+  using logical_plan::SpecialForm;
+  // The arguments at 'first', 'first' + 2, ..., and the last one, an ELSE,
+  // when it is not at such a position.
+  const auto thenArguments = [&](uint32_t first) {
+    std::vector<DrawnFrom> drawnFrom;
+    for (uint32_t i = first; i < numArgs; i += 2) {
+      drawnFrom.push_back(DrawnFrom::resultValue().drawnFromValue(i));
+    }
+    if (numArgs > first && (numArgs - first) % 2 == 0) {
+      drawnFrom.push_back(DrawnFrom::resultValue().drawnFromValue(numArgs - 1));
+    }
+    return drawnFrom;
+  };
+  switch (form) {
+    case SpecialForm::kCoalesce:
+      return DrawnFrom::resultValue().fromEachArgument(numArgs);
+    case SpecialForm::kTry:
+    case SpecialForm::kNullIf:
+      return {DrawnFrom::resultValue().drawnFromValue(0)};
+    // if(condition, then, [else]).
+    case SpecialForm::kIf: {
+      std::vector<DrawnFrom> drawnFrom;
+      for (uint32_t i = 1; i < numArgs; ++i) {
+        drawnFrom.push_back(DrawnFrom::resultValue().drawnFromValue(i));
+      }
+      return drawnFrom;
+    }
+    // switch(when1, then1, ..., [else]).
+    case SpecialForm::kSwitch:
+      return thenArguments(1);
+    // case(subject, value1, then1, ..., [else]).
+    case SpecialForm::kCase:
+      return thenArguments(2);
+    default:
+      return {};
+  }
+}
+
 // Returns where 'call's result values come from (see
 // FunctionMetadata::DrawnFrom).
 std::vector<FunctionMetadata::DrawnFrom> drawnFrom(const Call& call) {
-  using DrawnFrom = FunctionMetadata::DrawnFrom;
+  if (const auto form = SpecialFormCallNames::tryFromCallName(call.name())) {
+    return specialFormDrawnFrom(*form, call.args().size());
+  }
   std::vector<TypeCP> argTypes;
   argTypes.reserve(call.args().size());
   for (const auto* arg : call.args()) {
     argTypes.push_back(arg->value().type);
   }
-
-  // An element of an array or a value of a map is one of its values.
-  const auto& names = queryCtx()->functionNames();
-  if (call.name() == names.elementAt || call.name() == names.subscript) {
-    return {
-        argTypes[0]->isArray() ? DrawnFrom::resultValue().drawnFromElement(0)
-                               : DrawnFrom::resultValue().drawnFromMapValue(0)};
-  }
-
   const auto* metadata = call.metadata();
   if (metadata == nullptr || !metadata->drawnFrom) {
     return {};
@@ -189,24 +223,82 @@ std::vector<FunctionMetadata::DrawnFrom> drawnFrom(const Call& call) {
   return metadata->drawnFrom(argTypes);
 }
 
-// Returns 'result' narrowed at each subfield whose values 'call' draws from an
-// argument. 'argumentEstimate(i)' returns the estimate of argument i.
-Value narrowDrawnFrom(
-    const Call& call,
-    Value result,
-    const auto& argumentEstimate) {
+// The values a result subfield is drawn from, or nullopt when one of them is
+// unknown.
+struct DrawnValues {
+  uint32_t subfield;
+  std::optional<std::vector<Value>> values;
+};
+
+// Returns the values each subfield of 'call's result is drawn from, in the
+// order 'drawnFrom' lists the subfields. 'argumentEstimate(i)' returns the
+// estimate of argument i.
+std::vector<DrawnValues>
+drawnValues(const Call& call, TypeCP resultType, const auto& argumentEstimate) {
+  std::vector<DrawnValues> result;
   for (const auto& drawn : drawnFrom(call)) {
     VELOX_CHECK_LT(drawn.arg, call.args().size(), "{}", call.name());
     VELOX_CHECK(
-        typeAt(result.type, drawn.resultSubfield)
+        typeAt(resultType, drawn.resultSubfield)
             ->equivalent(*typeAt(
                 call.argAt(drawn.arg)->value().type, drawn.argSubfield)),
         "Drawn-from subfields must have the same type: {}",
         call.name());
-    const Value source = argument(call, drawn.arg, argumentEstimate(drawn.arg));
-    if (const Value* drawnValue = valueAt(source, drawn.argSubfield)) {
-      result = narrowAt(result, drawn.resultSubfield, *drawnValue);
+    auto it =
+        std::ranges::find(result, drawn.resultSubfield, &DrawnValues::subfield);
+    if (it == result.end()) {
+      it = result.insert(
+          result.end(), {drawn.resultSubfield, std::vector<Value>{}});
     }
+    const Value source = argument(call, drawn.arg, argumentEstimate(drawn.arg));
+    const Value* value = valueAt(source, drawn.argSubfield);
+    if (value == nullptr) {
+      it->values.reset();
+    } else if (it->values.has_value()) {
+      it->values->push_back(*value);
+    }
+  }
+  return result;
+}
+
+// Returns 'result' with 'subfield' narrowed to the union of 'values': the
+// NDV and range of a union's column. The other statistics are kept.
+Value narrowToUnion(
+    const Value& result,
+    uint32_t subfield,
+    std::span<const Value> values) {
+  std::vector<const Value*> inputs;
+  inputs.reserve(values.size());
+  for (const Value& value : values) {
+    inputs.push_back(&value);
+  }
+  // Each input counts once: only the NDV and range are kept, which do not
+  // depend on row counts.
+  const std::vector<std::optional<float>> weights(values.size(), 1.0f);
+  const Value combined = UnionConstraints::combine(inputs, weights);
+  const Value* current = valueAt(result, subfield);
+  Value narrowed =
+      current != nullptr ? *current : Value(typeAt(result.type, subfield));
+  narrowed.cardinality = combined.cardinality;
+  narrowed.min = combined.min;
+  narrowed.max = combined.max;
+  return narrowAt(result, subfield, narrowed);
+}
+
+// Returns 'result' narrowed at each subfield whose values 'call' draws from an
+// argument. A subfield drawn from several arguments takes the NDV and range of
+// their union. 'argumentEstimate(i)' returns the estimate of argument i.
+Value narrowDrawnFrom(
+    const Call& call,
+    Value result,
+    const auto& argumentEstimate) {
+  for (const auto& [subfield, values] :
+       drawnValues(call, result.type, argumentEstimate)) {
+    if (!values.has_value()) {
+      continue;
+    }
+    result = values->size() == 1 ? narrowAt(result, subfield, values->front())
+                                 : narrowToUnion(result, subfield, *values);
   }
   return result;
 }
@@ -275,12 +367,7 @@ Value ExprEstimator::estimateCall(const Call& call, bool update) {
 
   // Field i of a constructed row takes argument i's statistics.
   if (call.isRowConstructor()) {
-    std::vector<const Value*> fields;
-    fields.reserve(args.size());
-    for (const Value& arg : args) {
-      fields.push_back(&arg);
-    }
-    result.children = Value::makeChildren(result.type, fields);
+    result.children = Value::makeChildren(result.type, args);
     return result;
   }
 

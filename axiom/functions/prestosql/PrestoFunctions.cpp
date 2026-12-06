@@ -53,6 +53,13 @@ void registerDrawnFrom(
                        std::same_as<DrawnFrom> auto... drawnFrom) {
     registry.registerFunction(fullName(name), makeMetadata(drawnFrom...));
   };
+  // Registers a function whose draws depend on its argument types.
+  const auto addTyped = [&](std::string_view name,
+                            FunctionMetadata::DrawnFromFunction drawnFrom) {
+    auto metadata = std::make_unique<FunctionMetadata>();
+    metadata->drawnFrom = std::move(drawnFrom);
+    registry.registerFunction(fullName(name), std::move(metadata));
+  };
 
   for (std::string_view name :
        {"array_min", "array_max", "array_min_by", "array_max_by"}) {
@@ -75,6 +82,19 @@ void registerDrawnFrom(
       DrawnFrom::resultMapKey().drawnFromValue(0),
       DrawnFrom::resultMapValue().drawnFromValue(1));
   add("arbitrary", DrawnFrom::resultValue().drawnFromValue(0));
+
+  // These return, or collect, the values of all their arguments.
+  for (std::string_view name : {"least", "greatest"}) {
+    addTyped(
+        name,
+        FunctionMetadata::drawnFromEachArgument(DrawnFrom::resultValue()));
+  }
+  addTyped(
+      "array_constructor",
+      FunctionMetadata::drawnFromEachArgument(DrawnFrom::resultElement()));
+  for (std::string_view name : {"element_at", "subscript"}) {
+    addTyped(name, FunctionMetadata::drawnFromElementOrMapValue());
+  }
 
   // min(x) returns one of x's values; min(x, n) returns an array of them.
   // min_by(x, y) and min_by(x, y, n) likewise.
