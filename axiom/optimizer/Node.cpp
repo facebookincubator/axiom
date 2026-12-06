@@ -288,7 +288,7 @@ RequiredStates Node::deriveRequiredStates() const {
       auto [it, inserted] = states.emplace(name, read);
       VELOX_CHECK(
           inserted || it->second == read,
-          "WorkingTable reads of state {} disagree on columns or partitioning",
+          "WorkingTable reads of state {} disagree on columns, key or partitioning",
           name);
     }
   }
@@ -4973,6 +4973,22 @@ Partitioning readPartitioning(const WorkingTable::Key& key) {
       key.partitioning, key.stateColumns, key.outputColumns);
 }
 
+// The read is unique on the columns it presents for the state's key.
+RelationalProperties readRelational(const WorkingTable::Key& key) {
+  for (ColumnCP column : key.keyColumns) {
+    VELOX_CHECK(
+        std::ranges::find(key.stateColumns, column) != key.stateColumns.end(),
+        "WorkingTable key column must be a state column: {}",
+        column->toString());
+  }
+  if (key.keyColumns.empty()) {
+    return {};
+  }
+  return {
+      .unique = {PlanObjectSet::fromObjects(alignedColumns(
+          key.keyColumns, key.stateColumns, key.outputColumns))}};
+}
+
 } // namespace
 
 Partitioning WorkingTable::globalPartition(
@@ -4991,9 +5007,10 @@ WorkingTable::WorkingTable(const Key& key)
                 return PhysicalProperties{
                     .globalPartition = readPartitioning(key)};
               },
-              {})),
+              readRelational(key))),
       name_(key.name),
       stateColumns_(key.stateColumns),
+      keyColumns_(key.keyColumns),
       readMode_(key.readMode),
       partitioning_(key.partitioning),
       placement_(key.placement) {
@@ -5004,8 +5021,24 @@ WorkingTable::WorkingTable(const Key& key)
       "Read of gathered state must run on one task");
 }
 
+WorkingTable::Key WorkingTable::key() const {
+  return {
+      .name = name_,
+      .stateColumns = stateColumns_,
+      .keyColumns = keyColumns_,
+      .outputColumns = outputColumns(),
+      .readMode = readMode_,
+      .partitioning = partitioning_,
+      .placement = placement_,
+  };
+}
+
 RequiredStates WorkingTable::deriveRequiredStates() const {
-  return {{name_, {.columns = stateColumns_, .partitioning = partitioning_}}};
+  return {
+      {name_,
+       {.columns = stateColumns_,
+        .partitioning = partitioning_,
+        .keyColumns = keyColumns_}}};
 }
 
 // static
@@ -5029,6 +5062,7 @@ size_t WorkingTable::KeyHash::operator()(const WorkingTable* node) const {
   return hashOf(
       node->name(),
       node->stateColumns(),
+      node->keyColumns(),
       node->outputColumns(),
       node->readMode(),
       node->partitioning().kind,
@@ -5040,6 +5074,7 @@ size_t WorkingTable::KeyHash::operator()(const Key& key) const {
   return hashOf(
       key.name,
       key.stateColumns,
+      key.keyColumns,
       key.outputColumns,
       key.readMode,
       key.partitioning.kind,
@@ -5052,6 +5087,7 @@ bool WorkingTable::KeyEq::operator()(
     const WorkingTable* right) const {
   return left->name() == right->name() &&
       left->stateColumns() == right->stateColumns() &&
+      left->keyColumns() == right->keyColumns() &&
       left->outputColumns() == right->outputColumns() &&
       left->readMode() == right->readMode() &&
       left->partitioning() == right->partitioning() &&
@@ -5061,6 +5097,7 @@ bool WorkingTable::KeyEq::operator()(
 bool WorkingTable::KeyEq::operator()(const Key& key, const WorkingTable* node)
     const {
   return key.name == node->name() && key.stateColumns == node->stateColumns() &&
+      key.keyColumns == node->keyColumns() &&
       key.outputColumns == node->outputColumns() &&
       key.readMode == node->readMode() &&
       key.partitioning == node->partitioning() &&
@@ -5376,6 +5413,7 @@ const Partitioning& checkBranchReadsState(
     NodeCP branch,
     Name name,
     const ColumnVector& stateColumns,
+    const ColumnVector& keyColumns,
     std::string_view branchName) {
   const auto& states = branch->requiredStates();
   auto it = states.find(name);
@@ -5386,6 +5424,10 @@ const Partitioning& checkBranchReadsState(
   VELOX_CHECK(
       it->second.columns == stateColumns,
       "FixedPoint branch WorkingTable state columns must match the fixed-point output by pointer identity: {}",
+      branchName);
+  VELOX_CHECK(
+      it->second.keyColumns == keyColumns,
+      "FixedPoint branch WorkingTable key columns must match the fixed point's: {}",
       branchName);
   VELOX_CHECK_EQ(
       states.size(),
@@ -5602,6 +5644,7 @@ FixedPoint::FixedPoint(const Key& key)
       hasConvergence_(key.convergence != nullptr),
       invariantInputs_(key.invariantInputs),
       name_(key.name),
+      keyColumns_(key.keyColumns),
       sourceColumns_(key.sourceColumns),
       maxIterations_(key.maxIterations),
       failAtBound_(key.failAtBound),
@@ -5611,11 +5654,22 @@ FixedPoint::FixedPoint(const Key& key)
       !outputColumns().empty(), "FixedPoint must have an output column");
   VELOX_CHECK_GE(
       maxIterations_, 1, "FixedPoint maxIterations must be at least one");
+  if (mode_ == FixedPointMode::kAppend) {
+    VELOX_CHECK(
+        keyColumns_.empty(),
+        "FixedPoint in append mode must have no key columns");
+  }
+  for (ColumnCP column : keyColumns_) {
+    VELOX_CHECK(
+        std::ranges::find(outputColumns(), column) != outputColumns().end(),
+        "FixedPoint key column must be an output column: {}",
+        column->toString());
+  }
   VELOX_CHECK(
       inputs_[0]->requiredStates().empty(),
       "FixedPoint anchor must not read its working table");
-  const auto& state =
-      checkBranchReadsState(inputs_[1], name_, outputColumns(), "step");
+  const auto& state = checkBranchReadsState(
+      inputs_[1], name_, outputColumns(), keyColumns_, "step");
   if (mode_ == FixedPointMode::kAppend) {
     VELOX_CHECK_EQ(
         countDeltaReads(inputs_[1], name_),
@@ -5634,7 +5688,8 @@ FixedPoint::FixedPoint(const Key& key)
   }
 
   if (convergence() != nullptr) {
-    checkBranchReadsState(convergence(), name_, outputColumns(), "convergence");
+    checkBranchReadsState(
+        convergence(), name_, outputColumns(), keyColumns_, "convergence");
     if (mode_ == FixedPointMode::kAppend) {
       VELOX_CHECK_EQ(
           countDeltaReads(convergence(), name_),
@@ -5856,6 +5911,7 @@ FixedPoint::Key FixedPoint::key() const {
       .step = step(),
       .name = name_,
       .outputColumns = outputColumns(),
+      .keyColumns = keyColumns_,
       .sourceColumns = sourceColumns_,
       .maxIterations = maxIterations_,
       .failAtBound = failAtBound_,
@@ -5916,6 +5972,7 @@ size_t FixedPoint::KeyHash::operator()(const FixedPoint* node) const {
       node->step(),
       node->name(),
       node->outputColumns(),
+      node->keyColumns(),
       node->sourceColumns(),
       node->maxIterations(),
       node->failAtBound(),
@@ -5930,6 +5987,7 @@ size_t FixedPoint::KeyHash::operator()(const Key& key) const {
       key.step,
       key.name,
       key.outputColumns,
+      key.keyColumns,
       key.sourceColumns,
       key.maxIterations,
       key.failAtBound,
@@ -5944,6 +6002,7 @@ bool FixedPoint::KeyEq::operator()(
   return left->anchor() == right->anchor() && left->step() == right->step() &&
       left->name() == right->name() &&
       left->outputColumns() == right->outputColumns() &&
+      left->keyColumns() == right->keyColumns() &&
       left->sourceColumns() == right->sourceColumns() &&
       left->maxIterations() == right->maxIterations() &&
       left->failAtBound() == right->failAtBound() &&
@@ -5956,6 +6015,7 @@ bool FixedPoint::KeyEq::operator()(const Key& key, const FixedPoint* node)
     const {
   return key.anchor == node->anchor() && key.step == node->step() &&
       key.name == node->name() && key.outputColumns == node->outputColumns() &&
+      key.keyColumns == node->keyColumns() &&
       key.sourceColumns == node->sourceColumns() &&
       key.maxIterations == node->maxIterations() &&
       key.failAtBound == node->failAtBound() && key.mode == node->mode() &&

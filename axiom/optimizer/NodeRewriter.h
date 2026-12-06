@@ -533,18 +533,12 @@ class NodeRewriter {
         newConvergence == node->convergence() && !inputsChanged) {
       return node;
     }
-    return builder_.template make<FixedPoint>({
-        .anchor = newAnchor,
-        .step = newStep,
-        .name = node->name(),
-        .outputColumns = node->outputColumns(),
-        .sourceColumns = node->sourceColumns(),
-        .maxIterations = node->maxIterations(),
-        .failAtBound = node->failAtBound(),
-        .mode = node->mode(),
-        .convergence = newConvergence,
-        .invariantInputs = std::move(newInputs),
-    });
+    auto key = node->key();
+    key.anchor = newAnchor;
+    key.step = newStep;
+    key.convergence = newConvergence;
+    key.invariantInputs = std::move(newInputs);
+    return builder_.template make<FixedPoint>(std::move(key));
   }
 
   virtual NodeCP rewriteRepeat(const Repeat* node, TContext& context) {

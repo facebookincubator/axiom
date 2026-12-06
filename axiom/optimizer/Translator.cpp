@@ -645,12 +645,19 @@ Translated Translator::translateFixedPoint(
     anchorScope[anchorType->nameOf(static_cast<uint32_t>(i))] = stateColumns[i];
   }
 
+  ColumnVector keyColumns;
+  keyColumns.reserve(fixedPoint.keyColumns().size());
+  for (const auto& name : fixedPoint.keyColumns()) {
+    keyColumns.push_back(stateColumns[anchorType->getChildIdx(name)]);
+  }
+
   const auto* recursionName = toName(fixedPoint.name());
   auto previousFixedPoint = std::exchange(
       activeFixedPoint_,
       ActiveFixedPoint{
           .stateName = recursionName,
           .stateColumns = stateColumns,
+          .keyColumns = keyColumns,
       });
   SCOPE_EXIT {
     activeFixedPoint_ = std::move(previousFixedPoint);
@@ -691,6 +698,7 @@ Translated Translator::translateFixedPoint(
           .step = step.node,
           .name = recursionName,
           .outputColumns = std::move(stateColumns),
+          .keyColumns = std::move(keyColumns),
           .sourceColumns = std::move(anchorColumns),
           .maxIterations = fixedPoint.maxIterations().value_or(
               session_.options().recursionLimit),
@@ -754,6 +762,7 @@ Translated Translator::translateRecursiveRef(
                         WorkingTable::Key{
                             .name = enclosing.stateName,
                             .stateColumns = enclosing.stateColumns,
+                            .keyColumns = enclosing.keyColumns,
                             .outputColumns = std::move(readColumns),
                             .readMode = WorkingTableReadMode::kLatestDelta,
                         })

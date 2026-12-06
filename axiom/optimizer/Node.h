@@ -117,6 +117,9 @@ using NodeVector = QGVector<NodeCP>;
 struct StateRead {
   ColumnVector columns;
   Partitioning partitioning;
+  /// The state's key, among 'columns' (see `FixedPoint::Key`). Empty for a
+  /// loop input.
+  ColumnVector keyColumns;
 
   bool operator==(const StateRead&) const = default;
 };
@@ -3314,6 +3317,7 @@ AXIOM_DECLARE_ENUM_NAME(WorkingTableReadMode);
 /// - `outputColumns` are fresh, as many as `stateColumns`, with equivalent
 ///   types.
 /// - The keys of `partitioning` are among `stateColumns`.
+/// - `keyColumns` are among `stateColumns`.
 class WorkingTable : public Node {
  public:
   struct Key {
@@ -3321,6 +3325,9 @@ class WorkingTable : public Node {
     Name name;
     /// Shares `Column*` identity with the enclosing `FixedPoint` output.
     ColumnVector stateColumns;
+    /// A key of the state, among `stateColumns`: see `FixedPoint::Key`. The
+    /// read is unique on the columns it presents for them.
+    ColumnVector keyColumns;
     /// The columns this read presents, aligned with `stateColumns`.
     ColumnVector outputColumns;
     /// Selects the latest iteration's rows or all accumulated rows.
@@ -3350,6 +3357,9 @@ class WorkingTable : public Node {
 
   explicit WorkingTable(const Key& key);
 
+  /// The key this read was built from.
+  Key key() const;
+
   Name name() const {
     return name_;
   }
@@ -3358,6 +3368,11 @@ class WorkingTable : public Node {
   /// position.
   const ColumnVector& stateColumns() const {
     return stateColumns_;
+  }
+
+  /// See `Key::keyColumns`.
+  const ColumnVector& keyColumns() const {
+    return keyColumns_;
   }
 
   WorkingTableReadMode readMode() const {
@@ -3399,6 +3414,7 @@ class WorkingTable : public Node {
  private:
   const Name name_;
   const ColumnVector stateColumns_;
+  const ColumnVector keyColumns_;
   const WorkingTableReadMode readMode_;
   const Partitioning partitioning_;
   const Placement placement_;
@@ -3758,6 +3774,11 @@ class FixedPoint : public Node {
     Name name;
     /// Fresh recursive-state output columns.
     ColumnVector outputColumns;
+    /// Columns among `outputColumns` that form a key of the state in replace
+    /// mode: in every iteration, the state has at most one row per key, and no
+    /// key column is null. The plan's producer guarantees this. Empty when
+    /// unknown, and in append mode.
+    ColumnVector keyColumns;
     /// Anchor columns supplying the initial state, positionally aligned with
     /// `outputColumns`.
     ColumnVector sourceColumns;
@@ -3803,6 +3824,11 @@ class FixedPoint : public Node {
   /// Null when the loop stops once an iteration adds no rows.
   NodeCP convergence() const {
     return hasConvergence_ ? inputs_[2] : nullptr;
+  }
+
+  /// See `Key::keyColumns`.
+  const ColumnVector& keyColumns() const {
+    return keyColumns_;
   }
 
   /// The subtrees the step and the convergence use without reading the state.
@@ -3878,6 +3904,7 @@ class FixedPoint : public Node {
   const bool hasConvergence_;
   const QGVector<InvariantInput> invariantInputs_;
   const Name name_;
+  const ColumnVector keyColumns_;
   const ColumnVector sourceColumns_;
   const int32_t maxIterations_;
   const bool failAtBound_;

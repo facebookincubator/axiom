@@ -325,7 +325,11 @@ In pipeline order:
 - **Translate** — lowers a recursive CTE into `FixedPoint(anchor, step)`, and
   each recursive reference into a latest-delta `WorkingTable` with fresh
   columns. A loop that replaces its state carries its mode, its convergence,
-  and what reaching its bound does. It makes every maximal subtree of the step
+  what reaching its bound does, and its key: the `keyColumns` a
+  `FixedPointNode` in replace mode declares, which the plan's producer
+  guarantees, as a graph's definer guarantees its keys
+  ([GraphTable.md](GraphTable.md)). Every read of the state reports the key as
+  a unique key. It makes every maximal subtree of the step
   and the convergence that reads no state an input (invariant 8). Inside a
   subquery's body, which can reference the columns of the row it is evaluated
   for, only leaves become inputs. It lowers a graph pattern's fixed-length

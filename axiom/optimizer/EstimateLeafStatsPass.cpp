@@ -551,21 +551,12 @@ class EmptyScanSimplifier : public NodeRewriter<SimplifiedNodeContext> {
       input.node = simplifier_.restoreLayout(
           rewriteChild(input.node), input.node->outputColumns());
     }
+    auto key = node->key();
+    key.invariantInputs = std::move(inputs);
     return setResult(
         node,
         simplifier_.make(
-            FixedPoint::Key{
-                .anchor = node->anchor(),
-                .step = node->step(),
-                .name = node->name(),
-                .outputColumns = node->outputColumns(),
-                .sourceColumns = node->sourceColumns(),
-                .maxIterations = node->maxIterations(),
-                .failAtBound = node->failAtBound(),
-                .mode = node->mode(),
-                .convergence = node->convergence(),
-                .invariantInputs = std::move(inputs),
-            },
+            std::move(key),
             std::move(anchor),
             std::move(step),
             std::move(convergence)),

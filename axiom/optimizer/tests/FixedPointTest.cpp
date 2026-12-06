@@ -416,7 +416,9 @@ TEST_F(FixedPointTest, invariantInputDrivers) {
 // into a hash table that every iteration probes.
 TEST_F(FixedPointTest, broadcastInputInPartitionedLoop) {
   // The state is large enough that broadcasting the input moves fewer rows
-  // than repartitioning the state on the join key.
+  // than repartitioning the state on the join key. The state is unique on its
+  // key 'n', so the step's aggregation by 'n' streams, without a local
+  // exchange.
   constexpr int32_t kNumRows = 1'000;
   const auto cOfRow = [](auto row) { return row % 2 == 0 ? 10 : 20; };
   testConnector_->addTable("t", ROW({"n", "c"}, BIGINT()))
@@ -454,7 +456,7 @@ TEST_F(FixedPointTest, broadcastInputInPartitionedLoop) {
               .outputState(/*append=*/false, matchScan("t").shuffle({"n"}))
               .hashTableState(matchScan("s").broadcast())
               .plan(matchDelta("r", {"n", "c"})
-                        .localAggregation({"n"}, {"max(c) AS m"})
+                        .streamingAggregation({"n"}, {"max(c) AS m"})
                         .stateHashJoin({"m"})
                         .project({"n", "b"})))
           .gather()
