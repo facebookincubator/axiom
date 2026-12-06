@@ -588,6 +588,33 @@ TEST_F(EstimateProviderTest, join) {
         EXPECT_EQ(d.nullFraction, std::nullopt);
       });
 
+  // A null-extended column keeps the NDV and range its input narrowed it to:
+  // 10 values from 0 to 9, not the 1'000 of 'a' in the table.
+  verifyEstimate(
+      "SELECT t.a, w.x "
+      "FROM t LEFT JOIN (SELECT a AS x FROM t WHERE a < 10) w ON t.a = w.x",
+      10'000,
+      [&](NodeCP root, const Estimate& estimate) {
+        ASSERT_EQ(2, root->outputColumns().size());
+
+        const Value& x = value(estimate.constraints, root->outputColumns()[1]);
+        EXPECT_EQ(x.cardinality, 10);
+        AXIOM_ASSERT_RANGE(x, 0, 9);
+        EXPECT_EQ(x.nullFraction, std::nullopt);
+      });
+  verifyEstimate(
+      "SELECT w.x, t.a "
+      "FROM (SELECT a AS x FROM t WHERE a < 10) w RIGHT JOIN t ON w.x = t.a",
+      10'000,
+      [&](NodeCP root, const Estimate& estimate) {
+        ASSERT_EQ(2, root->outputColumns().size());
+
+        const Value& x = value(estimate.constraints, root->outputColumns()[0]);
+        EXPECT_EQ(x.cardinality, 10);
+        AXIOM_ASSERT_RANGE(x, 0, 9);
+        EXPECT_EQ(x.nullFraction, std::nullopt);
+      });
+
   // The right side has one row per join key, so each row of 't' appears once,
   // although the NDVs of 'u' are unknown.
   verifyEstimate(

@@ -229,6 +229,33 @@ std::optional<float> maxRowsOfJoin(
   return pairs;
 }
 
+// Adds to 'constraints', which hold 'join's source columns, the constraints of
+// each output column that differs from its source. A null-extended output
+// holds its source's values and NULLs: the same NDV and range, and an unknown
+// null fraction.
+void addOutputConstraints(const Join& join, ConstraintMap& constraints) {
+  const Join::Sides preserved = Join::preservedSides(join.joinType());
+  const auto leftColumns =
+      PlanObjectSet::fromObjects(join.left()->outputColumns());
+  for (size_t i = 0; i < join.outputColumns().size(); ++i) {
+    ColumnCP source = join.sourceColumns()[i];
+    ColumnCP output = join.outputColumns()[i];
+    if (output == source) {
+      continue;
+    }
+    const auto it = constraints.find(source);
+    if (it == constraints.end()) {
+      continue;
+    }
+    Value value = it->second;
+    if (!(leftColumns.contains(source) ? preserved.left : preserved.right)) {
+      value.nullable = true;
+      value.nullFraction = std::nullopt;
+    }
+    constraints.insert_or_assign(output, std::move(value));
+  }
+}
+
 } // namespace
 
 const Estimate& EstimateProvider::estimate(NodeCP node) {
@@ -562,21 +589,7 @@ Estimate EstimateProvider::compute(NodeCP node) {
           join->leftKeys(),
           join->rightKeys(),
           result.constraints);
-      // Consumers read the join's output columns, which may differ from its
-      // source columns. An outer join's null-extended outputs do not share
-      // their sources' constraints.
-      for (size_t i = 0; join->isInner() && i < join->outputColumns().size();
-           ++i) {
-        ColumnCP source = join->sourceColumns()[i];
-        ColumnCP output = join->outputColumns()[i];
-        if (output == source) {
-          continue;
-        }
-        if (const auto it = result.constraints.find(source);
-            it != result.constraints.end()) {
-          result.constraints.insert_or_assign(output, it->second);
-        }
-      }
+      addOutputConstraints(*join, result.constraints);
       return result;
     }
 
