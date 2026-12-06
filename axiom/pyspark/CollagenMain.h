@@ -38,8 +38,14 @@ class CollagenMain {
 
  protected:
   virtual void initMemory();
+
   virtual void registerFileSystems();
-  virtual void registerFunctions();
+
+  // Registers the functions a query can call: scalar, aggregate and window
+  // functions in Velox's global registries, and table functions in
+  // 'tableFunctions'.
+  virtual void registerFunctions(
+      facebook::axiom::logical_plan::TableFunctionRegistry& tableFunctions);
 
   // Returns the helper that registers the catalogs of --etc_dir and the
   // default catalogs into the global registries.

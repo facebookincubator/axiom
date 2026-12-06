@@ -5,8 +5,9 @@ calls one. The API is in
 [TableFunction.h](../logical_plan/TableFunction.h).*
 
 **Status:** table and constant arguments, positional and named, with type
-variables, coercion and several signatures per function. The Presto parser and
-PlanBuilder call registered functions. See
+variables, coercion and several signatures per function. The Presto parser,
+PySpark DataFrames (through Collagen) and PlanBuilder call registered
+functions. See
 [Not supported yet](#not-supported-yet).
 
 ## Overview
@@ -153,13 +154,28 @@ auto plan =
 ```
 
 An argument is positional or named, and holds a table planner or a typed
-constant.
-A table planner plans the argument each time it is called, because each read
+constant. A table planner plans the argument each time it is called, because each read
 needs a subtree of its own. Its plan may resolve columns by name or by ID.
 
 The Presto parser calls the functions of its ParserSession's registry. A
 `TABLE(t)` or `TABLE(query)` argument becomes a table argument. Any other
 argument must be a literal.
+
+A PySpark client calls the functions a Collagen server registers in
+CollagenMain::registerFunctions:
+
+```python
+from axiom.pyspark.table_function import table_function
+
+edges = spark.createDataFrame([(1, 2), (2, 3)], ["src", "dst"])
+table_function(spark, "reachable", edges, source=1).show()
+```
+
+A DataFrame argument becomes a table argument, and any other argument a
+constant, a Python value the client sends as a Spark literal. The client sends
+the call as the extension of a Spark Connect relation: a TableFunctionCall
+message ([table_function.proto](../spark_connect/table_function.proto)), which
+SparkToAxiom translates into a TableFunctionCall for PlanBuilder.
 
 ## Not supported yet
 
@@ -172,5 +188,5 @@ argument must be a literal.
   are not supported".
 - **Constant expressions as arguments**: the Presto parser takes literals
   only, and fails on other expressions with "Table function argument must be a
-  table or a literal".
+  table or a literal". The PySpark client takes Python values only.
 - **SHOW FUNCTIONS**: table functions do not appear in its output.

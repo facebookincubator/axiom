@@ -38,7 +38,9 @@ namespace axiom::spark_connect {
 ///
 /// Usage:
 ///
-///   SparkToAxiom converter(catalog, schema, pool);
+///   SparkToAxiom converter(
+///       catalog, schema, pool, pythonEnvironmentUri, ansiEnabled,
+///       tableFunctions);
 ///   SparkPlanVisitorContext context;
 ///   converter.visit(plan, context);
 ///   auto logicalPlan = converter.planNode();
@@ -54,13 +56,19 @@ class SparkToAxiom : public SparkPlanVisitor {
   /// @param pythonEnvironmentUri URI of the Python environment Python UDFs run
   /// in, such as file:///usr/bin/python3. Empty if Python UDFs are not
   /// supported.
-  /// 'ansiEnabled' selects Spark's ANSI coercion rules over its legacy ones.
+  /// @param ansiEnabled Selects Spark's ANSI coercion rules over its legacy
+  /// ones.
+  /// @param tableFunctions Table functions a relation extension can call, or
+  /// null for none.
   SparkToAxiom(
       std::string catalog,
       std::string schema,
       MemoryPool* pool,
       std::string pythonEnvironmentUri,
-      bool ansiEnabled);
+      bool ansiEnabled,
+      std::shared_ptr<
+          const facebook::axiom::logical_plan::TableFunctionRegistry>
+          tableFunctions);
 
   void visit(
       const spark::connect::Read_NamedTable& namedTable,
@@ -134,6 +142,12 @@ class SparkToAxiom : public SparkPlanVisitor {
 
   void visit(
       const spark::connect::Range& range,
+      SparkPlanVisitorContext& context) override;
+
+  /// Translates a TableFunctionCall (table_function.proto) into the plan the
+  /// function expands to. Fails on any other extension.
+  void visitExtension(
+      const google::protobuf::Any& extension,
       SparkPlanVisitorContext& context) override;
 
   void visit(const spark::connect::Plan& plan, SparkPlanVisitorContext& context)

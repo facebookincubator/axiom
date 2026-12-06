@@ -33,10 +33,11 @@ class ArrowIpc {
       const std::vector<facebook::velox::RowVectorPtr>& vectors,
       uint64_t& rowCount);
 
-  /// Deserializes an Arrow IPC stream into Velox vectors. Meant for data
-  /// embedded in plans, not large datasets.
+  /// Deserializes an Arrow IPC stream into Velox vectors that own a copy of
+  /// its data, so 'stream' need not outlive them. Meant for data embedded in
+  /// plans, not large datasets.
   static std::vector<facebook::velox::RowVectorPtr> deserialize(
-      const std::shared_ptr<arrow::Buffer>& buffer,
+      std::string_view stream,
       facebook::velox::memory::MemoryPool* pool);
 };
 

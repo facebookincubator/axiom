@@ -30,6 +30,7 @@
 #include "axiom/logical_plan/NameMappings.h"
 #include "axiom/spark_connect/ArrowIpc.h"
 #include "axiom/spark_connect/SparkTypes.h"
+#include "axiom/spark_connect/table_function.pb.h" // @manual=fbcode//axiom/spark_connect:table_function_proto-cpp
 #include "axiom/sql/spark/SparkFunctions.h"
 #include "axiom/sql/spark/SparkSqlParser.h"
 #include "velox/common/base/Exceptions.h"
@@ -212,7 +213,8 @@ SparkToAxiom::SparkToAxiom(
     std::string schema,
     MemoryPool* pool,
     std::string pythonEnvironmentUri,
-    bool ansiEnabled)
+    bool ansiEnabled,
+    std::shared_ptr<const lp::TableFunctionRegistry> tableFunctions)
     : catalog_(std::move(catalog)),
       schema_(std::move(schema)),
       pool_(pool),
@@ -233,6 +235,7 @@ SparkToAxiom::SparkToAxiom(
           },
           std::make_shared<lp::ThrowingSqlExpressionsParser>(),
           &velox::functions::sparksql::typeCoercer(ansiEnabled)} {
+  builderContext_.tableFunctions = std::move(tableFunctions);
   builderContext_.columnsById = true;
   builderContext_.equalityFunction = sql::spark::SparkFunctions::equality();
   builderContext_.connectorContext = std::make_shared<
@@ -447,9 +450,7 @@ void SparkToAxiom::visit(
     SparkPlanVisitorContext& context) {
   const auto type = toRowType(localRelation.schema());
 
-  auto arrowBuffer = arrow::Buffer::Wrap(
-      localRelation.data().data(), localRelation.data().size());
-  auto vectors = ArrowIpc::deserialize(arrowBuffer, pool_);
+  auto vectors = ArrowIpc::deserialize(localRelation.data(), pool_);
 
   // An empty relation still carries its type.
   if (vectors.empty()) {
@@ -514,6 +515,70 @@ void SparkToAxiom::visit(
 
   builder_.emplace(newBuilder());
   builder_->values({rowVector});
+  finishRelation(context);
+}
+
+void SparkToAxiom::visitExtension(
+    const google::protobuf::Any& extension,
+    SparkPlanVisitorContext& context) {
+  VELOX_USER_CHECK(
+      extension.Is<TableFunctionCall>(),
+      "Relation extension not supported: {}",
+      extension.type_url());
+  TableFunctionCall call;
+  VELOX_USER_CHECK(
+      extension.UnpackTo(&call),
+      "Relation extension must be a serialized TableFunctionCall");
+
+  std::vector<lp::TableFunctionCall::Argument> arguments;
+  arguments.reserve(call.arguments_size());
+  for (const auto& argument : call.arguments()) {
+    std::optional<std::string> name;
+    if (argument.has_name()) {
+      name = argument.name();
+    }
+    // Names the argument in errors: its parameter, or its position.
+    const auto label = name.value_or(fmt::format("#{}", arguments.size() + 1));
+    switch (argument.value_case()) {
+      case TableFunctionArgument::kRelation: {
+        spark::connect::Relation relation;
+        VELOX_USER_CHECK(
+            relation.ParseFromString(argument.relation()),
+            "Table argument must be a serialized spark.connect.Relation: {}",
+            label);
+        arguments.push_back({
+            .name = std::move(name),
+            .value = [this,
+                      relation = std::move(relation),
+                      &context] { return visitInput(relation, context); },
+        });
+        break;
+      }
+      case TableFunctionArgument::kLiteral: {
+        spark::connect::Expression::Literal literal;
+        VELOX_USER_CHECK(
+            literal.ParseFromString(argument.literal()),
+            "Constant argument must be a serialized "
+            "spark.connect.Expression.Literal: {}",
+            label);
+        arguments.push_back({
+            .name = std::move(name),
+            .value = std::make_shared<lp::ConstantExpr>(
+                SparkTypes::toVeloxType(literal),
+                SparkTypes::toVariant(literal)),
+        });
+        break;
+      }
+      default:
+        VELOX_USER_FAIL("Argument has no value: {}", label);
+    }
+  }
+
+  // Built aside: planning a table argument visits it into 'builder_'.
+  auto builder = newBuilder();
+  builder.tableFunction(
+      {.name = call.name(), .arguments = std::move(arguments)});
+  builder_.emplace(std::move(builder));
   finishRelation(context);
 }
 

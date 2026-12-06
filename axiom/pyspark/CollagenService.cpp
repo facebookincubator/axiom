@@ -120,7 +120,9 @@ CollagenService::CollagenService(
     std::string schema,
     std::string pythonEnvironment,
     std::shared_ptr<const facebook::axiom::optimizer::FunctionRegistry>
-        functionRegistry)
+        functionRegistry,
+    std::shared_ptr<const facebook::axiom::logical_plan::TableFunctionRegistry>
+        tableFunctions)
     : runnerFactory_(std::move(runnerFactory)),
       catalog_(std::move(catalog)),
       pythonEnvironment_(std::move(pythonEnvironment)),
@@ -129,7 +131,8 @@ CollagenService::CollagenService(
           .conf = newSparkConf(configRegistry_),
           .schema = std::move(schema),
       },
-      functionRegistry_(std::move(functionRegistry)) {
+      functionRegistry_(std::move(functionRegistry)),
+      tableFunctions_(std::move(tableFunctions)) {
   if (rootPool_->reclaimer() == nullptr) {
     rootPool_->setReclaimer(velox::memory::MemoryReclaimer::create());
   }
@@ -152,7 +155,12 @@ CollagenService::Translation CollagenService::translate(
         return std::pair(session.schema, session.conf.ansiEnabled());
       });
   spark_connect::SparkToAxiom converter(
-      catalog_, schema, pool_.get(), pythonEnvironment_, ansiEnabled);
+      catalog_,
+      schema,
+      pool_.get(),
+      pythonEnvironment_,
+      ansiEnabled,
+      tableFunctions_);
   spark_connect::SparkPlanVisitorContext context;
   converter.visit(plan, context);
   return {

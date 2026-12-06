@@ -98,3 +98,14 @@ target_link_libraries(
 add_executable(collagen_server CollagenServer.cpp)
 
 target_link_libraries(collagen_server collagen_main Folly::folly)
+
+if(AXIOM_BUILD_TESTING)
+  add_executable(collagen_test_server tests/CollagenTestServer.cpp)
+
+  target_link_libraries(
+    collagen_test_server
+    collagen_main
+    axiom_logical_plan_test_table_functions
+    Folly::folly
+  )
+endif()

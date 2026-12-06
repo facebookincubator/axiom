@@ -237,6 +237,13 @@ class SparkPlanVisitor {
     const int64_t parentPlanId_;
   };
 
+  /// Visits a relation a client defines, packed as the relation's extension.
+  virtual void visitExtension(
+      const google::protobuf::Any& extension,
+      SparkPlanVisitorContext& /*context*/) {
+    VELOX_NYI("Relation extension not supported: {}", extension.type_url());
+  }
+
   virtual void visit(
       const spark::connect::Relation& relation,
       SparkPlanVisitorContext& context) {
@@ -323,6 +330,10 @@ class SparkPlanVisitor {
 
       case spark::connect::Relation::kRange:
         visit(relation.range(), context);
+        break;
+
+      case spark::connect::Relation::kExtension:
+        visitExtension(relation.extension(), context);
         break;
 
       default:

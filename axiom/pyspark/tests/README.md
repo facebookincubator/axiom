@@ -9,7 +9,8 @@ each case file as a test.
 Each case file is one test, named after the file: `cases/hive.py` is
 `test_hive`. Its cases run inside it, and a failing case is reported by file and
 line, such as `hive.py:42`. To run one case file, with `COLLAGEN_SERVER` set to the
-path of a built `collagen_server`:
+path of a built `collagen_test_server`, the Collagen server with the test table
+functions registered:
 
 ```
 python -m unittest axiom.pyspark.tests.test_dataframe_cases.DataFrameCasesTest.test_hive

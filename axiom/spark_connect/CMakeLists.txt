@@ -18,6 +18,34 @@ if(AXIOM_BUILD_TESTING)
   add_subdirectory(tests)
 endif()
 
+file(RELATIVE_PATH TABLE_FUNCTION_PROTO_DIR ${PROJECT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
+set(
+  TABLE_FUNCTION_PROTO_SRC
+  "${PROJECT_BINARY_DIR}/${TABLE_FUNCTION_PROTO_DIR}/table_function.pb.cc"
+)
+set(
+  TABLE_FUNCTION_PROTO_HDR
+  "${PROJECT_BINARY_DIR}/${TABLE_FUNCTION_PROTO_DIR}/table_function.pb.h"
+)
+
+find_program(PROTOC_EXECUTABLE protoc REQUIRED)
+
+add_custom_command(
+  OUTPUT ${TABLE_FUNCTION_PROTO_SRC} ${TABLE_FUNCTION_PROTO_HDR}
+  COMMAND
+    ${PROTOC_EXECUTABLE} --proto_path=${PROJECT_SOURCE_DIR} --cpp_out=${PROJECT_BINARY_DIR}
+    ${TABLE_FUNCTION_PROTO_DIR}/table_function.proto
+  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+  DEPENDS table_function.proto
+  COMMENT "Generating the TableFunctionCall protobuf C++ sources"
+)
+
+add_library(axiom_spark_connect_table_function_proto ${TABLE_FUNCTION_PROTO_SRC})
+
+target_include_directories(axiom_spark_connect_table_function_proto PUBLIC ${PROJECT_BINARY_DIR})
+
+target_link_libraries(axiom_spark_connect_table_function_proto protobuf::libprotobuf)
+
 add_library(
   axiom_spark_connect
   ArrowIpc.cpp
@@ -30,6 +58,7 @@ add_library(
 target_link_libraries(
   axiom_spark_connect
   axiom_spark_connect_proto
+  axiom_spark_connect_table_function_proto
   axiom_common
   axiom_connectors
   axiom_hive_connector_metadata

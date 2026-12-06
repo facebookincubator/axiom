@@ -48,35 +48,59 @@ void TestTableFunctions::registerFunction(
       std::move(expand));
 }
 
-// static
-std::shared_ptr<TableFunctionRegistry> TestTableFunctions::makeRegistry() {
-  auto registry = std::make_shared<TableFunctionRegistry>();
-  registerFunction(
-      *registry,
+namespace {
+
+// The names of the scalar functions the expanders call, in one dialect.
+struct FunctionNames {
+  std::string greaterThan;
+  std::string plus;
+  std::string equal;
+  std::string repeat;
+};
+
+const FunctionNames kPrestoNames{
+    .greaterThan = "gt",
+    .plus = "plus",
+    .equal = "eq",
+    .repeat = "repeat",
+};
+
+const FunctionNames kSparkNames{
+    .greaterThan = "greaterthan",
+    .plus = "add",
+    .equal = "equalto",
+    .repeat = "array_repeat",
+};
+
+// Registers the functions in 'registry', with expansions that call 'names'.
+void registerAll(TableFunctionRegistry& registry, const FunctionNames& names) {
+  TestTableFunctions::registerFunction(
+      registry,
       "above_then_all",
       TableFunctionSignature::Builder()
           .table("input", "row(k bigint)")
           .constant("threshold", "bigint", Variant(int64_t{0}))
           .outputType("row(k bigint)"),
-      [](const TableFunctionArguments& arguments) {
+      [names](const TableFunctionArguments& arguments) {
         return arguments.table("input")
-            .filter(Col("k") > arguments.constant("threshold"))
+            .filter(Call(
+                names.greaterThan, Col("k"), arguments.constant("threshold")))
             .unionAll(arguments.table("input"));
       });
 
-  registerFunction(
-      *registry,
+  TestTableFunctions::registerFunction(
+      registry,
       "row_sum",
       TableFunctionSignature::Builder()
           .table("input", "row(bigint, bigint)")
           .outputType("row(total bigint)"),
-      [](const TableFunctionArguments& arguments) {
+      [names](const TableFunctionArguments& arguments) {
         return arguments.table("input").project(
-            {(Col("c0") + Col("c1")).as("total")});
+            {Call(names.plus, Col("c0"), Col("c1")).as("total")});
       });
 
-  registerFunction(
-      *registry,
+  TestTableFunctions::registerFunction(
+      registry,
       "repeat",
       {TableFunctionSignature::Builder()
            .typeVariable("T")
@@ -87,15 +111,15 @@ std::shared_ptr<TableFunctionRegistry> TestTableFunctions::makeRegistry() {
            .typeVariable("T")
            .table("input", "row(k T, count integer)")
            .outputType("row(k array(T))")},
-      [](const TableFunctionArguments& arguments) {
+      [names](const TableFunctionArguments& arguments) {
         const auto count =
             arguments.has("count") ? arguments.constant("count") : Col("count");
         return arguments.table("input").project(
-            {Call("repeat", Col("k"), count).as("k")});
+            {Call(names.repeat, Col("k"), count).as("k")});
       });
 
-  registerFunction(
-      *registry,
+  TestTableFunctions::registerFunction(
+      registry,
       "sequence",
       {TableFunctionSignature::Builder()
            .constant("stop", "bigint")
@@ -120,14 +144,14 @@ std::shared_ptr<TableFunctionRegistry> TestTableFunctions::makeRegistry() {
             .project({Col("sequential_number")});
       });
 
-  registerFunction(
-      *registry,
+  TestTableFunctions::registerFunction(
+      registry,
       "reachable",
       TableFunctionSignature::Builder()
           .table("edges", "row(src bigint, dst bigint)")
           .constant("source", "bigint")
           .outputType("row(vertex bigint)"),
-      [](const TableFunctionArguments& arguments) {
+      [names](const TableFunctionArguments& arguments) {
         static constexpr auto kReached = "reached";
         auto anchor = arguments.newPlan()
                           .values(
@@ -139,13 +163,43 @@ std::shared_ptr<TableFunctionRegistry> TestTableFunctions::makeRegistry() {
                         .as("r")
                         .join(
                             arguments.table("edges").as("e"),
-                            Eq(QualifiedCol("r", "vertex").expr(),
-                               QualifiedCol("e", "src").expr()),
+                            Call(
+                                names.equal,
+                                QualifiedCol("r", "vertex"),
+                                QualifiedCol("e", "src")),
                             JoinType::kInner)
                         .project({QualifiedCol("e", "dst").as("vertex")});
         anchor.recursiveCte(kReached, step).distinct();
         return anchor;
       });
+}
+
+} // namespace
+
+// static
+void TestTableFunctions::registerPrestoFunctions(
+    TableFunctionRegistry& registry) {
+  registerAll(registry, kPrestoNames);
+}
+
+// static
+void TestTableFunctions::registerSparkFunctions(
+    TableFunctionRegistry& registry) {
+  registerAll(registry, kSparkNames);
+}
+
+// static
+std::shared_ptr<TableFunctionRegistry>
+TestTableFunctions::makePrestoRegistry() {
+  auto registry = std::make_shared<TableFunctionRegistry>();
+  registerPrestoFunctions(*registry);
+  return registry;
+}
+
+// static
+std::shared_ptr<TableFunctionRegistry> TestTableFunctions::makeSparkRegistry() {
+  auto registry = std::make_shared<TableFunctionRegistry>();
+  registerSparkFunctions(*registry);
   return registry;
 }
 

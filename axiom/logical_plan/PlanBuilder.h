@@ -42,7 +42,8 @@ struct TableFunctionCall {
     /// Plans a table argument as a new subtree over the caller's context, each
     /// time it is called. The builder it returns may resolve columns by name
     /// or by ID (see Context::columnsById); the function's plans see it by
-    /// name.
+    /// name. PlanBuilder::tableFunction() calls it, and destroys it, before
+    /// returning, so it may capture references that outlive that call.
     using TablePlanner = std::function<PlanBuilder()>;
 
     /// The parameter it binds to, or std::nullopt for a positional argument.
