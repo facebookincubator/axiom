@@ -844,6 +844,8 @@ class Translator {
   struct ActiveFixedPoint {
     Name stateName;
     ColumnVector stateColumns;
+    // The state's key, among 'stateColumns': see FixedPoint::Key.
+    ColumnVector keyColumns;
     int32_t numReferences{0};
   };
   std::optional<ActiveFixedPoint> activeFixedPoint_;

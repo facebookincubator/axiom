@@ -1332,15 +1332,12 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
 
   NodeCP rewriteWorkingTable(const WorkingTable* node, NoContext& /*context*/)
       override {
-    return builder().make<WorkingTable>(
-        {.name = node->name(),
-         .stateColumns = node->stateColumns(),
-         .outputColumns = node->outputColumns(),
-         .readMode = node->readMode(),
-         .partitioning = statePartitioning_,
-         .placement = Node::toPlacement(
-             oneTask_ || statePartitioning_.is(PartitionKind::kGather),
-             numDrivers_ == 1)});
+    auto key = node->key();
+    key.partitioning = statePartitioning_;
+    key.placement = Node::toPlacement(
+        oneTask_ || statePartitioning_.is(PartitionKind::kGather),
+        numDrivers_ == 1);
+    return builder().make<WorkingTable>(std::move(key));
   }
 
   // A read claims the placement of its input's plan across workers, and rows
@@ -1489,18 +1486,12 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
           statePartitioning};
       convergence = oneDriver.rewrite(node->convergence());
     }
-    return builder().make<FixedPoint>({
-        .anchor = anchor,
-        .step = step,
-        .name = node->name(),
-        .outputColumns = node->outputColumns(),
-        .sourceColumns = node->sourceColumns(),
-        .maxIterations = node->maxIterations(),
-        .failAtBound = node->failAtBound(),
-        .mode = node->mode(),
-        .convergence = convergence,
-        .invariantInputs = std::move(inputs),
-    });
+    auto key = node->key();
+    key.anchor = anchor;
+    key.step = step;
+    key.convergence = convergence;
+    key.invariantInputs = std::move(inputs);
+    return builder().make<FixedPoint>(std::move(key));
   }
 
   // Returns the inputs of 'node' planned for this plan, each then placed by
@@ -1661,18 +1652,12 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
             node->convergence() != nullptr ? node->convergence()
                                            : emptyDeltaCheck(node)));
 
-    return builder().make<FixedPoint>({
-        .anchor = anchor,
-        .step = step,
-        .name = node->name(),
-        .outputColumns = node->outputColumns(),
-        .sourceColumns = node->sourceColumns(),
-        .maxIterations = node->maxIterations(),
-        .failAtBound = node->failAtBound(),
-        .mode = node->mode(),
-        .convergence = convergence,
-        .invariantInputs = inputs,
-    });
+    auto key = node->key();
+    key.anchor = anchor;
+    key.step = step;
+    key.convergence = convergence;
+    key.invariantInputs = inputs;
+    return builder().make<FixedPoint>(std::move(key));
   }
 
   // Plans 'node' as one loop over all workers with its state replicated on
@@ -1733,18 +1718,12 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
       return nullptr;
     }
 
-    return builder().make<FixedPoint>({
-        .anchor = anchor,
-        .step = step,
-        .name = node->name(),
-        .outputColumns = node->outputColumns(),
-        .sourceColumns = node->sourceColumns(),
-        .maxIterations = node->maxIterations(),
-        .failAtBound = node->failAtBound(),
-        .mode = node->mode(),
-        .convergence = convergence,
-        .invariantInputs = inputs,
-    });
+    auto key = node->key();
+    key.anchor = anchor;
+    key.step = step;
+    key.convergence = convergence;
+    key.invariantInputs = inputs;
+    return builder().make<FixedPoint>(std::move(key));
   }
 
   // Returns the bytes the step and the convergence of 'loop', a placed fixed
@@ -1809,6 +1788,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
     NodeCP delta = builder().make<WorkingTable>(
         {.name = node->name(),
          .stateColumns = node->outputColumns(),
+         .keyColumns = node->keyColumns(),
          .outputColumns = std::move(deltaColumns),
          .readMode = WorkingTableReadMode::kLatestDelta});
     const TypeCP bigint = toType(velox::BIGINT());
