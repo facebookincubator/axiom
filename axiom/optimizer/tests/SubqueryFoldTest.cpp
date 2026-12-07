@@ -80,7 +80,7 @@ TEST_F(SubqueryFoldTest, foldable) {
                          const std::vector<std::string>& projections = {}) {
     return matchScan("t")
         .filter(filter)
-        .projectIf(useV2_ && !projections.empty(), projections)
+        .projectIf(!projections.empty(), projections)
         .build();
   };
 
@@ -125,9 +125,9 @@ TEST_F(SubqueryFoldTest, foldable) {
         "SELECT * FROM t WHERE ds = (SELECT max(ds) FROM t WHERE ds < '2025-01-01')");
 
     // The subquery is empty, so max(ds) folds to null and `ds = null` is always
-    // null. v2 proves the predicate unsatisfiable and prunes to an empty
-    // relation; v1 keeps a constant-null filter over the scan.
-    auto matcher = useV2_ ? matchValues().build() : matchFilter("null");
+    // null. The predicate is unsatisfiable, so the plan prunes to an empty
+    // relation.
+    auto matcher = matchValues().build();
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
   }
 
@@ -157,11 +157,11 @@ TEST_F(SubqueryFoldTest, foldable) {
     auto logicalPlan = parseSql(
         "SELECT * FROM t WHERE a = (SELECT y FROM (VALUES 1) AS v(y))");
     auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN_V2(plan, matchFilter("a = 1", {"1", "ds"}));
+    AXIOM_ASSERT_PLAN(plan, matchFilter("a = 1", {"1", "ds"}));
   }
 
   // A subquery over a multi-row VALUES cannot be a scalar and is rejected.
-  if (useV2_) {
+  {
     auto logicalPlan = parseSql(
         "SELECT * FROM t WHERE a = (SELECT y FROM (VALUES 1, 2, 3) AS v(y))");
     VELOX_ASSERT_THROW(
@@ -180,7 +180,7 @@ TEST_F(SubqueryFoldTest, foldable) {
                        .hashJoinInner(matchScan("t")
                                           .aliases({"ds", "a"})
                                           .filter("a > 5")
-                                          .projectIf(useV2_, {"ds"})
+                                          .project({"ds"})
                                           .aggregation())
                        .build();
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -256,10 +256,6 @@ TEST_F(SubqueryFoldTest, foldableHivePartitions) {
 // An uncorrelated IN subquery over partition columns becomes an IN list of the
 // partition values its filters select, which prunes the outer scan.
 TEST_F(SubqueryFoldTest, inSubqueryOverPartitions) {
-  if (!useV2_) {
-    return;
-  }
-
   createPartitionedTable();
 
   // Several partitions give an IN list.
@@ -311,41 +307,40 @@ TEST_F(SubqueryFoldTest, foldableAggregationOverPartitions) {
 
   {
     auto plan = toSingleNodePlan("SELECT max(ds) FROM pt");
-    AXIOM_ASSERT_PLAN_V2(plan, matchValues<std::string>({{"2"}}).build());
+    AXIOM_ASSERT_PLAN(plan, matchValues<std::string>({{"2"}}).build());
   }
 
   // Every aggregate is answered from the one listing.
   {
     auto plan = toSingleNodePlan("SELECT max(ds), min(ds) FROM pt");
-    AXIOM_ASSERT_PLAN_V2(plan, matchValues<std::string>({{"2", "0"}}).build());
+    AXIOM_ASSERT_PLAN(plan, matchValues<std::string>({{"2", "0"}}).build());
   }
 
   // A grouping-only aggregation is answered from the distinct partition
   // values.
   {
     auto plan = toSingleNodePlan("SELECT DISTINCT ds FROM pt");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan, matchValues<std::string>({{"0"}, {"1"}, {"2"}}).build());
   }
 
   // Grouping removes duplicate values from different partitions.
   {
     auto plan = toSingleNodePlan("SELECT DISTINCT k FROM pt");
-    AXIOM_ASSERT_PLAN_V2(plan, matchValues<int32_t>({{0}, {1}}).build());
+    AXIOM_ASSERT_PLAN(plan, matchValues<int32_t>({{0}, {1}}).build());
   }
 
   // A filter on one partition column restricts the distinct values of
   // another partition column.
   {
     auto plan = toSingleNodePlan("SELECT DISTINCT ds FROM pt WHERE k = 0");
-    AXIOM_ASSERT_PLAN_V2(
-        plan, matchValues<std::string>({{"0"}, {"2"}}).build());
+    AXIOM_ASSERT_PLAN(plan, matchValues<std::string>({{"0"}, {"2"}}).build());
   }
 
   // DISTINCT returns no rows when no partition value matches the filter.
   {
     auto plan = toSingleNodePlan("SELECT DISTINCT ds FROM pt WHERE ds > '2'");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchValues(makeRowVector({makeFlatVector<std::string>({})})).build());
   }
@@ -354,7 +349,7 @@ TEST_F(SubqueryFoldTest, foldableAggregationOverPartitions) {
   // from the partition listing.
   {
     auto plan = toSingleNodePlan("SELECT k, max(ds) FROM pt GROUP BY k");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchValues(makeRowVector(
                         {makeFlatVector<int32_t>({0, 1}),
@@ -369,7 +364,7 @@ TEST_F(SubqueryFoldTest, foldableAggregationOverPartitions) {
         "SELECT max(ds) AS m FROM pt UNION ALL SELECT max(ds) AS m FROM pt");
 
     auto emptyRow = makeRowVector(ROW({}), 1);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchValues(emptyRow)
             .localPartition({matchValues(emptyRow)})
@@ -380,7 +375,7 @@ TEST_F(SubqueryFoldTest, foldableAggregationOverPartitions) {
   // count() counts rows, not partitions, so the listing cannot answer it.
   {
     auto plan = toSingleNodePlan("SELECT count(*) FROM pt");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchHiveScan("pt").singleAggregation({}, {"count(*) as c"}).build());
   }
@@ -390,7 +385,7 @@ TEST_F(SubqueryFoldTest, foldableAggregationOverPartitions) {
   {
     auto plan =
         toSingleNodePlan("SELECT count(*) FROM (SELECT max(ds) FROM pt)");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchValues(velox::ROW({}, {}))
             .singleAggregation({}, {"count(*) as c"})
@@ -401,7 +396,7 @@ TEST_F(SubqueryFoldTest, foldableAggregationOverPartitions) {
   // that answers it.
   {
     auto plan = toSingleNodePlan("SELECT max(1) FROM pt");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchHiveScan("pt").singleAggregation({}, {"max(1) as m"}).build());
   }
@@ -409,7 +404,7 @@ TEST_F(SubqueryFoldTest, foldableAggregationOverPartitions) {
   // 'x' is not a partition key, so the listing does not hold its values.
   {
     auto plan = toSingleNodePlan("SELECT max(x) FROM pt");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchHiveScan("pt").singleAggregation({}, {"max(x) as m"}).build());
   }
@@ -418,7 +413,7 @@ TEST_F(SubqueryFoldTest, foldableAggregationOverPartitions) {
   {
     auto plan =
         toSingleNodePlan("SELECT count(DISTINCT length(ds) + rand()) FROM pt");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchHiveScan("pt")
             .project({"cast(length(ds) as double) + rand() as p"})
@@ -428,7 +423,7 @@ TEST_F(SubqueryFoldTest, foldableAggregationOverPartitions) {
   {
     auto plan =
         toSingleNodePlan("SELECT max(ds) FILTER (WHERE rand() < 0.5) FROM pt");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchHiveScan("pt")
             .project({"ds", "rand() < 0.5 as m"})
@@ -438,7 +433,7 @@ TEST_F(SubqueryFoldTest, foldableAggregationOverPartitions) {
   {
     auto plan =
         toSingleNodePlan("SELECT length(ds) + rand() FROM pt GROUP BY 1");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchHiveScan("pt")
             .project({"cast(length(ds) as double) + rand() as p"})
@@ -449,7 +444,7 @@ TEST_F(SubqueryFoldTest, foldableAggregationOverPartitions) {
        {"SELECT DISTINCT ds FROM pt WHERE rand() < 0.5",
         "SELECT DISTINCT ds FROM pt TABLESAMPLE BERNOULLI (50)"}) {
     SCOPED_TRACE(sql);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(sql),
         matchHiveScan("pt", {}, "", /*sampleRate=*/0.5)
             .singleAggregation({"ds"}, {})
@@ -458,7 +453,7 @@ TEST_F(SubqueryFoldTest, foldableAggregationOverPartitions) {
   {
     auto plan =
         toSingleNodePlan("SELECT DISTINCT ds FROM pt TABLESAMPLE SYSTEM (50)");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan, matchHiveScan("pt").singleAggregation({"ds"}, {}).build());
   }
 }

@@ -96,11 +96,8 @@ TEST_F(RankingTest, rowNumberWithLimit) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 
   auto distributedPlan = toDistributedPlan(sql);
-  auto distributedMatcher = matchScan("nation")
-                                .distributedLimit(0, 10)
-                                .localGatherIf(!useV2_)
-                                .rowNumber({})
-                                .build();
+  auto distributedMatcher =
+      matchScan("nation").distributedLimit(0, 10).rowNumber({}).build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
@@ -124,7 +121,6 @@ TEST_F(RankingTest, rowNumberWithPartitionByAndLimit) {
   auto distributedPlan = toDistributedPlan(sql);
   auto distributedMatcher = matchScan("nation")
                                 .distributedLimit(0, 10)
-                                .localPartitionIf(!useV2_, {"n_regionkey"})
                                 .rowNumber({"n_regionkey"})
                                 .project({"n_name", "rn"})
                                 .build();
@@ -149,7 +145,7 @@ TEST_F(RankingTest, rowNumberWithOrderByAndLimit) {
                                 .localGather()
                                 .topNRowNumber({}, {"n_name"}, 10)
                                 .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
 TEST_F(RankingTest, rankWithOrderByAndLimit) {
@@ -176,7 +172,7 @@ TEST_F(RankingTest, rankWithOrderByAndLimit) {
           .topNRank({}, {"n_name"}, 10, kRank, /*rankColumn=*/true)
           .finalLimit(0, 10)
           .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
 TEST_F(RankingTest, rowNumberWithPartitionAndOrderByAndLimit) {
@@ -190,9 +186,8 @@ TEST_F(RankingTest, rowNumberWithPartitionAndOrderByAndLimit) {
   auto plan = toSingleNodePlan(sql);
   auto matcher = matchScan("nation")
                      .topNRowNumber({"n_regionkey"}, {"n_name"}, 10)
-                     .projectIf(useV2_, {"n_name", "rn"})
+                     .project({"n_name", "rn"})
                      .finalLimit(0, 10)
-                     .projectIf(!useV2_, {"n_name", "rn"})
                      .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
 
@@ -211,7 +206,7 @@ TEST_F(RankingTest, rowNumberWithPartitionAndOrderByAndLimit) {
           .project({"n_name", "rn"})
           .distributedLimit(0, 10)
           .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
 TEST_F(RankingTest, multipleWindowFunctionsWithLimitNoOptimization) {
@@ -227,9 +222,8 @@ TEST_F(RankingTest, multipleWindowFunctionsWithLimitNoOptimization) {
                      .window(
                          {"row_number() OVER (ORDER BY n_name)",
                           "sum(n_regionkey) OVER (ORDER BY n_name)"})
-                     .projectIf(useV2_, {"n_name", "rn", "s"})
+                     .project({"n_name", "rn", "s"})
                      .finalLimit(0, 10)
-                     .projectIf(!useV2_, {"n_name", "rn", "s"})
                      .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
 
@@ -240,10 +234,8 @@ TEST_F(RankingTest, multipleWindowFunctionsWithLimitNoOptimization) {
                                 .window(
                                     {"row_number() OVER (ORDER BY n_name)",
                                      "sum(n_regionkey) OVER (ORDER BY n_name)"})
-                                .projectIf(useV2_, {"n_name", "rn", "s"})
-                                .localLimitIf(!useV2_, 0, 10)
-                                .finalLimitIf(useV2_, 0, 10)
-                                .projectIf(!useV2_, {"n_name", "rn", "s"})
+                                .project({"n_name", "rn", "s"})
+                                .finalLimit(0, 10)
                                 .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
@@ -289,9 +281,8 @@ TEST_F(RankingTest, rankWithLimitWithoutOrderBy) {
   // chain carries only what the query returns.
   auto matcher = matchScan("nation")
                      .window({"rank() OVER (PARTITION BY n_regionkey)"})
-                     .projectIf(useV2_, {"n_name", "rn"})
+                     .project({"n_name", "rn"})
                      .finalLimit(0, 10)
-                     .projectIf(!useV2_, {"n_name", "rn"})
                      .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
 
@@ -301,9 +292,8 @@ TEST_F(RankingTest, rankWithLimitWithoutOrderBy) {
           .shuffle({"n_regionkey"})
           .localPartition({"n_regionkey"})
           .window({"rank() OVER (PARTITION BY n_regionkey)"})
-          .projectIf(useV2_, {"n_name", "rn"})
+          .project({"n_name", "rn"})
           .distributedLimit(0, 10)
-          .projectIf(!useV2_, {"n_name", "rn"})
           .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
@@ -349,7 +339,7 @@ TEST_F(RankingTest, redundantQueryOrderBy) {
                                 .topNRowNumber({}, {"n_name"}, 10)
                                 .topN(10)
                                 .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
 TEST_F(RankingTest, computedPartitionKey) {
@@ -369,7 +359,7 @@ TEST_F(RankingTest, computedPartitionKey) {
                      .topNRowNumber({"p"}, {"n_name"}, 1, /*rankColumn=*/false)
                      .project({"n_name"})
                      .build();
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 
   auto distributedPlan = toDistributedPlan(sql);
   auto distributedMatcher =
@@ -382,7 +372,7 @@ TEST_F(RankingTest, computedPartitionKey) {
           .project({"n_name"})
           .gather()
           .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
 TEST_F(RankingTest, rankingWithOffsetAndLimit) {
@@ -459,7 +449,7 @@ TEST_F(RankingTest, emptyInput) {
       "FROM t "
       "WHERE (a = 1 AND a = 2 AND b = 10) "
       "   OR (a = 3 AND a = 4)";
-  AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(sql), matchEmptyValues().build());
+  AXIOM_ASSERT_PLAN(toSingleNodePlan(sql), matchEmptyValues().build());
 }
 
 // --- Ranking function + filter on output ---
@@ -495,7 +485,7 @@ TEST_F(RankingTest, filterOnOutput) {
             .localGather()
             .topNRank({}, {"n_name"}, 5, function, /*rankColumn=*/true)
             .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
   }
 }
 
@@ -526,7 +516,7 @@ TEST_F(RankingTest, filterOnRowNumberWithPartitionKeys) {
           .project({"n_name", "rn"})
           .gather()
           .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
 TEST_F(RankingTest, filterOnRowNumberWithoutOrderBy) {
@@ -567,7 +557,7 @@ TEST_F(RankingTest, filterOnRowNumberLessThan) {
                                 .localGather()
                                 .topNRowNumber({}, {"n_name"}, 4)
                                 .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
 TEST_F(RankingTest, filterOnRowNumberEquals1) {
@@ -583,7 +573,7 @@ TEST_F(RankingTest, filterOnRowNumberEquals1) {
                      .topNRowNumber({}, {"n_name"}, 1, /*rankColumn=*/false)
                      .project({"n_name", "1"})
                      .build();
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 
   auto distributedPlan = toDistributedPlan(sql);
   auto distributedMatcher =
@@ -594,7 +584,7 @@ TEST_F(RankingTest, filterOnRowNumberEquals1) {
           .topNRowNumber({}, {"n_name"}, 1, /*rankColumn=*/false)
           .project({"n_name", "1"})
           .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
 TEST_F(RankingTest, filterOnRowNumberGreaterThan) {
@@ -612,15 +602,13 @@ TEST_F(RankingTest, filterOnRowNumberGreaterThan) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 
   auto distributedPlan = toDistributedPlan(sql);
-  auto distributedMatcher =
-      matchScan("nation")
-          .shuffle()
-          .localGather()
-          .rowNumber({})
-          .filter("rn > 1")
-          .singleAggregationIf(useV2_, {}, {"count(1) as count"})
-          .localAggregationIf(!useV2_, {}, {"count(1)"})
-          .build();
+  auto distributedMatcher = matchScan("nation")
+                                .shuffle()
+                                .localGather()
+                                .rowNumber({})
+                                .filter("rn > 1")
+                                .singleAggregation({}, {"count(1) as count"})
+                                .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
@@ -650,7 +638,7 @@ TEST_F(RankingTest, filterWithAdditionalPredicates) {
                                 .topNRowNumber({}, {"n_name"}, 5)
                                 .filter("n_regionkey > 2")
                                 .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
 TEST_F(RankingTest, filterWithLowerBound) {
@@ -677,7 +665,7 @@ TEST_F(RankingTest, filterWithLowerBound) {
                                 .topNRowNumber({}, {"n_name"}, 10)
                                 .filter("rn >= 3")
                                 .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
 TEST_F(RankingTest, filterOnOutputWithLimit) {
@@ -705,7 +693,7 @@ TEST_F(RankingTest, filterOnOutputWithLimit) {
                                 .topNRowNumber({}, {"n_name"}, 5)
                                 .finalLimit(0, 3)
                                 .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
 TEST_F(RankingTest, filterOnOutputWithLargerLimit) {
@@ -737,7 +725,7 @@ TEST_F(RankingTest, filterOnOutputWithLargerLimit) {
                                 .topNRowNumber({}, {"n_name"}, 3)
                                 .finalLimit(0, 10)
                                 .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
 TEST_F(RankingTest, filterOnRowNumberWithMultipleWindowFunctions) {
@@ -814,7 +802,7 @@ TEST_F(RankingTest, partitionKeyFilterPushdown) {
           .filter("n_regionkey = 2")
           .window(
               {"row_number() OVER (PARTITION BY n_regionkey ORDER BY n_name)"})
-          .projectIf(useV2_, {"n_name", "2", "rn"})
+          .project({"n_name", "2", "rn"})
           .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
 
@@ -826,7 +814,7 @@ TEST_F(RankingTest, partitionKeyFilterPushdown) {
           .localPartition({"n_regionkey"})
           .window(
               {"row_number() OVER (PARTITION BY n_regionkey ORDER BY n_name)"})
-          .projectIf(useV2_, {"n_name", "2", "rn"})
+          .project({"n_name", "2", "rn"})
           .gather()
           .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
@@ -847,7 +835,7 @@ TEST_F(RankingTest, nonPartitionKeyFilterStaysAbove) {
           .window(
               {"row_number() OVER (PARTITION BY n_regionkey ORDER BY n_name)"})
           .filter("n_name = 'FRANCE'")
-          .projectIf(useV2_, {"'FRANCE'", "n_regionkey", "rn"})
+          .project({"'FRANCE'", "n_regionkey", "rn"})
           .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
 
@@ -859,7 +847,7 @@ TEST_F(RankingTest, nonPartitionKeyFilterStaysAbove) {
           .window(
               {"row_number() OVER (PARTITION BY n_regionkey ORDER BY n_name)"})
           .filter("n_name = 'FRANCE'")
-          .projectIf(useV2_, {"'FRANCE'", "n_regionkey", "rn"})
+          .project({"'FRANCE'", "n_regionkey", "rn"})
           .gather()
           .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
@@ -892,7 +880,7 @@ TEST_F(RankingTest, partitionKeyFilterWithMultipleWindows) {
           .window(
               {"row_number() OVER (PARTITION BY n_regionkey ORDER BY n_name)"})
           .window({"count() OVER (PARTITION BY n_regionkey)"})
-          .projectIf(useV2_, {"n_name", "2", "rn", "cnt"})
+          .project({"n_name", "2", "rn", "cnt"})
           .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
 
@@ -904,9 +892,8 @@ TEST_F(RankingTest, partitionKeyFilterWithMultipleWindows) {
           .localPartition({"n_regionkey"})
           .window(
               {"row_number() OVER (PARTITION BY n_regionkey ORDER BY n_name)"})
-          .localPartitionIf(!useV2_, {"n_regionkey"})
           .window({"count() OVER (PARTITION BY n_regionkey)"})
-          .projectIf(useV2_, {"n_name", "2", "rn", "cnt"})
+          .project({"n_name", "2", "rn", "cnt"})
           .gather()
           .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
@@ -937,7 +924,7 @@ TEST_F(RankingTest, partitionKeyFilterPartialMatch) {
               {"row_number() OVER (PARTITION BY n_regionkey ORDER BY n_name)"})
           .window({"count() OVER ()"})
           .filter("n_regionkey = 2")
-          .projectIf(useV2_, {"n_name", "2", "rn", "cnt"})
+          .project({"n_name", "2", "rn", "cnt"})
           .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
 
@@ -952,7 +939,7 @@ TEST_F(RankingTest, partitionKeyFilterPartialMatch) {
           .localGather()
           .window({"count() OVER ()"})
           .filter("n_regionkey = 2")
-          .projectIf(useV2_, {"n_name", "2", "rn", "cnt"})
+          .project({"n_name", "2", "rn", "cnt"})
           .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
@@ -961,8 +948,7 @@ TEST_F(RankingTest, denseRankWithRedundantOrderBy) {
   // dense_rank()/rank() OVER (PARTITION BY a, b ORDER BY a) -- the ORDER BY
   // column is also in PARTITION BY, so within a partition all rows tie at
   // rank 1. The 'rk = 1' predicate matches every row and is dropped, which
-  // leaves nothing reading the window's result, so v2 plans no Window at all.
-  // v1 keeps one, so only v2 is pinned.
+  // leaves nothing reading the window's result, so the plan has no Window.
   constexpr auto sql =
       "SELECT n_name FROM ("
       "  SELECT n_name, dense_rank() "
@@ -972,12 +958,12 @@ TEST_F(RankingTest, denseRankWithRedundantOrderBy) {
 
   auto plan = toSingleNodePlan(sql);
   auto matcher = matchScan("nation").project({"n_name"}).build();
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 
   auto distributedPlan = toDistributedPlan(sql);
   auto distributedMatcher =
       matchScan("nation").project({"n_name"}).gather().build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
 TEST_F(RankingTest, projectOnlyRankColumn) {
@@ -997,7 +983,7 @@ TEST_F(RankingTest, projectOnlyRankColumn) {
           .topNRowNumber({"n_regionkey"}, {"n_name"}, 1, /*rankColumn=*/false)
           .project({"1"})
           .build();
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 } // namespace

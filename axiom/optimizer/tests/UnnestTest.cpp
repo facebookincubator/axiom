@@ -190,7 +190,7 @@ TEST_F(UnnestTest, unnest) {
 
     auto plan = toSingleNodePlan(logicalPlan);
     auto matcher = matchValues().unnest().build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
   {
     SCOPED_TRACE("unnest array and map");
@@ -207,7 +207,7 @@ TEST_F(UnnestTest, unnest) {
 
     auto plan = toSingleNodePlan(logicalPlan);
     auto matcher = matchValues().unnest().project({"v", "e"}).build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 }
 
@@ -236,11 +236,9 @@ TEST_F(UnnestTest, project) {
     // TODO We probably want pushdown projection closer to data source.
     // Because compared to other joins, unnest only increase work.
 
-    // v1's Unnest replicates the original input columns, not the unnested
-    // arrays, so a trailing Project re-derives the output arrays
-    // (array_distinct again). v2's Unnest replicates the unnested arrays, so it
-    // needs no trailing Project.
-    auto matcher = matchValues().project().unnest().projectIf(!useV2_).build();
+    // The Unnest replicates the unnested arrays, so it needs no trailing
+    // Project.
+    auto matcher = matchValues().project().unnest().build();
     AXIOM_ASSERT_PLAN(plan, matcher);
   }
   {
@@ -652,25 +650,17 @@ TEST_F(UnnestTest, join) {
             .build();
 
     auto plan = toSingleNodePlan(logicalPlan);
-    // The join key is independent of the unnested columns, so v2 joins before
-    // unnesting (fewer rows through the join) and unnests each side above the
-    // join; v1 keeps the query's unnest-then-join order.
-    auto matcher = useV2_
-        ? matchValues()
-              .hashJoin(matchValues())
-              .project()
-              .unnest()
-              .project()
-              .unnest()
-              .project()
-              .build()
-        : matchValues()
-              .project()
-              .unnest()
-              .project()
-              .hashJoin(matchValues().project().unnest().project())
-              .project() // TODO Fix the Optimizer to remove this project.
-              .build();
+    // The join key is independent of the unnested columns, so the join runs
+    // before unnesting (fewer rows through the join) and each side is unnested
+    // above the join.
+    auto matcher = matchValues()
+                       .hashJoin(matchValues())
+                       .project()
+                       .unnest()
+                       .project()
+                       .unnest()
+                       .project()
+                       .build();
     AXIOM_ASSERT_PLAN(plan, matcher);
     ASSERT_EQ(plan->outputType()->names(), expectedNames);
   }
@@ -699,14 +689,12 @@ TEST_F(UnnestTest, join) {
             .build();
 
     auto plan = toSingleNodePlan(logicalPlan);
-    // v1 emits a trailing project on the build side of the join; v2 elides it.
-    auto matcher =
-        matchValues()
-            .project()
-            .unnest()
-            .hashJoin(matchValues().project().unnest().projectIf(!useV2_))
-            .project()
-            .build();
+    auto matcher = matchValues()
+                       .project()
+                       .unnest()
+                       .hashJoin(matchValues().project().unnest())
+                       .project()
+                       .build();
     AXIOM_ASSERT_PLAN(plan, matcher);
     ASSERT_EQ(plan->outputType()->names(), expectedNames);
   }
@@ -730,7 +718,7 @@ TEST_F(UnnestTest, ordinality) {
                        .build();
 
     auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
   {
     auto query =
@@ -749,7 +737,7 @@ TEST_F(UnnestTest, ordinality) {
                        .build();
 
     auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
   {
     auto query =
@@ -768,7 +756,7 @@ TEST_F(UnnestTest, ordinality) {
                        .build();
 
     auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 }
 
@@ -812,22 +800,16 @@ TEST_F(UnnestTest, unnestWithJoinAndFilter) {
   // The filter n = x must not be converted to a join key between the
   // UnnestTable and table u; it must remain a post-unnest filter.
 
-  // v1 and v2 pick opposite operand orders for this empty-table (tied-cost)
-  // cross join.
-  auto matchJoin = [&](const std::pair<std::string, std::string>& sides) {
-    return matchScan(sides.first)
-        .nestedLoopJoin(matchScan(sides.second))
-        .unnest()
-        .filter("x = n")
-        .project({"1"})
-        .build();
-  };
-
-  if (useV2_) {
-    AXIOM_ASSERT_PLAN(plan, matchJoin({"t", "u"}));
-  } else {
-    AXIOM_ASSERT_PLAN(plan, matchJoin({"u", "t"}));
-  }
+  // Both tables have the same row count, so u, whose rows are narrower, is the
+  // build side.
+  AXIOM_ASSERT_PLAN(
+      plan,
+      matchScan("t")
+          .nestedLoopJoin(matchScan("u"))
+          .unnest()
+          .filter("x = n")
+          .project({"1"})
+          .build());
 }
 
 // A column added by a CROSS JOIN with a single-row aggregate subquery
@@ -847,15 +829,14 @@ TEST_F(UnnestTest, crossJoinSingleRowAggregateAndUnnest) {
   auto logicalPlan = parseSelect(query);
   auto plan = toSingleNodePlan(logicalPlan);
 
-  // v2 fuses the filter into the join and computes the join condition's
-  // single-side cast in the input; v1 keeps the filter separate.
+  // The filter fuses into the join, and the join condition's single-side cast
+  // is computed in the input.
   AXIOM_ASSERT_PLAN(
       plan,
       matchScan("t")
-          .projectIf(useV2_, {"a", "ids", "a::BIGINT"})
+          .project({"a", "ids", "a::BIGINT"})
           .nestedLoopJoin(
               matchScan("u").singleAggregation({}, {"count(*) as c"}))
-          .filterIf(!useV2_, "c > a::BIGINT")
           .unnest({"c"}, {"ids"})
           .project({"n", "c"})
           .build());
@@ -968,7 +949,7 @@ TEST_F(UnnestTest, joinWithConstantUnnest) {
 
   auto logicalPlan = parseSelect(query);
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchValues(makeNamedRowVector("arr", makeArrayVector<int32_t>({{1, 2}})))
           .unnest({}, {"arr"}, std::nullopt)
@@ -989,7 +970,7 @@ TEST_F(UnnestTest, joinOfConstantUnnests) {
 
   auto logicalPlan = parseSelect(query);
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchValues(makeNamedRowVector("arr", makeArrayVector<int32_t>({{1, 2}})))
           .unnest({}, {"arr"}, std::nullopt)
@@ -1003,8 +984,7 @@ TEST_F(UnnestTest, joinOfConstantUnnests) {
 }
 
 // A join whose condition reads both a column replicated by the unnest and an
-// unnested one. Only the replicated equality can be a hash join key, so the
-// two optimizers place the unnest on opposite sides of the join.
+// unnested one runs above the unnest.
 TEST_F(UnnestTest, joinEdgeCrossingWithUnnest) {
   testConnector_->addTable("u", ROW({"k", "m"}, INTEGER()))
       ->setStats(1, {{"k", {.numDistinct = 1}}, {"m", {.numDistinct = 1}}});
@@ -1028,15 +1008,12 @@ TEST_F(UnnestTest, joinEdgeCrossingWithUnnest) {
           .project({"1 as a", "e", "1 as k"})
           .build();
 
-  AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(logicalPlan), matcher);
+  AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
 }
 
 // A self-join of an unnested relation on a replicated column and an unnested
 // one, planned by the greedy fallback, applies both equalities.
 TEST_F(UnnestTest, joinBetweenUnnests) {
-  if (!useV2_) {
-    return;
-  }
   addJoinTables(1'000);
   optimizerOptions_.dphypEnumerationBudget = 1;
 
@@ -1074,12 +1051,12 @@ TEST_F(UnnestTest, inSubqueryOverUnnest) {
 
   auto logicalPlan = parseSelect(query);
 
-  AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(logicalPlan), matchValues().build());
+  AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matchValues().build());
 
   // Two single-row inputs stay on one task, so distributing changes nothing.
   auto distributed = planVelox(
       logicalPlan, {.maxRemotePartitions = 4, .maxLocalPartitions = 4});
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributed.plan, matchValues().build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(distributed.plan, matchValues().build());
 }
 
 // Unused UNNEST outputs affect EXISTS only through whether any collection is
@@ -1106,7 +1083,7 @@ TEST_F(UnnestTest, unusedOutputUnderExists) {
                          {.keys = {{"u_k = k"}}})
                      .build();
 
-  AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(logicalPlan), matcher);
+  AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
 }
 
 // NOT EXISTS over an UNNEST of an input with no rows keeps every outer row.
@@ -1125,7 +1102,7 @@ TEST_F(UnnestTest, emptyInputUnderExists) {
       "    WHERE t_k = u_k "
       "      AND ((t_k = 1 AND t_k = 2 AND t_n = 10) "
       "        OR (t_k = 3 AND t_k = 4)))";
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(parseSelect(query)), matchScan("u").build());
 }
 
@@ -1162,7 +1139,7 @@ TEST_F(UnnestTest, nondeterministicCollectionUnderExists) {
               {.keys = {{"u_k = t_k"}}})
           .build();
 
-  AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(logicalPlan), matcher);
+  AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
 }
 
 // A non-deterministic UNNEST expression stays below a multiplying join, so it
@@ -1184,7 +1161,7 @@ TEST_F(UnnestTest, nondeterministicBelowJoin) {
               matchScan("u").aliases({"u_k"}), {.keys = {{"t_k = u_k"}}})
           .build();
 
-  AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(parseSelect(query)), matcher);
+  AXIOM_ASSERT_PLAN(toSingleNodePlan(parseSelect(query)), matcher);
 }
 
 // Both inputs' UNNESTs contribute to INTERSECT ALL multiplicity and stay below
@@ -1209,7 +1186,7 @@ TEST_F(UnnestTest, countingJoinMultiplicity) {
                          {.keys = {{"t_k = u_k"}}})
                      .build();
 
-  AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(logicalPlan), matcher);
+  AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
 }
 
 // An expansion goes above a join that does not read what it produces, so the
@@ -1226,13 +1203,6 @@ TEST_F(UnnestTest, innerJoin) {
   SCOPED_TRACE(query);
 
   auto logicalPlan = parseSelect(query);
-
-  // v1 expands before the join, so the join reads the multiplied rows. That
-  // plan is the worse one and is not checked.
-  if (!useV2_) {
-    ASSERT_NO_THROW(toSingleNodePlan(logicalPlan));
-    return;
-  }
 
   // The expansion runs on one task, so the scan is gathered to it.
   auto makeMatcher = [&](bool distributed) {
@@ -1284,16 +1254,12 @@ TEST_F(UnnestTest, leftJoin) {
           .unnest({"t_k"}, {"items"}, "o")
           .build();
 
-  AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(parseSelect(query)), matcher);
+  AXIOM_ASSERT_PLAN(toSingleNodePlan(parseSelect(query)), matcher);
 }
 
 // A distributed join retains the partitioning key when its expansion moves
 // above the join.
 TEST_F(UnnestTest, distributed) {
-  if (!useV2_) {
-    return;
-  }
-
   addJoinTables(1'000'000);
   optimizerOptions_.broadcastSizeLimit = 0;
 
@@ -1338,7 +1304,7 @@ TEST_F(UnnestTest, semiAndAnti) {
                        .unnest({"t_k"}, {"items"})
                        .build();
 
-    AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(parseSelect(query)), matcher);
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(parseSelect(query)), matcher);
   }
 }
 
@@ -1376,7 +1342,7 @@ TEST_F(UnnestTest, components) {
           .project({"e", "u_v"})
           .build();
 
-  AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(parseSelect(query)), matcher);
+  AXIOM_ASSERT_PLAN(toSingleNodePlan(parseSelect(query)), matcher);
 }
 
 // Dependent expansions retain producer-before-consumer order above the join.
@@ -1403,7 +1369,7 @@ TEST_F(UnnestTest, nestedArray) {
           .unnest({}, {"inner_items"})
           .build();
 
-  AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(parseSelect(query)), matcher);
+  AXIOM_ASSERT_PLAN(toSingleNodePlan(parseSelect(query)), matcher);
 }
 
 // An expansion of another expansion's output moves above the join; the
@@ -1431,7 +1397,7 @@ TEST_F(UnnestTest, nestedArrayJoin) {
           .unnest({}, {"inner_items"})
           .build();
 
-  AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(parseSelect(query)), matcher);
+  AXIOM_ASSERT_PLAN(toSingleNodePlan(parseSelect(query)), matcher);
 }
 
 // A constant array still expands once for every row from the other input.
@@ -1441,13 +1407,12 @@ TEST_F(UnnestTest, constantInput) {
       "SELECT t.k FROM t "
       "CROSS JOIN UNNEST(ARRAY[1, 2]) AS u(e)");
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("t").project().unnest().project({"k"}).build());
 }
 
-// An UNNEST of the outer row's own array inside a correlated subquery. v1
-// cannot resolve the outer column there.
+// An UNNEST of the outer row's own array inside a correlated subquery.
 TEST_F(UnnestTest, correlatedExists) {
   testConnector_->addTable("t", ROW({"k", "a"}, {BIGINT(), ARRAY(BIGINT())}));
 
@@ -1455,12 +1420,6 @@ TEST_F(UnnestTest, correlatedExists) {
       "SELECT k, EXISTS (SELECT 1 FROM UNNEST(a) AS u(e) WHERE e > 15) AS m "
       "FROM t";
   auto logicalPlan = parseSelect(query);
-
-  if (!useV2_) {
-    VELOX_ASSERT_THROW(
-        toSingleNodePlan(logicalPlan), "Cannot resolve column name: a");
-    return;
-  }
 
   auto matcher =
       matchScan("t")
@@ -1487,12 +1446,6 @@ TEST_F(UnnestTest, lateralUnnest) {
       "WHERE e > 15) AS l";
   auto logicalPlan = parseSelect(query);
 
-  if (!useV2_) {
-    VELOX_ASSERT_THROW(
-        toSingleNodePlan(logicalPlan), "Unsupported PlanNode LATERAL_JOIN");
-    return;
-  }
-
   auto matcher = matchScan("t").unnest({"k"}, {"a"}).filter("e > 15").build();
 
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
@@ -1507,12 +1460,6 @@ TEST_F(UnnestTest, inOverCorrelatedUnnest) {
 
   auto query = "SELECT k, v IN (SELECT e FROM UNNEST(a) AS u(e)) AS m FROM t";
   auto logicalPlan = parseSelect(query);
-
-  if (!useV2_) {
-    VELOX_ASSERT_THROW(
-        toSingleNodePlan(logicalPlan), "Cannot resolve column name: a");
-    return;
-  }
 
   auto matcher =
       matchScan("t")
@@ -1546,12 +1493,6 @@ TEST_F(UnnestTest, lateralUnnestNarrowerOutput) {
       "SELECT l.e FROM t, LATERAL (SELECT e FROM UNNEST(a) AS u(e)) AS l";
   auto logicalPlan = parseSelect(query);
 
-  if (!useV2_) {
-    VELOX_ASSERT_THROW(
-        toSingleNodePlan(logicalPlan), "Unsupported PlanNode LATERAL_JOIN");
-    return;
-  }
-
   auto matcher = matchScan("t").unnest({}, {"a"}).build();
 
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
@@ -1570,8 +1511,7 @@ TEST_F(UnnestTest, existsOverUnnestOfRelationNotSupported) {
 
   VELOX_ASSERT_THROW(
       toSingleNodePlan(parseSelect(query)),
-      useV2_ ? "EXISTS over an Unnest of a relation is not yet implemented"
-             : "Cannot resolve column name: a");
+      "EXISTS over an Unnest of a relation is not yet implemented");
 }
 
 // A LEFT JOIN LATERAL must keep an outer whose array is empty, which the
@@ -1585,8 +1525,7 @@ TEST_F(UnnestTest, leftJoinLateralUnnestNotSupported) {
 
   VELOX_ASSERT_THROW(
       toSingleNodePlan(parseSelect(query)),
-      useV2_ ? "a kLeft Apply over an Unnest body is not yet implemented"
-             : "Unsupported PlanNode LATERAL_JOIN");
+      "a kLeft Apply over an Unnest body is not yet implemented");
 }
 
 // An unnest turns one input row into many, so a nondeterministic filter on a
@@ -1630,7 +1569,7 @@ TEST_F(UnnestTest, longChain) {
   }
   matcher.project({"k"});
 
-  AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(parseSelect(query)), matcher.build());
+  AXIOM_ASSERT_PLAN(toSingleNodePlan(parseSelect(query)), matcher.build());
 }
 
 } // namespace

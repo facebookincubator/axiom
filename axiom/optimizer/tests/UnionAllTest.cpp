@@ -102,8 +102,7 @@ TEST_F(UnionAllTest, twoValues) {
   auto logicalPlan = parseSelect("VALUES 1, 2 UNION ALL VALUES 3");
 
   {
-    auto matcher =
-        matchValues().localPartition(matchValues().projectIf(!useV2_)).build();
+    auto matcher = matchValues().localPartition(matchValues()).build();
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
   }
 
@@ -111,7 +110,7 @@ TEST_F(UnionAllTest, twoValues) {
     // All-gather UnionAll output stays gather; no extra gather Repartition
     // needed.
     auto matcher = matchValues()
-                       .localPartition(matchValues().projectIf(!useV2_))
+                       .localPartition(matchValues())
                        .output(velox::core::StageType::kSingle)
                        .build();
     AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
@@ -124,8 +123,7 @@ TEST_F(UnionAllTest, scanAndValues) {
   auto logicalPlan = parseSelect("FROM t UNION ALL VALUES 1");
 
   {
-    auto matcher =
-        matchScan("t").localPartition(matchValues().projectIf(!useV2_)).build();
+    auto matcher = matchScan("t").localPartition(matchValues()).build();
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
   }
 
@@ -139,7 +137,7 @@ TEST_F(UnionAllTest, scanAndValues) {
                                .project())
                        .gather(velox::core::StageType::kSource)
                        .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
   }
 }
 
@@ -151,11 +149,8 @@ TEST_F(UnionAllTest, scanAndTwoValues) {
       parseSelect("FROM t UNION ALL VALUES 1 UNION ALL VALUES 2");
 
   {
-    auto matcher = matchScan("t")
-                       .localPartition(
-                           {matchValues().projectIf(!useV2_),
-                            matchValues().projectIf(!useV2_)})
-                       .build();
+    auto matcher =
+        matchScan("t").localPartition({matchValues(), matchValues()}).build();
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
   }
 
@@ -163,8 +158,7 @@ TEST_F(UnionAllTest, scanAndTwoValues) {
     auto matcher = matchScan("t")
                        .localPartition(
                            matchValues()
-                               .projectIf(!useV2_)
-                               .localPartition(matchValues().projectIf(!useV2_))
+                               .localPartition(matchValues())
                                .arbitrary(velox::core::StageType::kSingle))
                        .gather(velox::core::StageType::kSource)
                        .build();
@@ -180,7 +174,7 @@ TEST_F(UnionAllTest, distinctAndValues) {
   {
     auto matcher = matchScan("t")
                        .singleAggregation({"a"}, {})
-                       .localPartition(matchValues().projectIf(!useV2_))
+                       .localPartition(matchValues())
                        .build();
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
   }
@@ -194,7 +188,7 @@ TEST_F(UnionAllTest, distinctAndValues) {
                                .project())
                        .gather(velox::core::StageType::kFixed)
                        .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
   }
 }
 
@@ -236,7 +230,7 @@ TEST_F(UnionAllTest, scanAndDistinctAndValues) {
         matchScan("t")
             .localPartition(
                 {matchScan("u").singleAggregation({"b"}, {}).project(),
-                 matchValues().projectIf(!useV2_)})
+                 matchValues()})
             .build();
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
   }
@@ -251,7 +245,7 @@ TEST_F(UnionAllTest, scanAndDistinctAndValues) {
                      .project()})
             .gather(velox::core::StageType::kFixed)
             .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
   }
 }
 
@@ -316,20 +310,18 @@ TEST_F(UnionAllTest, groupByOverTwoDistincts) {
 
   {
     // The two distinct legs co-partition on the union output key, so the GROUP
-    // BY runs in the union fragment with no remote shuffle. v2 does a local
-    // two-stage aggregation (partial → local HASH → final); v1 a single
-    // aggregation after the hash.
-    auto builder =
-        matchScan("t").distributedAggregation({"a"}, {}).localPartition(
-            matchScan("u").distributedAggregation({"b"}, {}).project());
-    if (useV2_) {
-      builder.partialAggregation({"a"}, {"count(*)"})
-          .localPartition({"a"})
-          .finalAggregation();
-    } else {
-      builder.localPartition({"a"}).singleAggregation({"a"}, {"count(*)"});
-    }
-    auto matcher = builder.gather(velox::core::StageType::kFixed).build();
+    // BY runs in the union fragment with no remote shuffle, as a local
+    // two-stage aggregation (partial → local HASH → final).
+    auto matcher =
+        matchScan("t")
+            .distributedAggregation({"a"}, {})
+            .localPartition(
+                matchScan("u").distributedAggregation({"b"}, {}).project())
+            .partialAggregation({"a"}, {"count(*)"})
+            .localPartition({"a"})
+            .finalAggregation()
+            .gather(velox::core::StageType::kFixed)
+            .build();
     AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
   }
 }
@@ -344,7 +336,7 @@ TEST_F(UnionAllTest, groupByOverTwoValues) {
 
   {
     auto matcher = matchValues(ROW("k", INTEGER()))
-                       .localPartition(matchValues().projectIf(!useV2_))
+                       .localPartition(matchValues())
                        .singleAggregation({"k"}, {"count(*)"})
                        .project()
                        .build();
@@ -353,20 +345,17 @@ TEST_F(UnionAllTest, groupByOverTwoValues) {
 
   {
     // The union is kSingle (all-gather inputs), so the GROUP BY runs entirely
-    // in that fragment with no remote shuffle. v2 does a local two-stage
-    // aggregation (partial → local HASH → final) to pre-aggregate before the
-    // intra-fragment exchange; v1 does a single aggregation after the hash.
-    auto builder = matchValues(ROW("k", INTEGER()))
-                       .localPartition(matchValues().projectIf(!useV2_));
-    if (useV2_) {
-      builder.partialAggregation({"k"}, {"count(*)"})
-          .localPartition({"k"})
-          .finalAggregation();
-    } else {
-      builder.localPartition({"k"}).singleAggregation({"k"}, {"count(*)"});
-    }
-    auto matcher =
-        builder.project().output(velox::core::StageType::kSingle).build();
+    // in that fragment with no remote shuffle, as a local two-stage
+    // aggregation (partial → local HASH → final) that pre-aggregates before
+    // the intra-fragment exchange.
+    auto matcher = matchValues(ROW("k", INTEGER()))
+                       .localPartition(matchValues())
+                       .partialAggregation({"k"}, {"count(*)"})
+                       .localPartition({"k"})
+                       .finalAggregation()
+                       .project()
+                       .output(velox::core::StageType::kSingle)
+                       .build();
     AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
   }
 }
@@ -382,7 +371,7 @@ TEST_F(UnionAllTest, groupByOverScanAndValues) {
 
   {
     auto matcher = matchScan("t")
-                       .localPartition(matchValues().projectIf(!useV2_))
+                       .localPartition(matchValues())
                        .singleAggregation({"a"}, {"count(*)"})
                        .build();
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
@@ -397,7 +386,7 @@ TEST_F(UnionAllTest, groupByOverScanAndValues) {
                        .distributedAggregation({"a"}, {"count(*)"})
                        .gather(velox::core::StageType::kFixed)
                        .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
   }
 }
 
@@ -419,7 +408,7 @@ TEST_F(UnionAllTest, groupByOverDistinctAndValues) {
   {
     auto matcher = matchScan("t")
                        .singleAggregation({"a"}, {})
-                       .localPartition(matchValues().projectIf(!useV2_))
+                       .localPartition(matchValues())
                        .singleAggregation({"a"}, {"count(*)"})
                        .build();
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
@@ -434,7 +423,7 @@ TEST_F(UnionAllTest, groupByOverDistinctAndValues) {
             matchValues().arbitrary(velox::core::StageType::kSingle).project());
     builder.distributedAggregation({"a"}, {"count(*)"});
     auto matcher = builder.gather(velox::core::StageType::kFixed).build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
   }
 }
 
@@ -486,7 +475,7 @@ TEST_F(UnionAllTest, groupByOverScanAndDistinctAndValues) {
         matchScan("t")
             .localPartition(
                 {matchScan("u").singleAggregation({"b"}, {}).project(),
-                 matchValues().projectIf(!useV2_)})
+                 matchValues()})
             .singleAggregation({"a"}, {"count(*)"})
             .build();
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
@@ -503,7 +492,7 @@ TEST_F(UnionAllTest, groupByOverScanAndDistinctAndValues) {
             .distributedAggregation({"a"}, {"count(*)"})
             .gather(velox::core::StageType::kFixed)
             .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
   }
 }
 
@@ -556,7 +545,7 @@ TEST_F(UnionAllTest, orderByOverTwoValues) {
 
   {
     auto matcher = matchValues(ROW("a", INTEGER()))
-                       .localPartition(matchValues().projectIf(!useV2_))
+                       .localPartition(matchValues())
                        .orderBy({"a ASC NULLS LAST"})
                        .build();
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
@@ -565,7 +554,7 @@ TEST_F(UnionAllTest, orderByOverTwoValues) {
   {
     // The union is kSingle, so the sort runs in that fragment: no gather.
     auto matcher = matchValues(ROW("a", INTEGER()))
-                       .localPartition(matchValues().projectIf(!useV2_))
+                       .localPartition(matchValues())
                        .orderBy({"a ASC NULLS LAST"})
                        .localMerge()
                        .output(velox::core::StageType::kSingle)
@@ -623,7 +612,7 @@ TEST_F(UnionAllTest, orderByOverScanAndValues) {
 
   {
     auto matcher = matchScan("t")
-                       .localPartition(matchValues().projectIf(!useV2_))
+                       .localPartition(matchValues())
                        .orderBy({"a ASC NULLS LAST"})
                        .build();
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
@@ -639,7 +628,7 @@ TEST_F(UnionAllTest, orderByOverScanAndValues) {
                        .localMerge()
                        .shuffleMerge(velox::core::StageType::kSource)
                        .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
   }
 }
 
@@ -653,7 +642,7 @@ TEST_F(UnionAllTest, orderByOverDistinctAndValues) {
   {
     auto matcher = matchScan("t")
                        .singleAggregation({"a"}, {})
-                       .localPartition(matchValues().projectIf(!useV2_))
+                       .localPartition(matchValues())
                        .orderBy({"a ASC NULLS LAST"})
                        .build();
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
@@ -670,7 +659,7 @@ TEST_F(UnionAllTest, orderByOverDistinctAndValues) {
                        .localMerge()
                        .shuffleMerge(velox::core::StageType::kFixed)
                        .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
   }
 }
 
@@ -722,7 +711,7 @@ TEST_F(UnionAllTest, orderByOverScanAndDistinctAndValues) {
         matchScan("t")
             .localPartition(
                 {matchScan("u").singleAggregation({"b"}, {}).project(),
-                 matchValues().projectIf(!useV2_)})
+                 matchValues()})
             .orderBy({"a ASC NULLS LAST"})
             .build();
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
@@ -740,7 +729,7 @@ TEST_F(UnionAllTest, orderByOverScanAndDistinctAndValues) {
             .localMerge()
             .shuffleMerge(velox::core::StageType::kFixed)
             .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
   }
 }
 
@@ -768,13 +757,13 @@ TEST_F(UnionAllTest, broadcastJoinBuildOverUnion) {
       ") s ON t.a = s.c");
 
   {
-    // v2 merges the equi-join keys (a = c) into one equivalence column, so the
+    // The equi-join keys (a = c) merge into one equivalence column, so the
     // join outputs only `a` and a project reconstructs `c` (= a) for the
-    // output; v1 keeps both keys in the join output.
+    // output.
     auto matcher = matchScan("t")
                        .hashJoin(matchScan("v").localPartition(
                            matchScan("u").filter("b < 0").project()))
-                       .projectIf(useV2_)
+                       .project()
                        .build();
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
   }
@@ -786,7 +775,7 @@ TEST_F(UnionAllTest, broadcastJoinBuildOverUnion) {
                 matchScan("v")
                     .localPartition(matchScan("u").filter("b < 0").project())
                     .broadcast(velox::core::StageType::kSource))
-            .projectIf(useV2_)
+            .project()
             .gather(velox::core::StageType::kSource)
             .build();
     AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);

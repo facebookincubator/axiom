@@ -58,20 +58,16 @@ TEST_F(OrderByTest, aggregationDropsPrecedingOrderBy) {
 
 TEST_F(OrderByTest, orderByOfUnreadRowsDrops) {
   // Nothing reads a column of the ordered rows, so their order cannot be
-  // observed: `SELECT 1 FROM t ORDER BY x` is `SELECT 1 FROM t`. v1 keeps the
-  // ORDER BY.
+  // observed: `SELECT 1 FROM t ORDER BY x` is `SELECT 1 FROM t`.
   auto plan = scan("nation").orderBy({"n_nationkey"}).project({"1 as one"});
 
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(plan.build()),
-      matchScan("nation")
-          .orderByIf(!useV2_, {"n_nationkey ASC NULLS LAST"})
-          .project({"1 as one"})
-          .build());
+      matchScan("nation").project({"1 as one"}).build());
 }
 
 TEST_F(OrderByTest, constantOrderBy) {
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(
           parseSelect("SELECT n_name FROM nation ORDER BY length('xx')")),
       matchScan("nation").build());
@@ -85,7 +81,7 @@ TEST_F(OrderByTest, unreadTopN) {
                   .limit(3)
                   .aggregate({}, {"count(1)"});
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(plan.build()),
       matchScan("nation")
           .finalLimit(0, 3)
