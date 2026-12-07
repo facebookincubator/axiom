@@ -58,7 +58,6 @@ FROM (
 )
 ----
 -- Two fields with one name and different types, the second read by position.
--- disabled_v1: v1 reads the first field of that name
 -- duckdb: SELECT c FROM t WHERE a IN (1, 2)
 SELECT x[2]
 FROM (

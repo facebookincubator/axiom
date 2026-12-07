@@ -146,7 +146,6 @@ WHERE EXISTS (SELECT 1 FROM v v2
 ----
 -- A nested EXISTS covers both an empty correlated left side and a left row
 -- whose nested test finds no match.
--- error_v1: Failed to place a table
 SELECT outer_u.a FROM (VALUES (0), (1), (2)) outer_u(a)
 WHERE EXISTS (SELECT 1 FROM u left_u
               WHERE left_u.a = outer_u.a
@@ -176,13 +175,11 @@ FROM t, u
 WHERE EXISTS (SELECT 1 WHERE nullif(t.a, 2) = u.a)
 ----
 -- NOT EXISTS over one row keeps the rows whose condition is NULL.
--- disabled_v1: v1 drops the rows whose condition is NULL
 SELECT t.a, t.b, u.a
 FROM t, u
 WHERE NOT EXISTS (SELECT 1 WHERE nullif(t.a, 2) = u.a)
 ----
 -- A projected EXISTS over one row is false where its condition is NULL.
--- disabled_v1: v1 returns NULL where the condition is NULL
 SELECT t.a, t.b, u.a, EXISTS (SELECT 1 WHERE nullif(t.a, 2) = u.a)
 FROM t, u
 ----
@@ -198,7 +195,6 @@ FROM t, u
 WHERE nullif(t.a, 2) IN (SELECT u.a)
 ----
 -- An EXISTS over one row that reads only the outer row, in WHERE and projected.
--- disabled_v1: v1 returns NULL where the condition is NULL
 SELECT a, b, EXISTS (SELECT 1 WHERE nullif(a, 2) > 1)
 FROM t
 WHERE EXISTS (SELECT 1 WHERE nullif(a, 1) < 3)
@@ -225,14 +221,12 @@ WHERE EXISTS (
     SELECT 1 FROM u WHERE u.a = nullif(t.a, 3) AND nullif(t.b, 40) > 30)
 ----
 -- The same as NOT EXISTS.
--- disabled_v1: v1 drops the row whose condition is NULL
 SELECT t.a, t.b
 FROM t
 WHERE NOT EXISTS (
     SELECT 1 FROM u WHERE u.a = nullif(t.a, 3) AND nullif(t.b, 40) > 30)
 ----
 -- The same, projected.
--- disabled_v1: v1 returns NULL where the condition is NULL
 SELECT t.a, t.b, EXISTS (
     SELECT 1 FROM u WHERE u.a = nullif(t.a, 3) AND nullif(t.b, 40) > 30)
 FROM t
@@ -303,7 +297,6 @@ JOIN v ON v.a = y.a * 2
 ----
 -- IN over a correlated inner join returns false for an empty left input, NULL
 -- for only an unknown comparison, and true for a match.
--- error_v1: Nested correlation across subquery boundaries is not supported yet
 SELECT outer_u.a, 2 * outer_u.a IN (
   SELECT right_u.a
   FROM (
@@ -335,7 +328,6 @@ FROM (
 -- unmatched left side when such a row has a NULL key. A NULL outer column
 -- matches no row.
 -- session: optimizer.broadcast_size_limit = 0B
--- disabled_v1: v1 returns FALSE / TRUE where the result is NULL
 SELECT
   a,
   b IN (SELECT d FROM x WHERE x.c = w.a),
@@ -345,12 +337,10 @@ FROM w
 -- With joins partitioned across workers, a correlated NOT IN drops the rows
 -- whose result is NULL.
 -- session: optimizer.broadcast_size_limit = 0B
--- disabled_v1: v1 keeps the rows whose result is NULL
 SELECT a FROM w WHERE b NOT IN (SELECT d FROM x WHERE x.c = w.a)
 ----
 -- An IN whose subquery key reads an outer column is NULL for a NULL left side
 -- when the subquery has a row, and FALSE over an empty subquery.
--- disabled_v1: v1 returns FALSE where the result is NULL
 SELECT
   a,
   nullif(a, 1) IN (SELECT u.a + t.a FROM u),
@@ -359,17 +349,14 @@ SELECT
 FROM t
 ----
 -- The same with a correlation next to the key.
--- disabled_v1: v1 returns FALSE where the result is NULL
 SELECT a, nullif(a, 1) IN (SELECT u.a + t.a FROM u WHERE u.a > t.a)
 FROM t
 ----
 -- A NULL subquery key makes an unmatched IN NULL.
--- disabled_v1: v1 returns FALSE where the result is NULL
 SELECT a, a IN (SELECT w.b + t.a FROM w)
 FROM t
 ----
 -- A key that reads only outer columns.
--- disabled_v1: v1 returns FALSE where the result is NULL
 SELECT
   a,
   nullif(a, 1) IN (SELECT t.b FROM u),
@@ -382,17 +369,14 @@ FROM t
 -- result is NULL.
 SELECT a FROM t WHERE a + 1 IN (SELECT u.a + t.a FROM u WHERE u.a < 3)
 ----
--- disabled_v1: v1 keeps the rows whose result is NULL
 SELECT a FROM t WHERE nullif(a, 1) NOT IN (SELECT u.a + t.a FROM u)
 ----
 -- The IN left side is evaluated once per outer row: a random BOOLEAN is always
 -- in a subquery that holds both TRUE and FALSE.
 -- duckdb: SELECT count(*) FROM t
--- disabled_v1: v1 does not support a left side of IN that reads no table
 SELECT count(*) FROM t WHERE (rand() < 0.5) IN (SELECT b FROM (VALUES true, false) AS u(b))
 ----
 -- duckdb: SELECT count(*) FROM t
--- disabled_v1: v1 does not support a left side of IN that reads no table
 SELECT count_if(m)
 FROM (
   SELECT (rand() < 0.5) IN (
@@ -407,7 +391,6 @@ SELECT t.a, v.a
 FROM t
 JOIN v ON v.a = t.a * 2 AND t.a + 1 IN (SELECT u.a + t.a FROM u WHERE u.a < 3)
 ----
--- disabled_v1: v1 does not support a subquery in a LEFT join condition
 SELECT t.a, v.a
 FROM t
 LEFT JOIN v ON v.a = t.a * 2 AND nullif(v.a, 2) IN (SELECT u.a + v.a - 1 FROM u)
@@ -421,7 +404,6 @@ SELECT a, b IN (SELECT d FROM x WHERE x.c > w.a) FROM w
 -- A scalar subquery over no rows is NULL, also when it selects a correlated
 -- EXISTS, NOT EXISTS, IN or NOT IN. Over one row it is that row's EXISTS, and
 -- one subquery can have one row for some outer rows and none for others.
--- error_v1: Correlated conjuncts referencing multiple outer tables are not supported
 SELECT
   a,
   (SELECT EXISTS(SELECT 1 FROM u WHERE u.a = t.a) FROM u AS v WHERE v.a > 100),
@@ -435,13 +417,11 @@ FROM t
 ----
 -- A scalar subquery over more than one row fails, whether or not a projection
 -- sits over the rows.
--- error_v1: Expected single row of input. Received 2 rows.
--- error_v2: Scalar subquery produced more than one row
+-- error: Scalar subquery produced more than one row
 SELECT (SELECT x + 1 FROM (VALUES (1), (2)) t(x))
 ----
 -- Two scopes read one uncorrelated scalar subquery and are then joined. Each
 -- scope evaluates it, and the columns the join sees are named apart.
--- error_v1: Duplicate column name found on join's left and right sides
 WITH a AS (SELECT (SELECT sum(x) FROM (VALUES (1), (2)) s(x)) AS n),
      b AS (SELECT (SELECT sum(x) FROM (VALUES (1), (2)) s(x)) AS m)
 SELECT n, m FROM a, b
@@ -455,7 +435,6 @@ SELECT
 -- A scalar subquery body and the query around it read one uncorrelated
 -- scalar. The body reads its own copy, so the FULL JOIN it sits under stays
 -- uncorrelated.
--- disabled_v1: crashes in join enumeration
 -- duckdb: VALUES (1, 3), (2, 3)
 WITH m AS (SELECT max(x) AS v FROM (VALUES (1), (2), (3)) q(x))
 SELECT
@@ -530,7 +509,6 @@ SELECT a, (SELECT 1 FROM v WHERE v.a = t.a) AS one FROM t
 ----
 -- A correlated count(*) reads 0, not NULL, for an outer row the subquery
 -- has no row for, so a HAVING on that count still sees 0.
--- error_v1: (0 vs. 1)
 SELECT a, (SELECT count(*) FROM u WHERE u.a > t.a HAVING count(*) = 0) AS c FROM t
 ----
 -- A filter above a correlated global aggregate that reads only the outer row
@@ -544,7 +522,6 @@ SELECT
   ) AS m
 FROM t
 ----
--- error_v1: expr references column not available at this layer
 SELECT
   a,
   (
@@ -554,7 +531,6 @@ SELECT
   ) AS m
 FROM t
 ----
--- error_v1: IN over a correlated global aggregate is not supported yet
 SELECT
   a,
   0 IN (
@@ -565,7 +541,6 @@ SELECT
 FROM t
 ----
 -- A filter on a computed grouping key that also reads the outer row.
--- error_v1: expr references column not available at this layer
 SELECT
   a,
   (
@@ -581,7 +556,6 @@ FROM t
 ----
 -- A nondeterministic filter above a correlated grouped aggregate keeps or drops
 -- whole groups: every count that survives is the full count of 5.
--- error_v1: Nested correlation across subquery boundaries is not supported yet
 -- duckdb: SELECT 0::BIGINT
 SELECT count_if(c <> 5)
 FROM (
@@ -597,7 +571,6 @@ FROM (
     ) AS c
   FROM t)
 ----
--- error_v1: Nested correlation across subquery boundaries is not supported yet
 -- duckdb: SELECT 0::BIGINT
 SELECT count_if(c <> 5)
 FROM (
@@ -632,14 +605,12 @@ FROM t
 WHERE (SELECT count(*) FROM u WHERE u.a < t.a) > 0
 ----
 -- A count, then an IN over a max: NULL when the max has no input rows.
--- error_v1: IN over a correlated global aggregate is not supported yet
 SELECT b,
     (SELECT count(*) FROM u WHERE u.a < t.a) AS x,
     t.a * 2 IN (SELECT max(v.a) FROM v WHERE v.a * 10 < t.b) AS y
 FROM t
 ----
 -- A count, then an EXISTS over a count with HAVING.
--- error_v1: EXISTS over a global aggregate with HAVING
 SELECT b,
     (SELECT count(*) FROM u WHERE u.a < t.a) AS x,
     EXISTS (
@@ -664,7 +635,6 @@ FROM t
 --     JOIN u ON u.a < w.a
 --     GROUP BY w.b, u.a % 2
 --   ) l ON l.b = q.b
--- error_v1: Unsupported PlanNode LATERAL_JOIN
 SELECT q.a, q.x, l.c, (SELECT count(*) FROM v WHERE v.a < q.a) AS y
 FROM (
     SELECT a, b, (SELECT count(*) FROM u WHERE u.a < t.a) AS x
@@ -678,7 +648,6 @@ LEFT JOIN LATERAL (
 ) l ON true
 ----
 -- A count, then a max over a correlated count.
--- error_v1: expr references column not available at this layer
 SELECT b,
     (SELECT count(*) FROM u WHERE u.a < t.a) AS x,
     (SELECT max(c) FROM (SELECT count(*) AS c FROM v WHERE v.a < t.a)) AS y
@@ -690,7 +659,6 @@ FROM t
 -- joins.
 -- duckdb: VALUES (1, 10, 2), (2, 10, NULL), (3, NULL, NULL), (4, NULL, NULL),
 --   (5, NULL, NULL)
--- error_v1: Unsupported PlanNode LATERAL_JOIN
 SELECT u.a, l.b, l.m
 FROM u
 LEFT JOIN LATERAL (
@@ -798,14 +766,12 @@ SELECT
 FROM t
 ----
 -- Block B.3: CNA scalar + correlated IN
--- error_v1: Duplicate output column
 SELECT
     (SELECT count(*) FROM u WHERE u.a > t.a) AS x,
     t.a IN (SELECT v.a FROM v WHERE v.a > t.b) AS y
 FROM t
 ----
 -- Block B.4: CNA scalar + correlated NOT IN
--- error_v1: Duplicate output column
 SELECT
     (SELECT count(*) FROM u WHERE u.a > t.a) AS x,
     t.a NOT IN (SELECT v.a FROM v WHERE v.a > t.b) AS y
@@ -894,6 +860,5 @@ SELECT 1 WHERE NOT EXISTS (SELECT a FROM t GROUP BY a LIMIT 1)
 SELECT 1 WHERE NOT EXISTS (SELECT a FROM t WHERE a > 100 GROUP BY a LIMIT 1)
 ----
 -- An EXISTS over an array built from each outer row.
--- error_v1: Cannot resolve column name: a
 SELECT a, b, EXISTS (SELECT 1 FROM UNNEST(ARRAY[a, b]) AS w(e) WHERE e > 25)
 FROM t

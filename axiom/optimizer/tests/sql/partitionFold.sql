@@ -116,7 +116,6 @@ GROUP BY a
 SELECT (SELECT a FROM t WHERE ds = '1900-01-01')
 ----
 -- An empty recursive step leaves the anchor row.
--- error_v1: Fixed-point (recursive) plan execution is not yet implemented
 WITH RECURSIVE r(n) AS (
   VALUES (1)
   UNION ALL
@@ -156,7 +155,6 @@ SELECT ds, count(*) FROM v GROUP BY ds
 ----
 -- An EXISTS whose subquery is one row once its partition scan is known empty:
 -- its condition is NULL for one row of u, which reads false.
--- disabled_v1: v1 returns NULL where the condition is NULL
 SELECT d,
     EXISTS (
         SELECT 1
@@ -168,7 +166,6 @@ FROM u
 -- A subquery of the same shape under NOT EXISTS, beside another NOT EXISTS: its
 -- condition is NULL where a = 1, which it keeps, and true where a = 2, which it
 -- drops.
--- disabled_v1: v1 drops the row whose condition is NULL
 SELECT a
 FROM v
 WHERE NOT EXISTS (SELECT 1 FROM t WHERE t.ds = v.ds)
@@ -180,7 +177,6 @@ WHERE NOT EXISTS (SELECT 1 FROM t WHERE t.ds = v.ds)
 ----
 -- The same NOT EXISTS pair in a derived table under a join: the condition reads
 -- ds, which nothing above the anti join reads.
--- disabled_v1: v1 drops the row whose condition is NULL
 SELECT w.k
 FROM (
     SELECT a, ds
