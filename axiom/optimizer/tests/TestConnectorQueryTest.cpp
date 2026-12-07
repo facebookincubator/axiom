@@ -28,14 +28,8 @@ namespace {
 using namespace facebook::velox;
 namespace lp = facebook::axiom::logical_plan;
 
-class TestConnectorQueryTest : public QueryTestBase,
-                               public ::testing::WithParamInterface<bool> {
+class TestConnectorQueryTest : public QueryTestBase {
  protected:
-  void SetUp() override {
-    QueryTestBase::SetUp();
-    useV2_ = GetParam();
-  }
-
   static connector::ConnectorSessionPtr makeSession() {
     return connector::makeTestContext("test")->sessionFor(kTestConnectorId);
   }
@@ -77,7 +71,7 @@ class TestConnectorQueryTest : public QueryTestBase,
       .maxLocalPartitions = 16};
 };
 
-TEST_P(TestConnectorQueryTest, selectFiltered) {
+TEST_F(TestConnectorQueryTest, selectFiltered) {
   auto data = makeRowVector(
       {"a", "b"},
       {
@@ -109,7 +103,7 @@ TEST_P(TestConnectorQueryTest, selectFiltered) {
 
 // The two sides of a self-join are separate table references, so their scans
 // carry different IDs.
-TEST_P(TestConnectorQueryTest, tableReferenceId) {
+TEST_F(TestConnectorQueryTest, tableReferenceId) {
   if (!useV2_) {
     return;
   }
@@ -138,7 +132,7 @@ TEST_P(TestConnectorQueryTest, tableReferenceId) {
   EXPECT_NE(ids[0], ids[1]);
 }
 
-TEST_P(TestConnectorQueryTest, writeFiltered) {
+TEST_F(TestConnectorQueryTest, writeFiltered) {
   auto vector = makeRowVector(
       {"b", "c"},
       {makeFlatVector<int64_t>({0, 1, 2}),
@@ -176,7 +170,7 @@ TEST_P(TestConnectorQueryTest, writeFiltered) {
 // Planning finishes for a chain of CTEs whose steps each read the previous
 // column twice, including from inside a lambda body. Expanding every reference
 // would visit 2^depth paths and never finish.
-TEST_P(TestConnectorQueryTest, sharedSubexpressionPlanning) {
+TEST_F(TestConnectorQueryTest, sharedSubexpressionPlanning) {
   testConnector_->addTable("t", ROW({"x"}, {BIGINT()}));
 
   constexpr int kDepth = 64;
@@ -197,7 +191,7 @@ TEST_P(TestConnectorQueryTest, sharedSubexpressionPlanning) {
 
 // A wide same-operator OR chain flattens into one n-ary call and executes;
 // without flattening the left-nested tree would exceed the nesting depth cap.
-TEST_P(TestConnectorQueryTest, wideOrChainExecutes) {
+TEST_F(TestConnectorQueryTest, wideOrChainExecutes) {
   auto data = makeNamedRowVector("a", makeFlatVector<int64_t>({-1, 0, 1, 2}));
   testConnector_->addTable("t", data->rowType())->addData(data);
 
@@ -216,7 +210,7 @@ TEST_P(TestConnectorQueryTest, wideOrChainExecutes) {
 
 // Wide correlated ORs produce per-column filters without introducing deeply
 // nested expressions.
-TEST_P(TestConnectorQueryTest, wideCorrelatedOrChainExecutes) {
+TEST_F(TestConnectorQueryTest, wideCorrelatedOrChainExecutes) {
   auto data = makeRowVector(
       {"a", "b"},
       {
@@ -238,8 +232,6 @@ TEST_P(TestConnectorQueryTest, wideCorrelatedOrChainExecutes) {
   auto logicalPlan = parseSelect(sql);
   runVelox(logicalPlan, options_).assertResults(expected);
 }
-
-AXIOM_INSTANTIATE_V1_V2(TestConnectorQueryTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer::test

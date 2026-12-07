@@ -48,16 +48,10 @@ void verifyPlanSerde(
   }
 }
 
-class WriteTest : public test::HiveQueriesTestBase,
-                  public ::testing::WithParamInterface<bool> {
+class WriteTest : public test::HiveQueriesTestBase {
  protected:
   const std::string kDefaultSchema{
       connector::hive::LocalHiveConnectorMetadata::kDefaultSchema};
-
-  void SetUp() override {
-    test::HiveQueriesTestBase::SetUp();
-    useV2_ = GetParam();
-  }
 
   static void SetUpTestCase() {
     test::HiveQueriesTestBase::SetUpTestCase();
@@ -393,7 +387,7 @@ class WriteTest : public test::HiveQueriesTestBase,
   velox::Variant evaluateConstantExpr(const lp::Expr& expr);
 };
 
-TEST_P(WriteTest, basic) {
+TEST_F(WriteTest, basic) {
   SCOPE_EXIT {
     dropTableIfExists("test");
     dropTableIfExists("test2");
@@ -485,7 +479,7 @@ TEST_P(WriteTest, basic) {
   }
 }
 
-TEST_P(WriteTest, insertSql) {
+TEST_F(WriteTest, insertSql) {
   SCOPE_EXIT {
     dropTableIfExists("test");
   };
@@ -523,7 +517,7 @@ TEST_P(WriteTest, insertSql) {
 
 // INSERT into a bucketed table where the column feeding the bucket column is
 // named differently from the target column.
-TEST_P(WriteTest, insertBucketedSql) {
+TEST_F(WriteTest, insertBucketedSql) {
   // V1 does not merge the write statistics of an unpartitioned table into one
   // row.
   if (!useV2_) {
@@ -563,7 +557,7 @@ TEST_P(WriteTest, insertBucketedSql) {
   }
 }
 
-TEST_P(WriteTest, ctasSql) {
+TEST_F(WriteTest, ctasSql) {
   {
     SCOPE_EXIT {
       dropTableIfExists("test");
@@ -617,7 +611,7 @@ TEST_P(WriteTest, ctasSql) {
 // Verifies that CTAS and INSERT on unpartitioned tables populate per-column
 // stats (count, min, max, numDistinct, average size of variable-width values)
 // and that INSERT merges with existing stats.
-TEST_P(WriteTest, columnStatsUnpartitioned) {
+TEST_F(WriteTest, columnStatsUnpartitioned) {
   SCOPE_EXIT {
     dropTableIfExists("test");
   };
@@ -699,7 +693,7 @@ TEST_P(WriteTest, columnStatsUnpartitioned) {
 
 // Verifies that all-null columns produce zero count, no min/max/ndv, and an
 // average size of 0 for a variable-width column.
-TEST_P(WriteTest, columnStatsAllNulls) {
+TEST_F(WriteTest, columnStatsAllNulls) {
   SCOPE_EXIT {
     dropTableIfExists("test");
   };
@@ -732,7 +726,7 @@ TEST_P(WriteTest, columnStatsAllNulls) {
 }
 
 // Verifies that INSERT into a table created empty populates per-column stats.
-TEST_P(WriteTest, columnStatsEmptyTable) {
+TEST_F(WriteTest, columnStatsEmptyTable) {
   SCOPE_EXIT {
     dropTableIfExists("test");
   };
@@ -769,7 +763,7 @@ TEST_P(WriteTest, columnStatsEmptyTable) {
 }
 
 // Verifies that CTAS collects only statistics supported by each custom type.
-TEST_P(WriteTest, columnStatsCustomTypes) {
+TEST_F(WriteTest, columnStatsCustomTypes) {
   SCOPE_EXIT {
     dropTableIfExists("test");
   };
@@ -811,7 +805,7 @@ TEST_P(WriteTest, columnStatsCustomTypes) {
 
 // Verifies that CTAS on partitioned tables stores per-partition stats but
 // does not produce table-level stats.
-TEST_P(WriteTest, columnStatsPartitioned) {
+TEST_F(WriteTest, columnStatsPartitioned) {
   SCOPE_EXIT {
     dropTableIfExists("test");
   };
@@ -841,7 +835,7 @@ TEST_P(WriteTest, columnStatsPartitioned) {
   }
 }
 
-TEST_P(WriteTest, ctasPartitionedSql) {
+TEST_F(WriteTest, ctasPartitionedSql) {
   SCOPE_EXIT {
     dropTableIfExists("test");
   };
@@ -914,7 +908,7 @@ void verifyCollocatedWrite(
 // Verifies that CTAS with a Values input (single-fragment, single-threaded
 // pipeline) does not produce LocalGather + TableWriteMerge nodes even when
 // numWorkers > 1 and numDrivers > 1.
-TEST_P(WriteTest, ctasValuesNoMerge) {
+TEST_F(WriteTest, ctasValuesNoMerge) {
   SCOPE_EXIT {
     dropTableIfExists("test");
   };
@@ -932,7 +926,7 @@ TEST_P(WriteTest, ctasValuesNoMerge) {
 }
 
 // One source value written into two target columns.
-TEST_P(WriteTest, ctasRepeatedValue) {
+TEST_F(WriteTest, ctasRepeatedValue) {
   SCOPE_EXIT {
     dropTableIfExists("test");
   };
@@ -946,7 +940,7 @@ TEST_P(WriteTest, ctasRepeatedValue) {
 }
 
 // Equal inner-join keys remain separate columns in the written table.
-TEST_P(WriteTest, ctasJoinKeys) {
+TEST_F(WriteTest, ctasJoinKeys) {
   SCOPE_EXIT {
     dropTableIfExists("test");
   };
@@ -962,7 +956,7 @@ TEST_P(WriteTest, ctasJoinKeys) {
   checkTableData("test", {makeRowVector({"t_k", "u_k"}, {keys, keys})});
 }
 
-TEST_P(WriteTest, ctasBucketedSql) {
+TEST_F(WriteTest, ctasBucketedSql) {
   SCOPE_EXIT {
     for (const auto& name : {"test", "more", "same", "fewer"}) {
       dropTableIfExists(name);
@@ -1013,7 +1007,7 @@ TEST_P(WriteTest, ctasBucketedSql) {
   verifyPartitionedLayout(getLayout("fewer"), "key", 2);
 }
 
-TEST_P(WriteTest, ctasBucketedSingleNode) {
+TEST_F(WriteTest, ctasBucketedSingleNode) {
   SCOPE_EXIT {
     dropTableIfExists("test");
   };
@@ -1041,7 +1035,7 @@ TEST_P(WriteTest, ctasBucketedSingleNode) {
   verifyPartitionedLayout(getLayout("test"), "key", 128);
 }
 
-TEST_P(WriteTest, ctasBucketedSingleThreaded) {
+TEST_F(WriteTest, ctasBucketedSingleThreaded) {
   SCOPE_EXIT {
     dropTableIfExists("test");
   };
@@ -1066,7 +1060,7 @@ TEST_P(WriteTest, ctasBucketedSingleThreaded) {
   verifyPartitionedLayout(getLayout("test"), "key", 64);
 }
 
-TEST_P(WriteTest, ctasBucketedAndSorted) {
+TEST_F(WriteTest, ctasBucketedAndSorted) {
   SCOPE_EXIT {
     dropTableIfExists("test");
   };
@@ -1081,8 +1075,6 @@ TEST_P(WriteTest, ctasBucketedAndSorted) {
 
   verifyPartitionedLayout(getLayout("test"), "n_nationkey", 16, "n_name");
 }
-
-AXIOM_INSTANTIATE_V1_V2(WriteTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer

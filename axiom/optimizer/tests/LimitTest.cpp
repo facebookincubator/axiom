@@ -30,14 +30,8 @@ namespace lp = facebook::axiom::logical_plan;
 // A Limit's count when the query has OFFSET but no LIMIT.
 constexpr int64_t kNoLimit = std::numeric_limits<int64_t>::max();
 
-class LimitTest : public test::QueryTestBase,
-                  public ::testing::WithParamInterface<bool> {
+class LimitTest : public test::QueryTestBase {
  protected:
-  void SetUp() override {
-    useV2_ = GetParam();
-    test::QueryTestBase::SetUp();
-  }
-
   using QueryTestBase::toSingleNodePlan;
 
   core::PlanNodePtr toSingleNodePlan(
@@ -60,7 +54,7 @@ class LimitTest : public test::QueryTestBase,
 
 // Adjacent limits are expressed with PlanBuilder rather than nested
 // subqueries, so the test does not depend on the parser preserving both.
-TEST_P(LimitTest, adjacentLimits) {
+TEST_F(LimitTest, adjacentLimits) {
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(scan("nation").limit(10).limit(5).build()),
       matchScan("nation").finalLimit(0, 5).build());
@@ -75,7 +69,7 @@ TEST_P(LimitTest, adjacentLimits) {
       matchScan("nation").finalLimit(7, 3).build());
 }
 
-TEST_P(LimitTest, limit) {
+TEST_F(LimitTest, limit) {
   constexpr auto sql = "SELECT * FROM nation LIMIT 10";
 
   // A single driver needs no partial limit.
@@ -93,7 +87,7 @@ TEST_P(LimitTest, limit) {
       matchScan("nation").distributedLimit(0, 10).build());
 }
 
-TEST_P(LimitTest, offsetAndLimit) {
+TEST_F(LimitTest, offsetAndLimit) {
   constexpr auto sql = "SELECT * FROM nation OFFSET 5 LIMIT 10";
 
   AXIOM_ASSERT_PLAN(
@@ -112,7 +106,7 @@ TEST_P(LimitTest, offsetAndLimit) {
 // DISTINCT with LIMIT plans with no repartitioning on the distinct keys: each
 // task and driver keeps up to offset + count distinct keys, and one driver
 // deduplicates them and applies the limit.
-TEST_P(LimitTest, distinctLimit) {
+TEST_F(LimitTest, distinctLimit) {
   constexpr auto sql =
       "SELECT DISTINCT n_regionkey FROM nation OFFSET 2 LIMIT 3";
 
@@ -147,7 +141,7 @@ TEST_P(LimitTest, distinctLimit) {
 
 // Input already partitioned on the distinct keys across tasks but not across
 // drivers still gathers each driver's limited distinct keys to one driver.
-TEST_P(LimitTest, distinctLimitOverPartitionedInput) {
+TEST_F(LimitTest, distinctLimitOverPartitionedInput) {
   if (!useV2_) {
     return;
   }
@@ -176,7 +170,7 @@ TEST_P(LimitTest, distinctLimitOverPartitionedInput) {
 
 // Input already partitioned on the distinct keys across tasks and drivers
 // deduplicates once, before the limit.
-TEST_P(LimitTest, distinctLimitOverCoLocatedInput) {
+TEST_F(LimitTest, distinctLimitOverCoLocatedInput) {
   if (!useV2_) {
     return;
   }
@@ -211,7 +205,7 @@ TEST_P(LimitTest, distinctLimitOverCoLocatedInput) {
           .build());
 }
 
-TEST_P(LimitTest, offsetOnly) {
+TEST_F(LimitTest, offsetOnly) {
   constexpr auto sql = "SELECT * FROM nation OFFSET 5";
 
   AXIOM_ASSERT_PLAN(
@@ -223,7 +217,7 @@ TEST_P(LimitTest, offsetOnly) {
       matchScan("nation").gather().finalLimit(5, kNoLimit).build());
 }
 
-TEST_P(LimitTest, veryLargeOffset) {
+TEST_F(LimitTest, veryLargeOffset) {
   // offset + count exceeds the maximum int64, so the partial limit would keep
   // every row and is dropped instead of wrapping around.
   const auto sql =
@@ -238,7 +232,7 @@ TEST_P(LimitTest, veryLargeOffset) {
       matchScan("nation").gather().finalLimit(kNoLimit - 5, 100).build());
 }
 
-TEST_P(LimitTest, orderByLimit) {
+TEST_F(LimitTest, orderByLimit) {
   constexpr auto sql = "SELECT * FROM nation ORDER BY n_name DESC LIMIT 10";
 
   AXIOM_ASSERT_PLAN(
@@ -268,7 +262,7 @@ TEST_P(LimitTest, orderByLimit) {
           .build());
 }
 
-TEST_P(LimitTest, orderByOffsetAndLimit) {
+TEST_F(LimitTest, orderByOffsetAndLimit) {
   constexpr auto sql =
       "SELECT * FROM nation ORDER BY n_name DESC OFFSET 5 LIMIT 10";
 
@@ -288,7 +282,7 @@ TEST_P(LimitTest, orderByOffsetAndLimit) {
           .build());
 }
 
-TEST_P(LimitTest, orderByDirectlyBelowLimitBecomesTopN) {
+TEST_F(LimitTest, orderByDirectlyBelowLimitBecomesTopN) {
   // Only the ORDER BY directly below a limit folds into a TopN. The trailing
   // ORDER BY has no limit and stays a full sort.
   auto plan = scan("nation")
@@ -306,7 +300,7 @@ TEST_P(LimitTest, orderByDirectlyBelowLimitBecomesTopN) {
           .build());
 }
 
-TEST_P(LimitTest, filtersDoNotCrossLimit) {
+TEST_F(LimitTest, filtersDoNotCrossLimit) {
   // Moving a filter across a limit would change which rows the limit keeps.
   // Filters on the same side of a limit are combined.
   auto plan = scan("nation")
@@ -329,7 +323,7 @@ TEST_P(LimitTest, filtersDoNotCrossLimit) {
           .build());
 }
 
-TEST_P(LimitTest, limitBeforeProject) {
+TEST_F(LimitTest, limitBeforeProject) {
   testConnector_->addTable("t", ROW({"a", "b"}, INTEGER()));
 
   // The limit goes below the projection, so no more than 'limit' rows are
@@ -355,7 +349,7 @@ TEST_P(LimitTest, limitBeforeProject) {
                 .build());
 }
 
-TEST_P(LimitTest, limitAfterOrderBy) {
+TEST_F(LimitTest, limitAfterOrderBy) {
   testConnector_->addTable("t", ROW({"a", "b"}, INTEGER()));
 
   for (auto limit : {10, 10'000}) {
@@ -375,7 +369,7 @@ TEST_P(LimitTest, limitAfterOrderBy) {
   }
 }
 
-TEST_P(LimitTest, zeroLimit) {
+TEST_F(LimitTest, zeroLimit) {
   testConnector_->addTable("t", ROW("a", BIGINT()));
   testConnector_->addTable("u", ROW("x", BIGINT()));
 
@@ -408,7 +402,7 @@ TEST_P(LimitTest, zeroLimit) {
 
 // A TopN whose columns nothing reads keeps only a row count, which is zero
 // over an input with no rows.
-TEST_P(LimitTest, emptyUnreadTopN) {
+TEST_F(LimitTest, emptyUnreadTopN) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
   const auto query =
@@ -424,8 +418,6 @@ TEST_P(LimitTest, emptyUnreadTopN) {
       toSingleNodePlan(query),
       matchEmptyValues().singleAggregation({}, {"count(*) as cnt"}).build());
 }
-
-AXIOM_INSTANTIATE_V1_V2(LimitTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer

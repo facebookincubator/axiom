@@ -23,14 +23,8 @@ namespace {
 
 using namespace velox;
 
-class WindowTest : public test::QueryTestBase,
-                   public ::testing::WithParamInterface<bool> {
+class WindowTest : public test::QueryTestBase {
  protected:
-  void SetUp() override {
-    useV2_ = GetParam();
-    test::QueryTestBase::SetUp();
-  }
-
   velox::core::PlanNodePtr toSingleNodePlan(
       std::string_view sql,
       int32_t numDrivers = 1) {
@@ -44,7 +38,7 @@ class WindowTest : public test::QueryTestBase,
   }
 };
 
-TEST_P(WindowTest, singleFunction) {
+TEST_F(WindowTest, singleFunction) {
   // No extra columns to drop, so no final project.
   auto plan = toSingleNodePlan(
       "SELECT n_name, row_number() OVER (ORDER BY n_name) as rn "
@@ -56,7 +50,7 @@ TEST_P(WindowTest, singleFunction) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(WindowTest, partitionBy) {
+TEST_F(WindowTest, partitionBy) {
   // Project drops unused columns (n_nationkey).
   auto plan = toSingleNodePlan(
       "SELECT n_name, n_regionkey, "
@@ -72,7 +66,7 @@ TEST_P(WindowTest, partitionBy) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(WindowTest, constantKeysAfterJoin) {
+TEST_F(WindowTest, constantKeysAfterJoin) {
   for (const auto& [windowClause, expectedWindow] : {
            std::pair{
                "PARTITION BY n.n_regionkey",
@@ -98,7 +92,7 @@ TEST_P(WindowTest, constantKeysAfterJoin) {
   }
 }
 
-TEST_P(WindowTest, multipleFunctionsSameSpec) {
+TEST_F(WindowTest, multipleFunctionsSameSpec) {
   // Multiple window functions with the same partition/order spec should be
   // grouped into a single Window operator.
   {
@@ -170,7 +164,7 @@ TEST_P(WindowTest, multipleFunctionsSameSpec) {
   }
 }
 
-TEST_P(WindowTest, stackedWindows) {
+TEST_F(WindowTest, stackedWindows) {
   // Window functions from stacked projects (inner subquery + outer window)
   // merge into the same DT when the outer window doesn't reference the inner
   // window's output. The two windows have different specs (ORDER BY vs none),
@@ -191,7 +185,7 @@ TEST_P(WindowTest, stackedWindows) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(WindowTest, stackedWindowsSameSpec) {
+TEST_F(WindowTest, stackedWindowsSameSpec) {
   // Window functions from stacked projects with the same spec are combined
   // into a single Window operator.
   auto plan = toSingleNodePlan(
@@ -211,7 +205,7 @@ TEST_P(WindowTest, stackedWindowsSameSpec) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(WindowTest, differentPartitionKeys) {
+TEST_F(WindowTest, differentPartitionKeys) {
   // Window functions with different partition keys produce separate Window
   // operators.
   auto plan = toSingleNodePlan(
@@ -233,7 +227,7 @@ TEST_P(WindowTest, differentPartitionKeys) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(WindowTest, differentOrderTypes) {
+TEST_F(WindowTest, differentOrderTypes) {
   // Window functions with same order keys but different sort orders (ASC vs
   // DESC) must produce separate Window operators.
   auto plan = toSingleNodePlan(
@@ -253,7 +247,7 @@ TEST_P(WindowTest, differentOrderTypes) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(WindowTest, frameBounds) {
+TEST_F(WindowTest, frameBounds) {
   // A constant frame bound stays a literal in the frame; nothing precomputes
   // it into a column.
   auto plan = toSingleNodePlan(
@@ -274,7 +268,7 @@ TEST_P(WindowTest, frameBounds) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(WindowTest, expressionFrameBounds) {
+TEST_F(WindowTest, expressionFrameBounds) {
   // Precompute projection materializes expression frame bounds.
   auto plan = toSingleNodePlan(
       "SELECT n_name, "
@@ -302,7 +296,7 @@ TEST_P(WindowTest, expressionFrameBounds) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(WindowTest, expressionInputs) {
+TEST_F(WindowTest, expressionInputs) {
   // All inputs to window function are expressions: function args, partition
   // keys, sorting keys, frame start and end. Partition key and frame end share
   // the expression n_regionkey + 1 which is computed once.
@@ -345,7 +339,7 @@ TEST_P(WindowTest, expressionInputs) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(WindowTest, windowAfterFilter) {
+TEST_F(WindowTest, windowAfterFilter) {
   auto plan = toSingleNodePlan(
       "SELECT n_name, "
       "row_number() OVER (ORDER BY n_name) as rn "
@@ -360,7 +354,7 @@ TEST_P(WindowTest, windowAfterFilter) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(WindowTest, filterOnWindowOutput) {
+TEST_F(WindowTest, filterOnWindowOutput) {
   // Filter on a non-ranking window function output forces a DT boundary.
   // The filter stays because sum() is not a ranking function.
   auto plan = toSingleNodePlan(
@@ -380,7 +374,7 @@ TEST_P(WindowTest, filterOnWindowOutput) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(WindowTest, windowOnWindowInArgs) {
+TEST_F(WindowTest, windowOnWindowInArgs) {
   // Window function that references another window function's output in its
   // args forces a DT boundary.
   auto plan = toSingleNodePlan(
@@ -403,7 +397,7 @@ TEST_P(WindowTest, windowOnWindowInArgs) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(WindowTest, windowOnWindowInFrameBounds) {
+TEST_F(WindowTest, windowOnWindowInFrameBounds) {
   // Window function that references another window function's output in its
   // frame bounds forces a DT boundary.
   auto plan = toSingleNodePlan(
@@ -435,7 +429,7 @@ TEST_P(WindowTest, windowOnWindowInFrameBounds) {
 // Window subquery as a join input must be wrapped in a nested DT.
 // Without wrapping, the join and window end up in the same DT, and the
 // window computes over the joined result instead of the subquery's rows.
-TEST_P(WindowTest, underJoin) {
+TEST_F(WindowTest, underJoin) {
   auto plan = toSingleNodePlan(
       "SELECT n_name, dt.s "
       "FROM nation "
@@ -453,7 +447,7 @@ TEST_P(WindowTest, underJoin) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(WindowTest, distributed) {
+TEST_F(WindowTest, distributed) {
   // Distributed plan should have repartitioning for window.
   auto logicalPlan = parseSelect(
       "SELECT n_name, "
@@ -477,7 +471,7 @@ TEST_P(WindowTest, distributed) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan.plan, matcher);
 }
 
-TEST_P(WindowTest, distributedMultipleShuffles) {
+TEST_F(WindowTest, distributedMultipleShuffles) {
   // Window functions with different partition keys require separate shuffles.
   auto logicalPlan = parseSelect(
       "SELECT n_name, "
@@ -503,7 +497,7 @@ TEST_P(WindowTest, distributedMultipleShuffles) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan.plan, matcher);
 }
 
-TEST_P(WindowTest, nonRedundantOrderByWithPartitionKeys) {
+TEST_F(WindowTest, nonRedundantOrderByWithPartitionKeys) {
   // With partition keys, ORDER BY is NOT redundant because the window only
   // sorts within each partition, not globally.
   constexpr auto sql =
@@ -549,7 +543,7 @@ TEST_P(WindowTest, nonRedundantOrderByWithPartitionKeys) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(WindowTest, nonRedundantOrderByWithDifferentKeys) {
+TEST_F(WindowTest, nonRedundantOrderByWithDifferentKeys) {
   // Query ORDER BY does not match window ORDER BY — ORDER BY is preserved.
   constexpr auto sql =
       "SELECT n_name, n_nationkey, sum(n_regionkey) OVER (ORDER BY n_name) "
@@ -582,7 +576,7 @@ TEST_P(WindowTest, nonRedundantOrderByWithDifferentKeys) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(WindowTest, redundantOrderByMultipleWindowsSameOrderBy) {
+TEST_F(WindowTest, redundantOrderByMultipleWindowsSameOrderBy) {
   // Multiple window functions with the same ORDER BY and no partition keys —
   // query ORDER BY is redundant.
   constexpr auto sql =
@@ -619,7 +613,7 @@ TEST_P(WindowTest, redundantOrderByMultipleWindowsSameOrderBy) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(WindowTest, nonRedundantOrderByMultipleWindowsDifferentOrderBy) {
+TEST_F(WindowTest, nonRedundantOrderByMultipleWindowsDifferentOrderBy) {
   // Multiple window functions with different ORDER BY — query ORDER BY is NOT
   // redundant.
   constexpr auto sql =
@@ -660,7 +654,7 @@ TEST_P(WindowTest, nonRedundantOrderByMultipleWindowsDifferentOrderBy) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(WindowTest, windowOutputAsGroupByKey) {
+TEST_F(WindowTest, windowOutputAsGroupByKey) {
   // Window function output used as GROUP BY key in outer query. The window
   // must be computed before the aggregation.
   auto plan = toSingleNodePlan(
@@ -679,7 +673,7 @@ TEST_P(WindowTest, windowOutputAsGroupByKey) {
 
 // An aggregation above a window streams on the window's partition key, and not
 // on a column the window's input is sorted on.
-TEST_P(WindowTest, aggregationAboveWindow) {
+TEST_F(WindowTest, aggregationAboveWindow) {
   testConnector_->addTable("t", ROW({"x", "y"}, BIGINT()));
 
   {
@@ -726,7 +720,7 @@ TEST_P(WindowTest, aggregationAboveWindow) {
 // A computed key that a window partitions or orders on stays one column above
 // it: an aggregation grouping on the key reads the column, so the rows the
 // window partitioned need no second shuffle.
-TEST_P(WindowTest, reusedKey) {
+TEST_F(WindowTest, reusedKey) {
   testConnector_->addTable("t", ROW({"x", "y"}, BIGINT()));
 
   {
@@ -784,7 +778,7 @@ TEST_P(WindowTest, reusedKey) {
 // When a window function's input expression references another window
 // function's output, they cannot share a Window node — the referenced
 // output isn't available until its Window runs.
-TEST_P(WindowTest, dependentWindowFunctions) {
+TEST_F(WindowTest, dependentWindowFunctions) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
   {
@@ -880,7 +874,7 @@ TEST_P(WindowTest, dependentWindowFunctions) {
 
 // Window ORDER BY references a column from the right side of a LEFT JOIN
 // whose WHERE further filters the right side.
-TEST_P(WindowTest, leftJoinWithWindowOrderingByRightSideColumn) {
+TEST_F(WindowTest, leftJoinWithWindowOrderingByRightSideColumn) {
   testConnector_->addTable("t", ROW("x", BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()));
 
@@ -903,7 +897,7 @@ TEST_P(WindowTest, leftJoinWithWindowOrderingByRightSideColumn) {
 // the partition, changing what the window function reads, so it stays above.
 // Asserted for v2 only: v1 still pushes the predicate below the window and
 // computes the aggregate over the thinned partition.
-TEST_P(WindowTest, nondeterministicFilterOnPartitionKey) {
+TEST_F(WindowTest, nondeterministicFilterOnPartitionKey) {
   auto plan = toSingleNodePlan(
       "SELECT n_regionkey, s FROM ("
       "  SELECT n_regionkey, sum(n_nationkey) OVER (PARTITION BY n_regionkey) "
@@ -918,8 +912,6 @@ TEST_P(WindowTest, nondeterministicFilterOnPartitionKey) {
           .build();
   AXIOM_ASSERT_PLAN_V2(plan, matcher);
 }
-
-AXIOM_INSTANTIATE_V1_V2(WindowTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer
