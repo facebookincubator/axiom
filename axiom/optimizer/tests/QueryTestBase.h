@@ -649,11 +649,11 @@ inline auto in(
         << _axiom_plan_->toString(true);             \
   }
 
-// Asserts the plan shape under v1 only, for suites that dual-run before their
-// v2 shapes are pinned: under v2 the query still has to plan, which the call
+// Asserts the plan shape under v1 only. An existing pin marks an open v2 gap;
+// do not add new ones. Under v2 the query still has to plan, which the call
 // producing `plan` verifies, but its shape is not compared. Reads `useV2_`
-// from the fixture. Replace with `AXIOM_ASSERT_PLAN` once the v2 expectation
-// is written.
+// from the fixture. The fix that closes the gap replaces the pin with
+// `AXIOM_ASSERT_PLAN` or `AXIOM_ASSERT_PLAN_V2`.
 #define AXIOM_ASSERT_PLAN_V1(plan, matcher)       \
   {                                               \
     auto _axiom_plan_ = (plan);                   \
@@ -673,11 +673,10 @@ inline auto in(
     }                                                   \
   }
 
-// Asserts the plan shape under v2 only. Use this in new tests of a suite that
-// runs under both optimizers: v1 is on its way out, so v2 is the shape worth
-// pinning. Under v1 the query still has to plan, which the call producing
-// `plan` verifies, but its shape is not compared. Reads `useV2_` from the
-// fixture.
+// Asserts the plan shape under v2 only, in a suite that runs under both
+// optimizers, for a query whose v1 plan differs. Under v1 the query still has
+// to plan, which the call producing `plan` verifies, but its shape is not
+// compared. Reads `useV2_` from the fixture.
 #define AXIOM_ASSERT_PLAN_V2(plan, matcher)       \
   {                                               \
     auto _axiom_plan_ = (plan);                   \
