@@ -518,12 +518,6 @@ TEST_F(WriteTest, insertSql) {
 // INSERT into a bucketed table where the column feeding the bucket column is
 // named differently from the target column.
 TEST_F(WriteTest, insertBucketedSql) {
-  // V1 does not merge the write statistics of an unpartitioned table into one
-  // row.
-  if (!useV2_) {
-    return;
-  }
-
   SCOPE_EXIT {
     dropTableIfExists("test");
   };
@@ -866,12 +860,11 @@ const velox::core::PlanNodePtr nodeAt(
 
 // Verify that distributed plan has exchange before table write and
 // tableWriteMerge after. The coordinator gets a kFinal merge after the
-// gather exchange. 'bucketedScan' is whether the scan reads one bucket group
-// at a time.
-void verifyPartitionedWrite(const MultiFragmentPlan& plan, bool bucketedScan) {
+// gather exchange.
+void verifyPartitionedWrite(const MultiFragmentPlan& plan) {
   auto matcher = core::PlanMatcherBuilder()
                      .tableScan()
-                     .bucketed(bucketedScan)
+                     .notBucketed()
                      .project()
                      .shuffle()
                      .localPartition()
@@ -916,10 +909,10 @@ TEST_F(WriteTest, ctasValuesNoMerge) {
   runCtas(
       "CREATE TABLE test(a, b, c) AS SELECT 1, 0.123, 'foo'",
       1,
-      [this](const auto& plan) {
+      [](const auto& plan) {
         ASSERT_EQ(1, plan.stages().size());
 
-        auto matcher = matchValues().projectIf(!useV2_).tableWrite().build();
+        auto matcher = matchValues().tableWrite().build();
         AXIOM_ASSERT_PLAN(nodeAt(plan, 0), matcher);
       },
       {.maxRemotePartitions = 4, .maxLocalPartitions = 4});
@@ -967,9 +960,7 @@ TEST_F(WriteTest, ctasBucketedSql) {
       "CREATE TABLE test WITH (bucket_count = 8, bucketed_by = ARRAY['key']) AS "
       "SELECT rand() as key, l_orderkey, l_partkey, l_linenumber FROM lineitem",
       600'572,
-      [](const auto& plan) {
-        verifyPartitionedWrite(plan, /*bucketedScan=*/false);
-      });
+      [](const auto& plan) { verifyPartitionedWrite(plan); });
 
   verifyPartitionedLayout(getLayout("test"), "key", 8);
 
@@ -1000,9 +991,7 @@ TEST_F(WriteTest, ctasBucketedSql) {
       "CREATE TABLE fewer WITH (bucket_count = 2, bucketed_by = ARRAY['key']) AS "
       "SELECT key, l_orderkey, l_linenumber + 1 as x FROM test",
       600'572,
-      [this](const auto& plan) {
-        verifyPartitionedWrite(plan, /*bucketedScan=*/!useV2_);
-      });
+      [](const auto& plan) { verifyPartitionedWrite(plan); });
 
   verifyPartitionedLayout(getLayout("fewer"), "key", 2);
 }
@@ -1069,9 +1058,7 @@ TEST_F(WriteTest, ctasBucketedAndSorted) {
       "CREATE TABLE test WITH (bucket_count = 16, bucketed_by = ARRAY['n_nationkey'], sorted_by = ARRAY['n_name']) AS "
       "SELECT n_nationkey, n_name, 'bar' as y FROM nation",
       25,
-      [](const auto& plan) {
-        verifyPartitionedWrite(plan, /*bucketedScan=*/false);
-      });
+      [](const auto& plan) { verifyPartitionedWrite(plan); });
 
   verifyPartitionedLayout(getLayout("test"), "n_nationkey", 16, "n_name");
 }

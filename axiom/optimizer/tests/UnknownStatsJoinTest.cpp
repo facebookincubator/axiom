@@ -43,7 +43,7 @@ TEST_F(UnknownStatsJoinTest, automaticFallback) {
        }) {
     const auto query = fmt::format("SELECT count(*) FROM {}", from);
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan(query),
         matchScan("t")
             .hashJoinInner(matchScan(innerBuild))
@@ -70,14 +70,14 @@ TEST_F(UnknownStatsJoinTest, broadcastEquiJoin) {
     SCOPED_TRACE(query);
 
     const auto logicalPlan = parseSelect(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .hashJoin(matchScan("u"), joinType)
             .singleAggregation({}, {"count(*)"})
             .build());
 
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(logicalPlan).plan,
         matchScan("t")
             .hashJoin(matchScan("u").broadcast(), joinType)
@@ -93,13 +93,13 @@ TEST_F(UnknownStatsJoinTest, broadcastEquiJoin) {
     SCOPED_TRACE(query);
 
     const auto logicalPlan = parseSelect(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .hashJoinRight(matchScan("u"))
             .singleAggregation({}, {"count(*)"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(logicalPlan).plan,
         matchScan("t")
             .shuffle({"t_k"})
@@ -121,14 +121,14 @@ TEST_F(UnknownStatsJoinTest, broadcastEquiJoin) {
     SCOPED_TRACE(query);
 
     const auto logicalPlan = parseSelect(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .hashJoin(matchScan("u"), joinType, {.nullAware = false})
             .singleAggregation({}, {"count(*)"})
             .build());
 
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(logicalPlan).plan,
         matchScan("t")
             .hashJoin(
@@ -140,7 +140,7 @@ TEST_F(UnknownStatsJoinTest, broadcastEquiJoin) {
   {
     const auto plan =
         parseSelect("SELECT t_k FROM t WHERE t_k NOT IN (SELECT u_k FROM u)");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(plan),
         matchScan("t")
             .hashJoin(
@@ -148,7 +148,7 @@ TEST_F(UnknownStatsJoinTest, broadcastEquiJoin) {
                 core::JoinType::kAnti,
                 {.nullAware = true, .keys = {{"t_k = u_k"}}})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(plan).plan,
         matchScan("t")
             .hashJoin(
@@ -166,13 +166,13 @@ TEST_F(UnknownStatsJoinTest, broadcastEquiJoin) {
     optimizerOptions_.broadcastSizeLimit = broadcastSizeLimit;
     const auto logicalPlan =
         parseSelect("SELECT count(*) FROM u JOIN t ON t_k = u_k");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .hashJoinInner(matchScan("u"))
             .singleAggregation({}, {"count(*)"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(logicalPlan).plan,
         matchScan("t")
             .shuffle({"t_k"})
@@ -196,14 +196,14 @@ TEST_F(UnknownStatsJoinTest, partitionedBuildDistribution) {
         "JOIN (SELECT u_k FROM u GROUP BY u_k) ON t_k = u_k";
     SCOPED_TRACE(query);
     const auto logicalPlan = parseSelect(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .hashJoinInner(matchScan("u").singleAggregation({"u_k"}, {}))
             .singleAggregation({}, {"count(*)"})
             .build());
 
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(logicalPlan).plan,
         matchScan("t")
             .hashJoinInner(matchScan("u")
@@ -222,14 +222,14 @@ TEST_F(UnknownStatsJoinTest, partitionedBuildDistribution) {
         "JOIN (SELECT u_k FROM u GROUP BY u_k) ON v_k = u_k";
     SCOPED_TRACE(query);
     const auto logicalPlan = parseSelect(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("v")
             .hashJoinInner(matchScan("u").singleAggregation({"u_k"}, {}))
             .singleAggregation({}, {"count(*)"})
             .build());
 
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(logicalPlan).plan,
         matchScan("v")
             .shuffle({"v_k"})
@@ -253,7 +253,7 @@ TEST_F(UnknownStatsJoinTest, broadcastThetaJoin) {
 
   const auto writtenRightJoinPlan =
       parseSelect("SELECT count(t_k + u_k) FROM t RIGHT JOIN u ON t_k < u_k");
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(writtenRightJoinPlan),
       matchScan("t")
           .nestedLoopJoinRight(matchScan("u"), "t_k < u_k")
@@ -266,14 +266,14 @@ TEST_F(UnknownStatsJoinTest, broadcastThetaJoin) {
     optimizerOptions_.broadcastSizeLimit = broadcastSizeLimit;
     const auto logicalPlan =
         parseSelect("SELECT count(t_k + u_k) FROM u CROSS JOIN t");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .nestedLoopJoin(matchScan("u"))
             .project({"u_k + t_k as sum"})
             .singleAggregation({}, {"count(sum)"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(logicalPlan).plan,
         matchScan("t")
             .nestedLoopJoin(matchScan("u").broadcast())
@@ -283,14 +283,14 @@ TEST_F(UnknownStatsJoinTest, broadcastThetaJoin) {
 
     const auto swappedRightJoinPlan =
         parseSelect("SELECT count(t_k + u_k) FROM u RIGHT JOIN t ON u_k < t_k");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(swappedRightJoinPlan),
         matchScan("t")
             .nestedLoopJoinLeft(matchScan("u"), "u_k < t_k")
             .project({"t_k + u_k as sum"})
             .singleAggregation({}, {"count(sum)"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(swappedRightJoinPlan).plan,
         matchScan("t")
             .nestedLoopJoinLeft(matchScan("u").broadcast(), "u_k < t_k")
@@ -331,8 +331,8 @@ TEST_F(UnknownStatsJoinTest, twoJoins) {
 
   // 'v' has no key NDV. The inner join is still cost-ordered and builds the
   // smaller 'u'.
-  AXIOM_ASSERT_PLAN_V2(plan(query), matchPlan());
-  AXIOM_ASSERT_PLAN_V2(plan(altQuery), matchPlan());
+  AXIOM_ASSERT_PLAN(plan(query), matchPlan());
+  AXIOM_ASSERT_PLAN(plan(altQuery), matchPlan());
 }
 
 // When one input has no point estimate, the join keeps its written orientation:
@@ -360,7 +360,7 @@ TEST_F(UnknownStatsJoinTest, unknownCardinality) {
            std::tuple{"SELECT count(*) FROM t JOIN u ON t.k = u.k", "t", "u"},
        }) {
     SCOPED_TRACE(sql);
-    AXIOM_ASSERT_PLAN_V2(plan(sql), matchJoin(probe, build));
+    AXIOM_ASSERT_PLAN(plan(sql), matchJoin(probe, build));
   }
 
   // Limit gives the unknown input an upper bound but no point estimate.
@@ -368,7 +368,7 @@ TEST_F(UnknownStatsJoinTest, unknownCardinality) {
       "SELECT count(*) FROM t "
       "JOIN (SELECT * FROM u LIMIT 10000000) s ON t.k = s.k";
   SCOPED_TRACE(query);
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan(query),
       matchScan("t")
           .hashJoinInner(matchScan("u").finalLimit(0, 10'000'000))
@@ -446,7 +446,7 @@ TEST_F(UnknownStatsJoinTest, crossJoinFallback) {
     SCOPED_TRACE(query);
 
     optimizerOptions_.syntacticJoinOrder = false;
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan(query),
         matchScan("t")
             .hashJoinInner(matchScan("v"))
@@ -457,7 +457,7 @@ TEST_F(UnknownStatsJoinTest, crossJoinFallback) {
             .build());
 
     optimizerOptions_.syntacticJoinOrder = true;
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan(query),
         matchScan("t")
             .nestedLoopJoin(matchScan("u"))
@@ -476,7 +476,7 @@ TEST_F(UnknownStatsJoinTest, crossJoinFallback) {
     SCOPED_TRACE(query);
 
     optimizerOptions_.syntacticJoinOrder = false;
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query), /*numDrivers=*/4),
         matchScan("t")
             .partialAggregation({"k"}, {"count(*) as n"})
@@ -490,7 +490,7 @@ TEST_F(UnknownStatsJoinTest, crossJoinFallback) {
             .build());
 
     optimizerOptions_.syntacticJoinOrder = true;
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query), /*numDrivers=*/4),
         matchScan("t")
             .partialAggregation({"k"}, {"count(*) as n"})

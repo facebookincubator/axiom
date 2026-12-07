@@ -104,10 +104,6 @@ TEST_F(TestConnectorQueryTest, selectFiltered) {
 // The two sides of a self-join are separate table references, so their scans
 // carry different IDs.
 TEST_F(TestConnectorQueryTest, tableReferenceId) {
-  if (!useV2_) {
-    return;
-  }
-
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
   auto logicalPlan =

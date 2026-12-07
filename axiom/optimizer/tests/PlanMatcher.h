@@ -777,22 +777,12 @@ class PlanMatcherBuilder {
   /// keys).
   PlanMatcherBuilder& localGather();
 
-  /// Matches a local gather only when 'condition' is true; otherwise a no-op.
-  PlanMatcherBuilder& localGatherIf(bool condition) {
-    return condition ? localGather() : *this;
-  }
-
   /// Matches any LocalMerge node.
   PlanMatcherBuilder& localMerge();
 
   /// Matches a LocalMerge and verifies its sort ordering. Each entry is an
   /// ORDER BY expression with optional direction and null ordering.
   PlanMatcherBuilder& localMerge(const std::vector<std::string>& ordering);
-
-  /// Matches a LocalMerge only when 'condition' is true; otherwise a no-op.
-  PlanMatcherBuilder& localMergeIf(bool condition) {
-    return condition ? localMerge() : *this;
-  }
 
   /// Matches any Exchange node.
   [[deprecated("Use shuffle() with AXIOM_ASSERT_DISTRIBUTED_PLAN instead")]]
@@ -934,26 +924,12 @@ class PlanMatcherBuilder {
   /// @param count Maximum number of rows to return.
   PlanMatcherBuilder& finalLimit(int64_t offset, int64_t count);
 
-  /// Adds a final Limit matcher (see finalLimit()) only when 'condition' is
-  /// true; otherwise a no-op.
-  PlanMatcherBuilder&
-  finalLimitIf(bool condition, int64_t offset, int64_t count) {
-    return condition ? finalLimit(offset, count) : *this;
-  }
-
   /// Matches the local limit pattern: partialLimit(0, offset + count) →
   /// localPartition → finalLimit(offset, count). Used when data is already on a
   /// single node and no gather is needed.
   /// @param offset Number of rows to skip.
   /// @param count Maximum number of rows to return.
   PlanMatcherBuilder& localLimit(int64_t offset, int64_t count);
-
-  /// Matches the local limit pattern only when 'condition' is true; otherwise
-  /// a no-op.
-  PlanMatcherBuilder&
-  localLimitIf(bool condition, int64_t offset, int64_t count) {
-    return condition ? localLimit(offset, count) : *this;
-  }
 
   /// Matches the distributed limit pattern: localLimit(0, offset + count) →
   /// gather → finalLimit(offset, count).
@@ -988,14 +964,6 @@ class PlanMatcherBuilder {
   /// Matches a partial OrderBy node with the specified ordering: each driver
   /// sorts its own rows. 'ordering' is parsed as in orderBy(ordering).
   PlanMatcherBuilder& partialOrderBy(const std::vector<std::string>& ordering);
-
-  /// Adds an OrderBy matcher (see orderBy()) only when 'condition' is true;
-  /// otherwise a no-op.
-  PlanMatcherBuilder& orderByIf(
-      bool condition,
-      const std::vector<std::string>& ordering) {
-    return condition ? orderBy(ordering) : *this;
-  }
 
   /// Matches any TableWrite node.
   PlanMatcherBuilder& tableWrite();

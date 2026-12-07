@@ -143,15 +143,7 @@ TEST_F(RemoteOutputTest, repeatedOutputName) {
     if (remoteOutput) {
       builder.project({"a as x", "b as x"}).partitionedOutputSingle();
     } else {
-      if (useV2_) {
-        builder.gather().project({"a as x", "b as x"});
-      } else {
-        // TODO: v1 renames the two columns to unique names below the gather and
-        // shuffles both, then assigns the colliding name above. It could
-        // instead shuffle the columns unchanged and assign the output names
-        // above, like v2.
-        builder.project().gather().project();
-      }
+      builder.gather().project({"a as x", "b as x"});
     }
 
     AXIOM_ASSERT_DISTRIBUTED_PLAN(plan.plan, builder.build());
@@ -175,14 +167,7 @@ TEST_F(RemoteOutputTest, sameColumnTwice) {
     if (remoteOutput) {
       builder.project({"a", "a"}).partitionedOutputSingle();
     } else {
-      if (useV2_) {
-        builder.gather().project({"a", "a"});
-      } else {
-        // TODO: v1 shuffles the same column twice (renamed to unique names)
-        // instead of shuffling it once and duplicating it above the gather,
-        // like v2.
-        builder.project().gather().project();
-      }
+      builder.gather().project({"a", "a"});
     }
 
     AXIOM_ASSERT_DISTRIBUTED_PLAN(plan.plan, builder.build());
@@ -207,11 +192,9 @@ TEST_F(RemoteOutputTest, tableWrite) {
          .remoteOutput = remoteOutput});
 
     auto builder = matchScan("t").tableWrite().localGather().tableWriteMerge();
-    // v2 always runs the final TableWriteMerge on a separate coordinator
-    // fragment fed by a shuffle. v1 does the same unless it collocates the
-    // whole write in a single fragment, which it does when remote output caps
-    // that fragment with a PartitionedOutput.
-    builder.shuffleIf(useV2_ || !remoteOutput).tableWriteMerge();
+    // The final TableWriteMerge runs on a separate coordinator fragment fed by
+    // a shuffle.
+    builder.shuffle().tableWriteMerge();
 
     // With remote output the output fragment's root is capped by a single
     // PartitionedOutputNode so the written-row count can be consumed remotely.
