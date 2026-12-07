@@ -26,14 +26,8 @@ using namespace facebook::velox;
 
 // A table that can only be read by key is reachable only through an index
 // lookup. These tests cover the planning and lowering of that shape.
-class IndexLookupJoinTest : public QueryTestBase,
-                            public testing::WithParamInterface<bool> {
+class IndexLookupJoinTest : public QueryTestBase {
  protected:
-  void SetUp() override {
-    useV2_ = GetParam();
-    QueryTestBase::SetUp();
-  }
-
   void configureTestConnector() override {
     testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
     testConnector_->addTable("u", ROW("x", BIGINT()));
@@ -48,7 +42,7 @@ class IndexLookupJoinTest : public QueryTestBase,
 };
 
 // A lookup-only table is joined by key rather than scanned and hash-joined.
-TEST_P(IndexLookupJoinTest, indexLookup) {
+TEST_F(IndexLookupJoinTest, indexLookup) {
   const auto sql = "SELECT * FROM t JOIN lookup ON t.a = lookup.k1";
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(parseSelect(sql)),
@@ -59,7 +53,7 @@ TEST_P(IndexLookupJoinTest, indexLookup) {
           .build());
 }
 
-TEST_P(IndexLookupJoinTest, lookupOnLeft) {
+TEST_F(IndexLookupJoinTest, lookupOnLeft) {
   if (!useV2_) {
     return;
   }
@@ -74,7 +68,7 @@ TEST_P(IndexLookupJoinTest, lookupOnLeft) {
           .build());
 }
 
-TEST_P(IndexLookupJoinTest, leftJoin) {
+TEST_F(IndexLookupJoinTest, leftJoin) {
   if (!useV2_) {
     return;
   }
@@ -88,7 +82,7 @@ TEST_P(IndexLookupJoinTest, leftJoin) {
           .build());
 }
 
-TEST_P(IndexLookupJoinTest, multiKey) {
+TEST_F(IndexLookupJoinTest, multiKey) {
   if (!useV2_) {
     return;
   }
@@ -104,7 +98,7 @@ TEST_P(IndexLookupJoinTest, multiKey) {
           .build());
 }
 
-TEST_P(IndexLookupJoinTest, residualFilter) {
+TEST_F(IndexLookupJoinTest, residualFilter) {
   if (!useV2_) {
     return;
   }
@@ -141,7 +135,7 @@ TEST_P(IndexLookupJoinTest, residualFilter) {
   }
 }
 
-TEST_P(IndexLookupJoinTest, prefixCoverage) {
+TEST_F(IndexLookupJoinTest, prefixCoverage) {
   if (!useV2_) {
     return;
   }
@@ -152,7 +146,7 @@ TEST_P(IndexLookupJoinTest, prefixCoverage) {
       "Lookup equality keys must cover an index prefix");
 }
 
-TEST_P(IndexLookupJoinTest, duplicateLookupKey) {
+TEST_F(IndexLookupJoinTest, duplicateLookupKey) {
   if (!useV2_) {
     return;
   }
@@ -185,7 +179,7 @@ TEST_P(IndexLookupJoinTest, duplicateLookupKey) {
   }
 }
 
-TEST_P(IndexLookupJoinTest, partitionedLookupUnsupported) {
+TEST_F(IndexLookupJoinTest, partitionedLookupUnsupported) {
   if (!useV2_) {
     return;
   }
@@ -200,7 +194,7 @@ TEST_P(IndexLookupJoinTest, partitionedLookupUnsupported) {
 
 // The join's filter applies a lookup conjunct the connector rejects, so a left
 // join keeps a probe row whose matches all fail the conjunct.
-TEST_P(IndexLookupJoinTest, connectorRejectedFilter) {
+TEST_F(IndexLookupJoinTest, connectorRejectedFilter) {
   if (!useV2_) {
     return;
   }
@@ -253,7 +247,7 @@ TEST_P(IndexLookupJoinTest, connectorRejectedFilter) {
 
 // A filter the probe enforces is not applied to the lookup table: every row the
 // lookup reads has keys equal to a probe row's.
-TEST_P(IndexLookupJoinTest, probeFilters) {
+TEST_F(IndexLookupJoinTest, probeFilters) {
   if (!useV2_) {
     return;
   }
@@ -322,7 +316,7 @@ TEST_P(IndexLookupJoinTest, probeFilters) {
   }
 }
 
-TEST_P(IndexLookupJoinTest, downstreamJoin) {
+TEST_F(IndexLookupJoinTest, downstreamJoin) {
   if (!useV2_) {
     return;
   }
@@ -338,8 +332,6 @@ TEST_P(IndexLookupJoinTest, downstreamJoin) {
           .project({"a", "b", "a as k1", "k2", "v", "b as x"})
           .build());
 }
-
-AXIOM_INSTANTIATE_V1_V2(IndexLookupJoinTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer::test

@@ -33,11 +33,9 @@ namespace lp = facebook::axiom::logical_plan;
 // a connector's createTableHandle for pushdown. This shape is the contract
 // documented on ConnectorMetadata::createTableHandle; connector authors rely on
 // it.
-class ConnectorPushdownTest : public QueryTestBase,
-                              public ::testing::WithParamInterface<bool> {
+class ConnectorPushdownTest : public QueryTestBase {
  protected:
   void SetUp() override {
-    useV2_ = GetParam();
     QueryTestBase::SetUp();
     testConnector_->addTable(
         "t",
@@ -89,7 +87,7 @@ class ConnectorPushdownTest : public QueryTestBase,
 
 // Equality is canonicalized with the column as the first argument, regardless
 // of how the predicate was written.
-TEST_P(ConnectorPushdownTest, equality) {
+TEST_F(ConnectorPushdownTest, equality) {
   expectPushed("a = 5", {"a = 5"});
   expectPushed("5 = a", {"a = 5"});
   expectPushed("s = 'x'", {"s = 'x'"});
@@ -97,7 +95,7 @@ TEST_P(ConnectorPushdownTest, equality) {
 
 // Reversible comparisons also put the column first, flipping the operator when
 // the constant was written on the left.
-TEST_P(ConnectorPushdownTest, comparison) {
+TEST_F(ConnectorPushdownTest, comparison) {
   expectPushed("a < 10", {"a < 10"});
   expectPushed("10 > a", {"a < 10"});
   expectPushed("a > 5", {"a > 5"});
@@ -111,13 +109,13 @@ TEST_P(ConnectorPushdownTest, comparison) {
 // An all-literal IN list is pushed as a deduplicated IN; the multi-value form
 // may be a constant array (as v1 emits) or varargs. A list that dedups to a
 // single value folds to an equality.
-TEST_P(ConnectorPushdownTest, inList) {
+TEST_F(ConnectorPushdownTest, inList) {
   expectPushed("a in (1, 2, 3)", {"a in (1, 2, 3)"});
   expectPushed("a in (5, 5)", {"a = 5"});
 }
 
 // A singleton row-valued IN becomes independently pushable field equalities.
-TEST_P(ConnectorPushdownTest, singleRowIn) {
+TEST_F(ConnectorPushdownTest, singleRowIn) {
   if (!useV2_) {
     return;
   }
@@ -134,7 +132,7 @@ TEST_P(ConnectorPushdownTest, singleRowIn) {
 
 // A multi-row IN exposes the values for each field while retaining the
 // original predicate to preserve correlations between fields.
-TEST_P(ConnectorPushdownTest, multiRowIn) {
+TEST_F(ConnectorPushdownTest, multiRowIn) {
   if (!useV2_) {
     return;
   }
@@ -161,13 +159,13 @@ TEST_P(ConnectorPushdownTest, multiRowIn) {
 
 // Predicates that cannot be combined remain separate, so a connector must
 // handle several predicates on the same column.
-TEST_P(ConnectorPushdownTest, duplicateColumnPredicates) {
+TEST_F(ConnectorPushdownTest, duplicateColumnPredicates) {
   expectPushed("s > 'a' and s < 'z'", {"s > 'a'", "s < 'z'"});
 }
 
 // A top-level conjunction is flattened: each leaf predicate is a separate
 // conjunct, even when nested.
-TEST_P(ConnectorPushdownTest, nestedAndFlattened) {
+TEST_F(ConnectorPushdownTest, nestedAndFlattened) {
   expectPushed(
       "a = 1 and (b = 2 and (c = 3 and s = 'x'))",
       {"a = 1", "b = 2", "c = 3", "s = 'x'"});
@@ -175,7 +173,7 @@ TEST_P(ConnectorPushdownTest, nestedAndFlattened) {
 
 // Derived filters include only columns present in every disjunct. The original
 // OR remains to preserve correlations between columns.
-TEST_P(ConnectorPushdownTest, filtersImpliedByOr) {
+TEST_F(ConnectorPushdownTest, filtersImpliedByOr) {
   if (!useV2_) {
     return;
   }
@@ -273,8 +271,6 @@ TEST_P(ConnectorPushdownTest, filtersImpliedByOr) {
     matchAll(pushedFilters(filter), expected);
   }
 }
-
-AXIOM_INSTANTIATE_V1_V2(ConnectorPushdownTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer::test

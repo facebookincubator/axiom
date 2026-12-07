@@ -27,21 +27,15 @@ namespace {
 using namespace velox;
 namespace lp = facebook::axiom::logical_plan;
 
-// Runs the constant-fold cases under both the v1 and v2 optimizers. The fold
-// lists a table's discrete-predicate (e.g. partition) values and aggregates
-// them instead of reading the table, whether the aggregation is the body of a
-// scalar subquery or stands on its own.
-class SubqueryFoldTest : public test::HiveQueriesTestBase,
-                         public testing::WithParamInterface<bool> {
+// Runs the constant-fold cases. The fold lists a table's discrete-predicate
+// (e.g. partition) values and aggregates them instead of reading the table,
+// whether the aggregation is the body of a scalar subquery or stands on its
+// own.
+class SubqueryFoldTest : public test::HiveQueriesTestBase {
  protected:
   static void SetUpTestCase() {
     test::HiveQueriesTestBase::SetUpTestCase();
     createTpchTables({velox::tpch::Table::TBL_NATION});
-  }
-
-  void SetUp() override {
-    test::HiveQueriesTestBase::SetUp();
-    useV2_ = GetParam();
   }
 
   void TearDown() override {
@@ -65,7 +59,7 @@ class SubqueryFoldTest : public test::HiveQueriesTestBase,
 
 // Folds a scalar aggregate over a TestConnector table's discrete-predicate
 // columns, and declines when a filter references a non-discrete column.
-TEST_P(SubqueryFoldTest, foldable) {
+TEST_F(SubqueryFoldTest, foldable) {
   testConnector_->addTable("t", ROW({"a", "ds"}, {INTEGER(), VARCHAR()}))
       ->setDiscreteValues(
           {"ds"},
@@ -197,7 +191,7 @@ TEST_P(SubqueryFoldTest, foldable) {
 // the aggregated partition key or on another partition key, declining when a
 // non-partition column is filtered, and enforcing the max-partitions session
 // property.
-TEST_P(SubqueryFoldTest, foldableHivePartitions) {
+TEST_F(SubqueryFoldTest, foldableHivePartitions) {
   createPartitionedTable();
 
   // max(ds) folds to the greatest partition value.
@@ -261,7 +255,7 @@ TEST_P(SubqueryFoldTest, foldableHivePartitions) {
 
 // An uncorrelated IN subquery over partition columns becomes an IN list of the
 // partition values its filters select, which prunes the outer scan.
-TEST_P(SubqueryFoldTest, inSubqueryOverPartitions) {
+TEST_F(SubqueryFoldTest, inSubqueryOverPartitions) {
   if (!useV2_) {
     return;
   }
@@ -312,7 +306,7 @@ TEST_P(SubqueryFoldTest, inSubqueryOverPartitions) {
 // A global aggregation reading only partition columns is answered from the
 // partition listing, with no scan. Aggregates that are sensitive to duplicate
 // inputs, and columns that are not partition keys, are not.
-TEST_P(SubqueryFoldTest, foldableAggregationOverPartitions) {
+TEST_F(SubqueryFoldTest, foldableAggregationOverPartitions) {
   createPartitionedTable();
 
   {
@@ -468,8 +462,6 @@ TEST_P(SubqueryFoldTest, foldableAggregationOverPartitions) {
         plan, matchHiveScan("pt").singleAggregation({"ds"}, {}).build());
   }
 }
-
-AXIOM_INSTANTIATE_V1_V2(SubqueryFoldTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer

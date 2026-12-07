@@ -23,16 +23,9 @@ namespace {
 using namespace velox;
 namespace lp = facebook::axiom::logical_plan;
 
-class ValuesTest : public test::QueryTestBase,
-                   public ::testing::WithParamInterface<bool> {
- protected:
-  void SetUp() override {
-    useV2_ = GetParam();
-    test::QueryTestBase::SetUp();
-  }
-};
+class ValuesTest : public test::QueryTestBase {};
 
-TEST_P(ValuesTest, columnPruning) {
+TEST_F(ValuesTest, columnPruning) {
   auto rowVector = makeRowVector(
       {"a", "b", "c"},
       {
@@ -64,7 +57,7 @@ TEST_P(ValuesTest, columnPruning) {
 }
 
 // Tests that value nodes can have complex literal types.
-TEST_P(ValuesTest, complexTypes) {
+TEST_F(ValuesTest, complexTypes) {
   auto rowVector = makeRowVector({
       makeArrayVector<std::string>({{"nation1.0", "nation1.1"}, {"nation2"}}),
       makeMapVectorFromJson<int32_t, int64_t>({"{1: 10, 2: 20}", "{3: 30}"}),
@@ -87,7 +80,7 @@ TEST_P(ValuesTest, complexTypes) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(ValuesTest, expressions) {
+TEST_F(ValuesTest, expressions) {
   lp::PlanBuilder::Context context;
   context.coercer = &velox::TypeCoercer::defaults();
   auto logicalPlan = lp::PlanBuilder(context)
@@ -105,13 +98,11 @@ TEST_P(ValuesTest, expressions) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(ValuesTest, singleExpressionRow) {
+TEST_F(ValuesTest, singleExpressionRow) {
   AXIOM_ASSERT_PLAN_V2(
       toSingleNodePlan(parseSelect("VALUES (1 + 2)")),
       matchValues<int32_t>({{3}}).build());
 }
-
-AXIOM_INSTANTIATE_V1_V2(ValuesTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer

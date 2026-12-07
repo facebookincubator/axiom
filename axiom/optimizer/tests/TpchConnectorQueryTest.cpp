@@ -27,13 +27,11 @@ namespace {
 using namespace facebook::velox;
 namespace lp = facebook::axiom::logical_plan;
 
-class TpchConnectorQueryTest : public QueryTestBase,
-                               public ::testing::WithParamInterface<bool> {
+class TpchConnectorQueryTest : public QueryTestBase {
  protected:
   static constexpr auto kTpchConnectorId = "tpch";
 
   void SetUp() override {
-    useV2_ = GetParam();
     QueryTestBase::SetUp();
     connectors_ = std::make_unique<Connectors>(
         velox::connector::ConnectorRegistry::global(),
@@ -72,7 +70,7 @@ class TpchConnectorQueryTest : public QueryTestBase,
   }
 };
 
-TEST_P(TpchConnectorQueryTest, lambda) {
+TEST_F(TpchConnectorQueryTest, lambda) {
   auto query =
       "SELECT n_regionkey, transform(array_agg(n_nationkey), x -> x * 2) FROM nation "
       "WHERE all_match(sequence(1, n_nationkey), x -> x < 3) "
@@ -85,7 +83,7 @@ TEST_P(TpchConnectorQueryTest, lambda) {
   checkSame(parseSql(query), {expected});
 }
 
-TEST_P(TpchConnectorQueryTest, scaleFactors) {
+TEST_F(TpchConnectorQueryTest, scaleFactors) {
   ASSERT_EQ(15'000, runCountStar("orders"));
   ASSERT_EQ(15'000, runCountStar("tiny.orders"));
   ASSERT_EQ(15'000, runCountStar("tpch.tiny.orders"));
@@ -93,8 +91,6 @@ TEST_P(TpchConnectorQueryTest, scaleFactors) {
   ASSERT_EQ(1'500'000, runCountStar("sf1.orders"));
   ASSERT_EQ(1'500'000, runCountStar("tpch.sf1.orders"));
 }
-
-AXIOM_INSTANTIATE_V1_V2(TpchConnectorQueryTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer::test
