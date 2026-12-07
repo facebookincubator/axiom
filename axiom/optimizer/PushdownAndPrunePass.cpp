@@ -1881,7 +1881,8 @@ class Pushdown : public NodeRewriter<PushdownContext> {
             nullAware,
             node->nullAsValue(),
             std::move(pruned.outputColumns),
-            std::move(pruned.sourceColumns)},
+            std::move(pruned.sourceColumns),
+            node->keyShipping()},
         {rewritten.left,
          std::move(rewritten.leftSubstitutions),
          node->left()->outputColumns()},
@@ -3062,7 +3063,12 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     WorkingTable::forEachRead(
         node->step(), node->name(), [&](const WorkingTable& read) {
           for (size_t i = 0; i < read.outputColumns().size(); ++i) {
-            if (read.outputColumns()[i] == node->step()->outputColumns()[i]) {
+            const auto position =
+                std::ranges::find(
+                    read.stateColumns(), read.presentedColumns()[i]) -
+                read.stateColumns().begin();
+            if (read.outputColumns()[i] ==
+                node->step()->outputColumns()[position]) {
               passedThrough.add(read.outputColumns()[i]);
             }
           }
@@ -3266,33 +3272,57 @@ class Pushdown : public NodeRewriter<PushdownContext> {
 
   NodeCP rewriteWorkingTable(const WorkingTable* node, PushdownContext& context)
       override {
-    return maybeWrapFilter(node, std::move(context.pending));
+    return pruneRead(node, context, [&](const std::vector<size_t>& kept) {
+      auto key = node->key();
+      key.presentedColumns.clear();
+      key.outputColumns.clear();
+      for (size_t i : kept) {
+        key.presentedColumns.push_back(node->presentedColumns()[i]);
+        key.outputColumns.push_back(node->outputColumns()[i]);
+      }
+      return builder().make<WorkingTable>(std::move(key));
+    });
   }
 
-  // A conjunct over the read's columns lands above it. The read keeps the
-  // columns that consumers above it and the conjuncts read.
   NodeCP rewriteInvariantTable(
       const InvariantTable* node,
       PushdownContext& context) override {
-    PlanObjectSet required = context.requiredAbove;
-    required.unionColumns(context.pending);
-    ColumnVector columns;
-    for (ColumnCP column : node->outputColumns()) {
-      if (required.contains(column)) {
-        columns.push_back(column);
+    return pruneRead(node, context, [&](const std::vector<size_t>& kept) {
+      ColumnVector columns;
+      for (size_t i : kept) {
+        columns.push_back(node->outputColumns()[i]);
       }
-    }
-    NodeCP read = columns.size() == node->outputColumns().size()
-        ? node
-        : builder().make<InvariantTable>(
-              {.name = node->name(),
-               .outputColumns = std::move(columns),
-               .partitioning = node->partitioning(),
-               .placement = node->placement()});
-    return maybeWrapFilter(read, std::move(context.pending));
+      return builder().make<InvariantTable>(
+          {.name = node->name(),
+           .outputColumns = std::move(columns),
+           .partitioning = node->partitioning(),
+           .placement = node->placement()});
+    });
   }
 
  private:
+  // Rewrites a read of stored rows, 'node', to keep the output columns that
+  // consumers above it and the pending conjuncts read. The conjuncts land
+  // above it. 'withColumns' builds the read of the kept columns, given their
+  // positions among the node's output columns.
+  template <typename WithColumns>
+  NodeCP pruneRead(
+      NodeCP node,
+      PushdownContext& context,
+      const WithColumns& withColumns) {
+    PlanObjectSet required = context.requiredAbove;
+    required.unionColumns(context.pending);
+    std::vector<size_t> kept;
+    for (size_t i = 0; i < node->outputColumns().size(); ++i) {
+      if (required.contains(node->outputColumns()[i])) {
+        kept.push_back(i);
+      }
+    }
+    NodeCP read =
+        kept.size() == node->outputColumns().size() ? node : withColumns(kept);
+    return maybeWrapFilter(read, std::move(context.pending));
+  }
+
   // Builds a child `PushdownContext` whose required column set is
   // `parent.required` plus the columns referenced by any conjunct in
   // `pending`. Callers augment the result with the node's own column

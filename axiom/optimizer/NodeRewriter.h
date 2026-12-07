@@ -276,17 +276,10 @@ class NodeRewriter {
     if (newLeft == node->left() && newRight == node->right()) {
       return node;
     }
-    return builder_.template make<Join>(
-        {newLeft,
-         newRight,
-         node->joinType(),
-         node->leftKeys(),
-         node->rightKeys(),
-         node->filter(),
-         node->nullAware(),
-         node->nullAsValue(),
-         node->outputColumns(),
-         node->sourceColumns()});
+    auto key = node->key();
+    key.left = newLeft;
+    key.right = newRight;
+    return builder_.template make<Join>(std::move(key));
   }
 
   virtual NodeCP rewriteVectorSearch(

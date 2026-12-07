@@ -87,13 +87,14 @@ class PlanMatcherImpl : public PlanMatcher {
         return MatchResult::failure();
       }
 
-      // Combine symbols from all sources, tracking ambiguous ones.
+      // Combine symbols from all sources. An alias the sources map to
+      // different names is ambiguous.
       for (const auto& [alias, actualName] : result.symbols) {
         auto it = newSymbols.find(alias);
-        if (it != newSymbols.end()) {
-          ambiguousSymbols.insert(alias);
-        } else {
+        if (it == newSymbols.end()) {
           newSymbols[alias] = actualName;
+        } else if (it->second != actualName) {
+          ambiguousSymbols.insert(alias);
         }
       }
     }
@@ -727,6 +728,8 @@ class ProjectMatcher : public PlanMatcherImpl<ProjectNode> {
     SCOPED_TRACE(plan.toString(true, false));
 
     std::unordered_map<std::string, std::string> newSymbols;
+    // Aliases of identity projections, which an explicit alias overrides.
+    std::unordered_map<std::string, std::string> passedSymbols;
 
     if (!expressions_.empty()) {
       EXPECT_EQ(plan.projections().size(), expressions_.size());
@@ -759,12 +762,13 @@ class ProjectMatcher : public PlanMatcherImpl<ProjectNode> {
           field != nullptr && field->isInputColumn()) {
         for (const auto& [alias, childName] : symbols) {
           if (childName == field->name()) {
-            newSymbols[alias] = plan.names()[i];
+            passedSymbols[alias] = plan.names()[i];
           }
         }
       }
     }
 
+    newSymbols.insert(passedSymbols.begin(), passedSymbols.end());
     return MatchResult::success(newSymbols);
   }
 

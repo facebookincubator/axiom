@@ -636,43 +636,54 @@ class PlanBuilder {
       const std::vector<std::string>& unnestAliases);
 
   /// Joins the current plan (left) with the 'right' plan on the given
-  /// condition. Pass a separate PlanBuilder for the right side.
+  /// condition. Pass a separate PlanBuilder for the right side. 'hints' say how
+  /// the join moves rows (see JoinNode).
   PlanBuilder& join(
       const PlanBuilder& right,
       const std::string& condition,
-      JoinType joinType);
+      JoinType joinType,
+      std::vector<std::pair<std::string, std::string>> hints = {});
 
   /// @overload Takes an optional ExprApi condition. Pass std::nullopt for
   /// cross joins.
   PlanBuilder& join(
       const PlanBuilder& right,
       const std::optional<ExprApi>& condition,
-      JoinType joinType);
+      JoinType joinType,
+      std::vector<std::pair<std::string, std::string>> hints = {});
 
   /// Joins the current plan with 'right' on 'condition', as join() with
   /// JoinType::kInner.
   PlanBuilder& innerJoin(
       const PlanBuilder& right,
-      const std::string& condition) {
-    return join(right, condition, JoinType::kInner);
+      const std::string& condition,
+      std::vector<std::pair<std::string, std::string>> hints = {}) {
+    return join(right, condition, JoinType::kInner, std::move(hints));
   }
 
   /// @overload Takes the condition as an expression.
-  PlanBuilder& innerJoin(const PlanBuilder& right, const ExprApi& condition) {
-    return join(right, condition, JoinType::kInner);
+  PlanBuilder& innerJoin(
+      const PlanBuilder& right,
+      const ExprApi& condition,
+      std::vector<std::pair<std::string, std::string>> hints = {}) {
+    return join(right, condition, JoinType::kInner, std::move(hints));
   }
 
   /// Joins the current plan with 'right' on 'condition', as join() with
   /// JoinType::kLeft.
   PlanBuilder& leftJoin(
       const PlanBuilder& right,
-      const std::string& condition) {
-    return join(right, condition, JoinType::kLeft);
+      const std::string& condition,
+      std::vector<std::pair<std::string, std::string>> hints = {}) {
+    return join(right, condition, JoinType::kLeft, std::move(hints));
   }
 
   /// @overload Takes the condition as an expression.
-  PlanBuilder& leftJoin(const PlanBuilder& right, const ExprApi& condition) {
-    return join(right, condition, JoinType::kLeft);
+  PlanBuilder& leftJoin(
+      const PlanBuilder& right,
+      const ExprApi& condition,
+      std::vector<std::pair<std::string, std::string>> hints = {}) {
+    return join(right, condition, JoinType::kLeft, std::move(hints));
   }
 
   /// Lateral (dependent) join: the 'right' plan may reference the left's

@@ -115,7 +115,8 @@ TEST_F(JoinHypergraphTest, connectivity) {
           /*nullAsValue=*/false,
           /*markColumn=*/nullptr,
           /*outputColumns=*/{},
-          /*sourceColumns=*/{}});
+          /*sourceColumns=*/{},
+          /*keyShippingEndpoints=*/{}});
   VELOX_ASSERT_THROW(graph.checkConsistency(), "not connected");
 
   RelationSet cSet;
@@ -134,7 +135,8 @@ TEST_F(JoinHypergraphTest, connectivity) {
           /*nullAsValue=*/false,
           /*markColumn=*/nullptr,
           /*outputColumns=*/{},
-          /*sourceColumns=*/{}});
+          /*sourceColumns=*/{},
+          /*keyShippingEndpoints=*/{}});
   ASSERT_NO_THROW(graph.checkConsistency());
 }
 
@@ -173,7 +175,8 @@ TEST_F(JoinHypergraphTest, inputEquality) {
             /*nullAsValue=*/false,
             /*markColumn=*/nullptr,
             /*outputColumns=*/{},
-            /*sourceColumns=*/{}});
+            /*sourceColumns=*/{},
+            /*keyShippingEndpoints=*/{}});
   };
   addEdge(left, input, leftKey, firstInputKey);
   addEdge(right, input, rightKey, secondInputKey);
@@ -290,7 +293,8 @@ TEST_F(JoinHypergraphTest, connectedViaEligibility) {
           /*nullAsValue=*/false,
           /*markColumn=*/nullptr,
           /*outputColumns=*/{},
-          /*sourceColumns=*/{}});
+          /*sourceColumns=*/{},
+          /*keyShippingEndpoints=*/{}});
 
   RelationSet allRelations{aSet};
   allRelations.unionSet(rightEligibility);

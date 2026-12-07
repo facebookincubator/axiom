@@ -35,6 +35,7 @@ Estimation:
 
 Join enumeration and distributed execution:
 - [Join Enumeration Scaling](docs/JoinEnumerationScaling.md) - How join enumeration scales on same-key join chains, and its greedy fallback
+- [Key-Shipping Join](docs/KeyShippingJoin.md) - A distributed join that sends each worker's distinct keys to the build side and leaves the probe in place
 - [needs v2 update] [Distributed Execution](docs/DistributedExecution.md) - How plans are split into fragments, scheduled, and wired
   - [needs v2 update] [UNION ALL Planning](docs/UnionAllPlanning.md) - Fragment placement for UNION ALL legs
   - [proposal] [Distributed Dynamic Filters](docs/DistributedDynamicFilters.md) - Dynamic filters across fragments

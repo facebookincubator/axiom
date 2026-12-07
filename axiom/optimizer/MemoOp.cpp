@@ -30,6 +30,7 @@ const folly::F14FastMap<MemoOpKind, std::string_view>& memoOpKindNames() {
       {MemoOpKind::kJoin, "Join"},
       {MemoOpKind::kUnnest, "Unnest"},
       {MemoOpKind::kExchange, "Exchange"},
+      {MemoOpKind::kKeyShippingJoin, "KeyShippingJoin"},
   };
   return kNames;
 }
@@ -60,7 +61,30 @@ JoinOp::JoinOp(
     std::vector<size_t> keyEdges,
     std::vector<size_t> filterEdges,
     Partitioning outputPartitioning)
-    : MemoOp{cost, MemoOpKind::kJoin, std::move(outputPartitioning)},
+    : JoinOp{
+          MemoOpKind::kJoin,
+          cost,
+          leftChild,
+          rightChild,
+          edge,
+          type,
+          reversedAnti,
+          std::move(keyEdges),
+          std::move(filterEdges),
+          std::move(outputPartitioning)} {}
+
+JoinOp::JoinOp(
+    MemoOpKind kind,
+    Cost cost,
+    MemoOpCP leftChild,
+    MemoOpCP rightChild,
+    size_t edge,
+    velox::core::JoinType type,
+    bool reversedAnti,
+    std::vector<size_t> keyEdges,
+    std::vector<size_t> filterEdges,
+    Partitioning outputPartitioning)
+    : MemoOp{cost, kind, std::move(outputPartitioning)},
       left{leftChild},
       right{rightChild},
       edgeIndex{edge},
@@ -69,6 +93,46 @@ JoinOp::JoinOp(
       keyEdges{std::move(keyEdges)},
       filterEdges{std::move(filterEdges)},
       cover_{combinedCover(leftChild, rightChild)} {}
+
+KeyShippingJoinOp::KeyShippingJoinOp(
+    Cost cost,
+    MemoOpCP probe,
+    MemoOpCP build,
+    size_t edge,
+    velox::core::JoinType type,
+    std::vector<uint32_t> keyPositions,
+    uint32_t returnPosition,
+    ExprVector buildKeys,
+    int32_t numProbeTasks)
+    : JoinOp{
+          MemoOpKind::kKeyShippingJoin,
+          cost,
+          probe,
+          build,
+          edge,
+          type,
+          /*reversedAnti=*/false,
+          /*keyEdges=*/{},
+          /*filterEdges=*/{},
+          probe->outputPartitioning()},
+      keyPositions{std::move(keyPositions)},
+      returnPosition{returnPosition},
+      buildKeys{std::move(buildKeys)},
+      numProbeTasks{numProbeTasks} {
+  VELOX_CHECK(
+      type == velox::core::JoinType::kInner ||
+          type == velox::core::JoinType::kLeft,
+      "Key-shipping join must be inner or left: {}",
+      velox::core::JoinTypeName::toName(type));
+  VELOX_CHECK(
+      probe->is(MemoOpKind::kLeaf) && build->is(MemoOpKind::kLeaf),
+      "Key-shipping join inputs must be leaves");
+  VELOX_CHECK_EQ(
+      this->keyPositions.size(),
+      this->buildKeys.size(),
+      "Key-shipping join must have one build key per probe key");
+  VELOX_CHECK_GE(numProbeTasks, 1);
+}
 
 velox::core::JoinType JoinOp::emittedJoinType(
     velox::core::JoinType joinType,

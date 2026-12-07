@@ -1358,13 +1358,14 @@ PlanBuilder& PlanBuilder::unnest(
 PlanBuilder& PlanBuilder::join(
     const PlanBuilder& right,
     const std::string& condition,
-    JoinType joinType) {
+    JoinType joinType,
+    std::vector<std::pair<std::string, std::string>> hints) {
   std::optional<ExprApi> conditionExpr;
   if (!condition.empty()) {
     conditionExpr = context_.sqlParser->parseExpr(condition);
   }
 
-  return join(right, conditionExpr, joinType);
+  return join(right, conditionExpr, joinType, std::move(hints));
 }
 
 namespace {
@@ -1433,7 +1434,8 @@ ExprPtr resolveJoinInputName(
 PlanBuilder& PlanBuilder::join(
     const PlanBuilder& right,
     const std::optional<ExprApi>& condition,
-    JoinType joinType) {
+    JoinType joinType,
+    std::vector<std::pair<std::string, std::string>> hints) {
   VELOX_USER_CHECK_NOT_NULL(node_, "Join node cannot be a leaf node");
   VELOX_USER_CHECK_NOT_NULL(right.node_);
 
@@ -1462,7 +1464,12 @@ PlanBuilder& PlanBuilder::join(
   }
 
   node_ = std::make_shared<JoinNode>(
-      nextId(), std::move(node_), right.node_, joinType, std::move(expr));
+      nextId(),
+      std::move(node_),
+      right.node_,
+      joinType,
+      std::move(expr),
+      std::move(hints));
 
   return *this;
 }

@@ -315,6 +315,346 @@ TEST_F(FixedPointTest, kMeansUpdate) {
       {.maxRemotePartitions = 3, .maxLocalPartitions = 2});
 }
 
+// Weakly connected components, as connected_components computes them (see
+// logical_plan::test::TestTableFunctions): each vertex gets the smallest vertex
+// of its component. Each iteration sends the label of each changed vertex to
+// its neighbors and to their labels, takes the smallest label each vertex
+// receives (hooking), then the label of its label at the start of the
+// iteration (pointer jumping).
+TEST_F(FixedPointTest, connectedComponents) {
+  testConnector_->addTable("large_e", ROW({"src", "dst"}, BIGINT()))
+      ->setStats(
+          100'000'000,
+          {{"src", {.numDistinct = 10'000'000}},
+           {"dst", {.numDistinct = 10'000'000}}});
+  testConnector_->addTable("small_e", ROW({"src", "dst"}, BIGINT()))
+      ->setStats(6, {{"src", {.numDistinct = 6}}, {"dst", {.numDistinct = 6}}});
+
+  // connected_components over the edges in 'table'.
+  const auto logicalPlan = [&](std::string_view table) {
+    return parseSelect(
+        fmt::format(
+            "SELECT * FROM TABLE(connected_components(TABLE({})))", table));
+  };
+
+  // The columns of a read of the labels, named with 'prefix'.
+  const auto deltaColumns = [](std::string_view prefix) {
+    return std::vector<std::optional<std::string>>{
+        fmt::format("{}vertex", prefix),
+        fmt::format("{}label", prefix),
+        fmt::format("{}changed", prefix)};
+  };
+
+  // A read of the labels, named with 'prefix', that presents only the vertices
+  // and their labels.
+  // TODO: Drop the Project once StateSourceNode can output a subset of the
+  // state's columns.
+  const auto matchVertexLabels = [&](std::string_view prefix) {
+    return matchDelta("labels", deltaColumns(prefix))
+        .project(
+            {fmt::format("{}vertex", prefix), fmt::format("{}label", prefix)});
+  };
+
+  // The edges of 'table' with both endpoints set, with 'columns' as aliases
+  // for the scan's columns.
+  const auto matchNonNullEdges = [](const std::string& table,
+                                    const std::vector<std::string>& columns) {
+    return matchScan(table)
+        .aliases({columns.begin(), columns.end()})
+        .filter("dst IS NOT NULL AND src IS NOT NULL");
+  };
+
+  // The distinct vertices of 'table', each its own label.
+  const auto matchAnchor = [&](const std::string& table) {
+    return matchNonNullEdges(table, {"src", "dst"})
+        .project({"src AS vertex"})
+        .localPartition(matchNonNullEdges(table, {"dst", "src"})
+                            .project({"dst AS vertex"}));
+  };
+
+  // The edges of 'table' in both directions.
+  const auto matchEdges = [&](const std::string& table) {
+    return matchNonNullEdges(table, {"src", "dst"})
+        .project({"src AS src", "dst AS dst"})
+        .localPartition(matchNonNullEdges(table, {"src", "dst"})
+                            .project({"dst AS src", "src AS dst"}));
+  };
+
+  // The labels of the changed vertices, sent to their neighbors that are
+  // larger.
+  const auto matchSentMessages = [&] {
+    return matchDelta("labels", deltaColumns("n_"))
+        .filter("n_changed")
+        .stateHashJoin({"n_vertex"})
+        .aliases({std::nullopt, std::nullopt, std::nullopt, "dst"})
+        .filter("n_label < dst")
+        .project({"n_label", "dst"});
+  };
+
+  // The smallest label sent to each neighbor.
+  const auto sentLabel = std::vector<std::string>{"min(n_label) AS s_label"};
+
+  // The messages for each neighbor and for its label, from 'joined', the
+  // smallest label sent to each neighbor joined with the neighbor's label.
+  const auto matchTargets = [](core::PlanMatcherBuilder joined) {
+    return joined
+        .project({"s_label", "array_constructor(dst, d_label) AS targets"})
+        .unnest({"s_label"}, {"targets AS target"});
+  };
+
+  // The labels that are not roots, where pointer jumping leads.
+  const auto matchJumps = [&] {
+    return matchVertexLabels("j_").filter("j_vertex > j_label");
+  };
+
+  const auto newLabel = std::vector<std::string>{
+      "v_vertex",
+      "least(coalesce(j_label, v_label), coalesce(m_label, v_label))",
+      "v_label > least(coalesce(j_label, v_label), coalesce(m_label, v_label))"};
+
+  const auto matchConvergence = [&] {
+    return matchDelta("labels", deltaColumns("c_"))
+        .project({"c_changed"})
+        .singleAggregation({}, {"count_if(c_changed) AS n"})
+        .project({"n = 0"});
+  };
+
+  // On a large graph, the labels are the build side of the join with the
+  // messages.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan("large_e")),
+      matchFixedPoint(
+          startFixedPoint("labels")
+              .outputState(
+                  /*append=*/false,
+                  matchAnchor("large_e")
+                      .singleAggregation({"vertex"}, {})
+                      .project(
+                          {"vertex", "vertex AS label", "true AS changed"}))
+              .hashTableState(
+                  matchEdges("large_e").singleAggregation({"src", "dst"}, {}))
+              .plan(matchVertexLabels("v_")
+                        .hashJoinLeft(
+                            matchJumps(), {.keys = {{"v_label = j_vertex"}}})
+                        .hashJoinLeft(
+                            matchTargets(
+                                matchSentMessages()
+                                    .singleAggregation({"dst"}, sentLabel)
+                                    .hashJoinInner(
+                                        matchVertexLabels("d_"),
+                                        {.keys = {{"dst = d_vertex"}},
+                                         .filter = "s_label < d_label"}))
+                                .singleAggregation(
+                                    {"target"}, {"min(s_label) AS m_label"}),
+                            {.keys = {{"v_vertex = target"}}})
+                        .project(newLabel))
+              .converge(matchConvergence(), {.maxIterations = 100}))
+          .project({"vertex", "label"})
+          .build());
+
+  // On a small graph, the messages are the build side.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan("small_e")),
+      matchFixedPoint(
+          startFixedPoint("labels")
+              .outputState(
+                  /*append=*/false,
+                  matchAnchor("small_e")
+                      .singleAggregation({"vertex"}, {})
+                      .project(
+                          {"vertex", "vertex AS label", "true AS changed"}))
+              .hashTableState(
+                  matchEdges("small_e").singleAggregation({"src", "dst"}, {}))
+              .plan(matchVertexLabels("v_")
+                        .hashJoinLeft(
+                            matchTargets(
+                                matchVertexLabels("d_").hashJoinInner(
+                                    matchSentMessages().singleAggregation(
+                                        {"dst"}, sentLabel),
+                                    {.keys = {{"d_vertex = dst"}},
+                                     .filter = "s_label < d_label"}))
+                                .singleAggregation(
+                                    {"target"}, {"min(s_label) AS m_label"}),
+                            {.keys = {{"v_vertex = target"}}})
+                        .hashJoinLeft(
+                            matchJumps(), {.keys = {{"v_label = j_vertex"}}})
+                        .project(newLabel))
+              .converge(matchConvergence(), {.maxIterations = 100}))
+          .project({"vertex", "label"})
+          .build());
+
+  // On a large graph the labels stay partitioned on 'vertex'. Each worker
+  // sends the smallest label for each neighbor to the neighbor's owner, and
+  // the messages for each target then go to the target's owner. Pointer
+  // jumping looks up each label once per worker: each worker sends its
+  // distinct labels, with one of its own vertices as the return address, to
+  // the label's owner, which replies to that vertex's owner unless the label
+  // is a root. The replies join the worker's vertices there, so no vertex
+  // leaves its worker, and the step ends partitioned on 'vertex'.
+  const auto matchReplies = [&] {
+    return matchVertexLabels("q_")
+        .localPartition({"q_label"})
+        .singleAggregation({"q_label"}, {"arbitrary(q_vertex) AS ret"})
+        .shuffle({"q_label"})
+        .hashJoinInner(matchJumps(), {.keys = {{"q_label = j_vertex"}}})
+        .shuffle({"ret"})
+        .project({"j_vertex", "j_label"});
+  };
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      planVelox(logicalPlan("large_e")).plan,
+      matchFixedPoint(
+          startFixedPoint("labels")
+              .outputState(
+                  /*append=*/false,
+                  matchAnchor("large_e")
+                      .distributedAggregation({"vertex"}, {})
+                      .project(
+                          {"vertex", "vertex AS label", "true AS changed"}))
+              // TODO: Deduplicate the edges after the shuffle on 'src', which
+              // already keeps each (src, dst) on one worker, and drop the
+              // shuffle on (src, dst).
+              .hashTableState(matchEdges("large_e")
+                                  .distributedAggregation({"src", "dst"}, {})
+                                  .shuffle({"src"}))
+              .plan(matchVertexLabels("v_")
+                        .hashJoinLeft(
+                            matchReplies(), {.keys = {{"v_label = j_vertex"}}})
+                        .hashJoinLeft(
+                            matchTargets(
+                                matchSentMessages()
+                                    .distributedAggregation({"dst"}, sentLabel)
+                                    .hashJoinInner(
+                                        matchVertexLabels("d_"),
+                                        {.keys = {{"dst = d_vertex"}},
+                                         .filter = "s_label < d_label"}))
+                                .distributedAggregation(
+                                    {"target"}, {"min(s_label) AS m_label"}),
+                            {.keys = {{"v_vertex = target"}}})
+                        .project(newLabel))
+              .converge(
+                  matchDelta("labels", deltaColumns("c_"))
+                      .project({"c_changed"})
+                      .partialAggregation(
+                          {}, {"count_if(c_changed) AS partial_n"})
+                      .gather()
+                      .finalAggregation({}, {"count_if(partial_n) AS n"})
+                      .project({"n = 0"}),
+                  {.maxIterations = 100}))
+          .project({"vertex", "label"})
+          .gather()
+          .build());
+
+  // On a small graph the labels are replicated on every worker. The messages
+  // reach every worker, each computes every new label, and the jump join runs
+  // where the labels are, so it ships no keys.
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      planVelox(logicalPlan("small_e")).plan,
+      matchFixedPoint(
+          startFixedPoint("labels")
+              .outputState(
+                  /*append=*/false,
+                  matchAnchor("small_e")
+                      .distributedAggregation({"vertex"}, {})
+                      .project({"vertex", "vertex AS label", "true AS changed"})
+                      .broadcast())
+              .hashTableState(matchEdges("small_e").distributedAggregation(
+                  {"src", "dst"}, {}))
+              .plan(matchVertexLabels("v_")
+                        .hashJoinLeft(
+                            matchJumps(), {.keys = {{"v_label = j_vertex"}}})
+                        .hashJoinLeft(
+                            matchTargets(
+                                matchVertexLabels("d_").hashJoinInner(
+                                    matchSentMessages().distributedAggregation(
+                                        {"dst"}, sentLabel),
+                                    {.keys = {{"d_vertex = dst"}},
+                                     .filter = "s_label < d_label"}))
+                                .distributedAggregation(
+                                    {"target"}, {"min(s_label) AS m_label"})
+                                .broadcast(),
+                            {.keys = {{"v_vertex = target"}}})
+                        .project(newLabel))
+              .converge(matchConvergence(), {.maxIterations = 100}))
+          .project({"vertex", "label"})
+          .gather()
+          .build());
+}
+
+// A join of a loop's state with itself on a column with few distinct values
+// ships the left input's keys, chosen by cost or required by a hint. A hinted
+// join needs an equality, and a right input partitioned on the keys. Planning
+// fails otherwise.
+TEST_F(FixedPointTest, shipLeftKeys) {
+  testConnector_->addTable("t", ROW({"n", "c"}, BIGINT()))
+      ->setStats(
+          100'000'000,
+          {{"n", {.numDistinct = 100'000'000}}, {"c", {.numDistinct = 1'000}}});
+
+  lp::PlanBuilder builder(makeContext());
+  auto anchor = builder.newPlan().tableScan("t");
+
+  const auto loop = [&](const std::string& condition, bool hinted = true) {
+    std::vector<std::pair<std::string, std::string>> hints;
+    if (hinted) {
+      hints.emplace_back(
+          lp::JoinNode::kDistribution, lp::JoinNode::kShipLeftKeys);
+    }
+
+    const auto state = [&](std::string_view alias) {
+      return builder.newPlan().fixedPointState("r", anchor).as(alias);
+    };
+
+    return lp::PlanBuilder(anchor)
+        .iterate(
+            "r",
+            state("x")
+                .leftJoin(state("y"), condition, std::move(hints))
+                .project({"x.n AS n", "x.c AS c"}),
+            /*numIterations=*/3,
+            /*keyColumns=*/{"n"})
+        .build();
+  };
+
+  // A condition beyond the equality applies in the final join, where each
+  // worker's probe rows meet every row of 'y' that matches their keys. Cost
+  // picks the same plan without the hint: each worker holds few distinct
+  // values of 'c'.
+  for (const bool hinted : {true, false}) {
+    SCOPED_TRACE(fmt::format("hinted: {}", hinted));
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        planVelox(loop("x.c = y.n AND x.n < y.c", hinted)).plan,
+        matchFixedPoint(
+            startFixedPoint("r")
+                .outputState(
+                    /*append=*/false, matchScan("t").shuffle({"n"}))
+                .plan(matchDelta("r", {"x_n", "x_c"})
+                          .hashJoinLeft(
+                              matchDelta("r", {"q_n", "q_c"})
+                                  .localPartition({"q_c"})
+                                  .singleAggregation(
+                                      {"q_c"}, {"arbitrary(q_n) AS ret"})
+                                  .shuffle({"q_c"})
+                                  .hashJoinInner(
+                                      matchDelta("r", {"y_n", "y_c"}),
+                                      {.keys = {{"q_c = y_n"}}})
+                                  .shuffle({"ret"})
+                                  .project({"y_n", "y_c"}),
+                              {.keys = {{"x_c = y_n"}}, .filter = "x_n < y_c"}))
+                .convergeOnEmptyEverywhere(
+                    {.maxIterations = 3, .failAtBound = false}))
+            .gather()
+            .build());
+  }
+
+  // 'y' is partitioned on 'n', not on 'c'.
+  VELOX_ASSERT_THROW(
+      planVelox(loop("x.c = y.c")), "Cannot plan key-shipping join");
+  VELOX_ASSERT_THROW(
+      planVelox(loop("x.c < y.c")),
+      "Join hint requires an equality between the inputs: distribution = "
+      "ship_left_keys");
+}
+
 // A loop's step runs with the task's drivers, as any other subtree does: its
 // aggregation splits into a partial and a final step around a local gather.
 TEST_F(FixedPointTest, stepDrivers) {
@@ -376,7 +716,7 @@ TEST_F(FixedPointTest, invariantInputDrivers) {
               .plan(
                   core::PlanMatcherBuilder()
                       .stateSource("limit", /*delta=*/false)
-                      .nestedLoopJoinInner(matchDelta("r", {"n"}))
+                      .nestedLoopJoinInner(matchDelta("r", {"n"}).projectNone())
                       .localAggregation({}, {"count(*)"}))
               .convergeOnEmpty({.maxIterations = 3, .failAtBound = false}))
           .build());
@@ -395,7 +735,7 @@ TEST_F(FixedPointTest, invariantInputDrivers) {
               .plan(
                   core::PlanMatcherBuilder()
                       .stateSource("limit", /*delta=*/false)
-                      .nestedLoopJoinInner(matchDelta("r", {"n"}))
+                      .nestedLoopJoinInner(matchDelta("r", {"n"}).projectNone())
                       .partialAggregation({}, {"count(*) AS partial"})
                       .gather()
                       .localGather()
@@ -1472,12 +1812,11 @@ TEST_F(FixedPointTest, pageRank) {
             .leftJoin(
                 state("s")
                     .filter("s.out_degree > 0")
-                    .join(
+                    .innerJoin(
                         lp::PlanBuilder(context)
                             .tableScan(std::string(edgesTable))
                             .as("e"),
-                        "s.vertex_id = e.src",
-                        lp::JoinType::kInner)
+                        "s.vertex_id = e.src")
                     .aggregate(
                         {"e.dst"}, {"sum(s.rank * e.weight) AS inbound_rank"})
                     .as("i"),
@@ -1516,9 +1855,13 @@ TEST_F(FixedPointTest, pageRank) {
   };
   auto logicalPlan = pageRank("edges");
 
-  auto ranks = [&] {
+  // A read of the ranks that presents 'columns'.
+  // TODO: Drop the Project once StateSourceNode can output a subset of the
+  // state's columns.
+  auto ranks = [&](const std::vector<std::string>& columns) {
     return matchDelta(
-        kRanks, {"vertex_id", "rank", "out_degree", "squared_error"});
+               kRanks, {"vertex_id", "rank", "out_degree", "squared_error"})
+        .project(columns);
   };
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
@@ -1526,21 +1869,20 @@ TEST_F(FixedPointTest, pageRank) {
           startFixedPoint(kRanks)
               .outputState(/*append=*/false, matchScan("vertices").project())
               .hashTableState(matchScan("edges"))
-              .plan(
-                  ranks()
-                      .hashJoinLeft(
-                          ranks()
-                              .filter("out_degree > 0")
-                              .stateHashJoin({"vertex_id"})
-                              .project()
-                              .project()
-                              .singleAggregation())
-                      .nestedLoopJoin(
-                          ranks().project().singleAggregation().project(
-                              {"dangling / 4.0"}))
-                      .project())
+              .plan(ranks({"vertex_id", "rank", "out_degree"})
+                        .hashJoinLeft(ranks({"vertex_id", "rank", "out_degree"})
+                                          .filter("out_degree > 0")
+                                          .stateHashJoin({"vertex_id"})
+                                          .project()
+                                          .project()
+                                          .singleAggregation())
+                        .nestedLoopJoin(ranks({"rank", "out_degree"})
+                                            .project()
+                                            .singleAggregation()
+                                            .project({"dangling / 4.0"}))
+                        .project())
               .converge(
-                  ranks()
+                  ranks({"squared_error"})
                       .singleAggregation({}, {"sum(squared_error)"})
                       .project(),
                   {.maxIterations = 100, .failAtBound = false}))
@@ -1566,29 +1908,26 @@ TEST_F(FixedPointTest, pageRank) {
               .outputState(
                   /*append=*/false, matchScan("vertices").project().broadcast())
               .hashTableState(matchScan("large_edges"))
-              .plan(
-                  ranks()
-                      .hashJoinLeft(
-                          ranks()
-                              .filter("out_degree > 0")
-                              .stateHashJoin({"vertex_id"})
-                              .project()
-                              .project()
-                              .partialAggregation()
-                              .shuffle()
-                              .localPartition()
-                              .finalAggregation()
-                              .broadcast())
-                      .nestedLoopJoin(
-                          ranks()
-                              .project()
-                              .partialAggregation()
-                              .localGather()
-                              .finalAggregation()
-                              .project({"dangling / 4.0"}))
-                      .project())
+              .plan(ranks({"vertex_id", "rank", "out_degree"})
+                        .hashJoinLeft(ranks({"vertex_id", "rank", "out_degree"})
+                                          .filter("out_degree > 0")
+                                          .stateHashJoin({"vertex_id"})
+                                          .project()
+                                          .project()
+                                          .partialAggregation()
+                                          .shuffle()
+                                          .localPartition()
+                                          .finalAggregation()
+                                          .broadcast())
+                        .nestedLoopJoin(ranks({"rank", "out_degree"})
+                                            .project()
+                                            .partialAggregation()
+                                            .localGather()
+                                            .finalAggregation()
+                                            .project({"dangling / 4.0"}))
+                        .project())
               .convergeOnWorkerZero(
-                  ranks()
+                  ranks({"squared_error"})
                       .singleAggregation({}, {"sum(squared_error)"})
                       .project(),
                   {.maxIterations = 100, .failAtBound = false})
@@ -1608,149 +1947,6 @@ TEST_F(FixedPointTest, pageRank) {
               0.37847233602375613,
               0.04761904763551231,
           }),
-      })});
-}
-
-// Connected components: each iteration lowers every vertex's label to the
-// smallest label among its in-neighbors and stops once no label changes. Only
-// vertices whose label changed in the last iteration send it.
-TEST_F(FixedPointTest, connectedComponents) {
-  // Components {1, 2, 3}, {4, 5} and {6}, each edge in both directions.
-  testConnector_->addTable("vertices", ROW("vertex", BIGINT()))
-      ->addData(makeRowVector({makeFlatVector<int64_t>({1, 2, 3, 4, 5, 6})}));
-  testConnector_->addTable("edges", ROW({"src", "dst"}, BIGINT()))
-      ->addData(makeRowVector({
-          makeFlatVector<int64_t>({1, 2, 2, 3, 4, 5}),
-          makeFlatVector<int64_t>({2, 1, 3, 2, 5, 4}),
-      }));
-
-  static constexpr auto kLabels = "labels";
-
-  // The connected-components loop over the edges in 'edgesTable'.
-  auto connectedComponents = [&](std::string_view edgesTable) {
-    auto context = makeContext();
-
-    auto anchor = lp::PlanBuilder(context)
-                      .tableScan("vertices")
-                      .project(
-                          {"vertex",
-                           "vertex AS label",
-                           /*placeholder*/ "true AS changed"});
-
-    auto state = [&](std::optional<std::string> alias = std::nullopt) {
-      auto builder = lp::PlanBuilder(context).fixedPointState(kLabels, anchor);
-      if (alias.has_value()) {
-        builder.as(*alias);
-      }
-      return builder;
-    };
-
-    auto step = state("v")
-                    .leftJoin(
-                        state("n")
-                            .filter("n.changed")
-                            .join(
-                                lp::PlanBuilder(context)
-                                    .tableScan(std::string(edgesTable))
-                                    .as("e"),
-                                "n.vertex = e.src",
-                                lp::JoinType::kInner)
-                            .aggregate({"e.dst"}, {"min(n.label) AS label"})
-                            .as("m"),
-                        "v.vertex = m.dst")
-                    .project({
-                        "v.vertex AS vertex",
-                        "least(v.label, coalesce(m.label, v.label)) AS label",
-                        "coalesce(m.label < v.label, false) AS changed",
-                    });
-    return anchor
-        .iterateUntil(
-            kLabels,
-            step,
-            state()
-                .aggregate({}, {"count_if(changed) AS num_changed"})
-                .project({"num_changed = 0"}),
-            /*maxIterations=*/100,
-            /*failAtBound=*/true,
-            /*keyColumns=*/{"vertex"})
-        .build();
-  };
-  auto logicalPlan = connectedComponents("edges");
-
-  auto labels = [&] {
-    return matchDelta(kLabels, {"vertex", "label", "changed"});
-  };
-  AXIOM_ASSERT_PLAN(
-      toSingleNodePlan(logicalPlan),
-      matchFixedPoint(
-          startFixedPoint(kLabels)
-              .outputState(/*append=*/false, matchScan("vertices").project())
-              .hashTableState(matchScan("edges"))
-              .plan(
-                  labels()
-                      .hashJoinLeft(
-                          labels()
-                              .filter("changed")
-                              .stateHashJoin({"vertex"})
-                              .project()
-                              .singleAggregation({"dst"}, {"min(label)"}))
-                      .project())
-              .converge(
-                  labels()
-                      .singleAggregation({}, {"count_if(changed)"})
-                      .project(),
-                  {.maxIterations = 100}))
-          .build());
-
-  // The state stays partitioned on vertex: each worker probes its vertices'
-  // out-edges and shuffles the smallest label it sends to each destination.
-  // Replicating the state moves the same shuffle and the new labels to every
-  // worker as well, so the partitioned loop wins also when the edges are too
-  // large to broadcast.
-  testConnector_->addTable("large_edges", ROW({"src", "dst"}, BIGINT()))
-      ->setStats(
-          100'000'000,
-          {{"src", {.numDistinct = 6}}, {"dst", {.numDistinct = 6}}});
-  for (std::string_view edgesTable : {"edges", "large_edges"}) {
-    SCOPED_TRACE(edgesTable);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        planVelox(connectedComponents(edgesTable)).plan,
-        matchFixedPoint(
-            startFixedPoint(kLabels)
-                .outputState(
-                    /*append=*/false,
-                    matchScan("vertices").project().shuffle({"vertex"}))
-                .hashTableState(
-                    matchScan(std::string(edgesTable)).shuffle({"src"}))
-                .plan(
-                    labels()
-                        .hashJoinLeft(
-                            labels()
-                                .filter("changed")
-                                .stateHashJoin({"vertex"})
-                                .project()
-                                .partialAggregation({"dst"}, {"min(label)"})
-                                .shuffle({"dst"})
-                                .localPartition()
-                                .finalAggregation())
-                        .project())
-                .converge(
-                    labels()
-                        .partialAggregation({}, {"count_if(changed)"})
-                        .gather()
-                        .finalAggregation()
-                        .project(),
-                    {.maxIterations = 100}))
-            .gather()
-            .build());
-  }
-
-  checkSame(
-      logicalPlan,
-      {makeRowVector({
-          makeFlatVector<int64_t>({1, 2, 3, 4, 5, 6}),
-          makeFlatVector<int64_t>({1, 1, 1, 4, 4, 6}),
-          makeConstant<bool>(false, 6),
       })});
 }
 
@@ -1854,8 +2050,12 @@ TEST_F(FixedPointTest, kMeans) {
               /*keyColumns=*/{"cluster"})
           .build();
 
-  auto centroids = [&] {
-    return matchDelta(kCentroids, {"cluster", "coords", "converged"});
+  // A read of the centroids that presents 'columns'.
+  // TODO: Drop the Project once StateSourceNode can output a subset of the
+  // state's columns.
+  auto centroids = [&](const std::vector<std::string>& columns) {
+    return matchDelta(kCentroids, {"cluster", "coords", "converged"})
+        .project(columns);
   };
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
@@ -1863,22 +2063,21 @@ TEST_F(FixedPointTest, kMeans) {
           startFixedPoint(kCentroids)
               .outputState(/*append=*/false, matchScan("seeds").project())
               .vectorState("points", matchScan("points"))
-              .plan(
-                  centroids()
-                      .hashJoinLeft(
-                          core::PlanMatcherBuilder()
-                              .stateSource("points", /*delta=*/false)
-                              .nestedLoopJoin(
-                                  centroids().project().singleAggregation())
-                              .project()
-                              .singleAggregation()
-                              .project())
-                      .project())
+              .plan(centroids({"cluster", "coords"})
+                        .hashJoinLeft(
+                            core::PlanMatcherBuilder()
+                                .stateSource("points", /*delta=*/false)
+                                .nestedLoopJoin(centroids({"cluster", "coords"})
+                                                    .project()
+                                                    .singleAggregation())
+                                .project()
+                                .singleAggregation()
+                                .project())
+                        .project())
               .converge(
-                  centroids()
+                  centroids({"converged"})
                       .filter("NOT converged")
                       .finalLimit(0, 1)
-                      .project()
                       .enforceSingleRow()
                       .project(),
                   {.maxIterations = 20, .failAtBound = false}))
@@ -1905,15 +2104,14 @@ TEST_F(FixedPointTest, kMeans) {
                     /*append=*/false, matchScan("seeds").project().broadcast())
                 .vectorState("points", matchScan("points"))
                 .plan(
-                    centroids()
+                    centroids({"cluster", "coords"})
                         .hashJoinLeft(
                             core::PlanMatcherBuilder()
                                 .stateSource("points", /*delta=*/false)
-                                .nestedLoopJoin(
-                                    centroids()
-                                        .project()
-                                        .localGather()
-                                        .singleAggregation())
+                                .nestedLoopJoin(centroids({"cluster", "coords"})
+                                                    .project()
+                                                    .localGather()
+                                                    .singleAggregation())
                                 .project()
                                 .partialAggregation()
                                 .shuffle()
@@ -1923,10 +2121,9 @@ TEST_F(FixedPointTest, kMeans) {
                                 .broadcast())
                         .project())
                 .convergeOnWorkerZero(
-                    centroids()
+                    centroids({"converged"})
                         .filter("NOT converged")
                         .finalLimit(0, 1)
-                        .project()
                         .enforceSingleRow()
                         .project(),
                     {.maxIterations = 20, .failAtBound = false})
@@ -2031,10 +2228,9 @@ TEST_F(FixedPointTest, unionInReplicatedStep) {
                 lp::PlanBuilder(context)
                     .tableScan("points")
                     .as("p")
-                    .join(
+                    .innerJoin(
                         state().project({"cluster"}).unionAll(other).as("u"),
-                        "p.cluster = u.cluster",
-                        lp::JoinType::kInner)
+                        "p.cluster = u.cluster")
                     .aggregate({"p.cluster"}, {"count(*) AS n"})
                     .as("new"),
                 "old.cluster = new.cluster")

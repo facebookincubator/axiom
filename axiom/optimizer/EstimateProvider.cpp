@@ -713,7 +713,7 @@ Estimate EstimateProvider::compute(NodeCP node) {
       if (state == nullptr) {
         return {};
       }
-      return remap(*state, read->stateColumns(), read->outputColumns());
+      return remap(*state, read->presentedColumns(), read->outputColumns());
     }
 
     case NodeType::kInvariantTable: {

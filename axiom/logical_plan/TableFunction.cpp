@@ -702,6 +702,13 @@ const ExprApi& TableFunctionArguments::constant(std::string_view name) const {
   return it->second;
 }
 
+ExprApi TableFunctionArguments::constant(
+    std::string_view name,
+    const ExprApi& otherwise) const {
+  const auto it = constants_.find(name);
+  return it == constants_.end() ? otherwise : it->second;
+}
+
 PlanBuilder TableFunctionArguments::newPlan() const {
   return PlanBuilder(context_);
 }

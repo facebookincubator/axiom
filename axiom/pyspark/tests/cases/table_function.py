@@ -76,12 +76,33 @@ def _reachable(spark: SparkSession, edges: DataFrame, source: int) -> DataFrame:
     return spark.createDataFrame([(vertex,) for vertex in reached], "vertex bigint")
 
 
+def _connected_components(spark: SparkSession, edges: DataFrame) -> DataFrame:
+    labels: dict[int, int] = {}
+
+    def find(vertex: int) -> int:
+        while labels[vertex] != vertex:
+            vertex = labels[vertex]
+        return vertex
+
+    for row in edges.collect():
+        if row.src is None or row.dst is None:
+            continue
+        for vertex in (row.src, row.dst):
+            labels.setdefault(vertex, vertex)
+        first, second = sorted((find(row.src), find(row.dst)))
+        labels[second] = first
+    return spark.createDataFrame(
+        [(vertex, find(vertex)) for vertex in labels], "vertex bigint, label bigint"
+    )
+
+
 _REFERENCES: dict[str, Callable[..., DataFrame]] = {
     "above_then_all": _above_then_all,
     "row_sum": _row_sum,
     "repeat": _repeat,
     "sequence": _sequence,
     "reachable": _reachable,
+    "connected_components": _connected_components,
 }
 
 
@@ -139,6 +160,34 @@ def cases(
 
     # The function expands into a recursive loop.
     case(call(spark, "reachable", edges, source=1))
+
+    # Each vertex takes the smallest vertex of its component, edges taken in
+    # either direction. Self-loops and duplicate edges change nothing, and edges
+    # with a null endpoint are ignored.
+    case(call(spark, "connected_components", edges))
+
+    case(
+        call(
+            spark,
+            "connected_components",
+            edges.union(
+                spark.createDataFrame(
+                    [(2, 2), (6, 5), (7, None), (None, 1)], "src bigint, dst bigint"
+                )
+            ),
+        )
+    )
+
+    # A path converges in fewer iterations than its length.
+    case(
+        call(
+            spark,
+            "connected_components",
+            spark.range(1, 64).select(
+                F.col("id").alias("src"), (F.col("id") + 1).alias("dst")
+            ),
+        )
+    )
 
     # A table argument is any DataFrame: a saved table, a filtered one, or the
     # result of another call. The result is a DataFrame like any other.

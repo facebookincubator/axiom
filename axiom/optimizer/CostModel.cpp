@@ -23,6 +23,7 @@
 #include "axiom/optimizer/Filters.h"
 #include "axiom/optimizer/JoinConstraints.h"
 #include "axiom/optimizer/JoinFanout.h"
+#include "axiom/optimizer/PlanUtils.h"
 #include "axiom/optimizer/Schema.h"
 #include "velox/common/base/Exceptions.h"
 
@@ -410,6 +411,90 @@ Cost hashJoinCost(
   return out;
 }
 
+// The columns of a key-shipping join's probe, the state read that
+// 'keyPositions' and 'returnPosition' index.
+const ColumnVector& keyShippingProbeColumns(
+    const KeyShippingJoinOp& join,
+    const JoinHypergraph& graph) {
+  return graph.relation(join.left->as<LeafOp>()->relationId)
+      .node()
+      ->outputColumns();
+}
+
+// The requests a key-shipping join sends: the probe's distinct join keys on
+// each of its tasks. A task holds at most all of the probe's distinct keys and
+// at most all of its rows, so the total is at most the smaller of the probe's
+// rows and its tasks times its distinct keys. The probe's rows bound it when
+// the key's NDV is unknown.
+std::optional<float> keyShippingRequests(
+    const KeyShippingJoinOp& join,
+    const JoinHypergraph& graph,
+    const BySetMap& bySet) {
+  const std::optional<float> probeRows = join.left->cost.cardinality;
+  const Estimate& probe = coverEstimate(join.left->cover(), bySet);
+  const ColumnVector& probeColumns = keyShippingProbeColumns(join, graph);
+  std::optional<float> keyNdv = 1.0f;
+  for (uint32_t position : join.keyPositions) {
+    keyNdv = mul(
+        keyNdv, value(probe.constraints, probeColumns[position]).cardinality);
+  }
+  if (!keyNdv.has_value()) {
+    return probeRows;
+  }
+  return minOf(probeRows, *keyNdv * static_cast<float>(join.numProbeTasks));
+}
+
+// The build rows that match each request: the build side's rows per distinct
+// join key, or 1 when its key's NDV is unknown.
+float keyShippingFanout(const KeyShippingJoinOp& join, const BySetMap& bySet) {
+  const std::optional<float> buildRows = join.right->cost.cardinality;
+  const Estimate& build = coverEstimate(join.right->cover(), bySet);
+  std::optional<float> keyNdv = 1.0f;
+  for (ExprCP key : join.buildKeys) {
+    keyNdv = mul(keyNdv, value(build.constraints, key).cardinality);
+  }
+  if (!buildRows.has_value() || !keyNdv.has_value() || *keyNdv < 1) {
+    return 1;
+  }
+  return std::max(1.0f, *buildRows / *keyNdv);
+}
+
+// A key-shipping join costs its join with the replies, plus a second read of
+// the probe, the aggregation that groups it into requests within each task,
+// the requests' exchange and lookups in the build side, and the replies'
+// exchange. The join is costed with the build side as its build, which counts
+// the hash table the build side's owner builds once and overcounts the one
+// over the replies, which is smaller.
+Cost keyShippingJoinCost(
+    const KeyShippingJoinOp& join,
+    const JoinHypergraph& graph,
+    BySetMap& bySet) {
+  using optimizer::Costs;
+  Cost out = hashJoinCost(join, graph, bySet);
+  // A request carries the join keys, which have the build keys' types, and
+  // the return key. A reply carries a build row and the return key.
+  const float returnBytes =
+      keyShippingProbeColumns(join, graph)[join.returnPosition]
+          ->value()
+          .byteSize();
+
+  const float requestBytes = byteSize(join.buildKeys) + returnBytes;
+
+  const auto numKeys = static_cast<float>(join.keyPositions.size());
+  const float replyBytes =
+      coveredRowBytes(join.right->cover(), graph) + returnBytes;
+
+  const float groupCost = (numKeys + 1) * Costs::kHashColumnCost;
+  const float perRequest = requestBytes * Costs::kByteShuffleCost +
+      numKeys * Costs::kHashColumnCost +
+      keyShippingFanout(join, bySet) * replyBytes * Costs::kByteShuffleCost;
+  out.cost =
+      add(add(add(out.cost, join.left->cost.cost),
+              mul(join.left->cost.cardinality, groupCost)),
+          mul(keyShippingRequests(join, graph, bySet), perRequest));
+  return out;
+}
+
 } // namespace
 
 std::optional<float> DefaultCostModel::shuffleCost(
@@ -460,6 +545,8 @@ Cost DefaultCostModel::cost(MemoOpCP op, const JoinHypergraph& graph) const {
       return hashJoinCost(*op->as<JoinOp>(), graph, bySet_);
     case MemoOpKind::kUnnest:
       return unnestCost(*op->as<UnnestOp>(), graph, bySet_);
+    case MemoOpKind::kKeyShippingJoin:
+      return keyShippingJoinCost(*op->as<KeyShippingJoinOp>(), graph, bySet_);
     case MemoOpKind::kExchange:
       VELOX_UNREACHABLE("ExchangeOp cost is set at construction");
   }

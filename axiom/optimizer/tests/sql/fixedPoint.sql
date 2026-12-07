@@ -24,6 +24,16 @@ WITH RECURSIVE r(n) AS (
 )
 SELECT n FROM r
 ----
+-- A step may count the previous iteration's rows without reading any of its
+-- columns.
+WITH RECURSIVE r(n, m) AS (
+  SELECT CAST(n AS BIGINT), CAST(m AS BIGINT)
+  FROM (VALUES (1, 10), (2, 20), (3, 30)) AS v(n, m)
+  UNION ALL
+  SELECT c + 1, c FROM (SELECT count(*) AS c FROM r) WHERE c > 1
+)
+SELECT n, m FROM r
+----
 -- A constant above a recursive CTE is computed for every iteration, rather
 -- than reading the equal constant that produced the anchor row.
 WITH RECURSIVE r(n) AS (

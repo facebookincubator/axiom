@@ -762,6 +762,7 @@ Translated Translator::translateRecursiveRef(
                         WorkingTable::Key{
                             .name = enclosing.stateName,
                             .stateColumns = enclosing.stateColumns,
+                            .presentedColumns = enclosing.stateColumns,
                             .keyColumns = enclosing.keyColumns,
                             .outputColumns = std::move(readColumns),
                             .readMode = WorkingTableReadMode::kLatestDelta,
@@ -2942,6 +2943,11 @@ Translated Translator::translateJoin(
   }
 
   if (liftConditionAbove) {
+    VELOX_USER_CHECK(
+        !join.shipsLeftKeys(),
+        "Join hint is not supported with a subquery in the condition: {} = {}",
+        lp::JoinNode::kDistribution,
+        lp::JoinNode::kShipLeftKeys);
     Translated joined = simplifyJoin(
         {left.node,
          right.node,
@@ -2995,6 +3001,13 @@ Translated Translator::translateJoin(
 
   rebindScope(merged, boundarySources, boundaryOutputs);
 
+  if (join.shipsLeftKeys()) {
+    VELOX_USER_CHECK(
+        !split.leftKeys.empty(),
+        "Join hint requires an equality between the inputs: {} = {}",
+        lp::JoinNode::kDistribution,
+        lp::JoinNode::kShipLeftKeys);
+  }
   return simplifyJoin(
       {left.node,
        right.node,
@@ -3005,7 +3018,9 @@ Translated Translator::translateJoin(
        /*nullAware=*/false,
        /*nullAsValue=*/false,
        std::move(outputColumns),
-       std::move(sourceColumns)},
+       std::move(sourceColumns),
+       join.shipsLeftKeys() ? Join::KeyShipping::kLeft
+                            : Join::KeyShipping::kNone},
       std::move(merged));
 }
 

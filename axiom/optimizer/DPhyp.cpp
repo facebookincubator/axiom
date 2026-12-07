@@ -25,10 +25,12 @@
 #include <folly/small_vector.h>
 
 #include "axiom/connectors/ConnectorMetadata.h"
+#include "axiom/optimizer/Builder.h"
 #include "axiom/optimizer/CostModel.h"
 #include "axiom/optimizer/EstimateMath.h"
 #include "axiom/optimizer/GroupedRead.h"
 #include "axiom/optimizer/JoinPartitioning.h"
+#include "axiom/optimizer/Node.h"
 #include "axiom/optimizer/QueryGraph.h"
 #include "velox/common/base/Exceptions.h"
 
@@ -229,6 +231,18 @@ class Enumerator {
   bool solve() {
     return solveComponent(
         RelationSet::prefixThrough(graph_.relations().back().id()));
+  }
+
+  // True when some edge whose author chose to ship keys was never considered
+  // with its two leaves alone, so no plan can follow that choice.
+  bool missedHintedEdge() const {
+    for (size_t i = 0; i < graph_.edges().size(); ++i) {
+      if (!graph_.edges()[i].keyShippingEndpoints().empty() &&
+          !hintedEdgesSeen_.contains(i)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // Whether every relation of `component` that is not an expanded Unnest has
@@ -1283,6 +1297,37 @@ class Enumerator {
 
     const auto [leftKeys, rightKeys] = orientedKeys(left, edgeIndex, keyEdges);
 
+    // A key-shipping join is one INNER or LEFT join on one edge.
+    const bool shipsKeys = !reversedAnti && keyEdges.empty() &&
+        filterEdges.empty() &&
+        (joinType == velox::core::JoinType::kInner ||
+         joinType == velox::core::JoinType::kLeft);
+    // The plan's author chose to ship one side's keys: that is the only
+    // strategy (see mustShipKeys).
+    if (mustShipKeys(left, right, edgeIndex)) {
+      addHintedKeyShippingCandidate(
+          left,
+          right,
+          edgeIndex,
+          joinType,
+          combined,
+          shipsKeys,
+          leftKeys,
+          rightKeys);
+      return;
+    }
+    if (shipsKeys) {
+      addKeyShippingCandidate(
+          left,
+          right,
+          edgeIndex,
+          joinType,
+          combined,
+          leftKeys,
+          rightKeys,
+          /*required=*/false);
+    }
+
     // When an input already sits on one task, the join can run there: the other
     // input, if small enough to move whole, is gathered to it. No row is
     // replicated, so this holds for every join type, including one that
@@ -1412,6 +1457,204 @@ class Enumerator {
             rightKeys);
       }
     }
+  }
+
+ public:
+  // Starts the user error for a join hinted to ship its left input's keys that
+  // cannot be planned that way.
+  static constexpr std::string_view kCannotShipKeys{
+      "Cannot plan key-shipping join"};
+
+ private:
+  // Key-shipping strategy (see KeyShippingJoinOp): 'probe' stays in place and
+  // ships its distinct keys to 'build', which is already partitioned on its
+  // join keys. Applies to a probe that reads the loop state, so reading it a
+  // second time for the keys is cheap. 'joinType' is INNER or LEFT on one
+  // edge. Returns whether the strategy applies. When 'required', fails with a
+  // user error that names the requirement 'probe' and 'build' do not meet.
+  bool addKeyShippingCandidate(
+      MemoOpCP probe,
+      MemoOpCP build,
+      size_t edgeIndex,
+      velox::core::JoinType joinType,
+      RelationSet combined,
+      const ExprVector& probeKeys,
+      const ExprVector& buildKeys,
+      bool required) {
+    if (!probe->is(MemoOpKind::kLeaf) || !build->is(MemoOpKind::kLeaf)) {
+      return false;
+    }
+    const auto* arbitrary = builder_.functionNames().arbitrary;
+    if (required) {
+      VELOX_USER_CHECK_NOT_NULL(
+          arbitrary,
+          "{}: the dialect must name an arbitrary() aggregate",
+          kCannotShipKeys);
+    }
+
+    if (arbitrary == nullptr) {
+      return false;
+    }
+
+    const auto positions =
+        keyShippingPositions(probe, build, probeKeys, buildKeys, required);
+    if (!positions.has_value()) {
+      return false;
+    }
+
+    budget_.consume();
+    addCandidate(
+        std::make_unique<KeyShippingJoinOp>(
+            Cost{},
+            probe,
+            build,
+            edgeIndex,
+            joinType,
+            positions->keys,
+            positions->returnKey,
+            buildKeys,
+            numWorkers_),
+        combined);
+    return true;
+  }
+
+  // True when the edge's author chose to ship the keys of one side, and that
+  // side is not 'left' or 'right' alone, or is hash-partitioned on a column
+  // other than its join keys: only the key-shipping join may then join 'left'
+  // and 'right' on the edge. A side on one task, on every worker, or
+  // partitioned on its join keys stays in place under an ordinary join.
+  bool mustShipKeys(MemoOpCP left, MemoOpCP right, size_t edgeIndex) {
+    const auto& edge = graph_.edges()[edgeIndex];
+    const RelationSet& shipping = edge.keyShippingEndpoints();
+    if (shipping.empty()) {
+      return false;
+    }
+    MemoOpCP shippingOp = left->cover() == shipping ? left
+        : right->cover() == shipping                ? right
+                                                    : nullptr;
+    if (shippingOp == nullptr) {
+      return true;
+    }
+    const Partitioning& partitioning = shippingOp->outputPartitioning();
+    if (!partitioning.is(PartitionKind::kPartitioned)) {
+      return false;
+    }
+    const ExprVector joinKeys = keysInCoverSchema(
+        shipping == edge.leftEndpoints() ? edge.leftKeys() : edge.rightKeys(),
+        shipping);
+    return !std::ranges::all_of(partitioning.keys, [&](ExprCP key) {
+      return std::ranges::find(joinKeys, key) != joinKeys.end();
+    });
+  }
+
+  // Adds the key-shipping candidate for an edge whose author chose it, when
+  // 'left' is the leaf that ships its keys and 'right' the leaf at the edge's
+  // other end. 'shipsKeys' says whether the join is one INNER or LEFT join on
+  // one edge. Fails when the join or those leaves do not admit it.
+  void addHintedKeyShippingCandidate(
+      MemoOpCP left,
+      MemoOpCP right,
+      size_t edgeIndex,
+      velox::core::JoinType joinType,
+      RelationSet combined,
+      bool shipsKeys,
+      const ExprVector& leftKeys,
+      const ExprVector& rightKeys) {
+    const auto& edge = graph_.edges()[edgeIndex];
+    const RelationSet& other =
+        edge.keyShippingEndpoints() == edge.leftEndpoints()
+        ? edge.rightEndpoints()
+        : edge.leftEndpoints();
+    if (left->cover() != edge.keyShippingEndpoints() ||
+        right->cover() != other || !left->is(MemoOpKind::kLeaf) ||
+        !right->is(MemoOpKind::kLeaf)) {
+      return;
+    }
+    hintedEdgesSeen_.insert(edgeIndex);
+    VELOX_USER_CHECK(
+        shipsKeys,
+        "{}: the join must be the only join between its inputs",
+        kCannotShipKeys);
+    addKeyShippingCandidate(
+        left,
+        right,
+        edgeIndex,
+        joinType,
+        combined,
+        leftKeys,
+        rightKeys,
+        /*required=*/true);
+  }
+
+  // Positions of the probe's join keys and of its partition key among the
+  // columns of the probe's state read.
+  struct KeyShippingPositions {
+    std::vector<uint32_t> keys;
+    uint32_t returnKey;
+  };
+
+  // Returns the positions a key-shipping join of the leaves 'probe' and
+  // 'build' needs, or nullopt when the strategy does not apply. When
+  // 'required', fails instead with a user error that names the requirement
+  // they do not meet.
+  std::optional<KeyShippingPositions> keyShippingPositions(
+      MemoOpCP probe,
+      MemoOpCP build,
+      const ExprVector& probeKeys,
+      const ExprVector& buildKeys,
+      bool required) {
+    const auto unmet = [&](std::string_view requirement) {
+      VELOX_USER_CHECK(!required, "{}: {}", kCannotShipKeys, requirement);
+      return std::nullopt;
+    };
+
+    // TODO: Also ship keys from a read of an invariant input.
+    NodeCP probeNode = graph_.relation(probe->as<LeafOp>()->relationId).node();
+    if (!probeNode->is(NodeType::kWorkingTable)) {
+      return unmet("the left input must read a loop's state");
+    }
+
+    // TODO: Return to a probe partitioned on several columns.
+    const Partitioning& probePartition = probe->outputPartitioning();
+    if (!probePartition.is(PartitionKind::kPartitioned) ||
+        probePartition.partitionType != nullptr ||
+        probePartition.keys.size() != 1) {
+      return unmet("the left input must be hash-partitioned on one column");
+    }
+
+    const Partitioning& buildPartition = build->outputPartitioning();
+    if (!buildPartition.is(PartitionKind::kPartitioned) ||
+        buildPartition.partitionType != nullptr ||
+        buildPartition.keys != keysInCoverSchema(buildKeys, build->cover())) {
+      return unmet(
+          "the right input must be hash-partitioned on the join keys, in "
+          "order");
+    }
+
+    const ColumnVector& columns = probeNode->outputColumns();
+    const auto positionOf = [&](ExprCP expr) -> std::optional<uint32_t> {
+      const auto it = std::ranges::find(columns, expr);
+      if (it == columns.end()) {
+        return std::nullopt;
+      }
+      return static_cast<uint32_t>(it - columns.begin());
+    };
+    ExprCP returnKey = probePartition.keys.front();
+    if (std::ranges::find(probeKeys, returnKey) != probeKeys.end()) {
+      return unmet("the left input's partition column must not be a join key");
+    }
+    const auto returnPosition = positionOf(returnKey);
+    VELOX_CHECK(returnPosition.has_value());
+    KeyShippingPositions result{.returnKey = *returnPosition};
+    result.keys.reserve(probeKeys.size());
+    for (ExprCP key : probeKeys) {
+      const auto position = positionOf(key);
+      if (!position.has_value()) {
+        return unmet("the left input's join keys must be columns it reads");
+      }
+      result.keys.push_back(*position);
+    }
+    return result;
   }
 
   // Partition strategy: co-partition both inputs on 'partitionKeys'. A join
@@ -1605,6 +1848,9 @@ class Enumerator {
   // for a set is its plan, and `greedy` merges the first connected pair.
   // Requires a single worker, whose candidates need no exchange.
   const bool uncosted_;
+  // The edges whose author chose to ship keys that were considered with the
+  // shipping leaf and the leaf at the other end alone.
+  folly::F14FastSet<size_t> hintedEdgesSeen_;
   // Grouped-read partitioning per relation; see groupedRelationPartition.
   folly::F14FastMap<int32_t, Partitioning> groupedPartitions_;
 };
@@ -1614,7 +1860,8 @@ void collectAppliedEdges(MemoOpCP plan, folly::F14FastSet<size_t>& applied) {
   switch (plan->kind()) {
     case MemoOpKind::kLeaf:
       return;
-    case MemoOpKind::kJoin: {
+    case MemoOpKind::kJoin:
+    case MemoOpKind::kKeyShippingJoin: {
       const auto* join = plan->as<JoinOp>();
       applied.insert(join->edgeIndex);
       applied.insert(join->keyEdges.begin(), join->keyEdges.end());
@@ -1648,7 +1895,7 @@ void checkEdgesEnforced(const JoinHypergraph& graph, MemoOpCP plan) {
 
 } // namespace
 
-const MemoOp* DPhyp::enumerate() {
+const MemoOp* DPhyp::enumerate(const RequiredProperties& preferred) {
 #ifndef NDEBUG
   // The single-component caller requires a connected graph; the disconnected
   // case goes through enumerate(components).
@@ -1683,11 +1930,21 @@ const MemoOp* DPhyp::enumerate() {
 
   const auto rootIt = memo_.find(allRelations);
   if (rootIt == memo_.end()) {
+    VELOX_USER_CHECK(
+        numWorkers_ == 1 || !enumerator.missedHintedEdge(),
+        "{}: no join order joins the left input, alone, with the right input, "
+        "alone",
+        Enumerator::kCannotShipKeys);
     // No valid costable plan for the full set. The caller falls back to the
     // query's syntactic join order.
     return nullptr;
   }
-  MemoOpCP root = rootIt->second.cheapest();
+  MemoOpCP root = preferred.globalPartition.has_value()
+      ? rootIt->second.best(preferred, graph_, costModel_).plan
+      : nullptr;
+  if (root == nullptr) {
+    root = rootIt->second.cheapest();
+  }
   checkEdgesEnforced(graph_, root);
   return root;
 }

@@ -230,6 +230,17 @@ TEST_F(LogicalPlanNodeEqualityTest, join) {
 
   // Two cross joins are equal.
   EXPECT_EQ(*makeCrossJoin(), *makeCrossJoin());
+
+  // A hint vs none.
+  auto hinted = PlanBuilder()
+                    .values({"x", "y"}, rows)
+                    .innerJoin(
+                        PlanBuilder().values({"a", "b"}, rightRows),
+                        "x = a",
+                        {{std::string(JoinNode::kDistribution),
+                          std::string(JoinNode::kShipLeftKeys)}})
+                    .planNode();
+  EXPECT_NE(*makeJoin(), *hinted);
 }
 
 TEST_F(LogicalPlanNodeEqualityTest, lateralJoin) {

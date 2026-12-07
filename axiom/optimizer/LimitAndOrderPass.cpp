@@ -287,19 +287,13 @@ class LimitAndOrderRewriter : public NodeRewriter<LimitContext> {
     }
     NodeCP newRight = rewrite(node->right(), rightContext);
 
-    NodeCP newJoin = newLeft == node->left() && newRight == node->right()
-        ? node
-        : builder().make<Join>(
-              {newLeft,
-               newRight,
-               node->joinType(),
-               node->leftKeys(),
-               node->rightKeys(),
-               node->filter(),
-               node->nullAware(),
-               node->nullAsValue(),
-               node->outputColumns(),
-               node->sourceColumns()});
+    NodeCP newJoin = node;
+    if (newLeft != node->left() || newRight != node->right()) {
+      auto key = node->key();
+      key.left = newLeft;
+      key.right = newRight;
+      newJoin = builder().make<Join>(std::move(key));
+    }
     return materialize(pending, newJoin);
   }
 

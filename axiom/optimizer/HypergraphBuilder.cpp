@@ -474,7 +474,8 @@ void addTransitiveInnerEdges(
             /*nullAsValue=*/false,
             /*markColumn=*/nullptr,
             /*outputColumns=*/{},
-            /*sourceColumns=*/{}});
+            /*sourceColumns=*/{},
+            /*keyShippingEndpoints=*/{}});
   }
 }
 
@@ -645,6 +646,23 @@ struct EdgeBuilder {
   // Rewrites edge keys and filters through `keyColumns`.
   ExprFactory& exprs;
 
+  // Returns the endpoints that ship their keys: 'left' or 'right', the
+  // endpoints of the join's left and right inputs, or none.
+  static RelationSet keyShippingEndpoints(
+      Join::KeyShipping keyShipping,
+      const RelationSet& left,
+      const RelationSet& right) {
+    switch (keyShipping) {
+      case Join::KeyShipping::kLeft:
+        return left;
+      case Join::KeyShipping::kRight:
+        return right;
+      case Join::KeyShipping::kNone:
+        return {};
+    }
+    VELOX_UNREACHABLE();
+  }
+
   // Adds the edges of an inner join, and its filter as graph conjuncts.
   void addInner(JoinCP join, const JoinInputs& inputs) {
     // Group keys by endpoint relation-pair and emit one edge per group.
@@ -699,7 +717,8 @@ struct EdgeBuilder {
               /*nullAsValue=*/false,
               /*markColumn=*/nullptr,
               /*outputColumns=*/{},
-              /*sourceColumns=*/{}});
+              /*sourceColumns=*/{},
+              keyShippingEndpoints(join->keyShipping(), leftSet, rightSet)});
     }
 
     for (ExprCP conjunct : join->filter()) {
@@ -791,7 +810,10 @@ struct EdgeBuilder {
             join->nullAsValue(),
             markColumn,
             std::move(outputColumns),
-            std::move(sourceColumns)});
+            std::move(sourceColumns),
+            flip ? keyShippingEndpoints(join->keyShipping(), rightSet, leftSet)
+                 : keyShippingEndpoints(
+                       join->keyShipping(), leftSet, rightSet)});
     outerEligibility.emplace(join, graph.edges().back().totalEligibility());
   }
 };

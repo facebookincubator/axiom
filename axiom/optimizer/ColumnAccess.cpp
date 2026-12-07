@@ -532,7 +532,7 @@ class Collector : public NodeVisitor {
       const override {
     for (size_t i = 0; i < node.outputColumns().size(); ++i) {
       accessOf(context).addProducing(
-          node.stateColumns()[i], node.outputColumns()[i]);
+          node.presentedColumns()[i], node.outputColumns()[i]);
     }
   }
 

@@ -204,6 +204,18 @@ TEST_F(LogicalPlanNodeSerdeTest, joinNode) {
           .innerJoin(right, "a = b")
           .build();
   testRoundTrip(plan);
+
+  auto hinted =
+      PlanBuilder()
+          .values(
+              ROW({"a"}, {BIGINT()}), std::vector<Variant>{Variant::row({1LL})})
+          .leftJoin(
+              right,
+              "a = b",
+              {{std::string(JoinNode::kDistribution),
+                std::string(JoinNode::kShipLeftKeys)}})
+          .build();
+  testRoundTrip(hinted);
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, joinNodeCrossJoin) {

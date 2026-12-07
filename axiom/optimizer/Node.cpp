@@ -121,6 +121,15 @@ const auto& repeatDistinctKindNames() {
       };
   return kNames;
 }
+
+const auto& joinKeyShippingNames() {
+  static const folly::F14FastMap<Join::KeyShipping, std::string_view> kNames = {
+      {Join::KeyShipping::kNone, "none"},
+      {Join::KeyShipping::kLeft, "left"},
+      {Join::KeyShipping::kRight, "right"},
+  };
+  return kNames;
+}
 } // namespace
 
 AXIOM_DEFINE_ENUM_NAME(NodeType, nodeTypeNames);
@@ -132,6 +141,7 @@ AXIOM_DEFINE_EMBEDDED_ENUM_NAME(
     Repeat::Distinct,
     Kind,
     repeatDistinctKindNames);
+AXIOM_DEFINE_EMBEDDED_ENUM_NAME(Join, KeyShipping, joinKeyShippingNames);
 AXIOM_DEFINE_ENUM_NAME(WorkingTableReadMode, workingTableReadModeNames);
 AXIOM_DEFINE_ENUM_NAME(FixedPointMode, fixedPointModeNames);
 AXIOM_DEFINE_ENUM_NAME(Placement, placementNames);
@@ -2524,6 +2534,7 @@ Join::Join(Key key, Builder& builder)
       filter_(std::move(key.filter)),
       nullAware_(key.nullAware),
       nullAsValue_(key.nullAsValue),
+      keyShipping_(key.keyShipping),
       sourceColumns_(key.effectiveSourceColumns()) {
   VELOX_CHECK_NOT_NULL(inputs_[0]);
   VELOX_CHECK_NOT_NULL(inputs_[1]);
@@ -3150,6 +3161,32 @@ void Join::Key::swapInputs() {
   std::swap(left, right);
   std::swap(leftKeys, rightKeys);
   joinType = Join::swapType(joinType);
+  switch (keyShipping) {
+    case KeyShipping::kLeft:
+      keyShipping = KeyShipping::kRight;
+      break;
+    case KeyShipping::kRight:
+      keyShipping = KeyShipping::kLeft;
+      break;
+    case KeyShipping::kNone:
+      break;
+  }
+}
+
+Join::Key Join::key() const {
+  return {
+      .left = left(),
+      .right = right(),
+      .joinType = joinType_,
+      .leftKeys = leftKeys_,
+      .rightKeys = rightKeys_,
+      .filter = filter_,
+      .nullAware = nullAware_,
+      .nullAsValue = nullAsValue_,
+      .outputColumns = outputColumns(),
+      .sourceColumns = sourceColumns_,
+      .keyShipping = keyShipping_,
+  };
 }
 
 velox::core::JoinType Join::swapType(velox::core::JoinType joinType) {
@@ -3471,7 +3508,8 @@ size_t Join::KeyHash::operator()(const Join* node) const {
       node->outputColumns(),
       node->sourceColumns(),
       node->nullAware(),
-      node->nullAsValue());
+      node->nullAsValue(),
+      node->keyShipping());
 }
 
 size_t Join::KeyHash::operator()(const Key& key) const {
@@ -3485,7 +3523,8 @@ size_t Join::KeyHash::operator()(const Key& key) const {
       key.outputColumns,
       key.effectiveSourceColumns(),
       key.nullAware,
-      key.nullAsValue);
+      key.nullAsValue,
+      key.keyShipping);
 }
 
 bool Join::KeyEq::operator()(const Join* left, const Join* right) const {
@@ -3496,6 +3535,7 @@ bool Join::KeyEq::operator()(const Join* left, const Join* right) const {
       left->filter() == right->filter() &&
       left->nullAware() == right->nullAware() &&
       left->nullAsValue() == right->nullAsValue() &&
+      left->keyShipping() == right->keyShipping() &&
       left->outputColumns() == right->outputColumns() &&
       left->sourceColumns() == right->sourceColumns();
 }
@@ -3506,6 +3546,7 @@ bool Join::KeyEq::operator()(const Key& key, const Join* node) const {
       key.rightKeys == node->rightKeys() && key.filter == node->filter() &&
       key.nullAware == node->nullAware() &&
       key.nullAsValue == node->nullAsValue() &&
+      key.keyShipping == node->keyShipping() &&
       key.outputColumns == node->outputColumns() &&
       key.effectiveSourceColumns() == node->sourceColumns();
 }
@@ -4951,29 +4992,48 @@ Partitioning readPartitioning(
   return result;
 }
 
-// Checks that the read presents every state column under a fresh one, then
-// returns where it is placed.
+// Checks that the read presents state columns under fresh ones, then returns
+// where it is placed: the state's partitioning over the read's columns, or
+// unspecified when the read does not present the partition keys.
 Partitioning readPartitioning(const WorkingTable::Key& key) {
   VELOX_CHECK_EQ(
       key.outputColumns.size(),
-      key.stateColumns.size(),
-      "WorkingTable must present every state column");
+      key.presentedColumns.size(),
+      "WorkingTable must present each of its presented columns once");
+  PlanObjectSet presented;
   for (size_t i = 0; i < key.outputColumns.size(); ++i) {
+    ColumnCP stateColumn = key.presentedColumns[i];
     VELOX_CHECK(
-        key.outputColumns[i] != key.stateColumns[i],
+        std::ranges::find(key.stateColumns, stateColumn) !=
+            key.stateColumns.end(),
+        "WorkingTable presented column must be a state column: {}",
+        stateColumn->toString());
+    VELOX_CHECK(
+        !presented.contains(stateColumn),
+        "WorkingTable must present a state column once: {}",
+        stateColumn->toString());
+    presented.add(stateColumn);
+    VELOX_CHECK(
+        key.outputColumns[i] != stateColumn,
         "WorkingTable output column must be fresh: {}",
         key.outputColumns[i]->toString());
     VELOX_CHECK(
         key.outputColumns[i]->value().type->equivalent(
-            *key.stateColumns[i]->value().type),
+            *stateColumn->value().type),
         "WorkingTable output column type must match its state column: {}",
         key.outputColumns[i]->toString());
   }
+  if (!std::ranges::all_of(key.partitioning.keys, [&](ExprCP partitionKey) {
+        return presented.contains(partitionKey);
+      })) {
+    return Partitioning::unspecified(key.partitioning.scope);
+  }
   return readPartitioning(
-      key.partitioning, key.stateColumns, key.outputColumns);
+      key.partitioning, key.presentedColumns, key.outputColumns);
 }
 
-// The read is unique on the columns it presents for the state's key.
+// The read is unique on the columns it presents for the state's key, when it
+// presents them all.
 RelationalProperties readRelational(const WorkingTable::Key& key) {
   for (ColumnCP column : key.keyColumns) {
     VELOX_CHECK(
@@ -4981,12 +5041,16 @@ RelationalProperties readRelational(const WorkingTable::Key& key) {
         "WorkingTable key column must be a state column: {}",
         column->toString());
   }
-  if (key.keyColumns.empty()) {
+  const auto presented = PlanObjectSet::fromObjects(key.presentedColumns);
+  if (key.keyColumns.empty() ||
+      !std::ranges::all_of(key.keyColumns, [&](ColumnCP column) {
+        return presented.contains(column);
+      })) {
     return {};
   }
   return {
       .unique = {PlanObjectSet::fromObjects(alignedColumns(
-          key.keyColumns, key.stateColumns, key.outputColumns))}};
+          key.keyColumns, key.presentedColumns, key.outputColumns))}};
 }
 
 } // namespace
@@ -5010,6 +5074,7 @@ WorkingTable::WorkingTable(const Key& key)
               readRelational(key))),
       name_(key.name),
       stateColumns_(key.stateColumns),
+      presentedColumns_(key.presentedColumns),
       keyColumns_(key.keyColumns),
       readMode_(key.readMode),
       partitioning_(key.partitioning),
@@ -5025,6 +5090,7 @@ WorkingTable::Key WorkingTable::key() const {
   return {
       .name = name_,
       .stateColumns = stateColumns_,
+      .presentedColumns = presentedColumns_,
       .keyColumns = keyColumns_,
       .outputColumns = outputColumns(),
       .readMode = readMode_,
@@ -5062,6 +5128,7 @@ size_t WorkingTable::KeyHash::operator()(const WorkingTable* node) const {
   return hashOf(
       node->name(),
       node->stateColumns(),
+      node->presentedColumns(),
       node->keyColumns(),
       node->outputColumns(),
       node->readMode(),
@@ -5074,6 +5141,7 @@ size_t WorkingTable::KeyHash::operator()(const Key& key) const {
   return hashOf(
       key.name,
       key.stateColumns,
+      key.presentedColumns,
       key.keyColumns,
       key.outputColumns,
       key.readMode,
@@ -5087,6 +5155,7 @@ bool WorkingTable::KeyEq::operator()(
     const WorkingTable* right) const {
   return left->name() == right->name() &&
       left->stateColumns() == right->stateColumns() &&
+      left->presentedColumns() == right->presentedColumns() &&
       left->keyColumns() == right->keyColumns() &&
       left->outputColumns() == right->outputColumns() &&
       left->readMode() == right->readMode() &&
@@ -5097,6 +5166,7 @@ bool WorkingTable::KeyEq::operator()(
 bool WorkingTable::KeyEq::operator()(const Key& key, const WorkingTable* node)
     const {
   return key.name == node->name() && key.stateColumns == node->stateColumns() &&
+      key.presentedColumns == node->presentedColumns() &&
       key.keyColumns == node->keyColumns() &&
       key.outputColumns == node->outputColumns() &&
       key.readMode == node->readMode() &&

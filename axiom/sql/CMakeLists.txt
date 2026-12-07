@@ -25,3 +25,4 @@ target_link_libraries(
 
 add_subdirectory(presto)
 add_subdirectory(spark)
+add_subdirectory(table_functions)

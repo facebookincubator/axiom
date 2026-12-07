@@ -134,6 +134,23 @@ std::string toText(const GraphPathPattern& path) {
   return folly::join(" ", prefix);
 }
 
+// Appends ', name = value' for each of 'hints' to 'text'.
+void appendHints(
+    const std::vector<std::pair<std::string, std::string>>& hints,
+    std::string& text) {
+  for (const auto& [name, value] : hints) {
+    text += fmt::format(", {} = {}", name, value);
+  }
+}
+
+// Describes a join: its condition and its hints.
+std::string describeJoin(const JoinNode& node) {
+  std::string text =
+      node.condition() != nullptr ? ExprPrinter::toText(*node.condition()) : "";
+  appendHints(node.hints(), text);
+  return text;
+}
+
 // Describes a vector search: its condition, the embeddings searched, the
 // metric, 'k' and the hints.
 std::string describeVectorSearch(const VectorSearchNode& node) {
@@ -146,9 +163,7 @@ std::string describeVectorSearch(const VectorSearchNode& node) {
       node.probeEmbedding(),
       velox::common::vectorindex::VectorIndexMetricName::toName(node.metric()),
       node.k());
-  for (const auto& [name, value] : node.hints()) {
-    text += fmt::format(", {} = {}", name, value);
-  }
+  appendHints(node.hints(), text);
   return text;
 }
 
@@ -282,8 +297,7 @@ class ToTextVisitor : public PlanNodeVisitor {
     appendNode(
         fmt::format("Join {}", JoinTypeName::toName(node.joinType())),
         node,
-        node.condition() != nullptr ? ExprPrinter::toText(*node.condition())
-                                    : "",
+        describeJoin(node),
         context);
   }
 
@@ -999,6 +1013,10 @@ class SummarizeToTextVisitor : public PlanNodeVisitor {
         myContext.out << indent << "condition: ";
         myContext.appendExpression(*node.condition());
         myContext.out << std::endl;
+      }
+      for (const auto& [name, value] : node.hints()) {
+        myContext.out << indent << "hint: " << name << " = " << value
+                      << std::endl;
       }
     }
 
