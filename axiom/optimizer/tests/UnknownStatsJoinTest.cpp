@@ -23,20 +23,14 @@ namespace {
 using namespace velox;
 
 // Exercises join planning when table cardinality or join-key NDV is missing.
-class UnknownStatsJoinTest : public test::QueryTestBase,
-                             public ::testing::WithParamInterface<bool> {
+class UnknownStatsJoinTest : public test::QueryTestBase {
  protected:
-  void SetUp() override {
-    useV2_ = GetParam();
-    test::QueryTestBase::SetUp();
-  }
-
   velox::core::PlanNodePtr plan(const std::string& sql) {
     return toSingleNodePlan(parseSelect(sql));
   }
 };
 
-TEST_P(UnknownStatsJoinTest, automaticFallback) {
+TEST_F(UnknownStatsJoinTest, automaticFallback) {
   testConnector_->addTable("t", ROW("t_k", BIGINT()))
       ->setStats(1'000'000, {{"t_k", {.numDistinct = 1'000'000}}});
   testConnector_->addTable("u", ROW("u_k", BIGINT()))->setStats(1'000, {});
@@ -61,7 +55,7 @@ TEST_P(UnknownStatsJoinTest, automaticFallback) {
 
 // A join with unknown key NDV uses input sizes to choose its build orientation.
 // A non-preserved build is broadcast when it fits the limit.
-TEST_P(UnknownStatsJoinTest, broadcastEquiJoin) {
+TEST_F(UnknownStatsJoinTest, broadcastEquiJoin) {
   testConnector_->addTable("t", ROW("t_k", BIGINT()))
       ->setStats(1'000'000, {{"t_k", {.numDistinct = 1'000'000}}});
   testConnector_->addTable("u", ROW("u_k", BIGINT()))->setStats(1'000, {});
@@ -190,7 +184,7 @@ TEST_P(UnknownStatsJoinTest, broadcastEquiJoin) {
 
 // A build already partitioned on the key is broadcast when copying it costs
 // less than repartitioning the probe.
-TEST_P(UnknownStatsJoinTest, partitionedBuildDistribution) {
+TEST_F(UnknownStatsJoinTest, partitionedBuildDistribution) {
   testConnector_->addTable("t", ROW("t_k", BIGINT()))->setStats(1'000'000, {});
   testConnector_->addTable("u", ROW("u_k", BIGINT()))
       ->setStats(1'000, {{"u_k", {.numDistinct = 1'000}}});
@@ -252,7 +246,7 @@ TEST_P(UnknownStatsJoinTest, partitionedBuildDistribution) {
 // A keyless join broadcasts one side whenever its semantics allow it. Size
 // estimates choose the build orientation, but do not determine whether to
 // broadcast because there is no partitioned alternative.
-TEST_P(UnknownStatsJoinTest, broadcastThetaJoin) {
+TEST_F(UnknownStatsJoinTest, broadcastThetaJoin) {
   testConnector_->addTable("t", ROW("t_k", BIGINT()))
       ->setStats(1'000'000, {{"t_k", {.numDistinct = 1'000'000}}});
   testConnector_->addTable("u", ROW("u_k", BIGINT()))->setStats(1'000, {});
@@ -310,7 +304,7 @@ TEST_P(UnknownStatsJoinTest, broadcastThetaJoin) {
 // cost-based ordering of an independent join elsewhere in the query. A
 // non-deterministic filter between (u JOIN t) and the join with 'v' keeps the
 // two joins in separate derived tables.
-TEST_P(UnknownStatsJoinTest, twoJoins) {
+TEST_F(UnknownStatsJoinTest, twoJoins) {
   const auto query =
       "SELECT count(*) "
       "FROM (SELECT u.k AS k FROM u JOIN t ON u.k = t.k WHERE rand() < 0.1) AS s "
@@ -343,7 +337,7 @@ TEST_P(UnknownStatsJoinTest, twoJoins) {
 
 // When one input has no point estimate, the join keeps its written orientation:
 // the right input builds.
-TEST_P(UnknownStatsJoinTest, unknownCardinality) {
+TEST_F(UnknownStatsJoinTest, unknownCardinality) {
   testConnector_->addTable("t", ROW({"a", "k"}, BIGINT()))
       ->setStats(1'000'000, {{"k", {.numDistinct = 1'000'000}}});
   testConnector_->addTable(
@@ -382,7 +376,7 @@ TEST_P(UnknownStatsJoinTest, unknownCardinality) {
           .build());
 }
 
-TEST_P(UnknownStatsJoinTest, crossJoinFallback) {
+TEST_F(UnknownStatsJoinTest, crossJoinFallback) {
   // 't' and 'u' join only through 'v', whose join-key NDV is absent, so the
   // join cost is unknown.
   testConnector_->addTable("t", ROW({"a", "k", "t_c"}, BIGINT()))
@@ -538,8 +532,6 @@ TEST_P(UnknownStatsJoinTest, crossJoinFallback) {
             .build());
   }
 }
-
-AXIOM_INSTANTIATE_V1_V2(UnknownStatsJoinTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer

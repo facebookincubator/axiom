@@ -24,16 +24,9 @@ namespace {
 using namespace velox;
 namespace lp = facebook::axiom::logical_plan;
 
-class RemoteOutputTest : public test::QueryTestBase,
-                         public ::testing::WithParamInterface<bool> {
- protected:
-  void SetUp() override {
-    test::QueryTestBase::SetUp();
-    useV2_ = GetParam();
-  }
-};
+class RemoteOutputTest : public test::QueryTestBase {};
 
-TEST_P(RemoteOutputTest, scan) {
+TEST_F(RemoteOutputTest, scan) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
   auto logicalPlan = parseSelect("SELECT * FROM t");
@@ -87,7 +80,7 @@ TEST_P(RemoteOutputTest, scan) {
   }
 }
 
-TEST_P(RemoteOutputTest, globalAggregation) {
+TEST_F(RemoteOutputTest, globalAggregation) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
   auto logicalPlan = parseSelect("SELECT sum(b) FROM t");
@@ -107,7 +100,7 @@ TEST_P(RemoteOutputTest, globalAggregation) {
   }
 }
 
-TEST_P(RemoteOutputTest, groupByAggregation) {
+TEST_F(RemoteOutputTest, groupByAggregation) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
   auto logicalPlan = parseSelect("SELECT sum(b) FROM t GROUP BY a");
@@ -133,7 +126,7 @@ TEST_P(RemoteOutputTest, groupByAggregation) {
   }
 }
 
-TEST_P(RemoteOutputTest, repeatedOutputName) {
+TEST_F(RemoteOutputTest, repeatedOutputName) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
   auto logicalPlan = parseSelect("SELECT a AS x, b AS x FROM t");
@@ -165,7 +158,7 @@ TEST_P(RemoteOutputTest, repeatedOutputName) {
   }
 }
 
-TEST_P(RemoteOutputTest, sameColumnTwice) {
+TEST_F(RemoteOutputTest, sameColumnTwice) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
   auto logicalPlan = parseSelect("SELECT a, a FROM t");
@@ -196,7 +189,7 @@ TEST_P(RemoteOutputTest, sameColumnTwice) {
   }
 }
 
-TEST_P(RemoteOutputTest, tableWrite) {
+TEST_F(RemoteOutputTest, tableWrite) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("w", ROW({"a", "b"}, BIGINT()));
 
@@ -229,8 +222,6 @@ TEST_P(RemoteOutputTest, tableWrite) {
     AXIOM_ASSERT_DISTRIBUTED_PLAN(plan.plan, builder.build());
   }
 }
-
-AXIOM_INSTANTIATE_V1_V2(RemoteOutputTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer

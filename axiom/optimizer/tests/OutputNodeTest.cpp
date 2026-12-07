@@ -25,18 +25,11 @@ namespace {
 using namespace facebook::velox;
 namespace lp = facebook::axiom::logical_plan;
 
-class OutputNodeTest : public test::QueryTestBase,
-                       public ::testing::WithParamInterface<bool> {
- protected:
-  void SetUp() override {
-    useV2_ = GetParam();
-    QueryTestBase::SetUp();
-  }
-};
+class OutputNodeTest : public test::QueryTestBase {};
 
 // Verifies the optimizer honors OutputNode entry shapes documented in
 // OutputNode::Entry — drop, reorder, duplicate, identity.
-TEST_P(OutputNodeTest, entries) {
+TEST_F(OutputNodeTest, entries) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
 
   auto makePlan = [&](const std::vector<lp::OutputNode::Entry>& entries)
@@ -83,8 +76,6 @@ TEST_P(OutputNodeTest, entries) {
     AXIOM_ASSERT_PLAN(plan, matcher);
   }
 }
-
-AXIOM_INSTANTIATE_V1_V2(OutputNodeTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer

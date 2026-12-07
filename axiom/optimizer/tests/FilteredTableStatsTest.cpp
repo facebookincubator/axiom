@@ -29,8 +29,7 @@ namespace {
 
 constexpr double kCardinalityTolerance = 1;
 
-class FilteredTableStatsTest : public test::HiveQueriesTestBase,
-                               public ::testing::WithParamInterface<bool> {
+class FilteredTableStatsTest : public test::HiveQueriesTestBase {
  protected:
   static void SetUpTestCase() {
     test::HiveQueriesTestBase::SetUpTestCase();
@@ -39,7 +38,6 @@ class FilteredTableStatsTest : public test::HiveQueriesTestBase,
   }
 
   void SetUp() override {
-    useV2_ = GetParam();
     test::HiveQueriesTestBase::SetUp();
 
     runCtas(
@@ -85,7 +83,7 @@ class FilteredTableStatsTest : public test::HiveQueriesTestBase,
 
 // Verifies that co_estimateStats provides accurate row counts for an
 // unpartitioned TPC-H table scan. The nation table has 25 rows.
-TEST_P(FilteredTableStatsTest, noFilter) {
+TEST_F(FilteredTableStatsTest, noFilter) {
   EXPECT_NEAR(
       estimatedCardinality("SELECT n_nationkey, n_name FROM nation"),
       25,
@@ -95,7 +93,7 @@ TEST_P(FilteredTableStatsTest, noFilter) {
 // The estimated size of a scan's output row counts fixed-width columns by type
 // and variable-width columns by the average size their table's writes
 // recorded.
-TEST_P(FilteredTableStatsTest, rowSize) {
+TEST_F(FilteredTableStatsTest, rowSize) {
   if (!useV2_) {
     return;
   }
@@ -118,7 +116,7 @@ TEST_P(FilteredTableStatsTest, rowSize) {
 
 // Verifies that a filter on a data column reduces cardinality, using
 // min/max from per-file stats for range-based selectivity estimation.
-TEST_P(FilteredTableStatsTest, dataFilter) {
+TEST_F(FilteredTableStatsTest, dataFilter) {
   // n_nationkey in [0, 24]. n_nationkey > 10 should give ~14/24 of rows,
   // whether or not the query selects the column the filter reads.
   EXPECT_NEAR(
@@ -133,7 +131,7 @@ TEST_P(FilteredTableStatsTest, dataFilter) {
       kCardinalityTolerance);
 }
 
-TEST_P(FilteredTableStatsTest, bucketFilter) {
+TEST_F(FilteredTableStatsTest, bucketFilter) {
   if (!useV2_) {
     return;
   }
@@ -227,7 +225,7 @@ TEST_P(FilteredTableStatsTest, bucketFilter) {
 }
 
 // Bucket selection preserves each individual key's NDV for composite keys.
-TEST_P(FilteredTableStatsTest, multiKeyBucketFilter) {
+TEST_F(FilteredTableStatsTest, multiKeyBucketFilter) {
   if (!useV2_) {
     return;
   }
@@ -263,7 +261,7 @@ TEST_P(FilteredTableStatsTest, multiKeyBucketFilter) {
 
 // Verifies that a partition key filter prunes partitions, resulting in
 // reduced estimated row count from co_estimateStats.
-TEST_P(FilteredTableStatsTest, partitionFilter) {
+TEST_F(FilteredTableStatsTest, partitionFilter) {
   // Partition k=0 has 9 rows (nationkeys 0,3,6,9,12,15,18,21,24).
   EXPECT_NEAR(
       estimatedCardinality("SELECT a FROM t WHERE k = 0"),
@@ -279,7 +277,7 @@ TEST_P(FilteredTableStatsTest, partitionFilter) {
 
 // A filter on "$path" selects whole files: the scan's rows and the rows it
 // reads are those of the files the filter keeps.
-TEST_P(FilteredTableStatsTest, pathFilter) {
+TEST_F(FilteredTableStatsTest, pathFilter) {
   if (!useV2_) {
     return;
   }
@@ -313,7 +311,7 @@ TEST_P(FilteredTableStatsTest, pathFilter) {
 
 // A partition filter that matches no partitions eliminates scans while
 // preserving each parent operator's empty-input semantics.
-TEST_P(FilteredTableStatsTest, emptyPartition) {
+TEST_F(FilteredTableStatsTest, emptyPartition) {
   for (
       const auto& [query, matcher] : std::vector<
           std::pair<std::string_view, std::shared_ptr<core::PlanMatcher>>>{
@@ -406,7 +404,7 @@ TEST_P(FilteredTableStatsTest, emptyPartition) {
 
 // Verifies that a partition key filter combined with a data column filter
 // first prunes by partition, then applies data filter selectivity.
-TEST_P(FilteredTableStatsTest, partitionAndDataFilter) {
+TEST_F(FilteredTableStatsTest, partitionAndDataFilter) {
   // Partition k=0 has 9 rows with a in [0, 24]. a > 10 gives selectivity of
   // 14/24, so ~9 * 14/24 = 5.25 rows.
   EXPECT_NEAR(
@@ -418,7 +416,7 @@ TEST_P(FilteredTableStatsTest, partitionAndDataFilter) {
 // Verifies that a join key column with all NULLs (numDistinct = 0 from
 // connector stats) does not produce non-finite cardinality via division by
 // zero in estimateFanout.
-TEST_P(FilteredTableStatsTest, joinKeyWithZeroDistinctValues) {
+TEST_F(FilteredTableStatsTest, joinKeyWithZeroDistinctValues) {
   runCtas(
       "CREATE TABLE u AS SELECT n_nationkey AS a, CAST(NULL AS INTEGER) AS b FROM nation");
   SCOPE_EXIT {
@@ -435,7 +433,7 @@ TEST_P(FilteredTableStatsTest, joinKeyWithZeroDistinctValues) {
       kCardinalityTolerance);
 }
 
-TEST_P(FilteredTableStatsTest, estimateTiming) {
+TEST_F(FilteredTableStatsTest, estimateTiming) {
   // Both tables are estimated in one fan-out, so a per-call timer records two
   // samples where a fan-out timer records one.
   planVelox(parseSelect(
@@ -452,7 +450,7 @@ TEST_P(FilteredTableStatsTest, estimateTiming) {
       std::string(OptimizerMetrics::kEstimateStatsWallNanos)));
 }
 
-TEST_P(FilteredTableStatsTest, tableLookupTiming) {
+TEST_F(FilteredTableStatsTest, tableLookupTiming) {
   // The repeat reference is served from the Schema's cache and not sampled.
   planVelox(parseSelect(
       "SELECT a.n_name FROM nation a, nation b WHERE a.n_regionkey = b.n_regionkey"));
@@ -463,8 +461,6 @@ TEST_P(FilteredTableStatsTest, tableLookupTiming) {
   ASSERT_NE(wallNanos, componentStats.end());
   EXPECT_EQ(wallNanos->second.count, 1);
 }
-
-AXIOM_INSTANTIATE_V1_V2(FilteredTableStatsTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer
