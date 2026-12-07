@@ -280,11 +280,11 @@ TEST_F(VectorSearchTest, refresh) {
     const auto plans = parseRefresh(
         fmt::format("REFRESH VECTOR INDEX pi ON products WHERE {}", condition));
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(plans.buildPlan, codecId),
         matchBuild(/*distributed=*/false).build());
 
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVeloxWithPlaceholders(plans.buildPlan, codecId).plan,
         matchBuild(/*distributed=*/true)
             .localGather()
