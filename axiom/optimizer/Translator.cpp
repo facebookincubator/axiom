@@ -4540,6 +4540,10 @@ ExprCP Translator::tryInListFromDiscreteValues(ExprCP lhs, NodeCP body) {
 
 std::optional<std::vector<velox::Variant>>
 Translator::tryEvaluateOverDiscreteValues(const Aggregation::Key& aggregate) {
+  if (!session_.options().evaluateOverDiscreteValues) {
+    return std::nullopt;
+  }
+
   // A correlated body reads columns of an enclosing scope, which the listing
   // does not produce.
   if (subqueries_.hasCorrelations()) {

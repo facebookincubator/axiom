@@ -47,6 +47,8 @@ TEST(OptimizerOptionsTest, codeDefaults) {
   EXPECT_EQ(getDefault(props, OptimizerOptions::kTraceFlags), "0");
   EXPECT_EQ(
       getDefault(props, OptimizerOptions::kUseFilteredTableStats), "true");
+  EXPECT_EQ(
+      getDefault(props, OptimizerOptions::kEvaluateOverDiscreteValues), "true");
   EXPECT_EQ(getDefault(props, OptimizerOptions::kBroadcastSizeLimit), "100MB");
   EXPECT_EQ(getDefault(props, OptimizerOptions::kSmallQueryMaxScanRows), "0");
   EXPECT_EQ(getDefault(props, OptimizerOptions::kSmallQueryNumWorkers), "1");
@@ -81,6 +83,7 @@ TEST(OptimizerOptionsTest, from) {
       {std::string(OptimizerOptions::kSmallQueryMaxScanBytes), "10GB"},
       {std::string(OptimizerOptions::kHashPartitionCount), "64"},
       {std::string(OptimizerOptions::kMaxDuplicatedLiteralBytes), "1MB"},
+      {std::string(OptimizerOptions::kEvaluateOverDiscreteValues), "false"},
   };
   auto options = OptimizerOptions::from(props);
 
@@ -96,6 +99,7 @@ TEST(OptimizerOptionsTest, from) {
   EXPECT_EQ(options.broadcastSizeLimit, 5LL << 30);
   EXPECT_FALSE(options.syntacticJoinOrder);
   EXPECT_FALSE(options.sampleFilters);
+  EXPECT_FALSE(options.evaluateOverDiscreteValues);
 }
 
 TEST(OptimizerOptionsTest, broadcastSizeLimitDefaultsAgree) {

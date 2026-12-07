@@ -93,6 +93,12 @@ std::vector<ConfigProperty> buildProperties(
           "Enable reducing semi joins.",
       },
       {
+          std::string(OptimizerOptions::kEvaluateOverDiscreteValues),
+          ConfigPropertyType::kBoolean,
+          fmt::to_string(OptimizerOptions::kEvaluateOverDiscreteValuesDefault),
+          "Answer aggregations over partition keys from metadata.",
+      },
+      {
           std::string(OptimizerOptions::kSmallQueryMaxScanRows),
           ConfigPropertyType::kInteger,
           std::to_string(OptimizerOptions::kSmallQueryMaxScanRowsDefault),
@@ -324,6 +330,7 @@ OptimizerOptions OptimizerOptions::from(
   setBool(kSyntacticJoinOrder, options.syntacticJoinOrder);
   setBool(kAlwaysPlanPartialAggregation, options.alwaysPlanPartialAggregation);
   setBool(kEnableReducingExistences, options.enableReducingExistences);
+  setBool(kEvaluateOverDiscreteValues, options.evaluateOverDiscreteValues);
   setLong(kSmallQueryMaxScanRows, options.smallQueryMaxScanRows);
   setInt(kSmallQueryNumWorkers, options.smallQueryNumWorkers);
   setLong(kSmallQueryMaxSplits, options.smallQueryMaxSplits);
