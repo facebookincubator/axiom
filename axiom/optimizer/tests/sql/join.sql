@@ -935,11 +935,10 @@ SELECT t1.a, t2.a FROM t t1, t t2, t t3 WHERE t1.a = t3.a AND t1.b < t2.b
 -- Cross join with an unused constant row over an aggregation.
 SELECT s FROM (SELECT a, sum(b) AS s FROM t GROUP BY a), (SELECT 1)
 ----
--- A join filter discards an error raised by one conjunct for a row that
--- another conjunct evaluates to false. v2 computes 1000 / (150 - t1.b) in the
--- input instead, where nothing masks it, so the row with t1.b = 150 fails --
--- even though no pair containing it satisfies t1.b < t2.b.
--- error_v2: division by zero
+-- 1000 / (150 - t1.b) is computed in the input, where no other conjunct masks
+-- its error, so the row with t1.b = 150 fails -- even though no pair containing
+-- it satisfies t1.b < t2.b.
+-- error: division by zero
 SELECT t1.a, t2.a FROM t t1, t t2 WHERE t1.b < t2.b AND 1000 / (150 - t1.b) > t2.a
 ----
 -- An untaken IF branch does not raise its error, including when the condition
@@ -979,8 +978,7 @@ SELECT sum(t1.a * (s + 1)) FROM t t1, (SELECT max(b) AS s FROM t)
 -- An expression over a relation of one row is computed at that relation, where
 -- it runs even when the join returns no rows. 10 / s fails although no row of
 -- t1 has a > 5.
--- count 0
--- error_v2: division by zero
+-- error: division by zero
 SELECT t1.a + 10 / s FROM t t1, (SELECT min(b - 10 * a) AS s FROM t) WHERE t1.a > 5
 ----
 -- A left join pads the rows it does not match with NULL, which the expression
