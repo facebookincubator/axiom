@@ -1178,6 +1178,7 @@ class SmallRelationExpressions {
         .nullAsValue = join->nullAsValue(),
         .outputColumns = std::move(outputColumns),
         .sourceColumns = std::move(sourceColumns),
+        .keyShipping = join->keyShipping(),
     });
   }
 
@@ -1232,7 +1233,18 @@ class SmallRelationExpressions {
   folly::F14FastSet<NodeCP> path_;
 };
 
-class PhysicalPlanRewriter : public NodeRewriter<> {
+// What the consumer of a node's output prefers for it.
+struct PhysicalContext {
+  // Columns of the node's output that the consumer needs the output
+  // hash-partitioned on, as a fixed point's step needs its output partitioned
+  // on the state's keys. Empty when it needs nothing. A node whose planning
+  // keeps its input's rows in place passes the preference to each input that
+  // produces all these columns; a projection maps them through its
+  // expressions. A cluster of joins picks its plan by them.
+  ExprVector preferredPartitionKeys;
+};
+
+class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
  public:
   // 'oneTask' says whether the plan runs on one task. A fixed point's step
   // plans within a task, so its 'numWorkers' is 1 whatever the plan's task
@@ -1268,22 +1280,37 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         simplifier_{simplifier},
         estimateProvider_{estimateProvider} {}
 
-  // Re-exposes the rewrite(NodeCP) overload hidden by the override below.
-  using NodeRewriter<>::rewrite;
+  // Rewrites 'node' for a consumer that prefers nothing.
+  NodeCP rewrite(NodeCP node) {
+    PhysicalContext context;
+    return rewrite(node, context);
+  }
 
-  // Rewriting a node is a pure function of the node, so descend each node
-  // once.
-  NodeCP rewrite(NodeCP node, NoContext& context) override {
+  // Rewriting a node is a pure function of the node and the preference it
+  // receives, and a node is reached from one parent, so descend each node
+  // once. 'node' receives the preference of 'context' when it produces every
+  // preferred column and either keeps its input's rows in place or is a join.
+  NodeCP rewrite(NodeCP node, PhysicalContext& context) override {
     const auto it = rewrittenNodes_.find(node);
     if (it != rewrittenNodes_.end()) {
       return it->second;
     }
-    NodeCP rewritten = NodeRewriter<>::rewrite(node, context);
+    PhysicalContext nodeContext;
+    if ((keepsRowsInPlace(node) || node->is(NodeType::kJoin)) &&
+        std::ranges::all_of(context.preferredPartitionKeys, [&](ExprCP key) {
+          return std::ranges::find(node->outputColumns(), key) !=
+              node->outputColumns().end();
+        })) {
+      nodeContext.preferredPartitionKeys = context.preferredPartitionKeys;
+    }
+    NodeCP rewritten =
+        NodeRewriter<PhysicalContext>::rewrite(node, nodeContext);
     rewrittenNodes_.emplace(node, rewritten);
     return rewritten;
   }
 
-  NodeCP rewriteProject(const Project* node, NoContext& context) override {
+  NodeCP rewriteProject(const Project* node, PhysicalContext& context)
+      override {
     PlanSubstitutions moved;
     NodeCP logicalInput =
         SmallRelationExpressions{
@@ -1292,6 +1319,8 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
             estimateProvider_,
             options_.syntacticJoinOrder}
             .rewrite(node->input(), node->exprs(), moved);
+    context.preferredPartitionKeys =
+        keysBeneath(node, context.preferredPartitionKeys);
     NodeCP input = rewrite(logicalInput, context);
     if (input == node->input()) {
       return node;
@@ -1305,12 +1334,50 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   }
 
  protected:
-  NodeCP rewriteRepeat(const Repeat* /*node*/, NoContext& /*context*/)
+  // True when planning 'node' never moves its input's rows between tasks or
+  // drivers, so rows placed below it stay in place above it.
+  static bool keepsRowsInPlace(NodeCP node) {
+    switch (node->nodeType()) {
+      case NodeType::kFilter:
+      case NodeType::kProject:
+      case NodeType::kUnnest:
+      case NodeType::kObserve:
+      case NodeType::kAssignUniqueId:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  // Returns 'keys', columns of 'project', as the input columns they copy, or
+  // nothing when one of them is computed.
+  static ExprVector keysBeneath(
+      const Project* project,
+      const ExprVector& keys) {
+    ExprVector result;
+    result.reserve(keys.size());
+    for (ExprCP key : keys) {
+      const auto it = std::ranges::find(project->outputColumns(), key);
+      VELOX_CHECK(
+          it != project->outputColumns().end(),
+          "Preferred key must be a projection output: {}",
+          key->toString());
+      ExprCP expr =
+          project->exprs()[std::distance(project->outputColumns().begin(), it)];
+      if (!expr->is(PlanType::kColumnExpr)) {
+        return {};
+      }
+      result.push_back(expr);
+    }
+    return result;
+  }
+
+  NodeCP rewriteRepeat(const Repeat* /*node*/, PhysicalContext& /*context*/)
       override {
     VELOX_UNREACHABLE("Repeat is lowered before physical planning");
   }
 
-  NodeCP rewriteScan(const Scan* node, NoContext& /*context*/) override {
+  NodeCP rewriteScan(const Scan* node, PhysicalContext& /*context*/) override {
     return builder().make<Scan>(
         {.baseTable = node->baseTable(),
          .outputColumns = node->outputColumns(),
@@ -1321,7 +1388,8 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
              numDrivers_ == 1)});
   }
 
-  NodeCP rewriteValues(const Values* node, NoContext& /*context*/) override {
+  NodeCP rewriteValues(const Values* node, PhysicalContext& /*context*/)
+      override {
     return builder().make<Values>(
         {.source = node->source(),
          .rows = node->rows(),
@@ -1330,8 +1398,9 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
          .placement = Node::toPlacement(/*oneTask=*/true, numDrivers_ == 1)});
   }
 
-  NodeCP rewriteWorkingTable(const WorkingTable* node, NoContext& /*context*/)
-      override {
+  NodeCP rewriteWorkingTable(
+      const WorkingTable* node,
+      PhysicalContext& /*context*/) override {
     auto key = node->key();
     key.partitioning = statePartitioning_;
     key.placement = Node::toPlacement(
@@ -1344,7 +1413,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // spread arbitrarily across drivers.
   NodeCP rewriteInvariantTable(
       const InvariantTable* node,
-      NoContext& /*context*/) override {
+      PhysicalContext& /*context*/) override {
     VELOX_CHECK_NOT_NULL(loopInputs_, "Read outside a loop's step");
     const auto it = std::ranges::find(
         *loopInputs_, node->name(), &FixedPoint::InvariantInput::name);
@@ -1373,7 +1442,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // point when each row of the step derives from one row of the loop state and
   // the loop has no convergence, which decides on the whole state; otherwise
   // the anchor is gathered and the loop runs on one task.
-  NodeCP rewriteFixedPoint(const FixedPoint* node, NoContext& context)
+  NodeCP rewriteFixedPoint(const FixedPoint* node, PhysicalContext& context)
       override {
     NodeCP anchor = rewrite(node->anchor(), context);
     estimateProvider_.estimateLoopState(*node, anchor);
@@ -1386,7 +1455,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
           node->step(), node->name(), [&](const WorkingTable& read) {
             for (size_t i = 0; i < read.outputColumns().size(); ++i) {
               readToState.emplace(
-                  read.outputColumns()[i], read.stateColumns()[i]);
+                  read.outputColumns()[i], read.presentedColumns()[i]);
             }
           });
       PlanObjectSet readColumns;
@@ -1570,17 +1639,9 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
       if (left == join.left()) {
         return &join;
       }
-      return builder().make<Join>(
-          {left,
-           join.right(),
-           join.joinType(),
-           join.leftKeys(),
-           join.rightKeys(),
-           join.filter(),
-           join.nullAware(),
-           join.nullAsValue(),
-           join.outputColumns(),
-           join.sourceColumns()});
+      auto key = join.key();
+      key.left = left;
+      return builder().make<Join>(std::move(key));
     }
   };
 
@@ -1625,7 +1686,12 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         oneTask_,
         &inputs,
         statePartitioning};
-    NodeCP step = partitioned.rewrite(node->step());
+    PhysicalContext stepContext;
+    if (keyedState) {
+      stepContext.preferredPartitionKeys =
+          keysOver(node->step()->outputColumns());
+    }
+    NodeCP step = partitioned.rewrite(node->step(), stepContext);
     if (keyedState) {
       step = ensurePartitionedOn(step, keysOver(step->outputColumns()));
     }
@@ -1788,6 +1854,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
     NodeCP delta = builder().make<WorkingTable>(
         {.name = node->name(),
          .stateColumns = node->outputColumns(),
+         .presentedColumns = node->outputColumns(),
          .keyColumns = node->keyColumns(),
          .outputColumns = std::move(deltaColumns),
          .readMode = WorkingTableReadMode::kLatestDelta});
@@ -1995,7 +2062,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   }
 
   // Rewrites both inputs and copies the join properties.
-  Join::Key rewriteJoinInputs(const Join* node, NoContext& context) {
+  Join::Key rewriteJoinInputs(const Join* node, PhysicalContext& context) {
     return {
         .left = rewrite(node->left(), context),
         .right = rewrite(node->right(), context),
@@ -2184,16 +2251,18 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   }
 
   // Keeps the written join tree while choosing the build side automatically.
-  NodeCP rewriteFallbackJoin(const Join* node, NoContext& context) {
+  NodeCP rewriteFallbackJoin(const Join* node, PhysicalContext& context) {
     return makePhysicalJoin(chooseBuildSide(rewriteJoinInputs(node, context)));
   }
 
   // Plans a graph with DPhyp, falling back to written-order planning when
-  // enumeration does not produce a root.
+  // enumeration does not produce a root. A connected graph ends on the plan
+  // that is cheapest once hash-partitioned on 'preferredKeys', when given.
   NodeCP planJoinGraph(
       const JoinHypergraph& graph,
       const std::vector<RelationSet>& components,
-      const ColumnVector& outputColumns) {
+      const ColumnVector& outputColumns,
+      const ExprVector& preferredKeys) {
     DefaultCostModel costModel{estimateProvider_};
     DPhyp dphyp{
         graph,
@@ -2205,7 +2274,12 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         options_.broadcastSizeLimit};
     std::vector<MemoOpCP> roots;
     if (components.size() == 1) {
-      if (MemoOpCP root = dphyp.enumerate(); root != nullptr) {
+      RequiredProperties preferred;
+      if (!preferredKeys.empty()) {
+        preferred.globalPartition =
+            Partitioning::hash(PropertyScope::kGlobal, preferredKeys);
+      }
+      if (MemoOpCP root = dphyp.enumerate(preferred); root != nullptr) {
         roots.push_back(root);
       }
     } else {
@@ -2274,17 +2348,18 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   }
 
   // A Filter directly above a join is planned with the cluster under that join.
-  NodeCP rewriteFilter(const Filter* node, NoContext& context) override {
+  NodeCP rewriteFilter(const Filter* node, PhysicalContext& context) override {
     if (!options_.syntacticJoinOrder && node->input()->is(NodeType::kJoin)) {
       return planJoins(node->input()->as<Join>(), node, context);
     }
     return NodeRewriter::rewriteFilter(node, context);
   }
 
-  NodeCP rewriteJoin(const Join* node, NoContext& context) override {
+  NodeCP rewriteJoin(const Join* node, PhysicalContext& context) override {
     // Syntactic mode keeps every join in query order, including its input
     // orientation.
     if (options_.syntacticJoinOrder) {
+      context.preferredPartitionKeys.clear();
       return makePhysicalJoin(rewriteJoinInputs(node, context));
     }
     return planJoins(node, /*filter=*/nullptr, context);
@@ -2293,7 +2368,11 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // Orders the cluster of joins under 'node'. With 'filter', the Filter
   // directly above 'node', the cluster places the Filter's predicates when it
   // can take them in, and the Filter stays on top otherwise.
-  NodeCP planJoins(const Join* node, const Filter* filter, NoContext& context) {
+  NodeCP
+  planJoins(const Join* node, const Filter* filter, PhysicalContext& context) {
+    // The cluster picks its plan by the preference; its relations get none.
+    const ExprVector preferredKeys =
+        std::exchange(context.preferredPartitionKeys, {});
     auto withFilter = [&](NodeCP joins) {
       return filter == nullptr
           ? joins
@@ -2347,8 +2426,8 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
         planFreeUnnests(collected.freeUnnests, node->outputColumns());
     graph.setTargetColumns(
         PlanObjectSet::fromObjects(freePlacement.graphOutputColumns));
-    NodeCP joinTree =
-        planJoinGraph(graph, components, freePlacement.graphOutputColumns);
+    NodeCP joinTree = planJoinGraph(
+        graph, components, freePlacement.graphOutputColumns, preferredKeys);
     if (joinTree == nullptr) {
       return fallback();
     }
@@ -2743,7 +2822,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
     return result;
   }
 
-  NodeCP rewriteAggregate(const Aggregation* node, NoContext& context)
+  NodeCP rewriteAggregate(const Aggregation* node, PhysicalContext& context)
       override {
     PlanSubstitutions moved;
     NodeCP logicalInput =
@@ -3047,7 +3126,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // keys so each partition is computed on one task (an unpartitioned window
   // gathers to one task). Runs bottom-up, so the input is already physically
   // planned.
-  NodeCP rewriteWindow(const Window* node, NoContext& context) override {
+  NodeCP rewriteWindow(const Window* node, PhysicalContext& context) override {
     auto [input, partitionKeys] =
         ensureCoLocated(rewrite(node->input(), context), node->partitionKeys());
     std::tie(input, partitionKeys) =
@@ -3067,7 +3146,8 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // Distributes a row numbering: like a window, its input must be co-located
   // on the PARTITION BY keys (gather when none) so each partition is numbered
   // on one task.
-  NodeCP rewriteRowNumber(const RowNumber* node, NoContext& context) override {
+  NodeCP rewriteRowNumber(const RowNumber* node, PhysicalContext& context)
+      override {
     auto [input, partitionKeys] =
         ensureCoLocated(rewrite(node->input(), context), node->partitionKeys());
     std::tie(input, partitionKeys) =
@@ -3090,8 +3170,9 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // within it among its driver's rows, and row_number keeps a valid choice of
   // tied rows. So when an exchange co-locates the keys, each driver first drops
   // the rows outside its limit and the node runs as the final step.
-  NodeCP rewriteTopNRowNumber(const TopNRowNumber* node, NoContext& context)
-      override {
+  NodeCP rewriteTopNRowNumber(
+      const TopNRowNumber* node,
+      PhysicalContext& context) override {
     const auto& keys = node->partitionKeys();
     auto [input, needsRemoteExchange] =
         coLocateByGroupedRead(rewrite(node->input(), context), keys);
@@ -3130,7 +3211,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // Distributes a global ORDER BY at both scopes. Multiple drivers sort in
   // parallel and merge to one stream per task. Multiple tasks merge those
   // streams globally; an existing driver or task gather skips its merge.
-  NodeCP rewriteSort(const Sort* node, NoContext& context) override {
+  NodeCP rewriteSort(const Sort* node, PhysicalContext& context) override {
     NodeCP input = rewrite(node->input(), context);
     const bool needsDriverMerge = numDrivers_ > 1 &&
         !input->physicalProperties().coLocates(
@@ -3150,7 +3231,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
 
   // A vector search places its inputs as a join of its type does. An inner
   // search of vector indexes streams the larger input and holds the smaller.
-  NodeCP rewriteVectorSearch(const VectorSearch* node, NoContext& context)
+  NodeCP rewriteVectorSearch(const VectorSearch* node, PhysicalContext& context)
       override {
     VectorSearch::Key key = node->key();
     VELOX_CHECK(key.indexSide == VectorSearch::IndexSide::kBuild);
@@ -3180,7 +3261,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   }
 
   // An Unnest outside any join cluster.
-  NodeCP rewriteUnnest(const Unnest* node, NoContext& context) override {
+  NodeCP rewriteUnnest(const Unnest* node, PhysicalContext& context) override {
     return PhysicalJoin::makeUnnest(
         {rewrite(node->input(), context),
          node->unnestExpressions(),
@@ -3197,7 +3278,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // must see all rows on one task to assert the global count, so gather.
   NodeCP rewriteEnforceSingleRow(
       const EnforceSingleRow* node,
-      NoContext& context) override {
+      PhysicalContext& context) override {
     NodeCP input = ensureGathered(rewrite(node->input(), context));
     std::tie(input, std::ignore) = ensureDriverCoLocated(input, {});
     if (input == node->input()) {
@@ -3208,7 +3289,8 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
 
   // The precompute Project passes all input columns through, as Observe's
   // output columns must be columns of its input.
-  NodeCP rewriteObserve(const Observe* node, NoContext& context) override {
+  NodeCP rewriteObserve(const Observe* node, PhysicalContext& context)
+      override {
     PrecomputeProjections precompute{
         rewrite(node->input(), context),
         builder(),
@@ -3229,8 +3311,9 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // EnforceDistinct asserts at most one row per distinct key across all input.
   // A per-task check only sees duplicates that share a task, so the input must
   // be co-located on the distinct keys.
-  NodeCP rewriteEnforceDistinct(const EnforceDistinct* node, NoContext& context)
-      override {
+  NodeCP rewriteEnforceDistinct(
+      const EnforceDistinct* node,
+      PhysicalContext& context) override {
     auto [input, distinctKeys] =
         ensureCoLocated(rewrite(node->input(), context), node->distinctKeys());
     std::tie(input, distinctKeys) = ensureDriverCoLocated(input, distinctKeys);
@@ -3248,7 +3331,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   //
   // A bounded LIMIT over a DISTINCT whose input does not already co-locate the
   // distinct keys at both scopes is planned by `distributeDistinctLimit`.
-  NodeCP rewriteLimit(const Limit* node, NoContext& context) override {
+  NodeCP rewriteLimit(const Limit* node, PhysicalContext& context) override {
     const auto* distinct =
         isDistinct(node->input()) ? node->input()->as<Aggregation>() : nullptr;
     NodeCP input;
@@ -3342,7 +3425,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // Distributes a bounded ORDER BY at both scopes. Drivers compute partial
   // TopN and merge to one ordered stream per task. Tasks retain offset+count
   // rows before the global merge, and the final Limit applies offset/count.
-  NodeCP rewriteTopN(const TopN* node, NoContext& context) override {
+  NodeCP rewriteTopN(const TopN* node, PhysicalContext& context) override {
     NodeCP newInput = rewrite(node->input(), context);
     const bool needsGlobalGather = numWorkers_ > 1 && !holdsAllRows(newInput);
     const int64_t taskOffset = needsGlobalGather ? 0 : node->offset();
@@ -3389,7 +3472,8 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // suffices for the isolated legs -- the union only concatenates; a downstream
   // operator that needs a partitioning establishes it on the union's output
   // itself.
-  NodeCP rewriteUnionAll(const UnionAll* node, NoContext& context) override {
+  NodeCP rewriteUnionAll(const UnionAll* node, PhysicalContext& context)
+      override {
     NodeVector newInputs;
     newInputs.reserve(node->inputs().size());
     bool changed = false;
@@ -3710,7 +3794,7 @@ class PhysicalPlanRewriter : public NodeRewriter<> {
   // on one worker, else workers race to create the same bucket file.
   // Repartition unless the input is already compatibly bucketed or runs on one
   // worker.
-  NodeCP rewriteTableWrite(const TableWrite* node, NoContext& context)
+  NodeCP rewriteTableWrite(const TableWrite* node, PhysicalContext& context)
       override {
     NodeCP newInput = rewrite(node->input(), context);
     if (node->kind() == connector::WriteKind::kDelete) {

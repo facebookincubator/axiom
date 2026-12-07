@@ -28,21 +28,23 @@ namespace {
 // Total order over plans so dominance and selection are independent of memo
 // insertion order. Plans in one set cover the same relation set; the tuple
 // distinguishes a join, an unnest of a plan, an exchange wrapping a plan, or a
-// lone leaf.
-using TieKey = std::tuple<uint64_t, uint64_t, size_t, int, int>;
+// lone leaf, and last, the op's kind.
+using TieKey = std::tuple<uint64_t, uint64_t, size_t, int, int, int>;
 TieKey tieKey(MemoOpCP op) {
-  if (op->is(MemoOpKind::kJoin)) {
+  const int kind = static_cast<int>(op->kind());
+  if (op->is(MemoOpKind::kJoin) || op->is(MemoOpKind::kKeyShippingJoin)) {
     const auto* join = op->as<JoinOp>();
     return {
         join->left->cover().bits(),
         join->right->cover().bits(),
         join->edgeIndex,
         static_cast<int>(join->joinType),
-        static_cast<int>(join->reversedAnti)};
+        static_cast<int>(join->reversedAnti),
+        kind};
   }
   if (op->is(MemoOpKind::kUnnest)) {
     const auto* unnest = op->as<UnnestOp>();
-    return {unnest->input->cover().bits(), 0, unnest->edgeIndex, 0, 2};
+    return {unnest->input->cover().bits(), 0, unnest->edgeIndex, 0, 2, kind};
   }
   if (op->is(MemoOpKind::kExchange)) {
     const auto* exchange = op->as<ExchangeOp>();
@@ -52,9 +54,11 @@ TieKey tieKey(MemoOpCP op) {
         0,
         partitioning.keys.size(),
         static_cast<int>(partitioning.kind),
-        1};
+        1,
+        kind};
   }
-  return {static_cast<uint64_t>(op->as<LeafOp>()->relationId), 0, 0, 0, 0};
+  return {
+      static_cast<uint64_t>(op->as<LeafOp>()->relationId), 0, 0, 0, 0, kind};
 }
 
 // Cost of producing `target` partitioning from `op`: `op`'s own cost when it is

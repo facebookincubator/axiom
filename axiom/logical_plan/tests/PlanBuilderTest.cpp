@@ -639,6 +639,53 @@ TEST_F(PlanBuilderTest, vectorSearchErrors) {
       "Cannot resolve column in vector search probe input: e");
 }
 
+// A join hint has a known name and value, appears once, and asks to ship
+// the left input's keys only for an INNER or LEFT join with a condition.
+TEST_F(PlanBuilderTest, joinHints) {
+  const std::vector<std::vector<std::string>> rows = {{"1"}};
+  const auto join =
+      [&](const std::optional<std::string>& condition,
+          JoinType joinType,
+          std::vector<std::pair<std::string, std::string>> hints) {
+        return PlanBuilder()
+            .values({"x"}, rows)
+            .join(
+                PlanBuilder().values({"a"}, rows),
+                condition.value_or(""),
+                joinType,
+                std::move(hints));
+      };
+  const std::pair<std::string, std::string> shipLeftKeys{
+      JoinNode::kDistribution, JoinNode::kShipLeftKeys};
+
+  for (const auto joinType : {JoinType::kInner, JoinType::kLeft}) {
+    const auto plan = join("x = a", joinType, {shipLeftKeys}).planNode();
+    EXPECT_TRUE(plan->as<JoinNode>()->shipsLeftKeys());
+  }
+  EXPECT_FALSE(join("x = a", JoinType::kInner, {})
+                   .planNode()
+                   ->as<JoinNode>()
+                   ->shipsLeftKeys());
+
+  VELOX_ASSERT_THROW(
+      join("x = a", JoinType::kInner, {{"broadcast", "right"}}),
+      "Unknown join hint");
+  VELOX_ASSERT_THROW(
+      join(
+          "x = a", JoinType::kInner, {{shipLeftKeys.first, "ship_right_keys"}}),
+      "Unknown join hint value");
+  VELOX_ASSERT_THROW(
+      join("x = a", JoinType::kInner, {shipLeftKeys, shipLeftKeys}),
+      "Duplicate join hint: distribution");
+  VELOX_ASSERT_THROW(
+      join("x = a", JoinType::kRight, {shipLeftKeys}),
+      "Join hint requires an INNER or LEFT join: distribution = "
+      "ship_left_keys, RIGHT join");
+  VELOX_ASSERT_THROW(
+      join(std::nullopt, JoinType::kInner, {shipLeftKeys}),
+      "Join hint requires a join condition: distribution = ship_left_keys");
+}
+
 TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
   auto startMatcher = [] { return test::LogicalPlanMatcherBuilder().values(); };
 

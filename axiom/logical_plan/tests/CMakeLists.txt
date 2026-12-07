@@ -14,7 +14,11 @@
 
 add_library(axiom_logical_plan_test_table_functions TestTableFunctions.cpp)
 
-target_link_libraries(axiom_logical_plan_test_table_functions axiom_logical_plan_builder)
+target_link_libraries(
+  axiom_logical_plan_test_table_functions
+  axiom_logical_plan_builder
+  axiom_sql_table_functions
+)
 
 add_executable(
   axiom_logical_plan_tests

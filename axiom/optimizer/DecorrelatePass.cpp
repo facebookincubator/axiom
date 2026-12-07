@@ -1013,20 +1013,11 @@ class Decorrelator : public NodeRewriter<> {
       return std::nullopt;
     }
 
+    auto key = join->key();
+    key.left = left;
+    key.right = right;
     return LiftedJoinFilter{
-        builder().make<Join>({
-            left,
-            right,
-            join->joinType(),
-            join->leftKeys(),
-            join->rightKeys(),
-            join->filter(),
-            join->nullAware(),
-            join->nullAsValue(),
-            join->outputColumns(),
-            join->sourceColumns(),
-        }),
-        std::move(lifted)};
+        builder().make<Join>(std::move(key)), std::move(lifted)};
   }
 
   // Peels a Join body operator. Serializes `Apply(L, Join(A, B, ...))`

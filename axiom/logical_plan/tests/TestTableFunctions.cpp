@@ -16,6 +16,8 @@
 
 #include "axiom/logical_plan/tests/TestTableFunctions.h"
 
+#include "axiom/sql/table_functions/ConnectedComponents.h"
+
 namespace facebook::axiom::logical_plan::test {
 using namespace velox;
 
@@ -50,25 +52,26 @@ void TestTableFunctions::registerFunction(
 
 namespace {
 
-// The names of the scalar functions the expanders call, in one dialect.
+// The names of the scalar functions the expanders call, in one dialect. Keep
+// alphabetically sorted.
 struct FunctionNames {
+  std::string equal;
   std::string greaterThan;
   std::string plus;
-  std::string equal;
   std::string repeat;
 };
 
 const FunctionNames kPrestoNames{
+    .equal = "eq",
     .greaterThan = "gt",
     .plus = "plus",
-    .equal = "eq",
     .repeat = "repeat",
 };
 
 const FunctionNames kSparkNames{
+    .equal = "equalto",
     .greaterThan = "greaterthan",
     .plus = "add",
-    .equal = "equalto",
     .repeat = "array_repeat",
 };
 
@@ -102,18 +105,19 @@ void registerAll(TableFunctionRegistry& registry, const FunctionNames& names) {
   TestTableFunctions::registerFunction(
       registry,
       "repeat",
-      {TableFunctionSignature::Builder()
-           .typeVariable("T")
-           .table("input", "row(k T)")
-           .constant("count", "integer")
-           .outputType("row(k array(T))"),
-       TableFunctionSignature::Builder()
-           .typeVariable("T")
-           .table("input", "row(k T, count integer)")
-           .outputType("row(k array(T))")},
+      {
+          TableFunctionSignature::Builder()
+              .typeVariable("T")
+              .table("input", "row(k T)")
+              .constant("count", "integer")
+              .outputType("row(k array(T))"),
+          TableFunctionSignature::Builder()
+              .typeVariable("T")
+              .table("input", "row(k T, count integer)")
+              .outputType("row(k array(T))"),
+      },
       [names](const TableFunctionArguments& arguments) {
-        const auto count =
-            arguments.has("count") ? arguments.constant("count") : Col("count");
+        const auto count = arguments.constant("count", Col("count"));
         return arguments.table("input").project(
             {Call(names.repeat, Col("k"), count).as("k")});
       });
@@ -121,19 +125,19 @@ void registerAll(TableFunctionRegistry& registry, const FunctionNames& names) {
   TestTableFunctions::registerFunction(
       registry,
       "sequence",
-      {TableFunctionSignature::Builder()
-           .constant("stop", "bigint")
-           .outputType("row(sequential_number bigint)"),
-       TableFunctionSignature::Builder()
-           .constant("start", "bigint")
-           .constant("stop", "bigint")
-           .constant("step", "bigint", Variant(int64_t{1}))
-           .outputType("row(sequential_number bigint)")},
+      {
+          TableFunctionSignature::Builder()
+              .constant("stop", "bigint")
+              .outputType("row(sequential_number bigint)"),
+          TableFunctionSignature::Builder()
+              .constant("start", "bigint")
+              .constant("stop", "bigint")
+              .constant("step", "bigint", Variant(int64_t{1}))
+              .outputType("row(sequential_number bigint)"),
+      },
       [](const TableFunctionArguments& arguments) {
-        const auto start = arguments.has("start") ? arguments.constant("start")
-                                                  : Lit(int64_t{1});
-        const auto step = arguments.has("step") ? arguments.constant("step")
-                                                : Lit(int64_t{1});
+        const auto start = arguments.constant("start", Lit(int64_t{1}));
+        const auto step = arguments.constant("step", Lit(int64_t{1}));
         return arguments.newPlan()
             .values(
                 ROW("one", BIGINT()),
@@ -177,12 +181,18 @@ void registerAll(TableFunctionRegistry& registry, const FunctionNames& names) {
 void TestTableFunctions::registerPrestoFunctions(
     TableFunctionRegistry& registry) {
   registerAll(registry, kPrestoNames);
+  VELOX_CHECK(
+      ::axiom::sql::ConnectedComponents::registerPresto(
+          registry, ::axiom::sql::ConnectedComponents::kName));
 }
 
 // static
 void TestTableFunctions::registerSparkFunctions(
     TableFunctionRegistry& registry) {
   registerAll(registry, kSparkNames);
+  VELOX_CHECK(
+      ::axiom::sql::ConnectedComponents::registerSpark(
+          registry, ::axiom::sql::ConnectedComponents::kName));
 }
 
 // static

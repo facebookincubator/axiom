@@ -275,20 +275,7 @@ class EmptyScanSimplifier : public NodeRewriter<SimplifiedNodeContext> {
     auto right = rewriteChild(node->right());
     return setResult(
         node,
-        simplifier_.make(
-            Join::Key{
-                node->left(),
-                node->right(),
-                node->joinType(),
-                node->leftKeys(),
-                node->rightKeys(),
-                node->filter(),
-                node->nullAware(),
-                node->nullAsValue(),
-                node->outputColumns(),
-                node->sourceColumns()},
-            std::move(left),
-            std::move(right)),
+        simplifier_.make(node->key(), std::move(left), std::move(right)),
         context);
   }
 

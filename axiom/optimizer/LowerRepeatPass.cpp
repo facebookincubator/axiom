@@ -517,6 +517,7 @@ class Lowering : public NodeRewriter<NoContext> {
     NodeCP latest = builder().make<WorkingTable>({
         .name = name,
         .stateColumns = state.columns,
+        .presentedColumns = state.columns,
         .outputColumns = read.columns,
         .readMode = WorkingTableReadMode::kLatestDelta,
     });
@@ -705,6 +706,7 @@ class Lowering : public NodeRewriter<NoContext> {
     NodeCP read = builder().make<WorkingTable>({
         .name = name,
         .stateColumns = state.columns,
+        .presentedColumns = state.columns,
         .outputColumns = readColumns,
         .readMode = WorkingTableReadMode::kAccumulated,
     });

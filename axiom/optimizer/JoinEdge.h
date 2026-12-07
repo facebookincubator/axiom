@@ -61,6 +61,8 @@ namespace facebook::axiom::optimizer {
 ///   - `outputColumns.size() == sourceColumns.size()`.
 ///   - Unnest flavor: `leftKeys` / `rightKeys` / `filter` empty;
 ///     `joinType == kInner`.
+///   - `keyShippingEndpoints()` is empty, `leftEndpoints()`, or
+///     `rightEndpoints()`.
 class JoinEdge {
  public:
   JoinEdge(
@@ -76,7 +78,8 @@ class JoinEdge {
       bool nullAsValue,
       ColumnCP markColumn,
       ColumnVector outputColumns,
-      ColumnVector sourceColumns)
+      ColumnVector sourceColumns,
+      RelationSet keyShippingEndpoints)
       : leftEndpoints_{std::move(leftEndpoints)},
         rightEndpoints_{std::move(rightEndpoints)},
         leftEligibility_{std::move(leftEligibility)},
@@ -89,7 +92,8 @@ class JoinEdge {
         nullAsValue_{nullAsValue},
         markColumn_{markColumn},
         outputColumns_{std::move(outputColumns)},
-        sourceColumns_{std::move(sourceColumns)} {
+        sourceColumns_{std::move(sourceColumns)},
+        keyShippingEndpoints_{std::move(keyShippingEndpoints)} {
     VELOX_CHECK(!leftEndpoints_.empty());
     VELOX_CHECK(!rightEndpoints_.empty());
     VELOX_CHECK(!leftEndpoints_.hasIntersection(rightEndpoints_));
@@ -111,6 +115,11 @@ class JoinEdge {
             joinType_ != velox::core::JoinType::kInner,
         "Inner-join edges must not carry nullAware or nullAsValue: {}",
         velox::core::JoinTypeName::toName(joinType_));
+    VELOX_CHECK(
+        keyShippingEndpoints_.empty() ||
+            keyShippingEndpoints_ == leftEndpoints_ ||
+            keyShippingEndpoints_ == rightEndpoints_,
+        "Key shipping endpoints must be one side's endpoints");
   }
 
   /// Constructs an unnest edge: the relations whose subtree feeds the
@@ -198,6 +207,13 @@ class JoinEdge {
     return sourceColumns_;
   }
 
+  /// The endpoints that stay in place and ship their keys to the other side,
+  /// as the plan's author chose (see `Join::KeyShipping`). Empty when the
+  /// optimizer chooses how the edge's join moves rows.
+  const RelationSet& keyShippingEndpoints() const {
+    return keyShippingEndpoints_;
+  }
+
  private:
   // Builds an unnest edge; see the `unnest` factory.
   JoinEdge(RelationSet left, RelationSet right)
@@ -229,6 +245,8 @@ class JoinEdge {
   ColumnVector outputColumns_;
   // Input columns supplying `outputColumns_`, positionally aligned.
   ColumnVector sourceColumns_;
+  // See keyShippingEndpoints().
+  RelationSet keyShippingEndpoints_;
   bool isUnnest_{false};
 };
 

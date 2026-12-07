@@ -65,8 +65,11 @@ class DPhyp {
 
   /// Runs the enumeration and returns the root `MemoOp` for the full relation
   /// set, or nullptr when no valid costable plan was produced. A nullptr
-  /// return tells the caller to use its automatic fallback.
-  MemoOpCP enumerate();
+  /// return tells the caller to use its automatic fallback. With a
+  /// partitioning in 'preferred', which the consumer will establish on the
+  /// root's output, the root is the plan that is cheapest once partitioned
+  /// that way (see `PlanSet::best`); otherwise the cheapest plan.
+  MemoOpCP enumerate(const RequiredProperties& preferred);
 
   /// Runs enumeration once and returns the optimal plan for each
   /// connected component in `components`. Each entry must be a connected

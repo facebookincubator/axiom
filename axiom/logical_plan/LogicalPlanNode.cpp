@@ -585,11 +585,88 @@ LogicalPlanNodePtr AggregateNode::create(
       deserializeStringVector(obj, "outputNames"));
 }
 
+namespace {
+
+// Returns the value of the hint 'name' among 'hints', or nullptr.
+const std::string* FOLLY_NULLABLE findHint(
+    const std::vector<std::pair<std::string, std::string>>& hints,
+    std::string_view name) {
+  for (const auto& [hintName, value] : hints) {
+    if (hintName == name) {
+      return &value;
+    }
+  }
+  return nullptr;
+}
+
+// Throws a user error unless 'hints' meet JoinNode's invariants for a join of
+// 'joinType' on 'condition'.
+void checkHints(
+    const std::vector<std::pair<std::string, std::string>>& hints,
+    JoinType joinType,
+    const ExprPtr& condition) {
+  folly::F14FastSet<std::string_view> hintNames;
+  for (const auto& [name, value] : hints) {
+    VELOX_USER_CHECK(
+        hintNames.insert(name).second, "Duplicate join hint: {}", name);
+    VELOX_USER_CHECK_EQ(name, JoinNode::kDistribution, "Unknown join hint");
+    VELOX_USER_CHECK_EQ(
+        value, JoinNode::kShipLeftKeys, "Unknown join hint value");
+  }
+
+  if (findHint(hints, JoinNode::kDistribution) == nullptr) {
+    return;
+  }
+
+  VELOX_USER_CHECK(
+      joinType == JoinType::kInner || joinType == JoinType::kLeft,
+      "Join hint requires an INNER or LEFT join: {} = {}, {} join",
+      JoinNode::kDistribution,
+      JoinNode::kShipLeftKeys,
+      JoinTypeName::toName(joinType));
+  VELOX_USER_CHECK_NOT_NULL(
+      condition,
+      "Join hint requires a join condition: {} = {}",
+      JoinNode::kDistribution,
+      JoinNode::kShipLeftKeys);
+}
+
+} // namespace
+
+JoinNode::JoinNode(
+    std::string id,
+    const LogicalPlanNodePtr& left,
+    const LogicalPlanNodePtr& right,
+    JoinType joinType,
+    ExprPtr condition,
+    std::vector<std::pair<std::string, std::string>> hints)
+    : LogicalPlanNode{NodeKind::kJoin, std::move(id), {left, right}, makeOutputType(left, right)},
+      joinType_{joinType},
+      condition_{std::move(condition)},
+      hints_{std::move(hints)} {
+  if (condition_ != nullptr) {
+    VELOX_USER_CHECK_EQ(condition_->typeKind(), velox::TypeKind::BOOLEAN);
+  }
+  checkHints(hints_, joinType_, condition_);
+}
+
+bool JoinNode::shipsLeftKeys() const {
+  const auto* value = findHint(hints_, kDistribution);
+  return value != nullptr && *value == kShipLeftKeys;
+}
+
 folly::dynamic JoinNode::serialize() const {
   auto obj = serializeBase("LogicalJoinNode");
   obj["joinType"] = JoinTypeName::toName(joinType_);
   if (condition_) {
     obj["condition"] = condition_->serialize();
+  }
+  if (!hints_.empty()) {
+    folly::dynamic hints = folly::dynamic::array;
+    for (const auto& [name, value] : hints_) {
+      hints.push_back(folly::dynamic::array(name, value));
+    }
+    obj["hints"] = std::move(hints);
   }
   return obj;
 }
@@ -602,12 +679,19 @@ LogicalPlanNodePtr JoinNode::create(const folly::dynamic& obj, void* context) {
   if (obj.count("condition")) {
     condition = deserializeExpr(obj["condition"], context);
   }
+  std::vector<std::pair<std::string, std::string>> hints;
+  if (obj.count("hints")) {
+    for (const auto& hint : obj["hints"]) {
+      hints.emplace_back(hint[0].asString(), hint[1].asString());
+    }
+  }
   return std::make_shared<JoinNode>(
       obj["id"].asString(),
       inputs[0],
       inputs[1],
       JoinTypeName::toJoinType(obj["joinType"].asString()),
-      std::move(condition));
+      std::move(condition),
+      std::move(hints));
 }
 
 folly::dynamic SortNode::serialize() const {
@@ -1053,7 +1137,8 @@ void JoinNode::accept(
 bool JoinNode::equalTo(const LogicalPlanNode& other) const {
   const auto* rhs = other.as<JoinNode>();
   return joinType_ == rhs->joinType_ &&
-      Expr::equalNullableExprs(condition_, rhs->condition_);
+      Expr::equalNullableExprs(condition_, rhs->condition_) &&
+      hints_ == rhs->hints_;
 }
 
 folly::dynamic LateralJoinNode::serialize() const {
@@ -1201,22 +1286,6 @@ VectorSearchNode::VectorSearchNode(
     }
   }
 }
-
-namespace {
-
-// Returns the value of the hint 'name' among 'hints', or nullptr.
-const std::string* FOLLY_NULLABLE findHint(
-    const std::vector<std::pair<std::string, std::string>>& hints,
-    std::string_view name) {
-  for (const auto& [hintName, value] : hints) {
-    if (hintName == name) {
-      return &value;
-    }
-  }
-  return nullptr;
-}
-
-} // namespace
 
 std::optional<std::string> VectorSearchNode::index() const {
   const auto* value = findHint(hints_, kIndex);

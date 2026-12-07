@@ -540,23 +540,47 @@ AXIOM_DECLARE_ENUM_NAME(JoinType)
 /// Combines two separate inputs into a single output, based on a boolean join
 /// condition. The output schema contains all columns from the left input
 /// followed by all columns from the right input.
+///
+/// 'hints' say how the join moves rows between workers, never which rows it
+/// returns. They are for the author of a plan who knows its data better than
+/// estimates can, such as a table function that implements an iterative
+/// algorithm:
+/// - kDistribution = kShipLeftKeys: the left input stays where it is. Each
+///   worker sends the distinct join keys of its left rows to the right input,
+///   which returns the rows that match, and joins its left rows with them.
+///   Moves few rows when a worker's left rows share few distinct keys. A left
+///   input on one worker, on every worker, or partitioned on its join keys
+///   already stays in place, and the join is planned as any other. Otherwise
+///   planning fails with a user error unless:
+///   - The join is the only join between its inputs.
+///   - The left input reads a loop's state, hash-partitioned on one column.
+///   - The left input's join keys are columns it reads.
+///   - The right input is hash-partitioned on the join keys, in order.
+///
+/// Invariants:
+/// - 'condition', if set, is BOOLEAN.
+/// - Each hint name appears once and is one of the names above, with one of
+///   its values.
+/// - kDistribution = kShipLeftKeys requires an INNER or LEFT join with a
+///   condition.
 class JoinNode : public LogicalPlanNode {
  public:
+  /// The name of the hint that says how the join moves rows (see above).
+  static constexpr std::string_view kDistribution{"distribution"};
+
+  /// A kDistribution value: the left input ships its keys (see above).
+  static constexpr std::string_view kShipLeftKeys{"ship_left_keys"};
+
   /// @param condition Optional join condition.
   /// If nullptr, the output is a cross product of the inputs.
+  /// @param hints How the join moves rows (see above).
   JoinNode(
       std::string id,
       const LogicalPlanNodePtr& left,
       const LogicalPlanNodePtr& right,
       JoinType joinType,
-      ExprPtr condition)
-      : LogicalPlanNode{NodeKind::kJoin, std::move(id), {left, right}, makeOutputType(left, right)},
-        joinType_{joinType},
-        condition_{std::move(condition)} {
-    if (condition_ != nullptr) {
-      VELOX_USER_CHECK_EQ(condition_->typeKind(), velox::TypeKind::BOOLEAN);
-    }
-  }
+      ExprPtr condition,
+      std::vector<std::pair<std::string, std::string>> hints = {});
 
   const LogicalPlanNodePtr& left() const {
     return inputAt(0);
@@ -574,6 +598,13 @@ class JoinNode : public LogicalPlanNode {
     return condition_;
   }
 
+  const std::vector<std::pair<std::string, std::string>>& hints() const {
+    return hints_;
+  }
+
+  /// True when the kDistribution hint is kShipLeftKeys.
+  bool shipsLeftKeys() const;
+
   void accept(const PlanNodeVisitor& visitor, PlanNodeVisitorContext& context)
       const override;
 
@@ -590,6 +621,7 @@ class JoinNode : public LogicalPlanNode {
 
   const JoinType joinType_;
   const ExprPtr condition_;
+  const std::vector<std::pair<std::string, std::string>> hints_;
 };
 
 using JoinNodePtr = std::shared_ptr<const JoinNode>;

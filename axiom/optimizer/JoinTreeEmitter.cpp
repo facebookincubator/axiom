@@ -829,6 +829,106 @@ NodeCP restoreRootOutput(
   return restoreTargets(result, rootReps, rootOutputColumns, state);
 }
 
+// An exchange of 'input' to 'partitioning', whose keys are columns of 'input'.
+NodeCP makeExchange(NodeCP input, Partitioning partitioning, EmitState& state) {
+  const Placement placement =
+      Exchange::placementAfter(input, partitioning, state.oneDriverPerTask);
+  return state.builder.make<Exchange>(
+      {input, std::move(partitioning), placement});
+}
+
+// The requests of a key-shipping join: a second read of the probe's state,
+// grouped on its join keys within each task, each group with the return key of
+// one of its rows. Each task sends each key once. Returns the requests and
+// their columns: the keys, then the return key.
+std::pair<NodeCP, ColumnVector> emitRequests(
+    const KeyShippingJoinOp* join,
+    EmitState& state) {
+  const auto* read = state.graph.relation(join->left->as<LeafOp>()->relationId)
+                         .node()
+                         ->as<WorkingTable>();
+  auto readKey = read->key();
+  readKey.outputColumns.clear();
+  for (ColumnCP column : read->outputColumns()) {
+    readKey.outputColumns.push_back(Column::createWithUnknownValue(column));
+  }
+  const ColumnVector& readColumns = readKey.outputColumns;
+
+  ExprVector groupingKeys;
+  ColumnVector requestColumns;
+  for (uint32_t position : join->keyPositions) {
+    groupingKeys.push_back(readColumns[position]);
+    requestColumns.push_back(
+        Column::createWithUnknownValue(readColumns[position]));
+  }
+  ColumnCP returnKey = readColumns[join->returnPosition];
+  requestColumns.push_back(Column::createWithUnknownValue(returnKey));
+  const auto* returnAddress = state.builder.makeAggregate(
+      state.builder.functionNames().arbitrary,
+      returnKey->value(),
+      ExprVector{returnKey},
+      FunctionSet{},
+      /*isDistinct=*/false,
+      /*condition=*/nullptr,
+      /*intermediateType=*/returnKey->value().type,
+      /*orderKeys=*/{},
+      /*orderTypes=*/{});
+
+  NodeCP secondRead = state.builder.make<WorkingTable>(std::move(readKey));
+  if (!state.oneDriverPerTask) {
+    secondRead = makeExchange(
+        secondRead,
+        Partitioning::hash(PropertyScope::kDriver, groupingKeys),
+        state);
+  }
+  NodeCP requests = state.builder.make<Aggregation>(
+      {.input = secondRead,
+       .groupingKeys = std::move(groupingKeys),
+       .aggregates = {returnAddress},
+       .outputColumns = requestColumns});
+  return {requests, std::move(requestColumns)};
+}
+
+// The replies a key-shipping join joins its probe with, over 'build', the
+// emitted build side: the build rows that match a request, on the task that
+// asked. Each task asks for each key once, so each matching row arrives once.
+// They carry the build side's columns, so the join with the probe resolves as
+// an ordinary join's does.
+NodeCP
+emitReplies(const KeyShippingJoinOp* join, NodeCP build, EmitState& state) {
+  auto [requests, requestColumns] = emitRequests(join, state);
+  ColumnCP returnColumn = requestColumns.back();
+  requestColumns.pop_back();
+
+  Partitioning requestPartitioning = join->right->outputPartitioning();
+  requestPartitioning.keys =
+      ExprVector(requestColumns.begin(), requestColumns.end());
+  requests = makeExchange(requests, std::move(requestPartitioning), state);
+
+  const ExprVector buildKeys = rewrite(
+      join->buildKeys,
+      collapsedColumns(state.graph.coverColumnReps(join->right->cover())),
+      state);
+  ColumnVector matchedColumns{returnColumn};
+  appendAll(matchedColumns, build->outputColumns());
+  NodeCP matched = state.joinFactory(
+      {requests,
+       build,
+       velox::core::JoinType::kInner,
+       ExprVector(requestColumns.begin(), requestColumns.end()),
+       buildKeys,
+       /*filter=*/{},
+       /*nullAware=*/false,
+       /*nullAsValue=*/false,
+       std::move(matchedColumns)});
+
+  Partitioning replyPartitioning = join->left->outputPartitioning();
+  replyPartitioning.keys = {returnColumn};
+  NodeCP replies = makeExchange(matched, std::move(replyPartitioning), state);
+  return state.builder.make<Project>(
+      {replies, toExprs(build->outputColumns()), build->outputColumns()});
+}
+
 // Emits a join op and everything below it. `rootOutputColumns` is non-null only
 // for the cluster root, whose exact output is restored by a Project when
 // necessary.
@@ -838,6 +938,9 @@ NodeCP emitJoin(
     const ColumnVector* rootOutputColumns) {
   NodeCP left = emitOp(join->left, state);
   NodeCP right = emitOp(join->right, state);
+  if (join->is(MemoOpKind::kKeyShippingJoin)) {
+    right = emitReplies(join->as<KeyShippingJoinOp>(), right, state);
+  }
 
   PlanObjectSet inputColumns =
       PlanObjectSet::fromObjects(left->outputColumns());
@@ -926,10 +1029,7 @@ NodeCP emitExchange(const ExchangeOp* exchange, EmitState& state) {
       state.builder,
       state.simplifier);
   partitioning.keys = std::move(columnKeys);
-  const Placement placement =
-      Exchange::placementAfter(keyed, partitioning, state.oneDriverPerTask);
-  return state.builder.make<Exchange>(
-      {keyed, std::move(partitioning), placement});
+  return makeExchange(keyed, std::move(partitioning), state);
 }
 
 NodeCP emitOp(MemoOpCP op, EmitState& state) {
@@ -937,6 +1037,7 @@ NodeCP emitOp(MemoOpCP op, EmitState& state) {
     case MemoOpKind::kLeaf:
       return emitLeaf(op->as<LeafOp>(), state);
     case MemoOpKind::kJoin:
+    case MemoOpKind::kKeyShippingJoin:
       return emitJoin(op->as<JoinOp>(), state, /*rootOutputColumns=*/nullptr);
     case MemoOpKind::kUnnest:
       return emitUnnest(
@@ -967,6 +1068,7 @@ NodeCP JoinTreeEmitter::emit(
       result = emitLeaf(root->as<LeafOp>(), state);
       break;
     case MemoOpKind::kJoin:
+    case MemoOpKind::kKeyShippingJoin:
       result = emitJoin(root->as<JoinOp>(), state, &rootOutputColumns);
       break;
     case MemoOpKind::kUnnest:

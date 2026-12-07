@@ -32,6 +32,7 @@ enum class MemoOpKind : uint8_t {
   kJoin,
   kUnnest,
   kExchange,
+  kKeyShippingJoin,
 };
 
 AXIOM_DECLARE_ENUM_NAME(MemoOpKind);
@@ -155,8 +156,63 @@ class JoinOp : public MemoOp {
     return cover_;
   }
 
+ protected:
+  JoinOp(
+      MemoOpKind kind,
+      Cost cost,
+      MemoOpCP leftChild,
+      MemoOpCP rightChild,
+      size_t edge,
+      velox::core::JoinType type,
+      bool reversedAnti,
+      std::vector<size_t> keyEdges,
+      std::vector<size_t> filterEdges,
+      Partitioning outputPartitioning);
+
  private:
   const RelationSet cover_;
+};
+
+/// A join of 'left', the probe, and 'right', the build side, that keeps the
+/// probe in place and ships only its keys. The emitter lowers it to:
+///
+///   probe's state read again -> Aggregation(keys, arbitrary(return key) AS
+///     ret) within each task -> Exchange to the build side's partitioning
+///     -> inner Join with the build side -> Exchange on ret
+///     -> Join with the probe.
+///
+/// The return key is the probe's partition key, so each reply lands on the
+/// task that asked and the output is partitioned like the probe. Each task
+/// sends each of its keys once, so each matching build row comes back once,
+/// and far fewer rows move than when the probe is repartitioned.
+///
+/// Invariants:
+/// - 'left' is a leaf that reads the loop state, hash-partitioned on one
+///   column, the return key, which is not a join key.
+/// - 'right' is a leaf partitioned on the join keys in order.
+/// - 'joinType' is kInner or kLeft, with one edge and no key or filter edges.
+class KeyShippingJoinOp : public JoinOp {
+ public:
+  /// Positions of the probe's join keys among the columns of its state read.
+  const std::vector<uint32_t> keyPositions;
+  /// Position of the return key among the columns of the probe's state read.
+  const uint32_t returnPosition;
+  /// The build side's join keys, aligned with 'keyPositions', as the edge
+  /// names them.
+  const ExprVector buildKeys;
+  /// Tasks the probe runs on. Each sends its distinct keys.
+  const int32_t numProbeTasks;
+
+  KeyShippingJoinOp(
+      Cost cost,
+      MemoOpCP probe,
+      MemoOpCP build,
+      size_t edge,
+      velox::core::JoinType type,
+      std::vector<uint32_t> keyPositions,
+      uint32_t returnPosition,
+      ExprVector buildKeys,
+      int32_t numProbeTasks);
 };
 
 /// Unnest entry: expands `input` by the Unnest relation at

@@ -38,6 +38,7 @@ namespace facebook::axiom::logical_plan::test {
 ///      -> row(vertex bigint): the vertices reachable from 'source' along
 ///    'edges', including 'source'. Expands into a recursive loop, which ends
 ///    only if no cycle is reachable from 'source'.
+///  - connected_components: see axiom::sql::ConnectedComponents.
 class TestTableFunctions {
  public:
   /// Registers the functions in 'registry', with expansions that call

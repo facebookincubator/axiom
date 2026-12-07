@@ -1490,6 +1490,18 @@ using UnionAllCP = const UnionAll*;
 /// `NULL == NULL` as true on equi-keys. Mutually exclusive.
 class Join : public Node {
  public:
+  /// The input, if any, that stays in place while its distinct keys go to the
+  /// other input and the matching rows come back. Set by the plan's author
+  /// (see logical_plan::JoinNode::kDistribution); physical planning honors
+  /// it.
+  enum class KeyShipping : uint8_t {
+    kNone,
+    kLeft,
+    kRight,
+  };
+
+  AXIOM_DECLARE_EMBEDDED_ENUM_NAME(KeyShipping);
+
   struct Key {
     /// Left input.
     NodeCP left;
@@ -1514,14 +1526,17 @@ class Join : public Node {
     /// Input columns supplying `outputColumns`, positionally aligned. Empty is
     /// shorthand for `outputColumns` when every output passes through.
     ColumnVector sourceColumns;
+    /// The input that ships its keys, as the plan's author chose.
+    KeyShipping keyShipping{KeyShipping::kNone};
 
     /// Returns the explicit sources, or the outputs for a pass-through schema.
     const ColumnVector& effectiveSourceColumns() const {
       return sourceColumns.empty() ? outputColumns : sourceColumns;
     }
 
-    /// Exchanges the left and right inputs, equi-keys, and join type of an
-    /// inner or outer join. Preserves the filter, null semantics, and output.
+    /// Exchanges the left and right inputs, equi-keys, join type, and the side
+    /// that ships its keys of an inner or outer join. Preserves the filter,
+    /// null semantics, and output.
     void swapInputs();
   };
 
@@ -1578,6 +1593,14 @@ class Join : public Node {
   const ColumnVector& sourceColumns() const {
     return sourceColumns_;
   }
+
+  /// See `Key::keyShipping`.
+  KeyShipping keyShipping() const {
+    return keyShipping_;
+  }
+
+  /// The key this join was built from.
+  Key key() const;
 
   /// A flag for each of a join's inputs.
   struct Sides {
@@ -1798,6 +1821,7 @@ class Join : public Node {
   const ExprVector filter_;
   const bool nullAware_;
   const bool nullAsValue_;
+  const KeyShipping keyShipping_;
   const ColumnVector sourceColumns_;
 };
 
@@ -3302,19 +3326,23 @@ AXIOM_DECLARE_ENUM_NAME(WorkingTableReadMode);
 /// a loop that replaces its state, both return the state. `name` identifies
 /// which enclosing fixed-point state to read.
 ///
-/// `stateColumns` are the fixed point's output columns. Each read presents
-/// them under its own fresh `outputColumns`, aligned by position, so two reads
-/// of one state are distinct nodes with distinct columns, as two scans of one
-/// table are.
+/// `stateColumns` are the fixed point's output columns. A read presents those
+/// it needs, `presentedColumns`, under its own fresh `outputColumns`, aligned
+/// by position, so two reads of one state are distinct nodes with distinct
+/// columns, as two scans of one table are. For example, a read of state
+/// (vertex, label, changed) that needs only the labels presents (vertex,
+/// label) as (j_vertex, j_label).
 ///
 /// `partitioning` says where the state lives across workers (see
-/// `FixedPoint`), over `stateColumns`. The read's own placement is the same,
-/// over `outputColumns`.
+/// `FixedPoint`), over `stateColumns`. The read's own placement is the same
+/// over `outputColumns` when it presents the partition keys, and unspecified
+/// otherwise. The read is unique on `keyColumns` when it presents them.
 ///
 /// Requires:
 /// - `name` is non-null and identifies the enclosing fixed-point state.
 /// - `stateColumns` share pointer identity with the fixed-point output.
-/// - `outputColumns` are fresh, as many as `stateColumns`, with equivalent
+/// - `presentedColumns` are distinct and among `stateColumns`.
+/// - `outputColumns` are fresh, as many as `presentedColumns`, with equivalent
 ///   types.
 /// - The keys of `partitioning` are among `stateColumns`.
 /// - `keyColumns` are among `stateColumns`.
@@ -3325,10 +3353,12 @@ class WorkingTable : public Node {
     Name name;
     /// Shares `Column*` identity with the enclosing `FixedPoint` output.
     ColumnVector stateColumns;
+    /// The state columns this read presents, among `stateColumns`.
+    ColumnVector presentedColumns;
     /// A key of the state, among `stateColumns`: see `FixedPoint::Key`. The
     /// read is unique on the columns it presents for them.
     ColumnVector keyColumns;
-    /// The columns this read presents, aligned with `stateColumns`.
+    /// The columns this read presents, aligned with `presentedColumns`.
     ColumnVector outputColumns;
     /// Selects the latest iteration's rows or all accumulated rows.
     WorkingTableReadMode readMode;
@@ -3364,10 +3394,14 @@ class WorkingTable : public Node {
     return name_;
   }
 
-  /// The fixed point's output columns, which `outputColumns()` present by
-  /// position.
+  /// The fixed point's output columns.
   const ColumnVector& stateColumns() const {
     return stateColumns_;
+  }
+
+  /// See `Key::presentedColumns`. `outputColumns()` present them by position.
+  const ColumnVector& presentedColumns() const {
+    return presentedColumns_;
   }
 
   /// See `Key::keyColumns`.
@@ -3379,9 +3413,7 @@ class WorkingTable : public Node {
     return readMode_;
   }
 
-  /// Where the state lives across workers, over `stateColumns()`. The read's
-  /// own placement, `physicalProperties().globalPartition`, is the same over
-  /// `outputColumns()`.
+  /// Where the state lives across workers, over `stateColumns()`.
   const Partitioning& partitioning() const {
     return partitioning_;
   }
@@ -3414,6 +3446,7 @@ class WorkingTable : public Node {
  private:
   const Name name_;
   const ColumnVector stateColumns_;
+  const ColumnVector presentedColumns_;
   const ColumnVector keyColumns_;
   const WorkingTableReadMode readMode_;
   const Partitioning partitioning_;

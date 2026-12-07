@@ -23,6 +23,7 @@
 
 #include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/logical_plan/Expr.h"
+#include "axiom/optimizer/AppendAll.h"
 #include "axiom/optimizer/EstimateProvider.h"
 #include "axiom/optimizer/ExprEmitter.h"
 #include "axiom/optimizer/PhysicalProperties.h"
@@ -3015,11 +3016,37 @@ velox::core::PlanNodePtr Emitter::emitFixedPoint(const FixedPoint& fixedPoint) {
 
 velox::core::PlanNodePtr Emitter::emitWorkingTable(
     const WorkingTable& workingTable) {
-  auto schema = ExprEmitter::toRowType(workingTable.outputColumns());
+  // A StateSourceNode outputs every state column. A state column the read does
+  // not present keeps its own name, and a Project drops it.
+  // TODO: Output only the presented columns once StateSourceNode can.
+  const auto& outputColumns = workingTable.outputColumns();
+  ColumnVector sourceColumns;
+  sourceColumns.reserve(workingTable.stateColumns().size());
+  for (ColumnCP stateColumn : workingTable.stateColumns()) {
+    const auto it =
+        std::ranges::find(workingTable.presentedColumns(), stateColumn);
+    sourceColumns.push_back(
+        it == workingTable.presentedColumns().end()
+            ? stateColumn
+            : outputColumns[it - workingTable.presentedColumns().begin()]);
+  }
   const bool delta =
       workingTable.readMode() == WorkingTableReadMode::kLatestDelta;
-  return std::make_shared<velox::core::StateSourceNode>(
-      nextId(), std::string{workingTable.name()}, schema, delta);
+  auto source = std::make_shared<velox::core::StateSourceNode>(
+      nextId(),
+      std::string{workingTable.name()},
+      ExprEmitter::toRowType(sourceColumns),
+      delta);
+  if (sourceColumns == outputColumns) {
+    return source;
+  }
+  std::vector<std::string> outputNames;
+  outputNames.reserve(outputColumns.size());
+  for (ColumnCP column : outputColumns) {
+    outputNames.push_back(column->outputName());
+  }
+  return emitProjectOver(
+      std::move(source), toExprs(outputColumns), outputNames);
 }
 
 namespace {

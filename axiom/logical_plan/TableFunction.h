@@ -208,6 +208,13 @@ class TableFunctionArguments {
   /// nullable.
   const ExprApi& constant(std::string_view name) const;
 
+  /// Returns the constant argument 'name' if the signature the call bound to
+  /// has it, and 'otherwise' if not. A function with several signatures, not
+  /// all of which have the parameter, reads it this way. For example,
+  /// sequence(stop) and sequence(start, stop) read
+  /// constant("start", Lit(int64_t{1})).
+  ExprApi constant(std::string_view name, const ExprApi& otherwise) const;
+
   /// Returns an empty builder over the call's context that resolves columns by
   /// name, to start a plan from something other than a table argument.
   PlanBuilder newPlan() const;
