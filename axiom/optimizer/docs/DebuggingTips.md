@@ -250,9 +250,10 @@ afterPass_ = [](Optimizer::Pass pass, NodeCP root) {
 };
 ```
 
-Run the v2 instance with `--print-passing-details` to see the output. A pass
-that is skipped, such as `CONNECTOR_PUSHDOWN` when no connector supports
-pushdown, is not reported. This is the test-side counterpart of
+Run the test with `--print-passing-details` (in a suite that runs under both
+optimizers, its `V2/` instance) to see the output. A pass that is skipped, such
+as `CONNECTOR_PUSHDOWN` when no connector supports pushdown, is not reported.
+This is the test-side counterpart of
 `EXPLAIN (TYPE OPTIMIZED WITH (last_pass = '<pass>'))`, and it shows every
 stage in one run.
 
@@ -266,7 +267,7 @@ Two tests cover the 22 TPC-H queries:
   scale instantly. Queries whose v2 plan does not yet match v1's assert only
   that planning succeeds; `TpchV1V2PlanComparison.md` tracks the gaps.
 - **`axiom/optimizer/tests:tpch_result`** runs each query on generated data
-  under both optimizers and compares the results with a reference plan.
+  and compares the results with a reference plan.
 
 ### Running TPC-H tests
 
@@ -277,7 +278,7 @@ buck test axiom/optimizer/tests:tpch_plan
 # One query.
 buck test axiom/optimizer/tests:tpch_plan -- q05
 
-# Results under both optimizers.
+# Results.
 buck test axiom/optimizer/tests:tpch_result
 ```
 

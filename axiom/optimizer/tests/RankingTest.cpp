@@ -28,14 +28,8 @@ using namespace velox;
 // A Limit's count when the query has OFFSET but no LIMIT.
 constexpr int64_t kNoLimit = std::numeric_limits<int64_t>::max();
 
-class RankingTest : public test::QueryTestBase,
-                    public ::testing::WithParamInterface<bool> {
+class RankingTest : public test::QueryTestBase {
  protected:
-  void SetUp() override {
-    useV2_ = GetParam();
-    test::QueryTestBase::SetUp();
-  }
-
   velox::core::PlanNodePtr toSingleNodePlan(
       std::string_view sql,
       int32_t numDrivers = 1) {
@@ -49,7 +43,7 @@ class RankingTest : public test::QueryTestBase,
   }
 };
 
-TEST_P(RankingTest, rowNumberWithoutOrderBy) {
+TEST_F(RankingTest, rowNumberWithoutOrderBy) {
   // row_number() without ORDER BY uses a specialized RowNumberNode.
   constexpr auto sql = "SELECT n_name, row_number() OVER () as rn FROM nation";
 
@@ -63,7 +57,7 @@ TEST_P(RankingTest, rowNumberWithoutOrderBy) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, rowNumberWithPartitionByWithoutOrderBy) {
+TEST_F(RankingTest, rowNumberWithPartitionByWithoutOrderBy) {
   // row_number() with PARTITION BY but no ORDER BY uses RowNumberNode.
   constexpr auto sql =
       "SELECT n_name, row_number() OVER (PARTITION BY n_regionkey) as rn "
@@ -91,7 +85,7 @@ TEST_P(RankingTest, rowNumberWithPartitionByWithoutOrderBy) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, rowNumberWithLimit) {
+TEST_F(RankingTest, rowNumberWithLimit) {
   // row_number() without ORDER BY + LIMIT. LIMIT is pushed below RowNumber
   // because the row numbering is non-deterministic.
   constexpr auto sql =
@@ -110,7 +104,7 @@ TEST_P(RankingTest, rowNumberWithLimit) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, rowNumberWithPartitionByAndLimit) {
+TEST_F(RankingTest, rowNumberWithPartitionByAndLimit) {
   // LIMIT pushed below RowNumber.
   constexpr auto sql =
       "SELECT n_name, row_number() OVER (PARTITION BY n_regionkey) as rn "
@@ -137,7 +131,7 @@ TEST_P(RankingTest, rowNumberWithPartitionByAndLimit) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, rowNumberWithOrderByAndLimit) {
+TEST_F(RankingTest, rowNumberWithOrderByAndLimit) {
   // row_number() with ORDER BY + LIMIT → TopNRowNumber. No partition keys and
   // row_number never produces ties, so the LIMIT is fully absorbed.
   constexpr auto sql =
@@ -158,7 +152,7 @@ TEST_P(RankingTest, rowNumberWithOrderByAndLimit) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, rankWithOrderByAndLimit) {
+TEST_F(RankingTest, rankWithOrderByAndLimit) {
   // rank() with ORDER BY + LIMIT → TopNRowNumber with LIMIT on top because
   // rank may produce ties.
   constexpr auto sql =
@@ -185,7 +179,7 @@ TEST_P(RankingTest, rankWithOrderByAndLimit) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, rowNumberWithPartitionAndOrderByAndLimit) {
+TEST_F(RankingTest, rowNumberWithPartitionAndOrderByAndLimit) {
   // With partition keys, LIMIT stays on top because per-partition limit differs
   // from global limit.
   constexpr auto sql =
@@ -220,7 +214,7 @@ TEST_P(RankingTest, rowNumberWithPartitionAndOrderByAndLimit) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, multipleWindowFunctionsWithLimitNoOptimization) {
+TEST_F(RankingTest, multipleWindowFunctionsWithLimitNoOptimization) {
   // Multiple window functions in the same group — no ranking optimization.
   constexpr auto sql =
       "SELECT n_name, "
@@ -254,7 +248,7 @@ TEST_P(RankingTest, multipleWindowFunctionsWithLimitNoOptimization) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, rankWithoutOrderBy) {
+TEST_F(RankingTest, rankWithoutOrderBy) {
   // rank() without ORDER BY stays as generic Window — only row_number() gets
   // the RowNumber optimization.
   constexpr auto sql =
@@ -283,7 +277,7 @@ TEST_P(RankingTest, rankWithoutOrderBy) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, rankWithLimitWithoutOrderBy) {
+TEST_F(RankingTest, rankWithLimitWithoutOrderBy) {
   // rank() with LIMIT but without ORDER BY — Pattern 2 does NOT apply (only
   // row_number qualifies). LIMIT stays on top.
   constexpr auto sql =
@@ -314,7 +308,7 @@ TEST_P(RankingTest, rankWithLimitWithoutOrderBy) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, orderByWithoutLimit) {
+TEST_F(RankingTest, orderByWithoutLimit) {
   // Ranking function with ORDER BY but no LIMIT stays as generic Window — no
   // TopN optimization without LIMIT.
   for (const auto& func : {"row_number", "rank"}) {
@@ -335,7 +329,7 @@ TEST_P(RankingTest, orderByWithoutLimit) {
   }
 }
 
-TEST_P(RankingTest, redundantQueryOrderBy) {
+TEST_F(RankingTest, redundantQueryOrderBy) {
   // Query ORDER BY matches the window's. The ranking node caps the rows, but
   // emits each partition greatest-rank first, so the sort stays above it.
   constexpr auto sql =
@@ -358,7 +352,7 @@ TEST_P(RankingTest, redundantQueryOrderBy) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, computedPartitionKey) {
+TEST_F(RankingTest, computedPartitionKey) {
   // A computed PARTITION BY is evaluated once into a column, and the ranking
   // partitions on that column.
   constexpr auto sql =
@@ -391,7 +385,7 @@ TEST_P(RankingTest, computedPartitionKey) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, rankingWithOffsetAndLimit) {
+TEST_F(RankingTest, rankingWithOffsetAndLimit) {
   // The query keeps rows 5..9, so the ranking has to produce 9 of them before
   // the offset drops any.
   constexpr auto sql =
@@ -408,7 +402,7 @@ TEST_P(RankingTest, rankingWithOffsetAndLimit) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(RankingTest, rankingWithOffsetAndNoLimit) {
+TEST_F(RankingTest, rankingWithOffsetAndNoLimit) {
   // OFFSET without LIMIT bounds no partition, so the ranking keeps every row.
   constexpr auto sql =
       "SELECT n_name, n_regionkey, rn FROM ("
@@ -439,7 +433,7 @@ TEST_P(RankingTest, rankingWithOffsetAndNoLimit) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, unreadRankColumn) {
+TEST_F(RankingTest, unreadRankColumn) {
   // Nothing reads the ranking output, so no node numbers the rows.
   constexpr auto sql =
       "SELECT n_name FROM ("
@@ -456,7 +450,7 @@ TEST_P(RankingTest, unreadRankColumn) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, emptyInput) {
+TEST_F(RankingTest, emptyInput) {
   // A ranking over an input with no rows numbers no rows.
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
@@ -470,7 +464,7 @@ TEST_P(RankingTest, emptyInput) {
 
 // --- Ranking function + filter on output ---
 
-TEST_P(RankingTest, filterOnOutput) {
+TEST_F(RankingTest, filterOnOutput) {
   // Ranking function with ORDER BY + filter on output. The ranking predicate
   // is absorbed as a TopNRowNumber limit.
   using RankFunction = core::TopNRowNumberNode::RankFunction;
@@ -505,7 +499,7 @@ TEST_P(RankingTest, filterOnOutput) {
   }
 }
 
-TEST_P(RankingTest, filterOnRowNumberWithPartitionKeys) {
+TEST_F(RankingTest, filterOnRowNumberWithPartitionKeys) {
   // row_number() with PARTITION BY + ORDER BY + filter. The ranking predicate
   // is absorbed as a TopNRowNumber limit.
   constexpr auto sql =
@@ -535,7 +529,7 @@ TEST_P(RankingTest, filterOnRowNumberWithPartitionKeys) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, filterOnRowNumberWithoutOrderBy) {
+TEST_F(RankingTest, filterOnRowNumberWithoutOrderBy) {
   // row_number() without ORDER BY + filter. The ranking predicate is absorbed
   // as a RowNumber limit.
   constexpr auto sql =
@@ -554,7 +548,7 @@ TEST_P(RankingTest, filterOnRowNumberWithoutOrderBy) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, filterOnRowNumberLessThan) {
+TEST_F(RankingTest, filterOnRowNumberLessThan) {
   // rn < 5 is absorbed as a TopNRowNumber limit of 4.
   constexpr auto sql =
       "SELECT * FROM ("
@@ -576,7 +570,7 @@ TEST_P(RankingTest, filterOnRowNumberLessThan) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, filterOnRowNumberEquals1) {
+TEST_F(RankingTest, filterOnRowNumberEquals1) {
   // rn = 1 is absorbed as a TopNRowNumber limit of 1.
   constexpr auto sql =
       "SELECT * FROM ("
@@ -603,7 +597,7 @@ TEST_P(RankingTest, filterOnRowNumberEquals1) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, filterOnRowNumberGreaterThan) {
+TEST_F(RankingTest, filterOnRowNumberGreaterThan) {
   constexpr auto sql =
       "SELECT count(1) FROM ("
       "  SELECT n_name, row_number() OVER () as rn "
@@ -630,7 +624,7 @@ TEST_P(RankingTest, filterOnRowNumberGreaterThan) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, filterWithAdditionalPredicates) {
+TEST_F(RankingTest, filterWithAdditionalPredicates) {
   // The ranking predicate (rn <= 5) is absorbed as a TopNRowNumber limit. The
   // non-window predicate (n_regionkey > 2) stays as a filter above because it
   // is not a partition key filter.
@@ -659,7 +653,7 @@ TEST_P(RankingTest, filterWithAdditionalPredicates) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, filterWithLowerBound) {
+TEST_F(RankingTest, filterWithLowerBound) {
   // The upper bound (rn <= 10) is absorbed as a TopNRowNumber limit. The lower
   // bound (rn >= 3) stays as a filter above.
   constexpr auto sql =
@@ -686,7 +680,7 @@ TEST_P(RankingTest, filterWithLowerBound) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, filterOnOutputWithLimit) {
+TEST_F(RankingTest, filterOnOutputWithLimit) {
   // Both a ranking filter (rn <= 5) and a query LIMIT (3) are present.
   // The ranking filter is absorbed by TopNRowNumber. The LIMIT is on the
   // outer query and becomes a separate Limit node above.
@@ -714,7 +708,7 @@ TEST_P(RankingTest, filterOnOutputWithLimit) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, filterOnOutputWithLargerLimit) {
+TEST_F(RankingTest, filterOnOutputWithLargerLimit) {
   // Ranking filter (rn <= 3) is tighter than the query LIMIT (10).
   // TopNRowNumber gets the ranking filter limit. The LIMIT 10 stays as a
   // separate node even though TopNRowNumber(limit=3) can never produce more
@@ -746,7 +740,7 @@ TEST_P(RankingTest, filterOnOutputWithLargerLimit) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, filterOnRowNumberWithMultipleWindowFunctions) {
+TEST_F(RankingTest, filterOnRowNumberWithMultipleWindowFunctions) {
   // Ranking predicate with multiple window functions in the same DT.
   // row_number() and count(*) over () share the same DT. The ranking predicate
   // must not be pushed below the window operator; it should become a filter
@@ -776,7 +770,7 @@ TEST_P(RankingTest, filterOnRowNumberWithMultipleWindowFunctions) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, nonWindowFilterWithWindowFunction) {
+TEST_F(RankingTest, nonWindowFilterWithWindowFunction) {
   // A non-window predicate (n_regionkey > 2) must not be pushed below window
   // operators. Window functions compute over the full input; pushing filters
   // below changes their semantics.
@@ -804,7 +798,7 @@ TEST_P(RankingTest, nonWindowFilterWithWindowFunction) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, partitionKeyFilterPushdown) {
+TEST_F(RankingTest, partitionKeyFilterPushdown) {
   // Filter on a partition key of the window function is pushed below the
   // window. This is safe because partitioning is independent per partition.
   constexpr auto sql =
@@ -838,7 +832,7 @@ TEST_P(RankingTest, partitionKeyFilterPushdown) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, nonPartitionKeyFilterStaysAbove) {
+TEST_F(RankingTest, nonPartitionKeyFilterStaysAbove) {
   // Filter on a non-partition-key column stays above the window.
   constexpr auto sql =
       "SELECT * FROM ("
@@ -871,7 +865,7 @@ TEST_P(RankingTest, nonPartitionKeyFilterStaysAbove) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, partitionKeyFilterWithMultipleWindows) {
+TEST_F(RankingTest, partitionKeyFilterWithMultipleWindows) {
   // Filter on a column that is a partition key of every window function is
   // pushed below all window operators.
   //
@@ -918,7 +912,7 @@ TEST_P(RankingTest, partitionKeyFilterWithMultipleWindows) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, partitionKeyFilterPartialMatch) {
+TEST_F(RankingTest, partitionKeyFilterPartialMatch) {
   // Filter on a column that is a partition key of one window function but not
   // another stays above all window operators.
   //
@@ -963,7 +957,7 @@ TEST_P(RankingTest, partitionKeyFilterPartialMatch) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, denseRankWithRedundantOrderBy) {
+TEST_F(RankingTest, denseRankWithRedundantOrderBy) {
   // dense_rank()/rank() OVER (PARTITION BY a, b ORDER BY a) -- the ORDER BY
   // column is also in PARTITION BY, so within a partition all rows tie at
   // rank 1. The 'rk = 1' predicate matches every row and is dropped, which
@@ -986,7 +980,7 @@ TEST_P(RankingTest, denseRankWithRedundantOrderBy) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan, distributedMatcher);
 }
 
-TEST_P(RankingTest, projectOnlyRankColumn) {
+TEST_F(RankingTest, projectOnlyRankColumn) {
   // SELECT projects only the ranking column. Verify the final Project
   // narrows the TopNRowNumber output to a single column instead of leaking
   // the partition/order keys.
@@ -1005,8 +999,6 @@ TEST_P(RankingTest, projectOnlyRankColumn) {
           .build();
   AXIOM_ASSERT_PLAN_V2(plan, matcher);
 }
-
-AXIOM_INSTANTIATE_V1_V2(RankingTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer
