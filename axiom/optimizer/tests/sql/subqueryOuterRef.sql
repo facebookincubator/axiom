@@ -105,14 +105,12 @@ SELECT (SELECT count(*) FROM t t2 WHERE t2.a = t.a AND t2.b = t.b) FROM t
 ----
 -- Outer-column reference in a non-INNER join's ON condition inside a
 -- correlated subquery.
--- error_v1: Cannot resolve column name: a
 -- duckdb: SELECT 5::bigint FROM t
 SELECT (SELECT max(u.a) FROM u LEFT JOIN v ON v.a = t.a) FROM t
 ----
 -- Correlated subquery whose body is a UNION ALL of two branches that each
 -- reference an outer column.
--- error_v1: Correlated reference inside a UNION ALL branch is not supported yet
--- error_v2: Correlated reference inside a UnionAll branch is not supported yet
+-- error: Correlated reference inside a UnionAll branch is not supported yet
 SELECT (SELECT max(a) FROM (SELECT u.a FROM u WHERE u.a = t.a UNION ALL SELECT v.a FROM v WHERE v.a = t.a)) FROM t
 ----
 -- Outer-column reference in the SELECT of an IN subquery: the
@@ -121,7 +119,6 @@ SELECT t.a IN (SELECT u.a + t.b FROM u WHERE u.a > 0) FROM t
 ----
 -- Outer-column reference inside an aggregate body of an IN subquery
 -- (HAVING max(u.a + t.b) > 0).
--- error_v1: Outer-column reference in the aggregate body of an IN subquery is not supported yet
 SELECT t.a IN (SELECT u.a FROM u GROUP BY u.a HAVING max(u.a + t.b) > 0) FROM t
 ----
 -- EXISTS ignores the subquery's SELECT projection, so an outer-column

@@ -275,12 +275,9 @@ SELECT x.k, (SELECT u.b FROM t u WHERE u.a = x.k)
 FROM (SELECT a AS k, max(b) AS v FROM t GROUP BY a) x
 ----
 -- A scalar subquery with a LIMIT per row of the side.
--- error_v1: LIMIT in a correlated scalar subquery is not supported yet
 SELECT x.k, (SELECT u.a FROM t u WHERE u.b = x.v LIMIT 2)
 FROM (SELECT a AS k, max(b) AS v FROM t GROUP BY a) x
 ----
--- A grouped subquery per row of the side, with one group per row. v1 fails an
--- internal size check on this shape.
--- error_v1: (0 vs. 1)
+-- A grouped subquery per row of the side, with one group per row.
 SELECT x.k, (SELECT count(*) FROM t u WHERE u.b < x.v GROUP BY u.b < 0)
 FROM (SELECT a AS k, max(b) AS v FROM t GROUP BY a) x

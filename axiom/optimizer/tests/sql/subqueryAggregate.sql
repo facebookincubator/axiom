@@ -29,43 +29,37 @@ SELECT t.a FROM t WHERE EXISTS (
 -- has more than one row, so HAVING is never satisfied and the result
 -- is empty.
 -- count 0
--- error_v1: EXISTS over a global aggregate with HAVING or OFFSET is not supported yet
 SELECT t.a FROM t WHERE EXISTS (
   SELECT count(*) FROM u WHERE u.a = t.a HAVING count(*) > 1
 )
 ----
 -- Correlated EXISTS over an aggregate body with HAVING that is
 -- satisfied for outers whose key appears in u.
--- error_v1: EXISTS over a global aggregate with HAVING or OFFSET is not supported yet
 SELECT t.a FROM t WHERE EXISTS (
   SELECT count(*) FROM u WHERE u.a = t.a HAVING count(*) >= 1
 )
 ----
 -- Correlated IN over a grouping aggregate body where the IN right-
 -- hand side is one of the grouping keys.
--- error_v1: Duplicate output column
 SELECT t.a FROM t WHERE t.a IN (
   SELECT u.a FROM u WHERE u.a >= t.a GROUP BY u.a
 )
 ----
 -- Correlated NOT EXISTS over an aggregate body with HAVING. Outers
 -- with no surviving group are kept.
--- error_v1: EXISTS over a global aggregate with HAVING or OFFSET is not supported yet
 SELECT t.a FROM t WHERE NOT EXISTS (
   SELECT count(*) FROM u WHERE u.a = t.a HAVING count(*) > 5
 )
 ----
 -- IN whose subquery body is a scalar aggregate, so the IN right-hand
 -- side column is the aggregate result itself (not a grouping key).
--- error_v1: IN over a correlated global aggregate is not supported yet
 SELECT t.a FROM t WHERE t.a IN (
   SELECT max(u.a) FROM u WHERE u.a <= t.a
 )
 ----
 -- Correlated scalar subquery whose body is a UNION ALL of two
 -- branches, each filtering by an outer column.
--- error_v1: Correlated reference inside a UNION ALL branch is not supported yet
--- error_v2: Correlated reference inside a UnionAll branch is not supported yet
+-- error: Correlated reference inside a UnionAll branch is not supported yet
 SELECT t.a, (
   SELECT count(*) FROM (
     SELECT u.a FROM u WHERE u.a > t.a
@@ -83,7 +77,6 @@ SELECT t.a, (
 ) FROM t
 ----
 -- Uncorrelated scalar subquery inside the UNNEST array constructor.
--- error_v1: Unexpected expression: Subquery
 SELECT v.x
 FROM (VALUES (ARRAY[10, 20, 30])) s(arr)
 CROSS JOIN UNNEST(ARRAY[(SELECT max(a) FROM u), arr[1]]) AS v(x)
@@ -92,37 +85,31 @@ CROSS JOIN UNNEST(ARRAY[(SELECT max(a) FROM u), arr[1]]) AS v(x)
 -- correlates to the input row above the UNNEST. DuckDB rejects nested
 -- lateral joins, so the expected result is hardcoded.
 -- duckdb: VALUES (1, 1), (2, 2)
--- error_v1: Unexpected expression: Subquery
 SELECT s.k, v.x
 FROM (VALUES (1), (2)) s(k)
 CROSS JOIN UNNEST(ARRAY[(SELECT max(a) FROM u WHERE u.a = s.k)]) AS v(x)
 ----
 -- Correlated scalar subquery with LIMIT 1 body: the no-match outer row
 -- survives with NULL.
--- error_v1: LIMIT in a correlated scalar subquery is not supported yet
 SELECT u.a, (SELECT t.b FROM t WHERE t.a = u.a + 1 ORDER BY t.b LIMIT 1) FROM u
 ----
 -- A correlated subquery ordering by a column it does not select reads the
 -- first row of that order. Two outers share a key and read the same row, and
 -- an outer matching nothing reads NULL.
--- error_v1: LIMIT in a correlated scalar subquery is not supported yet
 WITH b(k, x, o) AS (VALUES (1, 'p', 2), (1, 'q', 1), (2, 'r', 5))
 SELECT t.k, (SELECT b.x FROM b WHERE b.k = t.k ORDER BY b.o LIMIT 1)
 FROM (VALUES (1), (2), (3), (1)) AS t(k)
 ----
 -- Reversing the order selects the other row.
--- error_v1: LIMIT in a correlated scalar subquery is not supported yet
 WITH b(k, x, o) AS (VALUES (1, 'p', 2), (1, 'q', 1), (2, 'r', 5))
 SELECT t.k, (SELECT b.x FROM b WHERE b.k = t.k ORDER BY b.o DESC LIMIT 1)
 FROM (VALUES (1), (2), (3)) AS t(k)
 ----
 -- Ordering first by the correlated column leaves the order to the next key.
--- error_v1: LIMIT in a correlated scalar subquery is not supported yet
 SELECT u.a, (SELECT t.b FROM t WHERE t.a = u.a ORDER BY t.a, t.b DESC LIMIT 1) FROM u
 ----
 -- An outer the subquery has no row for reads NULL, even where the expression
 -- above it would turn a row into a value.
--- error_v1: LIMIT in a correlated scalar subquery is not supported yet
 WITH b(k, x) AS (VALUES (1, 'p'), (2, 'q'))
 SELECT t.k,
        (SELECT s.x IS NULL
@@ -130,7 +117,6 @@ SELECT t.k,
 FROM (VALUES (1), (3)) AS t(k)
 ----
 -- A NULL correlation key matches no row, so the subquery reads NULL.
--- error_v1: LIMIT in a correlated scalar subquery is not supported yet
 WITH b(k, x, o) AS (VALUES (1, 'p', 2))
 SELECT t.k, (SELECT b.x FROM b WHERE b.k = t.k ORDER BY b.o LIMIT 1)
 FROM (VALUES (1), (CAST(NULL AS INTEGER))) AS t(k)
@@ -145,7 +131,6 @@ FROM (VALUES (1), (3)) AS t(k)
 ----
 -- The same LIMIT under a scalar bound takes the per-outer form instead. Each
 -- key has one row, so the bound holds.
--- error_v1: LIMIT in a correlated scalar subquery is not supported yet
 WITH b(k, x) AS (VALUES (1, 'p'), (2, 'q'))
 SELECT t.k, (SELECT b.x FROM b WHERE b.k = t.k LIMIT 2)
 FROM (VALUES (1), (2), (3)) AS t(k)
@@ -158,7 +143,6 @@ SELECT u.a FROM u WHERE NOT EXISTS (SELECT 1 FROM t WHERE t.a > u.a LIMIT 1)
 ----
 -- A correlated scalar whose body is a Join of two correlated
 -- single-row subqueries returns one row per outer.
--- error_v1: Nested correlation across subquery boundaries is not supported yet
 SELECT u.a,
        (SELECT l.b + r.b
         FROM (SELECT max(b) AS b FROM t WHERE t.a = u.a) l,
@@ -169,7 +153,6 @@ FROM u
 -- with an uncorrelated single-row subquery. Outers with no matching
 -- left row must surface a single NULL row, not |right| NULL-extended
 -- rows.
--- error_v1: Nested correlation across subquery boundaries is not supported yet
 SELECT u.a,
        (SELECT l.b + r.b
         FROM (SELECT max(b) AS b FROM t WHERE t.a = u.a + 10) l,
@@ -180,7 +163,6 @@ FROM u
 -- tables. For k=1 the left side has two rows and the right side none,
 -- so the cross join is empty and the scalar is NULL; k=2 has one row on
 -- each side and returns their sum.
--- error_v1: Nested correlation across subquery boundaries is not supported yet
 WITH u(k, x) AS (VALUES (1, 10), (1, 20), (2, 30)),
      v(k, x) AS (VALUES (2, 99))
 SELECT t.k,
@@ -191,7 +173,6 @@ FROM (VALUES (1), (2)) AS t(k)
 ----
 -- When the left side is empty and the right side has multiple rows,
 -- the cross join is empty, so the scalar is NULL for that outer.
--- error_v1: Nested correlation across subquery boundaries is not supported yet
 WITH u(k, x) AS (VALUES (2, 99)),
      v(k, x) AS (VALUES (1, 10), (1, 20), (2, 30))
 SELECT t.k,
@@ -203,7 +184,6 @@ FROM (VALUES (1), (2)) AS t(k)
 -- Correlated scalar over a cross join with a predicate spanning both
 -- sides: only matching pairs contribute, and an outer with no matching
 -- pair yields NULL.
--- error_v1: Nested correlation across subquery boundaries is not supported yet
 WITH u(k, x) AS (VALUES (1, 10), (1, 20), (1, 30)),
      v(k, x) AS (VALUES (1, 20))
 SELECT t.k,
@@ -215,8 +195,7 @@ FROM (VALUES (1), (2)) AS t(k)
 ----
 -- A cross join that yields more than one row for an outer is a
 -- scalar-subquery cardinality violation.
--- error_v1: Nested correlation across subquery boundaries is not supported yet
--- error_v2: Expected single row of input
+-- error: Expected single row of input
 WITH u(k, x) AS (VALUES (1, 10), (1, 20)),
      v(k, x) AS (VALUES (1, 100), (1, 200))
 SELECT t.k,
@@ -227,7 +206,6 @@ FROM (VALUES (1)) AS t(k)
 ----
 -- A scalar that selects only the left side: an empty cross join must
 -- still yield NULL, not the left value carried on the empty-side row.
--- error_v1: Nested correlation across subquery boundaries is not supported yet
 WITH u(k, x) AS (VALUES (1, 10), (1, 20), (2, 30)),
      v(k, x) AS (VALUES (2, 99))
 SELECT t.k,
@@ -256,46 +234,39 @@ FROM u
 ----
 -- A WHERE above a LEFT JOIN removes rows the join padded, so an outer whose
 -- rows it all rejects reads NULL rather than the padded left value.
--- error_v1: Nested correlation across subquery boundaries is not supported yet
 SELECT u.a, (SELECT x.a FROM (SELECT a FROM u u2 WHERE u2.a = u.a) x LEFT JOIN v v3 ON v3.a = x.a WHERE v3.a < 0)
 FROM u
 ----
 -- A correlated scalar subquery grouped inside, where the HAVING selects one
 -- group for one outer and rejects every group for the other.
--- error_v1: Correlation predicate references a column not in GROUP BY is not supported yet
 WITH b(k, g, x) AS (VALUES (1, 'a', 10), (1, 'a', 20), (1, 'b', 30), (2, 'c', 40))
 SELECT t.k, (SELECT max(b.x) FROM b WHERE b.k = t.k GROUP BY b.g HAVING count(*) > 1)
 FROM (VALUES (1), (2)) AS t(k)
 ----
 -- The HAVING rejects every group of every outer, so each reads NULL.
--- error_v1: Correlation predicate references a column not in GROUP BY is not supported yet
 WITH b(k, g, x) AS (VALUES (1, 'a', 10), (2, 'b', 20))
 SELECT t.k, (SELECT max(b.x) FROM b WHERE b.k = t.k GROUP BY b.g HAVING count(*) > 1)
 FROM (VALUES (1), (2)) AS t(k)
 ----
 -- Grouping by the correlation column itself: one key, not two.
--- error_v1: Decorrelated aggregated subquery must expose one result column plus one per lifted correlation key
 WITH b(k, x) AS (VALUES (1, 10), (1, 20), (2, 30))
 SELECT t.k, (SELECT max(b.x) FROM b WHERE b.k = t.k GROUP BY b.k HAVING count(*) > 1)
 FROM (VALUES (1), (2)) AS t(k)
 ----
 -- An outer with no body rows has no groups, so a HAVING that would accept an
 -- empty group's count must not manufacture one.
--- error_v1: Correlation predicate references a column not in GROUP BY is not supported yet
 WITH b(k, g) AS (VALUES (5, 'a'))
 SELECT t.k, (SELECT count(*) FROM b WHERE b.k < t.k GROUP BY b.g HAVING count(*) < 5)
 FROM (VALUES (1), (9)) AS t(k)
 ----
 -- A subquery that reads the key it correlates and groups on: the key reaches
 -- the outer as the subquery's own value.
--- error_v1: Decorrelated aggregated subquery must expose one result column plus one per lifted correlation key
 WITH b(k, x) AS (VALUES (1, 10), (1, 20), (2, 30))
 SELECT t.k, (SELECT b.k FROM b WHERE b.k = t.k GROUP BY b.k HAVING count(*) > 1)
 FROM (VALUES (1), (2)) AS t(k)
 ----
 -- A computed key that is both the correlation and the grouping key is one
 -- key, published once.
--- error_v1: Decorrelated aggregated subquery must expose one result column plus one per lifted correlation key
 WITH b(k, x) AS (VALUES (1, 10), (1, 20), (2, 30))
 SELECT t.k, (SELECT max(b.x) FROM b WHERE b.k + 1 = t.k GROUP BY b.k + 1 HAVING count(*) > 1)
 FROM (VALUES (2), (3)) AS t(k)
@@ -303,26 +274,22 @@ FROM (VALUES (2), (3)) AS t(k)
 -- A grouped subquery reads NULL for an outer it matched no rows of, whether
 -- or not the correlation is an equality: no rows means no groups, not a group
 -- counting zero.
--- error_v1: Correlation predicate references a column not in GROUP BY is not supported yet
 WITH b(k, g) AS (VALUES (5, 'a'))
 SELECT t.k, (SELECT count(*) FROM b WHERE b.k = t.k GROUP BY b.g)
 FROM (VALUES (1), (5)) AS t(k)
 ----
--- error_v1: Correlation predicate references a column not in GROUP BY is not supported yet
 WITH b(k, g) AS (VALUES (5, 'a'))
 SELECT t.k, (SELECT count(*) FROM b WHERE b.k < t.k GROUP BY b.g)
 FROM (VALUES (1), (9)) AS t(k)
 ----
 -- A correlation that is not an equality: one outer has a surviving group, one
 -- has none, and one matches no body rows at all.
--- error_v1: Correlation predicate references a column not in GROUP BY is not supported yet
 WITH b(k, g, x) AS (VALUES (1, 'a', 10), (1, 'a', 20), (3, 'b', 30))
 SELECT t.k, (SELECT max(b.x) FROM b WHERE b.k < t.k GROUP BY b.g HAVING count(*) > 1)
 FROM (VALUES (1), (2), (4)) AS t(k)
 ----
 -- An outer with no matching row reads NULL, and so does an expression over
 -- it that would turn a row into a value.
--- error_v1: Correlation predicate references a column not in GROUP BY is not supported yet
 WITH b(k, g, x) AS (VALUES (1, 'a', 10), (2, 'b', 20))
 SELECT t.k,
        (SELECT s.m IS NULL
@@ -332,7 +299,6 @@ FROM (VALUES (1), (3)) AS t(k)
 -- A filter above the aggregate compares each group against the outer row it
 -- belongs to. An outer it rejects every group of reads NULL, as does one
 -- with no group.
--- error_v1: Correlation predicate references a column not in GROUP BY is not supported yet
 WITH b(k, g, x) AS (VALUES (1, 'a', 10), (1, 'a', 20), (2, 'b', 30))
 SELECT t.k,
        (SELECT s.m
@@ -343,15 +309,12 @@ FROM (VALUES (1), (2), (3)) AS t(k)
 ----
 -- A grouping key reading an outer column groups the rows of each outer
 -- separately, yielding one value per outer and NULL where nothing matches.
--- error_v1: Cannot resolve column name: k
 WITH b(k, g, x) AS (VALUES (1, 10, 100), (1, 10, 200), (2, 30, 300))
 SELECT t.k, (SELECT max(b.x) FROM b WHERE b.k = t.k GROUP BY b.g + t.k)
 FROM (VALUES (1), (3)) AS t(k)
 ----
 -- A FILTER mask reading an outer column selects rows against the outer row
--- they belong to, so the same group reads a different value per outer. v1
--- fails an internal size check on this shape, which the message below is.
--- error_v1: (3 vs. 4)
+-- they belong to, so the same group reads a different value per outer.
 WITH b(k, g, x) AS (VALUES (1, 10, 100), (1, 10, 200), (2, 30, 300))
 SELECT t.k,
        (SELECT max(b.x) FILTER (WHERE b.x > t.k) FROM b WHERE b.k = t.k
@@ -360,22 +323,19 @@ FROM (VALUES (1), (3)) AS t(k)
 ----
 -- Several groups for one outer break the scalar contract with no filter to
 -- select among them either.
--- error_v1: Correlation predicate references a column not in GROUP BY is not supported yet
--- error_v2: Expected single row of input
+-- error: Expected single row of input
 WITH b(k, g, x) AS (VALUES (1, 'a', 10), (1, 'b', 20))
 SELECT t.k, (SELECT max(b.x) FROM b WHERE b.k < t.k GROUP BY b.g)
 FROM (VALUES (2)) AS t(k)
 ----
 -- More than one group surviving the HAVING breaks the scalar contract.
--- error_v1: Correlation predicate references a column not in GROUP BY is not supported yet
--- error_v2: Expected single row of input
+-- error: Expected single row of input
 WITH b(k, g, x) AS (VALUES (1, 'a', 10), (1, 'a', 20), (1, 'b', 30), (1, 'b', 40))
 SELECT t.k, (SELECT max(b.x) FROM b WHERE b.k = t.k GROUP BY b.g HAVING count(*) > 1)
 FROM (VALUES (1)) AS t(k)
 ----
 -- Duplicate outer rows with the same correlation value stay
 -- independent: each produces its own result row.
--- error_v1: Nested correlation across subquery boundaries is not supported yet
 WITH u(k, x) AS (VALUES (1, 10), (1, 20), (2, 30)),
      v(k, x) AS (VALUES (2, 99))
 SELECT t.k,
@@ -386,7 +346,6 @@ FROM (VALUES (2), (2), (1)) AS t(k)
 ----
 -- A scalar over a three-way correlated cross join. An empty side
 -- yields NULL; when every side has one row the scalar is their sum.
--- error_v1: Nested correlation across subquery boundaries is not supported yet
 WITH u(k, x) AS (VALUES (1, 10), (1, 20), (2, 30)),
      v(k, x) AS (VALUES (2, 99)),
      w(k, x) AS (VALUES (1, 7), (2, 8))
@@ -398,7 +357,6 @@ SELECT t.k,
 FROM (VALUES (1), (2)) AS t(k)
 ----
 -- Correlated EXISTS over a Join with single-side correlation.
--- error_v1: Nested correlation across subquery boundaries is not supported yet
 SELECT u.a
 FROM u
 WHERE EXISTS (
@@ -424,7 +382,6 @@ SELECT (SELECT count(*) FROM u WHERE u.a = t.a HAVING count(*) > 0) FROM t
 -- Correlated IN whose right-hand side is the result of a scalar
 -- `count(*)` over a correlated body. For outers with no matching u
 -- rows, `count(*)` returns 0 — so `t.a IN (...)` matches when t.a = 0.
--- error_v1: IN over a correlated aggregation is not supported yet
 SELECT t.a IN (SELECT count(*) FROM u WHERE u.a = t.a) FROM t
 ----
 -- Correlated IN whose right-hand side is the aggregate result of a
@@ -437,13 +394,11 @@ SELECT t.a IN (
 -- an inner column outside the GROUP BY clause: t.b is consumed by the
 -- aggregate (grouped by t.a only) and cannot become a join key at the
 -- outer level.
--- error_v1: Correlation predicate references a column not in GROUP BY is not supported yet
 SELECT u.a IN (
   SELECT count(*) FROM t WHERE t.b = u.a GROUP BY t.a
 ) FROM u
 ----
 -- Correlated IN whose body is a scalar aggregate with HAVING.
--- error_v1: IN over a correlated aggregation is not supported yet
 SELECT t.a IN (
   SELECT count(*) FROM u WHERE u.a = t.a HAVING count(*) > 0
 ) FROM t
@@ -451,7 +406,6 @@ SELECT t.a IN (
 -- Correlated NOT IN whose body is a scalar aggregate that can return
 -- NULL (max over empty body). NULL on the right-hand side propagates
 -- NULL through NOT IN per SQL three-valued logic.
--- error_v1: IN over a correlated global aggregate is not supported yet
 SELECT t.a NOT IN (SELECT max(u.a) FROM u WHERE u.a > t.a) FROM t
 ----
 -- EXISTS over a correlated `count(*)` body where the WHERE
@@ -464,9 +418,7 @@ SELECT EXISTS (SELECT count(*) FROM u WHERE u.a = t.a + 100) FROM t
 -- semi-join.
 SELECT 1 IN (SELECT a FROM u)
 ----
--- A non-constant, table-less IN left side (random()) has no plan-time value to
--- embed as a one-row probe, so planning fails with a clear error.
--- error_v1: Non-constant table-less left side of IN <subquery> is not supported yet
+-- Uncorrelated IN with a non-constant, table-less left side (random()).
 SELECT random() IN (SELECT a FROM u)
 ----
 -- Correlated EXISTS over a GROUP BY body with no HAVING.
@@ -478,7 +430,6 @@ SELECT EXISTS (
 ) FROM t
 ----
 -- Correlated IN whose inner key is a grouping-key expression.
--- error_v1: Duplicate output column
 SELECT t.a IN (SELECT u.a FROM u WHERE u.a > t.b GROUP BY u.a) FROM t
 ----
 -- Correlated IN whose inner key is an aggregate result.
@@ -488,6 +439,5 @@ SELECT t.a IN (
 ----
 -- Correlated scalar subquery whose inner GROUP BY can return several rows per
 -- outer row; the scalar must error on the first outer row with multiple groups.
--- error_v1: 0 vs. 1
--- error_v2: Scalar sub-query has returned multiple rows
+-- error: Scalar sub-query has returned multiple rows
 SELECT (SELECT max(u.a) FROM u WHERE u.a > t.a GROUP BY u.a % 2) FROM t
