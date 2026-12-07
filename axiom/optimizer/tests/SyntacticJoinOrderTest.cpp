@@ -174,10 +174,8 @@ TEST_P(SyntacticJoinOrderTest, innerJoins) {
           lp::PlanBuilder(context)
               .tableScan(order[0])
               .crossJoin(
-                  lp::PlanBuilder(context).tableScan(order[1]).join(
-                      lp::PlanBuilder(context).tableScan(order[2]),
-                      filter,
-                      lp::JoinType::kInner))
+                  lp::PlanBuilder(context).tableScan(order[1]).innerJoin(
+                      lp::PlanBuilder(context).tableScan(order[2]), filter))
               .filter("c_mktsegment = 'BUILDING'")
               .filter("c_custkey = o_custkey")
               .filter("l_orderkey = o_orderkey")
@@ -374,10 +372,9 @@ TEST_P(SyntacticJoinOrderTest, manyJoinsBoundedByOrder) {
   lp::PlanBuilder builder(context);
   builder.tableScan("t0");
   for (int32_t i = 1; i < kNumTables; ++i) {
-    builder.join(
+    builder.innerJoin(
         lp::PlanBuilder(context).tableScan(fmt::format("t{}", i)),
-        fmt::format("k0 = k{}", i),
-        lp::JoinType::kInner);
+        fmt::format("k0 = k{}", i));
   }
   auto logicalPlan = builder.aggregate({}, {"count(1)"}).build();
 

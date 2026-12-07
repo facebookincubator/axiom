@@ -1314,12 +1314,11 @@ TEST_F(EstimateProviderTest, fixedPoint) {
   verifyEstimate(
       *loop([&](auto& state) {
         state
-            .join(
+            .innerJoin(
                 logical_plan::PlanBuilder(context)
                     .tableScan("t", {"a"})
                     .project({"a AS k"}),
-                "a = k",
-                logical_plan::JoinType::kInner)
+                "a = k")
             .project({"a", "b"});
       }),
       std::nullopt,

@@ -140,16 +140,15 @@ TEST_F(FixedPointTest, selfJoinInStep) {
     return lp::PlanBuilder(context).fixedPointState("r", anchor).as(alias);
   };
 
-  auto logicalPlan =
-      anchor
-          .iterate(
-              "r",
-              state("x")
-                  .join(state("y"), "x.k = y.k", lp::JoinType::kInner)
-                  .project({"x.k AS k", "x.v + y.v AS v"}),
-              /*numIterations=*/2,
-              /*keyColumns=*/{"k"})
-          .build();
+  auto logicalPlan = anchor
+                         .iterate(
+                             "r",
+                             state("x")
+                                 .innerJoin(state("y"), "x.k = y.k")
+                                 .project({"x.k AS k", "x.v + y.v AS v"}),
+                             /*numIterations=*/2,
+                             /*keyColumns=*/{"k"})
+                         .build();
 
   // The loop plans on one worker and on several.
   ASSERT_NO_THROW(toSingleNodePlan(logicalPlan));
@@ -222,10 +221,7 @@ TEST_F(FixedPointTest, kMeansUpdate) {
           .tableScan("points")
           .filter("day = 'd1'")
           .as("p")
-          .join(
-              matrix,
-              "p.day = m.day AND p.partition = m.partition",
-              lp::JoinType::kLeft)
+          .leftJoin(matrix, "p.day = m.day AND p.partition = m.partition")
           .project(
               {"p.day AS day",
                "p.partition AS partition",
@@ -236,11 +232,10 @@ TEST_F(FixedPointTest, kMeansUpdate) {
           .as("new");
   auto step = centroids()
                   .as("old")
-                  .join(
+                  .leftJoin(
                       means,
                       "old.day = new.day AND old.partition = new.partition "
-                      "AND old.cluster = new.cluster",
-                      lp::JoinType::kLeft)
+                      "AND old.cluster = new.cluster")
                   .project(
                       {"old.day AS day",
                        "old.partition AS partition",
@@ -434,20 +429,18 @@ TEST_F(FixedPointTest, broadcastInputInPartitionedLoop) {
 
   lp::PlanBuilder builder(makeContext());
   auto anchor = builder.newPlan().tableScan("t");
-  auto logicalPlan = anchor
-                         .iterate(
-                             "r",
-                             builder.newPlan()
-                                 .fixedPointState("r", anchor)
-                                 .aggregate({"n"}, {"max(c) AS c"})
-                                 .join(
-                                     builder.newPlan().tableScan("s"),
-                                     "c = a",
-                                     lp::JoinType::kInner)
-                                 .project({"n", "b AS c"}),
-                             /*numIterations=*/3,
-                             /*keyColumns=*/{"n"})
-                         .build();
+  auto logicalPlan =
+      anchor
+          .iterate(
+              "r",
+              builder.newPlan()
+                  .fixedPointState("r", anchor)
+                  .aggregate({"n"}, {"max(c) AS c"})
+                  .innerJoin(builder.newPlan().tableScan("s"), "c = a")
+                  .project({"n", "b AS c"}),
+              /*numIterations=*/3,
+              /*keyColumns=*/{"n"})
+          .build();
 
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
       planVelox(logicalPlan).plan,
@@ -1082,10 +1075,7 @@ TEST_F(FixedPointTest, rowLocalConvergencePartitioned) {
           .iterateUntil(
               "r",
               state()
-                  .join(
-                      lp::PlanBuilder(context).tableScan("e"),
-                      "n = src",
-                      lp::JoinType::kInner)
+                  .innerJoin(lp::PlanBuilder(context).tableScan("e"), "n = src")
                   .project({"dst AS n"}),
               state().aggregate({}, {"max(n) AS m"}).project({"m >= 3"}),
               /*maxIterations=*/10,
@@ -1156,10 +1146,9 @@ TEST_F(FixedPointTest, shuffleOnBuildSide) {
                           lp::Col("n"),
                           lp::Subquery(
                               state()
-                                  .join(
+                                  .innerJoin(
                                       lp::PlanBuilder(context).tableScan("e"),
-                                      "n = src",
-                                      lp::JoinType::kInner)
+                                      "n = src")
                                   .aggregate({"dst"}, {})
                                   .planNode())))
                   .project({"n + 1 AS n"}),
@@ -1480,7 +1469,7 @@ TEST_F(FixedPointTest, pageRank) {
     auto step =
         state("c")
             // Weighted rank each vertex receives along its in-edges.
-            .join(
+            .leftJoin(
                 state("s")
                     .filter("s.out_degree > 0")
                     .join(
@@ -1492,8 +1481,7 @@ TEST_F(FixedPointTest, pageRank) {
                     .aggregate(
                         {"e.dst"}, {"sum(s.rank * e.weight) AS inbound_rank"})
                     .as("i"),
-                "c.vertex_id = i.dst",
-                lp::JoinType::kLeft)
+                "c.vertex_id = i.dst")
             // Rank held by vertices with no out-edges, shared evenly by all
             // vertices.
             .crossJoin(
@@ -1658,7 +1646,7 @@ TEST_F(FixedPointTest, connectedComponents) {
     };
 
     auto step = state("v")
-                    .join(
+                    .leftJoin(
                         state("n")
                             .filter("n.changed")
                             .join(
@@ -1669,8 +1657,7 @@ TEST_F(FixedPointTest, connectedComponents) {
                                 lp::JoinType::kInner)
                             .aggregate({"e.dst"}, {"min(n.label) AS label"})
                             .as("m"),
-                        "v.vertex = m.dst",
-                        lp::JoinType::kLeft)
+                        "v.vertex = m.dst")
                     .project({
                         "v.vertex AS vertex",
                         "least(v.label, coalesce(m.label, v.label)) AS label",
@@ -1811,7 +1798,7 @@ TEST_F(FixedPointTest, kMeans) {
 
   auto step =
       state("old")
-          .join(
+          .leftJoin(
               lp::PlanBuilder(context)
                   .tableScan("points")
                   .as("p")
@@ -1835,8 +1822,7 @@ TEST_F(FixedPointTest, kMeans) {
                       "transform(total, v -> v / cast(num_points AS DOUBLE)) AS coords",
                   })
                   .as("new"),
-              "old.cluster = new.cluster",
-              lp::JoinType::kLeft)
+              "old.cluster = new.cluster")
           .project({
               "old.cluster AS cluster",
               "coalesce(new.coords, old.coords) AS coords",
@@ -2041,7 +2027,7 @@ TEST_F(FixedPointTest, unionInReplicatedStep) {
                                 : lp::PlanBuilder(context).tableScan("extra");
     auto step =
         state("old")
-            .join(
+            .leftJoin(
                 lp::PlanBuilder(context)
                     .tableScan("points")
                     .as("p")
@@ -2051,8 +2037,7 @@ TEST_F(FixedPointTest, unionInReplicatedStep) {
                         lp::JoinType::kInner)
                     .aggregate({"p.cluster"}, {"count(*) AS n"})
                     .as("new"),
-                "old.cluster = new.cluster",
-                lp::JoinType::kLeft)
+                "old.cluster = new.cluster")
             .project({"old.cluster AS cluster", "coalesce(new.n, 0) AS n"});
     return anchor
         .iterate(kCounts, step, /*numIterations=*/1, /*keyColumns=*/{"cluster"})

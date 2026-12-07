@@ -696,14 +696,13 @@ TEST_P(SubfieldTest, maps) {
         lp::PlanBuilder(ctx)
             .tableScan("features")
             .project({"uid", "float_features as ff"})
-            .join(
+            .leftJoin(
                 lp::PlanBuilder(ctx)
                     .tableScan("features")
                     .filter(
                         "uid % 2 = 1 and cast(float_features[10300::int] as integer) % 2::int = 0::int")
                     .project({"uid as opt_uid", "float_features as opt_ff"}),
-                "uid = opt_uid",
-                lp::JoinType::kLeft)
+                "uid = opt_uid")
             .project(
                 {"uid",
                  "opt_uid",

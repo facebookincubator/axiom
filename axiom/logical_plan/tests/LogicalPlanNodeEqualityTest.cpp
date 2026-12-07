@@ -205,23 +205,18 @@ TEST_F(LogicalPlanNodeEqualityTest, join) {
   auto makeJoin = [&rows, &rightRows] {
     return PlanBuilder()
         .values({"x", "y"}, rows)
-        .join(
-            PlanBuilder().values({"a", "b"}, rightRows),
-            "x = a",
-            JoinType::kInner)
+        .innerJoin(PlanBuilder().values({"a", "b"}, rightRows), "x = a")
         .planNode();
   };
 
   EXPECT_EQ(*makeJoin(), *makeJoin());
 
   // Different join type.
-  auto joinLeft = PlanBuilder()
-                      .values({"x", "y"}, rows)
-                      .join(
-                          PlanBuilder().values({"a", "b"}, rightRows),
-                          "x = a",
-                          JoinType::kLeft)
-                      .planNode();
+  auto joinLeft =
+      PlanBuilder()
+          .values({"x", "y"}, rows)
+          .leftJoin(PlanBuilder().values({"a", "b"}, rightRows), "x = a")
+          .planNode();
   EXPECT_NE(*makeJoin(), *joinLeft);
 
   // No condition (cross join) vs with condition.
@@ -288,13 +283,11 @@ TEST_F(LogicalPlanNodeEqualityTest, lateralJoin) {
   EXPECT_EQ(*makeCross(), *makeCross());
 
   // A lateral join differs from a regular join of the same shape.
-  auto regularJoin = PlanBuilder()
-                         .values({"x", "y"}, rows)
-                         .join(
-                             PlanBuilder().values({"a", "b"}, rightRows),
-                             "x = a",
-                             JoinType::kInner)
-                         .planNode();
+  auto regularJoin =
+      PlanBuilder()
+          .values({"x", "y"}, rows)
+          .innerJoin(PlanBuilder().values({"a", "b"}, rightRows), "x = a")
+          .planNode();
   EXPECT_NE(*makeLateral(), *regularJoin);
 }
 

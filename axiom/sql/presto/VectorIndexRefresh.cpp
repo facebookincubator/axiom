@@ -181,10 +181,7 @@ lp::PlanBuilder sample(
     const lp::PlanBuilder& rows,
     int64_t numRows) {
   lp::PlanBuilder plan(rows);
-  plan.join(
-      sizes,
-      *ColumnExprs::equal(rows, sizes, partitions, "n_"),
-      lp::JoinType::kInner);
+  plan.innerJoin(sizes, *ColumnExprs::equal(rows, sizes, partitions, "n_"));
   plan.with({sampleHash(rows).as("sample_hash")});
 
   // The hashes are uniform over [-2^63, 2^63). The cutoff passes a share of
@@ -312,10 +309,8 @@ lp::LogicalPlanNodePtr planTrain(
           ColumnExprs::column(codecs, "codec")));
 
   lp::PlanBuilder plan(selected);
-  plan.join(
-      codecs,
-      *ColumnExprs::equal(selected, codecs, partitions, "t_"),
-      lp::JoinType::kLeft);
+  plan.leftJoin(
+      codecs, *ColumnExprs::equal(selected, codecs, partitions, "t_"));
   return plan
       .tableWrite(
           connectorId,

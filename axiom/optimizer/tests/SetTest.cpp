@@ -409,11 +409,10 @@ TEST_P(SetTest, unionJoin) {
                 .tableScan("part", {"p_partkey", "p_retailprice"})
                 .filter("p_retailprice > 1200.0");
 
-  auto logicalPlan =
-      ps1.unionAll(psu2)
-          .join(p1.unionAll(p2), "ps_partkey = p_partkey", lp::JoinType::kInner)
-          .aggregate({}, {"sum(1)"})
-          .build();
+  auto logicalPlan = ps1.unionAll(psu2)
+                         .innerJoin(p1.unionAll(p2), "ps_partkey = p_partkey")
+                         .aggregate({}, {"sum(1)"})
+                         .build();
 
   auto plan = toSingleNodePlan(logicalPlan);
   // Aliases bind a stable name to each leg's filter column (the non-first scans
