@@ -286,7 +286,7 @@ How to read:
 
 ### SqlTest: Verifying Correctness
 
-SqlTest runs SQL queries through the full Axiom pipeline (parse → optimize → execute) and compares results against DuckDB. Each query runs under both the v1 and v2 optimizers, so one `.sql` file exercises both.
+SqlTest runs SQL queries through the full Axiom pipeline (parse → optimize → execute) and compares results against DuckDB.
 
 **Guideline:** Confirm a new case fails without the change. A query can be simplified before it reaches the code under test — an uncorrelated scalar subquery folds to a constant, a predicate drops out — and the `.sql` file gives no sign of it, so the case passes whether or not it exercised anything. Revert the change and watch the case fail, or read the plan and check that the construct is there. A case never seen to fail documents intent; it does not test it.
 
@@ -362,7 +362,7 @@ Test tables are declared at the top of the `.sql` file via setup directives. Sta
 | `-- connector: <test\|hive>` | Selects the connector the file's setup DDL and queries run against. Defaults to `test`. |
 | `-- setup_file: relative.sql` | Splice in the contents of another `.sql` file as setup statements. Path is relative to the directory of the file containing the directive. |
 | `-- setup` … `-- end_setup` | Inline block of setup statements. |
-| `-- pushdown_table: table` | For a v2-only TestConnector file, replace each complete connector offer with the named setup table. |
+| `-- pushdown_table: table` | For a TestConnector file, replace each complete connector offer with the named setup table. |
 | `-- define name` … `-- end_define` | Text that replaces each `${name}` in the file's queries and `-- duckdb:` SQL, verbatim. Use it for text every query repeats, such as a `WITH GRAPH` definition. An undefined `${name}` fails the file. |
 
 These directives can appear any number of times, in any order, before the first query. Directives appearing after a query has started are rejected — install all tables and define all macros first, then write queries. Every `${` in a query starts a macro reference, including inside a string literal.
@@ -397,16 +397,14 @@ INSERT INTO u VALUES (1), (2), (3)
 SELECT * FROM t JOIN u ON t.a = u.a
 ```
 
-Each query becomes a separate gtest per optimizer, in the suites `V1/SqlTest_<file>` and `V2/SqlTest_<file>` (e.g., `V1/SqlTest_basic.l22` and `V2/SqlTest_basic.l22` for the query at line 22 of `basic.sql`); each also runs under cost-based and syntactic join ordering. Run them with:
+Each query becomes a separate gtest in the suite `SqlTest_<file>` (e.g., `SqlTest_basic.l22` for the query at line 22 of `basic.sql`); each also runs under cost-based and syntactic join ordering. Run them with:
 ```bash
 buck test fbcode//axiom/optimizer/tests:sql
-# only the v2 optimizer:
-buck test fbcode//axiom/optimizer/tests:sql -- V2/
 # one file:
 buck test fbcode//axiom/optimizer/tests:sql -- basic
 ```
 
-Under CMake (OSS builds / CI), the SQL test is split into one ctest entry per query file per optimizer version, named `axiom_optimizer_sql_test_v{1,2}_<file>` (e.g. `axiom_optimizer_sql_test_v1_join`), so ctest runs the files in parallel. CMake globs `tests/sql/*.sql` and excludes setup fragments by the `*_setup.sql` naming convention — files ending in `_setup.sql` (e.g. `common_setup.sql`) are spliced into queries via `-- setup_file:` and are not query files, so they get no ctest entry. Every other `.sql` file must be registered with a `registerQueryFile` call in `SqlTest.cpp`.
+Under CMake (OSS builds / CI), the SQL test is split into one ctest entry per query file, named `axiom_optimizer_sql_test_<file>` (e.g. `axiom_optimizer_sql_test_join`), so ctest runs the files in parallel. CMake globs `tests/sql/*.sql` and excludes setup fragments by the `*_setup.sql` naming convention — files ending in `_setup.sql` (e.g. `common_setup.sql`) are spliced into queries via `-- setup_file:` and are not query files, so they get no ctest entry. Every other `.sql` file must be registered with a `registerQueryFile` call in `SqlTest.cpp`.
 
 To add a new correctness test, append a query to the appropriate `.sql` file in `axiom/optimizer/tests/sql/`. No C++ changes needed. A few of the files:
 
