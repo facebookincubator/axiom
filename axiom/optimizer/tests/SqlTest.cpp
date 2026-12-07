@@ -204,22 +204,20 @@ bool runSetupStatement(
   return true;
 }
 
-// Per-.sql-file, per-optimizer gtest fixture. Each (file, optimizer) pair is a
-// distinct instantiation with its own SetUpTestCase/TearDownTestCase scope and
-// its own suite-scoped state: a standalone MemoryManager (separate from the
-// per-test singleton that OperatorTestBase resets), a TestConnector, reference
-// tables installed once, and a DuckDbQueryRunner. 'UseV2' selects the optimizer
-// the queries run through; results are compared against DuckDB either way.
+// Per-.sql-file gtest fixture. Each file is a distinct instantiation with its
+// own SetUpTestCase/TearDownTestCase scope and its own suite-scoped state: a
+// standalone MemoryManager (separate from the per-test singleton that
+// OperatorTestBase resets), a TestConnector, reference tables installed once,
+// and a DuckDbQueryRunner. Results are compared against DuckDB.
 //
 // The standalone MemoryManager is the key that lets fixture state survive the
 // per-test resetMemory() call: pools created from it are not bound to the
 // singleton, so testingSetInstance does not invalidate them.
-template <FileName Name, bool UseV2>
+template <FileName Name>
 class SqlTest : public SqlTestBase {
  public:
   SqlTest(QueryEntry entry, bool syntacticJoinOrder, bool singleNode)
       : entry_(std::move(entry)), syntacticJoinOrder_{syntacticJoinOrder} {
-    this->useV2_ = UseV2;
     if (singleNode) {
       this->numWorkers_ = 1;
     }
@@ -245,19 +243,7 @@ class SqlTest : public SqlTestBase {
     auto runnerFactory =
         [](const logical_plan::LogicalPlanNodePtr& plan,
            const std::vector<velox::Variant>& placeholderValues) {
-          if (!UseV2) {
-            VELOX_CHECK(placeholderValues.empty());
-            return makeLocalRunner(
-                plan,
-                suiteExecutor_.get(),
-                /*asyncDataCache=*/nullptr,
-                suiteRootPool_,
-                suiteOptimizerPool_,
-                /*numWorkers=*/1,
-                /*numDrivers=*/1,
-                makeSessionConfig());
-          }
-          return makeLocalRunnerV2(
+          return makeLocalRunner(
               plan,
               suiteExecutor_.get(),
               /*asyncDataCache=*/nullptr,
@@ -439,11 +425,9 @@ class SqlTest : public SqlTestBase {
   }
 
   void TestBody() override {
-    const std::string& expectedError =
-        UseV2 ? entry_.expectedErrorV2 : entry_.expectedErrorV1;
     try {
-      if (!expectedError.empty()) {
-        assertFailure(entry_.sql, expectedError);
+      if (!entry_.expectedErrorV2.empty()) {
+        assertFailure(entry_.sql, entry_.expectedErrorV2);
         return;
       }
       switch (entry_.type) {
@@ -481,70 +465,65 @@ class SqlTest : public SqlTestBase {
   const bool syntacticJoinOrder_;
 };
 
-template <FileName Name, bool UseV2>
-std::unique_ptr<memory::MemoryManager> SqlTest<Name, UseV2>::suiteManager_;
+template <FileName Name>
+std::unique_ptr<memory::MemoryManager> SqlTest<Name>::suiteManager_;
 
-template <FileName Name, bool UseV2>
-std::shared_ptr<folly::CPUThreadPoolExecutor>
-    SqlTest<Name, UseV2>::suiteExecutor_;
+template <FileName Name>
+std::shared_ptr<folly::CPUThreadPoolExecutor> SqlTest<Name>::suiteExecutor_;
 
-template <FileName Name, bool UseV2>
-std::shared_ptr<memory::MemoryPool> SqlTest<Name, UseV2>::suiteRootPool_;
+template <FileName Name>
+std::shared_ptr<memory::MemoryPool> SqlTest<Name>::suiteRootPool_;
 
-template <FileName Name, bool UseV2>
-std::shared_ptr<memory::MemoryPool> SqlTest<Name, UseV2>::suiteOptimizerPool_;
+template <FileName Name>
+std::shared_ptr<memory::MemoryPool> SqlTest<Name>::suiteOptimizerPool_;
 
-template <FileName Name, bool UseV2>
-std::shared_ptr<connector::TestConnector> SqlTest<Name, UseV2>::suiteConnector_;
+template <FileName Name>
+std::shared_ptr<connector::TestConnector> SqlTest<Name>::suiteConnector_;
 
-template <FileName Name, bool UseV2>
+template <FileName Name>
 std::shared_ptr<connector::system::SystemConnector>
-    SqlTest<Name, UseV2>::suiteSystemConnector_;
+    SqlTest<Name>::suiteSystemConnector_;
 
-template <FileName Name, bool UseV2>
+template <FileName Name>
 std::unique_ptr<exec::test::DuckDbQueryRunner>
-    SqlTest<Name, UseV2>::suiteDuckDbRunner_;
+    SqlTest<Name>::suiteDuckDbRunner_;
 
-template <FileName Name, bool UseV2>
-std::vector<std::string> SqlTest<Name, UseV2>::setupStatements;
+template <FileName Name>
+std::vector<std::string> SqlTest<Name>::setupStatements;
 
-template <FileName Name, bool UseV2>
-TestConnectorKind SqlTest<Name, UseV2>::connectorKind =
-    TestConnectorKind::kTest;
+template <FileName Name>
+TestConnectorKind SqlTest<Name>::connectorKind = TestConnectorKind::kTest;
 
-template <FileName Name, bool UseV2>
-std::optional<std::string> SqlTest<Name, UseV2>::pushdownTable;
+template <FileName Name>
+std::optional<std::string> SqlTest<Name>::pushdownTable;
 
-template <FileName Name, bool UseV2>
+template <FileName Name>
 std::shared_ptr<velox::common::testutil::TempDirectoryPath>
-    SqlTest<Name, UseV2>::suiteHiveDir_;
+    SqlTest<Name>::suiteHiveDir_;
 
-template <FileName Name, bool UseV2>
-connector::hive::LocalHiveConnectorMetadata*
-    SqlTest<Name, UseV2>::suiteHiveMetadata_ = nullptr;
+template <FileName Name>
+connector::hive::LocalHiveConnectorMetadata* SqlTest<Name>::suiteHiveMetadata_ =
+    nullptr;
 
 // Registers every query in 'file' as an individual gtest test under the suite
-// 'V1/SqlTest_<name>' or 'V2/SqlTest_<name>' (per UseV2). The v1 suite leaves
-// out queries marked '-- disabled_v1:'. Each query runs under both cost-based
-// (default) and syntactic join ordering, on several workers. With
-// 'singleNodeAndDistributed', each query also runs on one worker as
-// 'l<line>_single_node'.
-template <FileName Name, bool UseV2>
-void registerVariant(
+// 'SqlTest_<name>'. Each query runs under both cost-based (default) and
+// syntactic join ordering, on several workers. With 'singleNodeAndDistributed',
+// each query also runs on one worker as 'l<line>_single_node'.
+template <FileName Name>
+void registerQueries(
     const SqlFile& file,
     const std::string& path,
     bool singleNodeAndDistributed) {
-  SqlTest<Name, UseV2>::setupStatements = file.setupStatements;
-  SqlTest<Name, UseV2>::connectorKind = file.connector;
+  SqlTest<Name>::setupStatements = file.setupStatements;
+  SqlTest<Name>::connectorKind = file.connector;
   if (const auto it = file.directives.find("pushdown_table");
       it != file.directives.end()) {
-    SqlTest<Name, UseV2>::pushdownTable = it->second;
+    SqlTest<Name>::pushdownTable = it->second;
   } else {
-    SqlTest<Name, UseV2>::pushdownTable.reset();
+    SqlTest<Name>::pushdownTable.reset();
   }
 
-  const auto suiteName =
-      fmt::format("{}/SqlTest_{}", UseV2 ? "V2" : "V1", Name.value);
+  const auto suiteName = fmt::format("SqlTest_{}", Name.value);
 
   const auto registerTest = [&](const QueryEntry& entry,
                                 const std::string& testName,
@@ -559,8 +538,8 @@ void registerVariant(
         entry.lineNumber,
         [capturedEntry = entry,
          syntacticJoinOrder,
-         singleNode]() -> SqlTest<Name, UseV2>* {
-          return new SqlTest<Name, UseV2>(
+         singleNode]() -> SqlTest<Name>* {
+          return new SqlTest<Name>(
               capturedEntry, syntacticJoinOrder, singleNode);
         });
   };
@@ -574,9 +553,6 @@ void registerVariant(
         "-- session: cannot set the join order, which the harness varies: {}:{}",
         path,
         entry.lineNumber);
-    if (!UseV2 && entry.disabledV1Reason.has_value()) {
-      continue;
-    }
     registerTest(
         entry,
         fmt::format("l{}", entry.lineNumber),
@@ -597,14 +573,10 @@ void registerVariant(
   }
 }
 
-// Parses a .sql file and registers its queries. Registers under both the v1 and
-// v2 suites by default; when 'v2Only' is set, registers only the v2 suite (for
-// features not yet wired in the v1 optimizer). With 'singleNodeAndDistributed',
-// each query also runs on one worker.
+// Parses a .sql file and registers its queries. With
+// 'singleNodeAndDistributed', each query also runs on one worker.
 template <FileName Name>
-void registerQueryFile(
-    bool v2Only = false,
-    bool singleNodeAndDistributed = false) {
+void registerQueryFile(bool singleNodeAndDistributed = false) {
   const std::string baseName = Name.value;
   const auto path = getTestFilePath(fmt::format("sql/{}.sql", baseName));
 
@@ -621,10 +593,6 @@ void registerQueryFile(
       "SQL pushdown table must not be empty: {}",
       path);
   VELOX_CHECK(
-      !configuresPushdown || v2Only,
-      "SQL files that configure connector pushdown must be v2-only: {}",
-      path);
-  VELOX_CHECK(
       !configuresPushdown || file.connector == TestConnectorKind::kTest,
       "SQL files that configure connector pushdown must use TestConnector: {}",
       path);
@@ -634,10 +602,7 @@ void registerQueryFile(
       "SQL test file registered but produced no queries: {}",
       path);
 
-  if (!v2Only) {
-    registerVariant<Name, false>(file, path, singleNodeAndDistributed);
-  }
-  registerVariant<Name, true>(file, path, singleNodeAndDistributed);
+  registerQueries<Name>(file, path, singleNodeAndDistributed);
 }
 
 } // namespace
@@ -655,23 +620,20 @@ int main(int argc, char** argv) {
   registerQueryFile<"basic">();
   registerQueryFile<"bucketedExecution">();
   registerQueryFile<"coercion">();
-  registerQueryFile<"connectorPushdown">(/*v2Only=*/true);
+  registerQueryFile<"connectorPushdown">();
   registerQueryFile<"cte">();
   registerQueryFile<"datetime">();
   registerQueryFile<"distinctAggregation">();
   registerQueryFile<"filterPushdown">();
-  registerQueryFile<"fixedPoint">(/*v2Only=*/true);
-  registerQueryFile<"graphTable">(/*v2Only=*/true,
-                                  /*singleNodeAndDistributed=*/true);
-  registerQueryFile<"graphTableRepetition">(
-      /*v2Only=*/true, /*singleNodeAndDistributed=*/true);
+  registerQueryFile<"fixedPoint">();
+  registerQueryFile<"graphTable">(/*singleNodeAndDistributed=*/true);
+  registerQueryFile<"graphTableRepetition">(/*singleNodeAndDistributed=*/true);
   registerQueryFile<"groupingsets">();
-  registerQueryFile<"hiveSampleRate">(/*v2Only=*/true);
-  registerQueryFile<"informationSchema">(/*v2Only=*/true);
-  registerQueryFile<"join">(
-      /*v2Only=*/false, /*singleNodeAndDistributed=*/true);
+  registerQueryFile<"hiveSampleRate">();
+  registerQueryFile<"informationSchema">();
+  registerQueryFile<"join">(/*singleNodeAndDistributed=*/true);
   registerQueryFile<"limit">();
-  registerQueryFile<"metadataAggregate">(/*v2Only=*/true);
+  registerQueryFile<"metadataAggregate">();
   registerQueryFile<"nondeterministic">();
   registerQueryFile<"nullif">();
   registerQueryFile<"partitionFold">();
@@ -679,18 +641,18 @@ int main(int argc, char** argv) {
   registerQueryFile<"set">();
   registerQueryFile<"sort">();
   registerQueryFile<"subfield">();
-  registerQueryFile<"subfieldPruning">(/*v2Only=*/true);
+  registerQueryFile<"subfieldPruning">();
   registerQueryFile<"subquery">();
   registerQueryFile<"subqueryAggregate">();
   registerQueryFile<"subqueryInBody">();
   registerQueryFile<"subqueryLateral">();
   registerQueryFile<"subqueryOuterRef">();
-  registerQueryFile<"tableFunction">(/*v2Only=*/true);
+  registerQueryFile<"tableFunction">();
   registerQueryFile<"unionAll">();
   registerQueryFile<"unionAllFlatten">();
   registerQueryFile<"unnest">();
-  registerQueryFile<"values">(/*v2Only=*/true);
-  registerQueryFile<"vectorSearch">(/*v2Only=*/true);
+  registerQueryFile<"values">();
+  registerQueryFile<"vectorSearch">();
   registerQueryFile<"window">();
 
   return RUN_ALL_TESTS();
