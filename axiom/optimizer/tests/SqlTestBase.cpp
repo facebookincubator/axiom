@@ -26,8 +26,6 @@
 #include "axiom/optimizer/FunctionRegistry.h"
 #include "axiom/optimizer/Optimize.h"
 #include "axiom/optimizer/OptimizerOptions.h"
-#include "axiom/optimizer/v1/Optimization.h"
-#include "axiom/optimizer/v1/VeloxHistory.h"
 #include "axiom/runner/LocalRunner.h"
 #include "axiom/sql/presto/PrestoParser.h"
 #include "axiom/sql/presto/SqlStatement.h"
@@ -142,23 +140,16 @@ void SqlTestBase::createTable(
   duckDbRunner().createTable(name, data);
 }
 
-namespace {
-// Shared setup for makeLocalRunner / makeLocalRunnerV2: builds the query and
-// optimizer contexts, sessions, and plan options, invokes 'plan' to optimize
-// through the chosen optimizer, and wraps the result in a LocalRunner. 'plan'
-// receives the prepared context and returns the executable plan.
-template <typename PlanFn>
-std::shared_ptr<runner::LocalRunner> makeLocalRunnerImpl(
+std::shared_ptr<runner::LocalRunner> SqlTestBase::makeLocalRunner(
     const logical_plan::LogicalPlanNodePtr& logicalPlan,
     folly::Executor* executor,
     cache::AsyncDataCache* asyncDataCache,
     const std::shared_ptr<memory::MemoryPool>& rootPool,
     const std::shared_ptr<memory::MemoryPool>& optimizerPool,
-    const std::shared_ptr<const FunctionRegistry>& functionRegistry,
     int32_t numWorkers,
     int32_t numDrivers,
     const SessionConfig& session,
-    PlanFn plan) {
+    const std::vector<velox::Variant>& placeholderValues) {
   static std::atomic<int32_t> queryCounter{0};
   auto queryId = fmt::format("sql_test_{}", ++queryCounter);
   const auto connectors = connectorIds();
@@ -181,7 +172,7 @@ std::shared_ptr<runner::LocalRunner> makeLocalRunnerImpl(
 
   auto allocator = std::make_unique<HashStringAllocator>(optimizerPool.get());
   auto graphContext = std::make_unique<optimizer::QueryGraphContext>(
-      *allocator, OptimizerOptions::kMaxPlanObjectsDefault, functionRegistry);
+      *allocator, OptimizerOptions::kMaxPlanObjectsDefault, functionRegistry_);
   optimizer::queryCtx() = graphContext.get();
   SCOPE_EXIT {
     optimizer::queryCtx() = nullptr;
@@ -207,21 +198,21 @@ std::shared_ptr<runner::LocalRunner> makeLocalRunnerImpl(
   auto optimizerOptions = OptimizerOptions::from(optimizerProperties);
   auto optimizerSession = std::make_shared<OptimizerSession>(
       context,
-      functionRegistry,
+      functionRegistry_,
       connector::makeTestStatWriter(),
       std::move(optimizerProperties),
       std::move(optimizerOptions));
   auto runnerSession = std::make_shared<runner::RunnerSession>(
       context, connector::makeTestStatWriter(), runner::Properties{});
 
-  auto planAndStats = plan(
-      *logicalPlan,
-      schemaResolver,
-      evaluator,
-      options,
-      optimizerSession,
-      runnerSession,
-      queryCtx);
+  auto planAndStats = Optimizer(
+                          *logicalPlan,
+                          placeholderValues,
+                          schemaResolver,
+                          *optimizerSession,
+                          evaluator,
+                          queryCtx)
+                          .optimize(options);
 
   return std::make_shared<runner::LocalRunner>(
       std::move(runnerSession),
@@ -231,87 +222,6 @@ std::shared_ptr<runner::LocalRunner> makeLocalRunnerImpl(
       std::make_shared<runner::ConnectorSplitSourceFactory>(),
       optimizerPool,
       /*baseSpillDirectory=*/"");
-}
-} // namespace
-
-std::shared_ptr<runner::LocalRunner> SqlTestBase::makeLocalRunner(
-    const logical_plan::LogicalPlanNodePtr& logicalPlan,
-    folly::Executor* executor,
-    cache::AsyncDataCache* asyncDataCache,
-    const std::shared_ptr<memory::MemoryPool>& rootPool,
-    const std::shared_ptr<memory::MemoryPool>& optimizerPool,
-    int32_t numWorkers,
-    int32_t numDrivers,
-    const SessionConfig& session) {
-  return makeLocalRunnerImpl(
-      logicalPlan,
-      executor,
-      asyncDataCache,
-      rootPool,
-      optimizerPool,
-      functionRegistry_,
-      numWorkers,
-      numDrivers,
-      session,
-      [](const logical_plan::LogicalPlanNode& logicalPlan,
-         const connector::SchemaResolver& schemaResolver,
-         velox::core::ExpressionEvaluator& evaluator,
-         const MultiFragmentPlan::Options& options,
-         const std::shared_ptr<OptimizerSession>& optimizerSession,
-         const std::shared_ptr<runner::RunnerSession>& runnerSession,
-         const std::shared_ptr<core::QueryCtx>& queryCtx) {
-        v1::VeloxHistory history;
-        v1::Optimization optimization(
-            optimizerSession,
-            runnerSession,
-            logicalPlan,
-            schemaResolver,
-            history,
-            queryCtx,
-            evaluator,
-            options);
-        auto best = optimization.deprecatedBestPlan();
-        return optimization.toVeloxPlan(best->op);
-      });
-}
-
-std::shared_ptr<runner::LocalRunner> SqlTestBase::makeLocalRunnerV2(
-    const logical_plan::LogicalPlanNodePtr& logicalPlan,
-    folly::Executor* executor,
-    cache::AsyncDataCache* asyncDataCache,
-    const std::shared_ptr<memory::MemoryPool>& rootPool,
-    const std::shared_ptr<memory::MemoryPool>& optimizerPool,
-    int32_t numWorkers,
-    int32_t numDrivers,
-    const SessionConfig& session,
-    const std::vector<velox::Variant>& placeholderValues) {
-  return makeLocalRunnerImpl(
-      logicalPlan,
-      executor,
-      asyncDataCache,
-      rootPool,
-      optimizerPool,
-      functionRegistry_,
-      numWorkers,
-      numDrivers,
-      session,
-      [&placeholderValues](
-          const logical_plan::LogicalPlanNode& logicalPlan,
-          const connector::SchemaResolver& schemaResolver,
-          velox::core::ExpressionEvaluator& evaluator,
-          const MultiFragmentPlan::Options& options,
-          const std::shared_ptr<OptimizerSession>& optimizerSession,
-          const std::shared_ptr<runner::RunnerSession>& /*runnerSession*/,
-          const std::shared_ptr<core::QueryCtx>& queryCtx) {
-        return Optimizer(
-                   logicalPlan,
-                   placeholderValues,
-                   schemaResolver,
-                   *optimizerSession,
-                   evaluator,
-                   queryCtx)
-            .optimize(options);
-      });
 }
 
 std::shared_ptr<runner::LocalRunner> SqlTestBase::makeRunner(
@@ -345,17 +255,6 @@ std::shared_ptr<runner::LocalRunner> SqlTestBase::makeRunner(
 
 std::shared_ptr<runner::LocalRunner> SqlTestBase::makeRunner(
     const logical_plan::LogicalPlanNodePtr& logicalPlan) {
-  if (useV2_) {
-    return makeLocalRunnerV2(
-        logicalPlan,
-        executor_.get(),
-        cache::AsyncDataCache::getInstance(),
-        rootPool_,
-        optimizerPool_,
-        numWorkers_,
-        numDrivers_,
-        *sessionConfig_);
-  }
   return makeLocalRunner(
       logicalPlan,
       executor_.get(),
