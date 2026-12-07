@@ -99,7 +99,7 @@ TEST_F(ValuesTest, expressions) {
 }
 
 TEST_F(ValuesTest, singleExpressionRow) {
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(parseSelect("VALUES (1 + 2)")),
       matchValues<int32_t>({{3}}).build());
 }

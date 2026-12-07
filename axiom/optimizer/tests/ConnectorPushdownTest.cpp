@@ -107,8 +107,8 @@ TEST_F(ConnectorPushdownTest, comparison) {
 }
 
 // An all-literal IN list is pushed as a deduplicated IN; the multi-value form
-// may be a constant array (as v1 emits) or varargs. A list that dedups to a
-// single value folds to an equality.
+// may be a constant array or varargs. A list that dedups to a single value
+// folds to an equality.
 TEST_F(ConnectorPushdownTest, inList) {
   expectPushed("a in (1, 2, 3)", {"a in (1, 2, 3)"});
   expectPushed("a in (5, 5)", {"a = 5"});
@@ -116,15 +116,11 @@ TEST_F(ConnectorPushdownTest, inList) {
 
 // A singleton row-valued IN becomes independently pushable field equalities.
 TEST_F(ConnectorPushdownTest, singleRowIn) {
-  if (!useV2_) {
-    return;
-  }
-
   expectPushed("(a, b) IN ((1, 2))", {"a = 1", "b = 2"});
   expectPushed("(a, b) IN ((1, 2), (1, 2))", {"a = 1", "b = 2"});
   expectPushed("(a, b) = (1, 2)", {"a = 1", "b = 2"});
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(
           parseSelect("SELECT * FROM t WHERE (a, b) IN ((1, NULL))")),
       matchValues().build());
@@ -133,10 +129,6 @@ TEST_F(ConnectorPushdownTest, singleRowIn) {
 // A multi-row IN exposes the values for each field while retaining the
 // original predicate to preserve correlations between fields.
 TEST_F(ConnectorPushdownTest, multiRowIn) {
-  if (!useV2_) {
-    return;
-  }
-
   {
     const std::string rowIn = R"("in"(row_constructor(a, b), "any"()))";
 
@@ -174,10 +166,6 @@ TEST_F(ConnectorPushdownTest, nestedAndFlattened) {
 // Derived filters include only columns present in every disjunct. The original
 // OR remains to preserve correlations between columns.
 TEST_F(ConnectorPushdownTest, filtersImpliedByOr) {
-  if (!useV2_) {
-    return;
-  }
-
   const std::string lowRange = "a > 1 and a < 5 and a <> 2 and a <> 3";
   const std::string highRange = "a > 20 and a < 30 and a <> 21 and a <> 22";
   const std::string firstMixedShape =

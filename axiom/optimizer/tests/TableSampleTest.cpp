@@ -108,10 +108,6 @@ TEST_F(TableSampleTest, system) {
     EXPECT_EQ(sampledScans.begin()->second, 50);
   }
 
-  if (!useV2_) {
-    return;
-  }
-
   // Nested SYSTEM samples of one table multiply their rates.
   {
     const auto& [plan, sampledScans] = planSampled(parseSelect(
