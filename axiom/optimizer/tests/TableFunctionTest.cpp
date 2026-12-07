@@ -58,8 +58,7 @@ TEST_F(TableFunctionTest, loop) {
                    .outputState(/*append=*/true, matchValues())
                    .hashTableState(matchScan("e").gatherIf(distributed))
                    .plan(matchDelta("reached", {"vertex"})
-                             .stateHashJoin({"vertex"})
-                             .project({"dst"})))
+                             .stateHashJoin({"vertex"})))
         .singleAggregationIf(!distributed, {"vertex"}, {})
         .localAggregationIf(distributed, {"vertex"}, {})
         .build();

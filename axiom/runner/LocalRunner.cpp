@@ -32,10 +32,10 @@
 #include "velox/core/FixedPointPlanNodes.h"
 #include "velox/exec/Exchange.h"
 #include "velox/exec/ExchangeWiring.h"
-#include "velox/exec/FixedPointOptions.h"
-#include "velox/exec/FixedPointSplit.h"
-#include "velox/exec/FixedPointVerdicts.h"
 #include "velox/exec/PlanNodeStats.h"
+#include "velox/exec/fixedpoint/FixedPointOptions.h"
+#include "velox/exec/fixedpoint/FixedPointSplit.h"
+#include "velox/exec/fixedpoint/FixedPointVerdicts.h"
 #include "velox/exec/tests/utils/LocalExchangeSource.h"
 #include "velox/expression/Expr.h"
 
