@@ -42,10 +42,7 @@ namespace {
 // with a space, the rest with a colon.
 constexpr std::string_view kCountName = "count";
 constexpr std::string_view kErrorName = "error";
-constexpr std::string_view kErrorV1Name = "error_v1";
-constexpr std::string_view kErrorV2Name = "error_v2";
 constexpr std::string_view kDuckDbName = "duckdb";
-constexpr std::string_view kDisabledV1Name = "disabled_v1";
 constexpr std::string_view kSessionName = "session";
 
 // Returns leading-whitespace-trimmed view of 'sv'.
@@ -190,22 +187,17 @@ std::vector<QueryEntry> parseQueries(
           !current.duckDbSql.has_value() || !current.duckDbSql->empty(),
           "-- duckdb requires a query (line {})",
           sqlStartLine);
-      VELOX_USER_CHECK(
-          !disabled || !current.disabledV1Reason.has_value(),
-          "-- disabled cannot be combined with -- disabled_v1: (line {})",
-          sqlStartLine);
     }
 
     if (!sqlLines.empty() && !disabled) {
-      // `-- columns` checks output column names, so it needs a result set from
-      // at least one optimizer: reject it for a count query, and for one no
-      // optimizer both runs and completes.
+      // `-- columns` checks output column names, so it needs a result set:
+      // reject it for a count query, and for one expected to fail.
       VELOX_CHECK(
           !current.checkColumnNames ||
               ((current.type == QueryEntry::Type::kResults ||
                 current.type == QueryEntry::Type::kOrdered) &&
-               current.producesResults()),
-          "'-- columns' can only be used with 'results' or 'ordered' queries that succeed in at least one optimizer at line {}",
+               current.expectedError.empty()),
+          "'-- columns' can only be used with 'results' or 'ordered' queries that are expected to succeed at line {}",
           sqlStartLine);
 
       current.sql = std::move(sqlLines);
@@ -257,22 +249,6 @@ std::vector<QueryEntry> parseQueries(
         current.type = QueryEntry::Type::kOrdered;
       } else if (annotation == "disabled") {
         disabled = true;
-      } else if (
-          auto reason = directiveValue(annotation, kDisabledV1Name, ':')) {
-        VELOX_USER_CHECK(
-            !current.disabledV1Reason.has_value(),
-            "duplicate -- disabled_v1: (line {})",
-            lineNumber);
-        VELOX_USER_CHECK(
-            current.expectedErrorV1.empty(),
-            "-- disabled_v1: cannot be combined with -- error: or -- error_v1: (line {})",
-            lineNumber);
-        VELOX_USER_CHECK(
-            !reason->empty(),
-            "-- disabled_v1 requires a reason, as in "
-            "'-- disabled_v1: wrong results' (line {})",
-            lineNumber);
-        current.disabledV1Reason = std::move(*reason);
       } else if (auto count = directiveValue(annotation, kCountName, ' ')) {
         VELOX_USER_CHECK(
             !count->empty(),
@@ -282,52 +258,14 @@ std::vector<QueryEntry> parseQueries(
         current.expectedCount = std::stoull(*count);
       } else if (auto message = directiveValue(annotation, kErrorName, ':')) {
         VELOX_USER_CHECK(
-            current.expectedErrorV1.empty() && current.expectedErrorV2.empty(),
-            "-- error: cannot be combined with -- error_v1:/-- error_v2: (line {})",
-            lineNumber);
-        VELOX_USER_CHECK(
-            !current.disabledV1Reason.has_value(),
-            "-- error: cannot be combined with -- disabled_v1: (line {})",
+            current.expectedError.empty(),
+            "duplicate -- error: (line {})",
             lineNumber);
         VELOX_USER_CHECK(
             !message->empty(),
             "-- error requires a message (line {})",
             lineNumber);
         current.expectedError = std::move(*message);
-        current.expectedErrorV1 = current.expectedError;
-        current.expectedErrorV2 = current.expectedError;
-      } else if (auto message = directiveValue(annotation, kErrorV1Name, ':')) {
-        VELOX_USER_CHECK(
-            current.expectedError.empty(),
-            "-- error_v1: cannot be combined with -- error: (line {})",
-            lineNumber);
-        VELOX_USER_CHECK(
-            current.expectedErrorV1.empty(),
-            "duplicate -- error_v1: (line {})",
-            lineNumber);
-        VELOX_USER_CHECK(
-            !current.disabledV1Reason.has_value(),
-            "-- error_v1: cannot be combined with -- disabled_v1: (line {})",
-            lineNumber);
-        VELOX_USER_CHECK(
-            !message->empty(),
-            "-- error_v1 requires a message (line {})",
-            lineNumber);
-        current.expectedErrorV1 = std::move(*message);
-      } else if (auto message = directiveValue(annotation, kErrorV2Name, ':')) {
-        VELOX_USER_CHECK(
-            current.expectedError.empty(),
-            "-- error_v2: cannot be combined with -- error: (line {})",
-            lineNumber);
-        VELOX_USER_CHECK(
-            current.expectedErrorV2.empty(),
-            "duplicate -- error_v2: (line {})",
-            lineNumber);
-        VELOX_USER_CHECK(
-            !message->empty(),
-            "-- error_v2 requires a message (line {})",
-            lineNumber);
-        current.expectedErrorV2 = std::move(*message);
       } else if (auto sql = directiveValue(annotation, kDuckDbName, ':')) {
         current.duckDbSql = std::move(*sql);
         inDuckDbSql = true;

@@ -338,8 +338,7 @@ SELECT a FROM (VALUES (1), (2)) AS u(a)
 UNION SELECT a FROM (VALUES (3)) AS v(a) WHERE false
 ----
 -- A constant UNION whose inputs reference an outer column is not supported.
--- error_v1: Correlated reference inside a UNION ALL branch is not supported yet
--- error_v2: Correlated reference inside a UnionAll branch is not supported yet
+-- error: Correlated reference inside a UnionAll branch is not supported yet
 SELECT count(*) FROM t AS u
 WHERE EXISTS (
   SELECT 1 FROM t WHERE t.a = u.a AND t.b > 1000

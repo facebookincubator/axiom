@@ -426,8 +426,8 @@ class SqlTest : public SqlTestBase {
 
   void TestBody() override {
     try {
-      if (!entry_.expectedErrorV2.empty()) {
-        assertFailure(entry_.sql, entry_.expectedErrorV2);
+      if (!entry_.expectedError.empty()) {
+        assertFailure(entry_.sql, entry_.expectedError);
         return;
       }
       switch (entry_.type) {
