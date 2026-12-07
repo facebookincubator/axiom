@@ -201,7 +201,7 @@ TEST_F(LogicalPlanNodeSerdeTest, joinNode) {
       PlanBuilder()
           .values(
               ROW({"a"}, {BIGINT()}), std::vector<Variant>{Variant::row({1LL})})
-          .join(right, "a = b", JoinType::kInner)
+          .innerJoin(right, "a = b")
           .build();
   testRoundTrip(plan);
 }

@@ -128,11 +128,10 @@ TEST_F(ReferencedTableCollectorTest, scanIsAnInputTable) {
 }
 
 TEST_F(ReferencedTableCollectorTest, joinCollectsBothSides) {
-  auto plan =
-      startScan("orders")
-          .as("o")
-          .join(startScan("lineitem").as("l"), "o.id = l.id", JoinType::kInner)
-          .build();
+  auto plan = startScan("orders")
+                  .as("o")
+                  .innerJoin(startScan("lineitem").as("l"), "o.id = l.id")
+                  .build();
 
   EXPECT_THAT(
       collect(plan).inputTables,
@@ -163,11 +162,10 @@ TEST_F(ReferencedTableCollectorTest, graphMatch) {
 }
 
 TEST_F(ReferencedTableCollectorTest, selfJoinCollectsOneTable) {
-  auto plan =
-      startScan("orders")
-          .as("o1")
-          .join(startScan("orders").as("o2"), "o1.id = o2.id", JoinType::kInner)
-          .build();
+  auto plan = startScan("orders")
+                  .as("o1")
+                  .innerJoin(startScan("orders").as("o2"), "o1.id = o2.id")
+                  .build();
 
   EXPECT_THAT(collect(plan).inputTables, UnorderedElementsAre(table("orders")));
 }
@@ -235,18 +233,16 @@ TEST_F(ReferencedTableCollectorTest, lateralJoinRightTableIsAnInputTable) {
 
 TEST_F(ReferencedTableCollectorTest, fixedPointStepAndConvergenceTables) {
   auto anchor = startScan("orders").project({"id"});
-  auto step =
-      planBuilder()
-          .fixedPointState("t", anchor)
-          .as("t")
-          .join(startScan("lineitem").as("l"), "t.id = l.id", JoinType::kInner)
-          .project({"l.id AS id"});
+  auto step = planBuilder()
+                  .fixedPointState("t", anchor)
+                  .as("t")
+                  .innerJoin(startScan("lineitem").as("l"), "t.id = l.id")
+                  .project({"l.id AS id"});
   auto convergence =
       planBuilder()
           .fixedPointState("t", anchor)
           .as("t")
-          .join(
-              startScan("orders_copy").as("c"), "t.id = c.id", JoinType::kInner)
+          .innerJoin(startScan("orders_copy").as("c"), "t.id = c.id")
           .aggregate({}, {"count(*) AS n"})
           .project({"n = 0"});
   auto plan = anchor

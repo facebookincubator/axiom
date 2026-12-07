@@ -144,10 +144,7 @@ class SphericalKMeans : public VectorIndexCodecTrainer {
     // Each cluster's new centroid: the normalized sum of its points.
     auto means =
         namePoints(sample.makeSample(kPointsPerCluster * numClusters))
-            .join(
-                centroidMaps,
-                *ColumnExprs::equal(partitions, "m_"),
-                lp::JoinType::kInner)
+            .innerJoin(centroidMaps, *ColumnExprs::equal(partitions, "m_"))
             .project(
                 ColumnExprs::concat(
                     keys, {nearest.as("cluster_id"), lp::Col("embedding")}))
@@ -170,11 +167,10 @@ class SphericalKMeans : public VectorIndexCodecTrainer {
     // A cluster without points keeps its centroid.
     auto step =
         state()
-            .join(
+            .leftJoin(
                 means,
                 *ColumnExprs::equal(partitions, "n_") &&
-                    lp::Col("cluster_id") == lp::Col("n_cluster_id"),
-                lp::JoinType::kLeft)
+                    lp::Col("cluster_id") == lp::Col("n_cluster_id"))
             .project(
                 ColumnExprs::concat(
                     keys,

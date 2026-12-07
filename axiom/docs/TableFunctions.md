@@ -104,7 +104,7 @@ The expander reads the bound arguments through TableFunctionArguments:
   several.
 
 These builders resolve columns by name, whichever way the caller's plan
-resolves them. Use QualifiedCol(alias, name) for the column of an aliased
+resolves them. Use QCol(alias, name) for the column of an aliased
 relation.
 
 The plan must return exactly the declared output columns, by name and type, in

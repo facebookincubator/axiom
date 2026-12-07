@@ -570,11 +570,10 @@ TEST_P(PlanTest, multipleConnectors) {
   auto logicalPlan =
       lp::PlanBuilder(context)
           .tableScan("table1")
-          .join(
+          .innerJoin(
               lp::PlanBuilder(context).tableScan(
                   "extra", kDefaultSchema, std::string("table2")),
-              "a = b",
-              lp::JoinType::kInner)
+              "a = b")
           .build();
   auto plan = toSingleNodePlan(logicalPlan);
 
@@ -851,10 +850,8 @@ TEST_P(PlanTest, values) {
 
       auto logicalPlan =
           makeLogicalPlan(leafType1, "n_regionkey < 3", "x")
-              .join(
-                  makeLogicalPlan(leafType2, "n_regionkey > 1", "y"),
-                  "x2 = y2",
-                  lp::JoinType::kInner)
+              .innerJoin(
+                  makeLogicalPlan(leafType2, "n_regionkey > 1", "y"), "x2 = y2")
               .project({"x1", "x2", "y3"})
               .build();
 
@@ -882,14 +879,13 @@ TEST_P(PlanTest, values) {
 
       auto logicalPlan =
           makeLogicalPlan(leafType1, "n_regionkey < 3", "x")
-              .join(
+              .innerJoin(
                   makeLogicalPlan(leafType2, "n_regionkey < 3", "y")
                       .join(
                           makeLogicalPlan(leafType3, "n_regionkey > 1", "z"),
                           "y2 = z2",
                           lp::JoinType::kInner),
-                  "x2 = y2",
-                  lp::JoinType::kInner)
+                  "x2 = y2")
               .project({"x1", "x2", "y1", "z3"})
               .build();
 
@@ -928,7 +924,7 @@ TEST_P(PlanTest, values) {
 
       auto logicalPlan =
           makeLogicalPlan(leafType1, "n_regionkey < 3", "x")
-              .join(
+              .innerJoin(
                   makeLogicalPlan(leafType2, "n_regionkey < 3", "y")
                       .join(
                           makeLogicalPlan(leafType3, "n_regionkey < 3", "z")
@@ -941,8 +937,7 @@ TEST_P(PlanTest, values) {
                           "y2 == z2",
                           lp::JoinType::kInner)
                       .project({"y1", "y2", "z1", "w3"}),
-                  "x2 = y2",
-                  lp::JoinType::kInner)
+                  "x2 = y2")
               .project({"x1", "x2", "y1", "z1", "w3"})
               .build();
 

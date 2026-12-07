@@ -122,13 +122,12 @@ TEST_F(ObserveTest, twoObservations) {
                       "left",
                       {"count(1) AS n", "sum(c0) AS total"},
                       {"n AS rows", "total AS total"})
-                  .join(
+                  .innerJoin(
                       builder.newPlan()
                           .values(makeNamedRowVector(
                               "c1", makeFlatVector<int64_t>({1, 3, 5})))
                           .observe("right", {"count(1) AS n"}, {"n AS rows"}),
-                      "c0 = c1",
-                      lp::JoinType::kInner)
+                      "c0 = c1")
                   .filter("c0 > 1")
                   .build();
 

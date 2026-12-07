@@ -158,17 +158,14 @@ void registerAll(TableFunctionRegistry& registry, const FunctionNames& names) {
                               ROW("one", BIGINT()),
                               std::vector<Variant>{Variant::row({int64_t{1}})})
                           .project({arguments.constant("source").as("vertex")});
-        auto step = arguments.newPlan()
-                        .fixedPointState(kReached, anchor)
-                        .as("r")
-                        .join(
-                            arguments.table("edges").as("e"),
-                            Call(
-                                names.equal,
-                                QualifiedCol("r", "vertex"),
-                                QualifiedCol("e", "src")),
-                            JoinType::kInner)
-                        .project({QualifiedCol("e", "dst").as("vertex")});
+        auto step =
+            arguments.newPlan()
+                .fixedPointState(kReached, anchor)
+                .as("r")
+                .innerJoin(
+                    arguments.table("edges").as("e"),
+                    Call(names.equal, QCol("r", "vertex"), QCol("e", "src")))
+                .project({QCol("e", "dst").as("vertex")});
         anchor.recursiveCte(kReached, step).distinct();
         return anchor;
       });

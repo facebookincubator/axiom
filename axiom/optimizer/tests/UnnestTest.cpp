@@ -566,11 +566,10 @@ TEST_P(UnnestTest, join) {
     auto logicalPlan =
         startLogicalPlan(ctx)
             .project({"x AS x1", "a_a_y AS a_a_y1", "a_a_z AS a_a_z1"})
-            .join(
+            .innerJoin(
                 startLogicalPlan(ctx).project(
                     {"x AS x2", "a_a_y AS a_a_y2", "a_a_z AS a_a_z2"}),
-                "x1 = x2",
-                lp::JoinType::kInner)
+                "x1 = x2")
             .unnest({
                 lp::DuckSql("array_distinct(a_a_y1)").unnestAs("a_y1"),
                 lp::DuckSql("array_distinct(a_a_z1)").unnestAs("a_z1"),
@@ -603,11 +602,10 @@ TEST_P(UnnestTest, join) {
     auto logicalPlan =
         startLogicalPlan(ctx)
             .project({"x AS x1", "a_a_y AS a_a_y1", "a_a_z AS a_a_z1"})
-            .join(
+            .innerJoin(
                 startLogicalPlan(ctx).project(
                     {"x AS x2", "a_a_y AS a_a_y2", "a_a_z AS a_a_z2"}),
-                "a_a_y1 = a_a_y2",
-                lp::JoinType::kInner)
+                "a_a_y1 = a_a_y2")
             .unnest({
                 lp::DuckSql("array_distinct(a_a_y1)").unnestAs("a_y1"),
                 lp::DuckSql("array_distinct(a_a_z1)").unnestAs("a_z1"),
@@ -644,15 +642,14 @@ TEST_P(UnnestTest, join) {
                 lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .as("t")
-            .join(
+            .innerJoin(
                 startLogicalPlan(ctx)
                     .unnest({
                         lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
                         lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
                     })
                     .as("u"),
-                "t.x = u.x",
-                lp::JoinType::kInner)
+                "t.x = u.x")
             .project({"t.x AS x1", "t.a_y AS a_y1", "u.a_z AS a_z2"})
             .build();
 
@@ -692,15 +689,14 @@ TEST_P(UnnestTest, join) {
                 lp::DuckSql("array_distinct(a_a_y1)").unnestAs("a_y1"),
                 lp::DuckSql("array_distinct(a_a_z1)").unnestAs("a_z1"),
             })
-            .join(
+            .innerJoin(
                 startLogicalPlan(ctx)
                     .project({"x AS x2", "a_a_y AS a_a_y2", "a_a_z AS a_a_z2"})
                     .unnest({
                         lp::DuckSql("array_distinct(a_a_y2)").unnestAs("a_y2"),
                         lp::DuckSql("array_distinct(a_a_z2)").unnestAs("a_z2"),
                     }),
-                "a_y1 = a_y2",
-                lp::JoinType::kInner)
+                "a_y1 = a_y2")
             .project(expectedNames)
             .build();
 

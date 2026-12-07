@@ -399,8 +399,9 @@ ExprApi Col(std::string_view name);
 
 ExprApi Col(std::string_view name, const ExprApi& input);
 
-/// The column 'name' of the relation aliased 'alias'.
-inline ExprApi QualifiedCol(std::string_view alias, std::string_view name) {
+/// A qualified column reference: the column 'name' of the relation aliased
+/// 'alias', as in alias.name.
+inline ExprApi QCol(std::string_view alias, std::string_view name) {
   return Col(name, Col(alias));
 }
 

@@ -160,12 +160,10 @@ TEST_F(PlanBuilderTest, projectWithHiddenColumns) {
     // After a join, each side's $path has only a qualified name, l.$path or
     // r.$path. A projection named $path takes both.
     SCOPED_TRACE("a projection takes a hidden column's unqualified name");
-    auto builder =
-        scanWithHiddenColumns()
-            .as("l")
-            .join(
-                scanWithHiddenColumns().as("r"), std::nullopt, JoinType::kInner)
-            .projectWithHiddenColumns({Lit(int64_t{1}).as("$path")});
+    auto builder = scanWithHiddenColumns()
+                       .as("l")
+                       .crossJoin(scanWithHiddenColumns().as("r"))
+                       .projectWithHiddenColumns({Lit(int64_t{1}).as("$path")});
     EXPECT_THAT(
         names(builder, true),
         testing::ElementsAre("$path", "$row_id", "$row_id"));
@@ -183,8 +181,7 @@ TEST_F(PlanBuilderTest, ambiguousOutputNamesFullOverlap) {
         .as(alias);
   };
 
-  auto builder =
-      buildValues("t").join(buildValues("u"), "t.a = u.a", JoinType::kInner);
+  auto builder = buildValues("t").innerJoin(buildValues("u"), "t.a = u.a");
 
   auto names = builder.findOrAssignOutputNames();
   EXPECT_THAT(
@@ -215,7 +212,7 @@ TEST_F(PlanBuilderTest, ambiguousOutputNamesPartialOverlap) {
   auto builder = buildValues("t")
                      .project({"a", "b as c"})
                      .as("t")
-                     .join(buildValues("u"), "t.a = u.a", JoinType::kInner);
+                     .innerJoin(buildValues("u"), "t.a = u.a");
 
   auto names = builder.findOrAssignOutputNames();
 
@@ -1100,9 +1097,8 @@ TEST_F(PlanBuilderTest, predicateTypeCoercion) {
   auto plan = makeValuesWithNull().filter("n").build();
   EXPECT_EQ(*plan->as<FilterNode>()->predicate()->type(), *BOOLEAN());
 
-  auto joinPlan = makeValuesWithNull()
-                      .join(makeBooleanValues(), "n", JoinType::kLeft)
-                      .build();
+  auto joinPlan =
+      makeValuesWithNull().leftJoin(makeBooleanValues(), "n").build();
   EXPECT_EQ(*joinPlan->as<JoinNode>()->condition()->type(), *BOOLEAN());
 
   auto lateralPlan = makeValuesWithNull()

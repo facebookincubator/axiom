@@ -1227,10 +1227,9 @@ TEST_F(PlanPrinterTest, join) {
   auto plan = PlanBuilder(context)
                   .values(leftType, leftData)
                   .as("l")
-                  .join(
+                  .leftJoin(
                       PlanBuilder(context).values(rightType, rightData).as("r"),
-                      "l.key = r.key",
-                      JoinType::kLeft)
+                      "l.key = r.key")
                   .with({"l.v + r.w as z"})
                   .build();
 
@@ -1336,15 +1335,14 @@ TEST_F(PlanPrinterTest, crossJoin) {
   };
 
   PlanBuilder::Context context;
-  auto plan = PlanBuilder(context)
-                  .values(leftType, leftData)
-                  .as("l")
-                  .join(
-                      PlanBuilder(context).values(rightType, rightData).as("r"),
-                      "",
-                      JoinType::kInner)
-                  .with({"l.v + r.w as z"})
-                  .build();
+  auto plan =
+      PlanBuilder(context)
+          .values(leftType, leftData)
+          .as("l")
+          .innerJoin(
+              PlanBuilder(context).values(rightType, rightData).as("r"), "")
+          .with({"l.v + r.w as z"})
+          .build();
 
   auto lines = toLines(plan);
 
@@ -1829,7 +1827,7 @@ TEST_F(PlanPrinterTest, fixedPointSelfJoin) {
   auto step = PlanBuilder(context, /*allowAmbiguousOutputNames=*/true)
                   .fixedPointState("r", anchor)
                   .as("r1")
-                  .join(right, "r1.n = r2.n", JoinType::kInner)
+                  .innerJoin(right, "r1.n = r2.n")
                   .project({"r1.n as n"});
 
   auto plan = anchor.recursiveCte("r", step).build();

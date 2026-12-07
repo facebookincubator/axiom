@@ -1683,10 +1683,9 @@ TEST_P(JoinTest, hyperEdge) {
   auto logicalPlan = lp::PlanBuilder{ctx}
                          .from({"t", "u"})
                          .filter("t_id = u_id")
-                         .join(
+                         .leftJoin(
                              lp::PlanBuilder{ctx}.tableScan("v"),
-                             "t_key = v_key AND u_key = v_key",
-                             lp::JoinType::kLeft)
+                             "t_key = v_key AND u_key = v_key")
                          .build();
 
   auto matcher = matchScan("t")
@@ -1772,10 +1771,9 @@ TEST_P(JoinTest, joinWithFilterOverLimit) {
           .tableScan("t")
           .limit(100)
           .filter("b > 50")
-          .join(
+          .innerJoin(
               lp::PlanBuilder(ctx).tableScan("u").limit(50).filter("y < 100"),
-              "a = x",
-              lp::JoinType::kInner)
+              "a = x")
           .build();
 
   {
@@ -1802,10 +1800,9 @@ TEST_P(JoinTest, joinWithTopNOnBothSides) {
           .tableScan("t")
           .orderBy({"b"})
           .limit(10)
-          .join(
+          .innerJoin(
               lp::PlanBuilder(ctx).tableScan("u").orderBy({"y"}).limit(5),
-              "a = x",
-              lp::JoinType::kInner)
+              "a = x")
           .build();
 
   auto matcher = matchScan("t")
@@ -1829,13 +1826,12 @@ TEST_P(JoinTest, outerJoinWithInnerJoin) {
     auto logicalPlan = lp::PlanBuilder(ctx)
                            .tableScan("t")
                            .filter("b > 50")
-                           .join(
+                           .leftJoin(
                                lp::PlanBuilder(ctx).tableScan("u").join(
                                    lp::PlanBuilder(ctx).tableScan("v"),
                                    "x = vx",
                                    lp::JoinType::kInner),
-                               "a = x",
-                               lp::JoinType::kLeft)
+                               "a = x")
                            .build();
 
     auto plan = toSingleNodePlan(logicalPlan);
@@ -1858,7 +1854,7 @@ TEST_P(JoinTest, outerJoinWithInnerJoin) {
                            .tableScan("t")
                            .filter("b > 50")
                            .aggregate({"a", "b"}, {"sum(c)"})
-                           .join(
+                           .leftJoin(
                                lp::PlanBuilder(ctx)
                                    .tableScan("u")
                                    .join(
@@ -1866,8 +1862,7 @@ TEST_P(JoinTest, outerJoinWithInnerJoin) {
                                        "x = vx",
                                        lp::JoinType::kInner)
                                    .filter("not(x = vy)"),
-                               "a = x",
-                               lp::JoinType::kLeft)
+                               "a = x")
                            .build();
 
     auto plan = toSingleNodePlan(logicalPlan);
@@ -4067,21 +4062,13 @@ TEST_P(JoinTest, impliedJoinChain) {
       ->setStats(100, {{"id4", {.numDistinct = 100}}});
 
   auto ctx = makeContext();
-  auto logicalPlan = lp::PlanBuilder{ctx}
-                         .tableScan("t1")
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("t2"),
-                             "id1 = id2",
-                             lp::JoinType::kInner)
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("t3"),
-                             "id2 = id3",
-                             lp::JoinType::kInner)
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("t4"),
-                             "id3 = id4",
-                             lp::JoinType::kInner)
-                         .build();
+  auto logicalPlan =
+      lp::PlanBuilder{ctx}
+          .tableScan("t1")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("t2"), "id1 = id2")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("t3"), "id2 = id3")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("t4"), "id3 = id4")
+          .build();
 
   auto plan = toSingleNodePlan(logicalPlan);
 
@@ -4864,21 +4851,13 @@ TEST_P(JoinTest, greedyJoinOrder) {
       ->setStats(800, {{"id4", {.numDistinct = 800}}});
 
   auto ctx = makeContext();
-  auto logicalPlan = lp::PlanBuilder{ctx}
-                         .tableScan("t1")
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("t2"),
-                             "id1 = id2",
-                             lp::JoinType::kInner)
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("t3"),
-                             "id2 = id3",
-                             lp::JoinType::kInner)
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("t4"),
-                             "id3 = id4",
-                             lp::JoinType::kInner)
-                         .build();
+  auto logicalPlan =
+      lp::PlanBuilder{ctx}
+          .tableScan("t1")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("t2"), "id1 = id2")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("t3"), "id2 = id3")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("t4"), "id3 = id4")
+          .build();
 
   {
     SCOPED_TRACE("greedy fires (threshold=4)");
@@ -4919,14 +4898,12 @@ TEST_P(JoinTest, greedyDtStart) {
       ->setStats(500, {});
 
   auto ctx = makeContext();
-  auto logicalPlan = lp::PlanBuilder{ctx}
-                         .tableScan("t")
-                         .aggregate({"a"}, {"sum(b) as s"})
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("base1"),
-                             "a = id1",
-                             lp::JoinType::kLeft)
-                         .build();
+  auto logicalPlan =
+      lp::PlanBuilder{ctx}
+          .tableScan("t")
+          .aggregate({"a"}, {"sum(b) as s"})
+          .leftJoin(lp::PlanBuilder{ctx}.tableScan("base1"), "a = id1")
+          .build();
 
   optimizerOptions_.greedyJoinThreshold = 2;
   auto plan = toSingleNodePlan(logicalPlan);
@@ -4956,25 +4933,14 @@ TEST_P(JoinTest, greedySnowflakeLeftDeep) {
   addTableWithStats("sub_b", {"sb_key"}, 10);
 
   auto ctx = makeContext();
-  auto logicalPlan = lp::PlanBuilder{ctx}
-                         .tableScan("fact")
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("dim_a"),
-                             "fact_a = da_key",
-                             lp::JoinType::kInner)
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("sub_a"),
-                             "da_sub = sa_key",
-                             lp::JoinType::kInner)
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("dim_b"),
-                             "fact_b = db_key",
-                             lp::JoinType::kInner)
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("sub_b"),
-                             "db_sub = sb_key",
-                             lp::JoinType::kInner)
-                         .build();
+  auto logicalPlan =
+      lp::PlanBuilder{ctx}
+          .tableScan("fact")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("dim_a"), "fact_a = da_key")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("sub_a"), "da_sub = sa_key")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("dim_b"), "fact_b = db_key")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("sub_b"), "db_sub = sb_key")
+          .build();
 
   optimizerOptions_.greedyJoinThreshold = 5;
   auto plan = toSingleNodePlan(logicalPlan);
@@ -5005,21 +4971,13 @@ TEST_P(JoinTest, greedyValuesStart) {
   auto rowVector = makeNamedRowVector("v", makeFlatVector<int64_t>({1, 2, 3}));
 
   auto ctx = makeContext();
-  auto logicalPlan = lp::PlanBuilder{ctx}
-                         .values({rowVector})
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("v_t1"),
-                             "v = a",
-                             lp::JoinType::kInner)
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("v_t2"),
-                             "a = c",
-                             lp::JoinType::kInner)
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("v_t3"),
-                             "c = e",
-                             lp::JoinType::kInner)
-                         .build();
+  auto logicalPlan =
+      lp::PlanBuilder{ctx}
+          .values({rowVector})
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("v_t1"), "v = a")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("v_t2"), "a = c")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("v_t3"), "c = e")
+          .build();
 
   optimizerOptions_.greedyJoinThreshold = 2;
   auto plan = toSingleNodePlan(logicalPlan);
@@ -5045,17 +5003,12 @@ TEST_P(JoinTest, dphypBudgetFallsBackToGreedy) {
       ->setStats(400, {{"id3", {.numDistinct = 400}}});
 
   auto ctx = makeContext();
-  auto logicalPlan = lp::PlanBuilder{ctx}
-                         .tableScan("t1")
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("t2"),
-                             "id1 = id2",
-                             lp::JoinType::kInner)
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("t3"),
-                             "id2 = id3",
-                             lp::JoinType::kInner)
-                         .build();
+  auto logicalPlan =
+      lp::PlanBuilder{ctx}
+          .tableScan("t1")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("t2"), "id1 = id2")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("t3"), "id2 = id3")
+          .build();
 
   {
     SCOPED_TRACE("Greedy Operator Ordering fallback");
@@ -5097,25 +5050,14 @@ TEST_P(JoinTest, dphypGreedySnowflake) {
   addTableWithStats("sub_b", {"sb_key"}, 10);
 
   auto ctx = makeContext();
-  auto logicalPlan = lp::PlanBuilder{ctx}
-                         .tableScan("fact")
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("dim_a"),
-                             "fact_a = da_key",
-                             lp::JoinType::kInner)
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("sub_a"),
-                             "da_sub = sa_key",
-                             lp::JoinType::kInner)
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("dim_b"),
-                             "fact_b = db_key",
-                             lp::JoinType::kInner)
-                         .join(
-                             lp::PlanBuilder{ctx}.tableScan("sub_b"),
-                             "db_sub = sb_key",
-                             lp::JoinType::kInner)
-                         .build();
+  auto logicalPlan =
+      lp::PlanBuilder{ctx}
+          .tableScan("fact")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("dim_a"), "fact_a = da_key")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("sub_a"), "da_sub = sa_key")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("dim_b"), "fact_b = db_key")
+          .innerJoin(lp::PlanBuilder{ctx}.tableScan("sub_b"), "db_sub = sb_key")
+          .build();
 
   optimizerOptions_.dphypEnumerationBudget = 1;
   auto plan = toSingleNodePlan(logicalPlan);

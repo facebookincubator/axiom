@@ -130,8 +130,8 @@ class ThrowingSqlExpressionsParser : public velox::parse::SqlExpressionsParser {
 ///   PlanBuilder::Context ctx(connectorId);
 ///   auto plan = PlanBuilder(ctx)
 ///     .tableScan("orders")
-///     .join(PlanBuilder(ctx).tableScan("customers"), "o_custkey = c_custkey",
-///           JoinType::kInner)
+///     .innerJoin(
+///         PlanBuilder(ctx).tableScan("customers"), "o_custkey = c_custkey")
 ///     .build();
 ///
 /// Set Context.coercer to a non-null TypeCoercer (e.g.
@@ -648,6 +648,32 @@ class PlanBuilder {
       const PlanBuilder& right,
       const std::optional<ExprApi>& condition,
       JoinType joinType);
+
+  /// Joins the current plan with 'right' on 'condition', as join() with
+  /// JoinType::kInner.
+  PlanBuilder& innerJoin(
+      const PlanBuilder& right,
+      const std::string& condition) {
+    return join(right, condition, JoinType::kInner);
+  }
+
+  /// @overload Takes the condition as an expression.
+  PlanBuilder& innerJoin(const PlanBuilder& right, const ExprApi& condition) {
+    return join(right, condition, JoinType::kInner);
+  }
+
+  /// Joins the current plan with 'right' on 'condition', as join() with
+  /// JoinType::kLeft.
+  PlanBuilder& leftJoin(
+      const PlanBuilder& right,
+      const std::string& condition) {
+    return join(right, condition, JoinType::kLeft);
+  }
+
+  /// @overload Takes the condition as an expression.
+  PlanBuilder& leftJoin(const PlanBuilder& right, const ExprApi& condition) {
+    return join(right, condition, JoinType::kLeft);
+  }
 
   /// Lateral (dependent) join: the 'right' plan may reference the left's
   /// columns. Build 'right' with this builder's scope as its outer scope (see
