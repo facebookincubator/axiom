@@ -100,7 +100,6 @@ OFFSET 3 LIMIT 9223372036854775805
 ----
 -- Stacked offsets that add up past the largest BIGINT skip every row.
 -- count 0
--- disabled_v1: v1 overflows adding the offsets
 SELECT b FROM (SELECT b FROM t OFFSET 9223372036854775800) OFFSET 100
 ----
 -- LIMIT 0 in CTE with self-join.

@@ -48,32 +48,14 @@ struct QueryEntry {
   Type type{Type::kResults};
   std::optional<std::string> duckDbSql;
   uint64_t expectedCount{0};
-  /// Set by `-- error: msg`: both optimizers expect this error. Mutually
-  /// exclusive with `-- error_v1:`/`-- error_v2:`; also mirrored into
-  /// `expectedErrorV1` and `expectedErrorV2`.
+  /// Set by `-- error: msg`: the query is expected to fail with an error
+  /// containing this message. Empty when the query is expected to succeed.
   std::string expectedError;
-  /// Per-optimizer expected error, set by `-- error_v1:` / `-- error_v2:` (or
-  /// by `-- error:`). An empty field means that optimizer is expected to
-  /// succeed, and its results are compared against DuckDB.
-  std::string expectedErrorV1;
-  std::string expectedErrorV2;
   bool checkColumnNames{false};
-  /// Set by `-- disabled_v1: <reason>`: the query runs under v2 only, and the
-  /// reason says what v1 does with it — wrong results, or a crash. A v1 that
-  /// fails with a message states it as `-- error_v1:` and keeps running.
-  /// Empty when the query runs under both.
-  std::optional<std::string> disabledV1Reason;
   /// Session properties the query runs with, set by `-- session: <name> =
   /// <value>` lines and keyed by the qualified property name.
   std::map<std::string, std::string> sessionProperties;
   int32_t lineNumber{0};
-
-  /// True if at least one optimizer both runs the query and is expected to
-  /// succeed, so some run yields a result set to compare.
-  bool producesResults() const {
-    return (!disabledV1Reason.has_value() && expectedErrorV1.empty()) ||
-        expectedErrorV2.empty();
-  }
 };
 
 /// Represents the contents of a parsed .sql test file: setup statements
@@ -138,22 +120,15 @@ struct SqlFile {
   /// before each query may carry annotations:
   ///   -- ordered         -> assertOrderedResults
   ///   -- count N         -> assertResultCount(sql, N)
-  ///   -- error: message     -> both optimizers expect this error
-  ///   -- error_v1: message  -> v1 expects this error (v2 unaffected)
-  ///   -- error_v2: message  -> v2 expects this error (v1 unaffected)
-  /// `-- error:` cannot be combined with `-- error_v1:`/`-- error_v2:`.
+  ///   -- error: message  -> expect the query to fail with this error
   ///   -- duckdb: sql     -> use alternate SQL for DuckDB comparison. Comment
   ///                         lines that follow, indented by at least one
   ///                         space after '-- ', continue the SQL.
   ///   -- columns         -> verify column names match DuckDB
   ///   -- disabled        -> skip this query
-  ///   -- disabled_v1: reason -> run under v2 only; the reason states what v1
-  ///                             does with the query
   ///   -- session: name = value -> run the query with session property
   ///                               'name' set to 'value', as SET SESSION
   ///                               does; may appear once per property
-  /// `-- disabled_v1:` requires a non-empty reason and cannot be combined with
-  /// `-- disabled` or with `-- error:`/`-- error_v1:`.
   /// Every directive that takes a value requires one, and accepts it with or
   /// without a space after the separator: `-- error:boom` and `-- error: boom`
   /// are the same directive.
