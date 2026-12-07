@@ -11,6 +11,112 @@ SELECT x[1] FROM (SELECT ROW(1, 2) AS x UNION ALL SELECT ROW(3, 4))
 -- duckdb: VALUES (1), (3)
 SELECT x.a FROM (SELECT ROW(1 AS a, 2 AS b) AS x UNION ALL SELECT ROW(3 AS a, 4 AS b))
 ----
+-- A row built in each leg and read through one field.
+-- duckdb: SELECT a FROM t WHERE a = 1 UNION ALL SELECT b FROM t WHERE a = 2
+SELECT x[1]
+FROM (
+  SELECT ROW(a, b, c) AS x FROM t WHERE a = 1
+  UNION ALL
+  SELECT ROW(b, a, c) FROM t WHERE a = 2
+)
+----
+-- A field read only by a join condition.
+-- duckdb: SELECT v.p, u.c FROM (SELECT a AS p, b AS q, c AS r FROM t WHERE a = 1 UNION ALL SELECT b, a, c FROM t WHERE a = 2) v JOIN t u ON v.q = u.b
+SELECT v.x[1], u.c
+FROM (
+  SELECT ROW(a, b, c) AS x FROM t WHERE a = 1
+  UNION ALL
+  SELECT ROW(b, a, c) FROM t WHERE a = 2
+) v
+JOIN t u ON v.x[2] = u.b
+----
+-- A row with named fields.
+-- duckdb: SELECT b FROM t WHERE a = 1 UNION ALL SELECT a FROM t WHERE a = 2
+SELECT x.g
+FROM (
+  SELECT ROW(a AS f, b AS g, c AS h) AS x FROM t WHERE a = 1
+  UNION ALL
+  SELECT ROW(b AS f, a AS g, c AS h) FROM t WHERE a = 2
+)
+----
+-- A field beside the whole row, which a comparison reads.
+-- duckdb: SELECT p, p = 1 AND q = 10 AND r = 1.5 FROM (SELECT a AS p, b AS q, c AS r FROM t WHERE a = 1 UNION ALL SELECT b, a, c FROM t WHERE a = 2)
+SELECT x[1], x = ROW(1, 10, 1.5)
+FROM (
+  SELECT ROW(a, b, c) AS x FROM t WHERE a = 1
+  UNION ALL
+  SELECT ROW(b, a, c) FROM t WHERE a = 2
+)
+----
+-- One leg builds the same row for two positions, read through different fields.
+-- duckdb: SELECT p, q FROM (SELECT a AS p, b AS q FROM t WHERE a = 1 UNION ALL SELECT b, b FROM t WHERE a = 2)
+SELECT x[1], y[2]
+FROM (
+  SELECT ROW(a, b, c) AS x, ROW(a, b, c) AS y FROM t WHERE a = 1
+  UNION ALL
+  SELECT ROW(b, a, c), ROW(a, b, c) FROM t WHERE a = 2
+)
+----
+-- Two fields with one name and different types, the second read by position.
+-- disabled_v1: v1 reads the first field of that name
+-- duckdb: SELECT c FROM t WHERE a IN (1, 2)
+SELECT x[2]
+FROM (
+  SELECT ROW(a AS f, c AS f) AS x FROM t WHERE a = 1
+  UNION ALL
+  SELECT ROW(b AS f, c AS f) FROM t WHERE a = 2
+)
+----
+-- A nested row read whole through a field, beside a field of it.
+-- duckdb: SELECT p = 1 AND q = 10, q FROM (SELECT a AS p, b AS q, c AS r FROM t WHERE a = 1 UNION ALL SELECT b, a, c FROM t WHERE a = 2)
+SELECT x[1] = ROW(1, 10), x[1][2]
+FROM (
+  SELECT ROW(ROW(a, b), c) AS x FROM t WHERE a = 1
+  UNION ALL
+  SELECT ROW(ROW(b, a), c) FROM t WHERE a = 2
+)
+----
+-- Nested rows, read through one field of each.
+-- duckdb: SELECT a, b FROM t WHERE a = 1 UNION ALL SELECT b, a FROM t WHERE a = 2
+SELECT x[1][1], x[2][2]
+FROM (
+  SELECT ROW(ROW(a, b), ROW(a, b)) AS x FROM t WHERE a = 1
+  UNION ALL
+  SELECT ROW(ROW(b, a), ROW(b, a)) FROM t WHERE a = 2
+)
+----
+-- Repeated arguments, read through the second field.
+-- duckdb: SELECT a FROM t WHERE a = 1 UNION ALL SELECT b FROM t WHERE a = 2
+SELECT x[2]
+FROM (
+  SELECT ROW(a, a) AS x FROM t WHERE a = 1
+  UNION ALL
+  SELECT ROW(b, b) FROM t WHERE a = 2
+)
+----
+-- Arguments of ARRAY, MAP and ROW type that no reader takes.
+-- duckdb: SELECT a FROM t WHERE a = 1 UNION ALL SELECT b FROM t WHERE a = 2
+SELECT x[1]
+FROM (
+  SELECT ROW(a, ARRAY[b], MAP(ARRAY[a], ARRAY[c]), ROW(b, c)) AS x FROM t WHERE a = 1
+  UNION ALL
+  SELECT ROW(b, ARRAY[a], MAP(ARRAY[b], ARRAY[c]), ROW(a, c)) FROM t WHERE a = 2
+)
+----
+-- A nondeterministic argument that no reader takes.
+-- duckdb: SELECT a FROM t
+SELECT x[1] FROM (SELECT ROW(a, rand(), c) AS x FROM t)
+----
+-- An argument that no reader takes is not evaluated, so its error does not fail
+-- the query.
+-- duckdb: SELECT a FROM t WHERE a = 1 UNION ALL SELECT b FROM t WHERE a = 2
+SELECT x[1]
+FROM (
+  SELECT ROW(a, b / 0) AS x FROM t WHERE a = 1
+  UNION ALL
+  SELECT ROW(b, a) FROM t WHERE a = 2
+)
+----
 -- UNION ALL mixing EXCEPT (multi-task) with Values (single-task).
 SELECT * FROM (SELECT a FROM t EXCEPT SELECT a FROM t WHERE a > 2) UNION ALL SELECT 42
 ----

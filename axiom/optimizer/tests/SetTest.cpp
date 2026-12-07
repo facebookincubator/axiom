@@ -1345,12 +1345,11 @@ TEST_P(SetTest, rowSubfieldAccessInUnionAll) {
         ")");
     auto plan = toSingleNodePlan(logicalPlan);
 
-    AXIOM_ASSERT_PLAN_V1(
+    // A constructor of literals folds into a literal, which keeps every field.
+    AXIOM_ASSERT_PLAN_V2(
         plan,
-        matchValues(ROW({}))
-            .project({"row_constructor(1, null)"})
-            .localPartition(
-                matchValues(ROW({})).project({"row_constructor(3, null)"}))
+        matchValues(ROW("x", ROW({"a", "b"}, INTEGER())))
+            .localPartition(matchValues(ROW("x", ROW({"a", "b"}, INTEGER()))))
             .project({"x.a"})
             .build());
   }
@@ -1364,13 +1363,15 @@ TEST_P(SetTest, rowSubfieldAccessInUnionAll) {
         ") WHERE x[1] > 0");
     auto plan = toSingleNodePlan(logicalPlan);
 
-    AXIOM_ASSERT_PLAN_V1(
+    AXIOM_ASSERT_PLAN_V2(
         plan,
-        matchScan("t")
-            .filter()
+        matchScan("t", ROW("a", BIGINT()))
+            .filter("a > 0")
             .project({"row_constructor(a, null)"})
-            .localPartition(matchScan("u").aliases({"ua"}).filter().project(
-                {"row_constructor(ua, null)"}))
+            .localPartition(matchScan("u", ROW("a", BIGINT()))
+                                .aliases({"ua"})
+                                .filter("ua > 0")
+                                .project({"row_constructor(ua, null)"}))
             .project({"x[1]"})
             .build());
   }
@@ -1388,14 +1389,77 @@ TEST_P(SetTest, rowSubfieldAccessInUnionAll) {
         ")");
     auto plan = toSingleNodePlan(logicalPlan);
 
-    AXIOM_ASSERT_PLAN_V1(
+    AXIOM_ASSERT_PLAN_V2(
         plan,
-        matchScan("t")
+        matchScan("t", ROW("a", BIGINT()))
             .project({"row_constructor(a, null)"})
-            .localPartition(matchScan("u").aliases({"ua"}).project(
-                {"row_constructor(ua, null)"}))
+            .localPartition(matchScan("u", ROW("a", BIGINT()))
+                                .aliases({"ua"})
+                                .project({"row_constructor(ua, null)"}))
             .project({"x[1]"})
-            .localPartition(matchValues(ROW({})).project({"5 as y"}))
+            .localPartition(matchValues(ROW("y", BIGINT())))
+            .build());
+  }
+}
+
+// A constructed row builds only the fields its readers take. An argument at
+// any other field becomes a NULL of its type and is no longer evaluated. Fields
+// match arguments by position, also when arguments repeat. A nested
+// constructor keeps only the fields read below its own field.
+TEST_P(SetTest, constructedRowFields) {
+  testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
+  testConnector_->addTable("u", ROW({"a", "b", "c"}, BIGINT()));
+  const auto plan = [&](std::string_view sql) {
+    return toSingleNodePlan(parseSelect(std::string(sql)));
+  };
+
+  {
+    SCOPED_TRACE("a nondeterministic argument no reader takes");
+    // The narrowed row no longer calls rand(), so the projection above folds
+    // into it.
+    AXIOM_ASSERT_PLAN(
+        plan("SELECT x[1] FROM (SELECT ROW(a, rand(), c) AS x FROM t)"),
+        matchScan("t", ROW("a", BIGINT())).project({"a"}).build());
+  }
+
+  {
+    SCOPED_TRACE("repeated arguments");
+    AXIOM_ASSERT_PLAN(
+        plan(
+            "SELECT x[2] "
+            "FROM ("
+            "  SELECT ROW(a, a) AS x FROM t"
+            "  UNION ALL"
+            "  SELECT ROW(b, b) FROM u"
+            ")"),
+        matchScan("t", ROW("a", BIGINT()))
+            .project({"row_constructor(null, a)"})
+            .localPartition(matchScan("u", ROW("b", BIGINT()))
+                                .aliases({"ub"})
+                                .project({"row_constructor(null, ub)"}))
+            .project({"x[2]"})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("repeated nested rows");
+    AXIOM_ASSERT_PLAN(
+        plan(
+            "SELECT x[1][1], x[2][2] "
+            "FROM ("
+            "  SELECT ROW(ROW(a, b), ROW(a, b)) AS x FROM t"
+            "  UNION ALL"
+            "  SELECT ROW(ROW(b, c), ROW(b, c)) FROM u"
+            ")"),
+        matchScan("t", ROW({"a", "b"}, BIGINT()))
+            .project({"row_constructor(row_constructor(a, null), "
+                      "row_constructor(null, b))"})
+            .localPartition(
+                matchScan("u", ROW({"b", "c"}, BIGINT()))
+                    .aliases({"ub", "uc"})
+                    .project({"row_constructor(row_constructor(ub, null), "
+                              "row_constructor(null, uc))"}))
+            .project({"x[1][1]", "x[2][2]"})
             .build());
   }
 }

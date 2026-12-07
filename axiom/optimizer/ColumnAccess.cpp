@@ -25,13 +25,17 @@ namespace facebook::axiom::optimizer {
 
 namespace {
 
-// A dereference selector is an ordinal by the time it reaches here, so the
-// field name comes from the struct being read.
-// Returns null for a field with no name, which no subfield can address.
-Name fieldNameAt(ExprCP base, const velox::Variant& selector) {
+// A dereference selector is an ordinal by the time it reaches here. The step
+// names the field, unless the field has no name or an earlier field has the
+// same name. Then it reads the field by position.
+Step fieldStep(ExprCP base, const velox::Variant& selector) {
   const int32_t ordinal = selector.value<velox::TypeKind::INTEGER>();
-  const auto& name = base->value().type->asRow().nameOf(ordinal);
-  return name.empty() ? nullptr : toName(name);
+  const auto& rowType = base->value().type->asRow();
+  const auto& name = rowType.nameOf(ordinal);
+  if (!name.empty() && rowType.getChildIdx(name) == ordinal) {
+    return {.kind = StepKind::kField, .field = toName(name)};
+  }
+  return {.kind = StepKind::kField, .id = ordinal};
 }
 
 // Fills in a subscript's key, or marks the step as reaching every entry when
@@ -71,31 +75,22 @@ void dropTrailingWildcards(std::vector<Step>& steps) {
 // argument whole.
 template <typename Func>
 void forEachArgumentField(const Call& call, const PathSet& tail, Func func) {
-  const auto& rowType = call.value().type->asRow();
-  folly::F14FastMap<int32_t, PathSet> byArgument;
-  bool wholeRow = false;
-
-  tail.forEachPath([&](PathCP path) {
-    const auto& steps = path->steps();
-    if (steps.empty() || steps.front().kind != StepKind::kField) {
-      wholeRow = true;
-      return;
-    }
-    const auto ordinal = rowType.getChildIdx(steps.front().field);
-    byArgument[ordinal].add(
-        toPath(std::span<const Step>(steps).subspan(1))->id());
-  });
-
-  if (wholeRow) {
+  const auto byField =
+      ColumnAccess::pathsByField(tail, call.value().type->asRow());
+  if (!byField.has_value()) {
     for (ExprCP arg : call.args()) {
       func(arg, PathSet{});
     }
     return;
   }
 
-  for (const auto& [ordinal, paths] : byArgument) {
+  for (const auto& [ordinal, paths] : *byField) {
     func(call.args()[ordinal], paths);
   }
+}
+
+bool isPositionalField(const Step& step) {
+  return step.kind == StepKind::kField && step.field == nullptr;
 }
 
 Name registeredName(const std::optional<std::string>& name) {
@@ -140,10 +135,49 @@ PathSet ColumnAccess::subfieldsOf(ColumnCP column) const {
   if (it == byColumn_.end()) {
     return PathSet{};
   }
-  PathSet paths = it->second;
+  PathSet paths;
+  it->second.forEachPath([&](PathCP path) {
+    const auto& steps = path->steps();
+    const auto cut = std::ranges::find_if(steps, isPositionalField);
+    if (cut == steps.end()) {
+      paths.add(path->id());
+      return;
+    }
+    std::vector<Step> prefix(steps.begin(), cut);
+    dropTrailingWildcards(prefix);
+    paths.add(toPath(prefix)->id());
+  });
   Path::subfieldSkyline(paths);
   Path::dropCoveredByWildcards(paths);
   return paths;
+}
+
+std::optional<PathSet> ColumnAccess::recordedPaths(ColumnCP column) const {
+  const auto it = byColumn_.find(column);
+  if (it == byColumn_.end()) {
+    return std::nullopt;
+  }
+  return it->second;
+}
+
+std::optional<folly::F14FastMap<int32_t, PathSet>> ColumnAccess::pathsByField(
+    const PathSet& paths,
+    const velox::RowType& rowType) {
+  folly::F14FastMap<int32_t, PathSet> byField;
+  bool wholeRow = false;
+  paths.forEachPath([&](PathCP path) {
+    const auto& steps = path->steps();
+    if (steps.empty() || steps.front().kind != StepKind::kField) {
+      wholeRow = true;
+      return;
+    }
+    byField[steps.front().fieldIndex(rowType)].add(
+        toPath(std::span<const Step>(steps).subspan(1))->id());
+  });
+  if (wholeRow) {
+    return std::nullopt;
+  }
+  return byField;
 }
 
 void ColumnAccess::addSteps(
@@ -206,8 +240,7 @@ bool ColumnAccess::addRowConstructor(
   // it. The field step arrives in 'tail' when a projection produced the row,
   // and in 'steps' when the row is dereferenced where it is built.
   if (!steps.empty() && steps.back().kind == StepKind::kField) {
-    const auto ordinal =
-        call->value().type->asRow().getChildIdx(steps.back().field);
+    const auto ordinal = steps.back().fieldIndex(call->value().type->asRow());
     Step field = steps.back();
     steps.pop_back();
     addSteps(call->args()[ordinal], steps, tail);
@@ -253,13 +286,7 @@ bool ColumnAccess::addPathStep(
   if (call->args()[1]->is(PlanType::kLiteralExpr)) {
     const auto& key = call->literalAt(1);
     if (isDereference) {
-      Name field = fieldNameAt(operand, key);
-      if (field == nullptr) {
-        // An unnamed field cannot be addressed, so the struct is read whole.
-        addWhole(operand);
-        return true;
-      }
-      step = {.kind = StepKind::kField, .field = field};
+      step = fieldStep(operand, key);
     } else {
       step = {.kind = StepKind::kSubscript};
       setKey(step, key);

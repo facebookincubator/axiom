@@ -986,6 +986,45 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     return rewrite(node->input(), context);
   }
 
+  static bool isRowConstructor(ExprCP expr) {
+    return expr->is(PlanType::kCallExpr) &&
+        expr->as<Call>()->isRowConstructor();
+  }
+
+  // Keeps the arguments of a ROW constructor at the fields 'paths' reads, and
+  // replaces the others with NULLs of their types. If a path reads the whole
+  // row, every argument is kept. A kept argument that is itself a ROW
+  // constructor is narrowed the same way.
+  ExprCP narrowedRow(ExprCP expr, const PathSet& paths) {
+    if (!isRowConstructor(expr)) {
+      return expr;
+    }
+    const auto* call = expr->as<Call>();
+    const auto byField =
+        ColumnAccess::pathsByField(paths, call->value().type->asRow());
+    if (!byField.has_value()) {
+      return expr;
+    }
+    ExprVector args;
+    args.reserve(call->args().size());
+    bool changed = false;
+    for (int32_t i = 0; i < call->args().size(); ++i) {
+      ExprCP arg = call->args()[i];
+      const auto it = byField->find(i);
+      args.push_back(
+          it == byField->end() ? builder().makeNull(arg->value().type)
+                               : narrowedRow(arg, it->second));
+      changed = changed || args.back() != arg;
+    }
+    if (!changed) {
+      return expr;
+    }
+    // Reuses the call's value, so the row keeps its type and estimates. Its
+    // flags, such as being nondeterministic, follow the kept arguments.
+    return exprs_.makeCall(
+        call->name(), call->value(), std::move(args), /*specialForm=*/true);
+  }
+
   // Project: substitute pending output-column references through aliases
   // whose backing expression is deterministic. Conjuncts that reference a
   // non-deterministic output are blocked above the Project.
@@ -1036,6 +1075,17 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     }
     for (ExprCP& expression : survivingExprs) {
       expression = simplifier_.simplify(constants.apply(expression, exprs_));
+    }
+
+    // Narrows each ROW constructor to the fields its readers take. This runs
+    // before the Project records the paths and columns it reads.
+    for (size_t i = 0; i < survivingExprs.size(); ++i) {
+      if (!isRowConstructor(survivingExprs[i])) {
+        continue;
+      }
+      if (const auto paths = access_.recordedPaths(survivingOutputs[i])) {
+        survivingExprs[i] = narrowedRow(survivingExprs[i], *paths);
+      }
     }
 
     // Recorded here, not on the way down: an expression this pass prunes must
