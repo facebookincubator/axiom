@@ -304,7 +304,7 @@ TEST_P(HiveBucketedExecutionTest, joinRepartitionedAndBucketedInputs) {
                   .filter = "is_null(p_key) OR p_value < b8_value",
               })
           .project({"b16_key", "p_value", "b8_value"})
-          .fragment({.width = 3, .bucketedScans = 2, .bucketedExchanges = 1})
+          .fragment({.width = 3, .bucketedScans = 2})
           .gather()
           .build());
 
@@ -762,7 +762,7 @@ TEST_P(HiveBucketedExecutionTest, vectorSearch) {
                        .aliases({"query_id", "id", "score"});
     if (distributed) {
       matcher.partialTopNRowNumber({"query_id"}, {"score DESC"}, 1)
-          .fragment({.width = 4, .bucketedScans = 1, .bucketedExchanges = 1})
+          .fragment({.width = 4, .bucketedScans = 1})
           .shuffle({"query_id"})
           .localPartition({"query_id"});
     }
@@ -864,8 +864,7 @@ TEST_P(HiveBucketedExecutionTest, bucketCountsThatScaleDifferently) {
               .hashJoinInner(matchHiveScan("u").aliases({"uk"}).shuffle({"uk"}))
               .hashJoinInner(matchHiveScan("v").aliases({"vk"}).shuffle({"vk"}))
               .partialAggregation()
-              .fragment(
-                  {.width = 4, .bucketedScans = 1, .bucketedExchanges = 2})
+              .fragment({.width = 4, .bucketedScans = 1})
               .shuffle({"c_custkey", "label"})
               .localPartition({"c_custkey", "label"})
               .finalAggregation()
@@ -891,8 +890,7 @@ TEST_P(HiveBucketedExecutionTest, bucketCountsThatScaleDifferently) {
                                  .finalAggregation()
                                  .fragment({.width = 4, .bucketedScans = 1})
                                  .shuffle({"c_nationkey"}))
-              .fragment(
-                  {.width = 2, .bucketedScans = 1, .bucketedExchanges = 1})
+              .fragment({.width = 2, .bucketedScans = 1})
               .gather()
               .build());
     }

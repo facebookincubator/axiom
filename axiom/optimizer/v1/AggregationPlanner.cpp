@@ -414,7 +414,7 @@ std::pair<RelationOpPtr, PlanCost> maybeRepartition(
     auto* gather =
         make<Repartition>(plan, Distribution::gather(), plan->columns());
     cost.add(*gather);
-    commitGroupedLeavesForRepartition(state, gather);
+    commitGroupedScans(state, gather);
     return {gather, cost};
   }
 
@@ -441,7 +441,7 @@ std::pair<RelationOpPtr, PlanCost> maybeRepartition(
     auto* repartition =
         make<Repartition>(plan, std::move(distribution), plan->columns());
     cost.add(*repartition);
-    commitGroupedLeavesForRepartition(state, repartition);
+    commitGroupedScans(state, repartition);
     return {repartition, cost};
   }
 
@@ -578,11 +578,11 @@ AggregationPlanner::makeSplitOrSingleAggregationPlan(
 
   // Otherwise pick the cheaper of split and single-step plans by cost.
   // Both alternatives may insert Repartitions via maybeRepartition, which
-  // mutates state.currentGroupedLeaves_ via commitGroupedLeavesForRepartition.
+  // mutates state.currentGroupedScans_ via commitGroupedScans.
   // Snapshot+restore around each alternative so the second one starts from
   // the same map the first did, and the chosen alternative's mutations are
   // re-applied at the end.
-  auto savedMap = state.currentGroupedLeaves();
+  auto savedMap = state.currentGroupedScans();
   auto [splitAggPlan, splitAggCost] = makeSplitAggregationPlan(
       plan,
       groupingKeys,
@@ -592,14 +592,14 @@ AggregationPlanner::makeSplitOrSingleAggregationPlan(
       globalGroupingSets,
       groupId,
       state);
-  auto splitMap = std::move(state.mutableCurrentGroupedLeaves());
+  auto splitMap = std::move(state.mutableCurrentGroupedScans());
 
   if (groupingKeys.empty() || alwaysPlanPartialAggregation_) {
-    state.mutableCurrentGroupedLeaves() = std::move(splitMap);
+    state.mutableCurrentGroupedScans() = std::move(splitMap);
     return {std::move(splitAggPlan), splitAggCost};
   }
 
-  state.mutableCurrentGroupedLeaves() = savedMap;
+  state.mutableCurrentGroupedScans() = savedMap;
   auto [singleAgg, singleAggCost] = makeSingleAggregationPlan(
       plan,
       groupingKeys,
@@ -616,7 +616,7 @@ AggregationPlanner::makeSplitOrSingleAggregationPlan(
   if (lessThan(singleAggCost.cost, splitAggCost.cost)) {
     return {std::move(singleAgg), singleAggCost};
   }
-  state.mutableCurrentGroupedLeaves() = std::move(splitMap);
+  state.mutableCurrentGroupedScans() = std::move(splitMap);
   return {std::move(splitAggPlan), splitAggCost};
 }
 

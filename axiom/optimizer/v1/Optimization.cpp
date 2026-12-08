@@ -321,58 +321,51 @@ void Optimization::applyFilteredStats(
 }
 
 namespace {
-// Coarsens 'groupedLeaves' to the runner's task budget by calling scaleDown on
-// each non-null entry. GroupedLeaves is immutable once taken; this is the only
-// point that locks the per-leaf entries to runner-task partition counts.
-void scaleDownGroupedLeaves(
-    GroupedLeaves& groupedLeaves,
+// Coarsens 'groupedScans' to the runner's task budget by calling scaleDown on
+// each entry. GroupedScans is immutable once taken; this is the only
+// point that locks the per-scan entries to runner-task partition counts.
+void scaleDownGroupedScans(
+    GroupedScans& groupedScans,
     int32_t maxRemotePartitions) {
-  for (auto& [_, partitionType] : groupedLeaves) {
-    if (partitionType != nullptr) {
-      partitionType = partitionType->scaleDown(maxRemotePartitions);
-    }
+  for (auto& [_, partitionType] : groupedScans) {
+    partitionType = partitionType->scaleDown(maxRemotePartitions);
   }
 }
 
-// Collects the per-fragment leaves of 'op': TableScans physically inside this
-// fragment plus Repartitions whose consumer-side Exchange lives here.
-// Bounded by Repartition descendants — those are separate fragments.
-void collectFragmentLeaves(
+// Collects the TableScans of 'op' physically inside this fragment. Bounded by
+// Repartition descendants — those are separate fragments.
+void collectFragmentScans(
     const RelationOp* op,
-    folly::F14FastSet<const RelationOp*>& leaves) {
-  if (op == nullptr) {
+    folly::F14FastSet<const RelationOp*>& scans) {
+  if (op == nullptr || op->is(RelType::kRepartition)) {
     return;
   }
   if (op->is(RelType::kTableScan)) {
-    leaves.insert(op);
-    return;
-  }
-  if (op->is(RelType::kRepartition)) {
-    leaves.insert(op);
+    scans.insert(op);
     return;
   }
   if (op->is(RelType::kJoin)) {
     const auto& join = *op->as<Join>();
-    collectFragmentLeaves(join.input().get(), leaves);
-    collectFragmentLeaves(join.right.get(), leaves);
+    collectFragmentScans(join.input().get(), scans);
+    collectFragmentScans(join.right.get(), scans);
     return;
   }
   if (op->is(RelType::kUnionAll)) {
     for (const auto& input : op->as<UnionAll>()->inputs) {
-      collectFragmentLeaves(input.get(), leaves);
+      collectFragmentScans(input.get(), scans);
     }
     return;
   }
-  collectFragmentLeaves(op->input().get(), leaves);
+  collectFragmentScans(op->input().get(), scans);
 }
 
-// Drops entries from 'groupedLeaves' whose RelationOp* is not in 'leaves'.
-void filterGroupedLeavesToProducerLeaves(
-    GroupedLeaves& groupedLeaves,
-    const folly::F14FastSet<const RelationOp*>& leaves) {
-  for (auto it = groupedLeaves.begin(); it != groupedLeaves.end();) {
-    if (!leaves.contains(it->first)) {
-      it = groupedLeaves.erase(it);
+// Drops entries from 'groupedScans' whose RelationOp* is not in 'scans'.
+void filterGroupedScansToFragmentScans(
+    GroupedScans& groupedScans,
+    const folly::F14FastSet<const RelationOp*>& scans) {
+  for (auto it = groupedScans.begin(); it != groupedScans.end();) {
+    if (!scans.contains(it->first)) {
+      it = groupedScans.erase(it);
     } else {
       ++it;
     }
@@ -381,27 +374,20 @@ void filterGroupedLeavesToProducerLeaves(
 
 } // namespace
 
-void commitGroupedLeavesForRepartition(
-    PlanState& state,
-    const Repartition* repartition) {
-  auto& groupedLeaves =
-      state.optimization.repartitionGroupedLeaves()[repartition];
+void commitGroupedScans(PlanState& state, const Repartition* repartition) {
+  auto& groupedScans =
+      state.optimization.repartitionGroupedScans()[repartition];
   // Overwrite atomically; an entry for 'repartition' may already exist if a
   // memoized RelationOp was shared across planning candidates.
-  groupedLeaves =
-      std::exchange(state.mutableCurrentGroupedLeaves(), GroupedLeaves{});
+  groupedScans =
+      std::exchange(state.mutableCurrentGroupedScans(), GroupedScans{});
   // Drop entries injected from sibling fragments via mergeFragmentMaps or
   // PlanStateSaver across planning branches.
-  folly::F14FastSet<const RelationOp*> producerLeaves;
-  collectFragmentLeaves(repartition->input().get(), producerLeaves);
-  filterGroupedLeavesToProducerLeaves(groupedLeaves, producerLeaves);
-  scaleDownGroupedLeaves(
-      groupedLeaves, state.optimization.runnerOptions().maxRemotePartitions);
-  const auto& dist = repartition->distribution();
-  if (dist.kind() == Distribution::Kind::kPartitioned &&
-      !dist.partitionKeys().empty()) {
-    state.mutableCurrentGroupedLeaves().emplace(repartition, nullptr);
-  }
+  folly::F14FastSet<const RelationOp*> producerScans;
+  collectFragmentScans(repartition->input().get(), producerScans);
+  filterGroupedScansToFragmentScans(groupedScans, producerScans);
+  scaleDownGroupedScans(
+      groupedScans, state.optimization.runnerOptions().maxRemotePartitions);
 }
 
 namespace {
@@ -436,22 +422,17 @@ std::shared_ptr<const connector::PartitionType> foldCopartition(
   return result;
 }
 
-// Merges 'producer' into 'consumer' with per-leaf coarsening: if both maps
-// contain non-null PartitionTypes, fold copartition() across them to find a
-// common, then replace each non-null value with entry.copartition(*common).
-// Null entries pass through unchanged. Used at every join/union site that
-// combines two PlanStates' current fragment maps.
-void mergeFragmentMaps(GroupedLeaves& consumer, GroupedLeaves producer) {
+// Merges 'producer' into 'consumer' with per-scan coarsening: fold
+// copartition() across all entries to find a common PartitionType, then
+// replace each value with entry.copartition(*common). Used at every
+// join/union site that combines two PlanStates' current fragment maps.
+void mergeFragmentMaps(GroupedScans& consumer, GroupedScans producer) {
   std::vector<std::shared_ptr<const connector::PartitionType>> nonNullValues;
   for (const auto& [_, partitionType] : consumer) {
-    if (partitionType != nullptr) {
-      nonNullValues.push_back(partitionType);
-    }
+    nonNullValues.push_back(partitionType);
   }
   for (const auto& [_, partitionType] : producer) {
-    if (partitionType != nullptr) {
-      nonNullValues.push_back(partitionType);
-    }
+    nonNullValues.push_back(partitionType);
   }
 
   if (nonNullValues.size() >= 2) {
@@ -464,14 +445,10 @@ void mergeFragmentMaps(GroupedLeaves& consumer, GroupedLeaves producer) {
     auto result = foldCopartition(nonNullValues);
     if (result != nullptr) {
       for (auto& [_, partitionType] : consumer) {
-        if (partitionType != nullptr) {
-          partitionType = partitionType->copartition(*result);
-        }
+        partitionType = partitionType->copartition(*result);
       }
       for (auto& [_, partitionType] : producer) {
-        if (partitionType != nullptr) {
-          partitionType = partitionType->copartition(*result);
-        }
+        partitionType = partitionType->copartition(*result);
       }
     }
   }
@@ -488,7 +465,7 @@ PlanAndStats Optimization::toVeloxPlan(RelationOpPtr plan) {
       std::move(plan),
       runnerOptions_,
       outputColumnMappings_,
-      {repartitionGroupedLeaves_, rootGroupedLeaves_});
+      {repartitionGroupedScans_, rootGroupedScans_});
 }
 
 // static
@@ -553,16 +530,15 @@ PlanP Optimization::deprecatedBestPlan() {
   makeJoinsWithSyntacticFallback(*topState_);
 
   auto* winner = topState_->plans.best();
-  if (auto it = planGroupedLeaves_.find(winner);
-      it != planGroupedLeaves_.end()) {
+  if (auto it = planGroupedScans_.find(winner); it != planGroupedScans_.end()) {
     // Move-out is safe: 'winner' is the single plan ToVelox will emit, no
-    // further consumer of planGroupedLeaves_[winner] exists past this point.
-    rootGroupedLeaves_ = std::move(it->second);
-    folly::F14FastSet<const RelationOp*> rootLeaves;
-    collectFragmentLeaves(winner->op.get(), rootLeaves);
-    filterGroupedLeavesToProducerLeaves(rootGroupedLeaves_, rootLeaves);
-    scaleDownGroupedLeaves(
-        rootGroupedLeaves_, runnerOptions_.maxRemotePartitions);
+    // further consumer of planGroupedScans_[winner] exists past this point.
+    rootGroupedScans_ = std::move(it->second);
+    folly::F14FastSet<const RelationOp*> rootScans;
+    collectFragmentScans(winner->op.get(), rootScans);
+    filterGroupedScansToFragmentScans(rootGroupedScans_, rootScans);
+    scaleDownGroupedScans(
+        rootGroupedScans_, runnerOptions_.maxRemotePartitions);
   }
   return winner;
 }
@@ -1195,7 +1171,7 @@ RelationOpPtr repartitionForIndex(
       Distribution{distribution.partitionType(), std::move(keyExprs)},
       plan->columns());
   state.addCost(*repartition);
-  commitGroupedLeavesForRepartition(state, repartition);
+  commitGroupedScans(state, repartition);
   return repartition;
 }
 
@@ -1255,7 +1231,7 @@ void alignJoinSides(
     auto* repartition = make<Repartition>(
         input, std::move(distribution), input->columns(), replicateNullsAndAny);
     state.addCost(*repartition);
-    commitGroupedLeavesForRepartition(state, repartition);
+    commitGroupedScans(state, repartition);
     input = repartition;
   }
 
@@ -1279,7 +1255,7 @@ void alignJoinSides(
   auto* repartition = make<Repartition>(
       otherInput, std::move(distribution), otherInput->columns());
   otherState.addCost(*repartition);
-  commitGroupedLeavesForRepartition(otherState, repartition);
+  commitGroupedScans(otherState, repartition);
   otherInput = repartition;
 }
 
@@ -1367,7 +1343,7 @@ RelationOpPtr repartitionForWrite(const RelationOpPtr& plan, PlanState& state) {
   auto* repartition =
       make<Repartition>(plan, std::move(distribution), plan->columns());
   state.addCost(*repartition);
-  commitGroupedLeavesForRepartition(state, repartition);
+  commitGroupedScans(state, repartition);
   return repartition;
 }
 
@@ -1471,7 +1447,7 @@ void Optimization::addPostprocess(
       auto* gather =
           make<Repartition>(plan, Distribution::gather(), plan->columns());
       state.addCost(*gather);
-      commitGroupedLeavesForRepartition(state, gather);
+      commitGroupedScans(state, gather);
       plan = gather;
     }
     auto enforceSingleRow = make<EnforceSingleRow>(plan);
@@ -2089,7 +2065,7 @@ void Optimization::joinByIndex(
     state.placeColumns(c);
     state.addCost(*scan);
     if (auto partitionType = info.index->layout->partitionType()) {
-      state.mutableCurrentGroupedLeaves().emplace(
+      state.mutableCurrentGroupedScans().emplace(
           scan, std::move(partitionType));
     }
     state.addNextJoin(&candidate, scan, toTry);
@@ -2473,7 +2449,7 @@ void Optimization::joinByHash(
             buildInput->columns(),
             replicateNullsAndAny);
         buildState.addCost(*repartition);
-        commitGroupedLeavesForRepartition(buildState, repartition);
+        commitGroupedScans(buildState, repartition);
         buildInput = repartition;
       }
     } else if (
@@ -2482,7 +2458,7 @@ void Optimization::joinByHash(
       auto* broadcast = make<Repartition>(
           buildInput, Distribution::broadcast(), buildInput->columns());
       buildState.addCost(*broadcast);
-      commitGroupedLeavesForRepartition(buildState, broadcast);
+      commitGroupedScans(buildState, broadcast);
       buildInput = broadcast;
     } else {
       // The probe gets shuffled to align with build. If build is not
@@ -2563,8 +2539,8 @@ void Optimization::joinByHash(
   state.addCost(*join);
   state.cost.cost = add(state.cost.cost, buildState.cost.cost);
   mergeFragmentMaps(
-      state.mutableCurrentGroupedLeaves(),
-      std::move(buildState.mutableCurrentGroupedLeaves()));
+      state.mutableCurrentGroupedScans(),
+      std::move(buildState.mutableCurrentGroupedScans()));
 
   if (enforceDistinctColumn != nullptr) {
     join = make<EnforceDistinct>(
@@ -2758,8 +2734,8 @@ void Optimization::joinByHashRight(
       projectionBuilder.inputColumns());
   state.addCost(*join);
   mergeFragmentMaps(
-      state.mutableCurrentGroupedLeaves(),
-      std::move(probeState.mutableCurrentGroupedLeaves()));
+      state.mutableCurrentGroupedScans(),
+      std::move(probeState.mutableCurrentGroupedScans()));
 
   if (needsProjection) {
     join = projectionBuilder.build(join);
@@ -2822,14 +2798,14 @@ void Optimization::crossJoin(
     auto* broadcast = make<Repartition>(
         buildInput, Distribution::broadcast(), buildInput->columns());
     buildState.addCost(*broadcast);
-    commitGroupedLeavesForRepartition(buildState, broadcast);
+    commitGroupedScans(buildState, broadcast);
     buildInput = broadcast;
   }
 
   state.cost.cost = add(state.cost.cost, buildState.cost.cost);
   mergeFragmentMaps(
-      state.mutableCurrentGroupedLeaves(),
-      std::move(buildState.mutableCurrentGroupedLeaves()));
+      state.mutableCurrentGroupedScans(),
+      std::move(buildState.mutableCurrentGroupedScans()));
 
   if (candidate.join) {
     auto [build, probe] = candidate.joinSides();
@@ -3111,14 +3087,14 @@ RelationOpPtr Optimization::placeSingleRowDt(
     auto* broadcast = make<Repartition>(
         rightOp, Distribution::broadcast(), rightOp->columns());
     rightState.addCost(*broadcast);
-    commitGroupedLeavesForRepartition(rightState, broadcast);
+    commitGroupedScans(rightState, broadcast);
     rightOp = broadcast;
   }
 
   state.cost.cost = add(state.cost.cost, rightState.cost.cost);
   mergeFragmentMaps(
-      state.mutableCurrentGroupedLeaves(),
-      std::move(rightState.mutableCurrentGroupedLeaves()));
+      state.mutableCurrentGroupedScans(),
+      std::move(rightState.mutableCurrentGroupedScans()));
 
   auto resultColumns = plan->columns();
   resultColumns.insert(
@@ -3197,14 +3173,15 @@ RelationOpPtr Optimization::planDtAsLeaf(
 
   auto plan = makePlan(*state.dt, key, std::nullopt, 1);
   state.cost = plan->cost;
-  // Inherit the DT's per-leaf bucketed map so subsequent operators planned
-  // atop this DT see its scans as fragment leaves. Copy: 'plan' may be the
+  // Inherit the DT's grouped scans so subsequent operators planned atop
+  // this DT see its scans as scans of their fragment. Copy: 'plan' may be the
   // input to multiple parents, so each consumer needs its own starting map.
-  auto it = planGroupedLeaves_.find(plan);
-  if (it != planGroupedLeaves_.end()) {
+  auto it = planGroupedScans_.find(plan);
+  if (it != planGroupedScans_.end()) {
     // @lint-ignore CLANGTIDY PULSE_UNNECESSARY_COPY
-    GroupedLeaves leaves = it->second;
-    mergeFragmentMaps(state.mutableCurrentGroupedLeaves(), std::move(leaves));
+    GroupedScans groupedScans = it->second;
+    mergeFragmentMaps(
+        state.mutableCurrentGroupedScans(), std::move(groupedScans));
   }
   return plan->op;
 }
@@ -3372,8 +3349,8 @@ ColumnVector indexColumns(
 }
 
 // Adds the costs in the input states to the first state. Also merges the
-// per-leaf currentGroupedLeaves_ from each input state into the first so the
-// resulting Plan.map carries every UnionAll input's bucketed leaves.
+// currentGroupedScans_ of each input state into the first so the resulting
+// Plan.map carries every UnionAll input's grouped scans.
 PlanP unionPlan(std::vector<PlanState>& states, const RelationOpPtr& result) {
   auto& firstState = states[0];
 
@@ -3385,8 +3362,8 @@ PlanP unionPlan(std::vector<PlanState>& states, const RelationOpPtr& result) {
         add(firstState.cost.cardinality, otherCost.cardinality);
 
     mergeFragmentMaps(
-        firstState.mutableCurrentGroupedLeaves(),
-        std::move(states[i].mutableCurrentGroupedLeaves()));
+        firstState.mutableCurrentGroupedScans(),
+        std::move(states[i].mutableCurrentGroupedScans()));
   }
   return make<Plan>(result, states[0]);
 }
@@ -3565,7 +3542,7 @@ void Optimization::makeJoins(PlanState& state) {
         auto* scan = make<TableScan>(table, index, columns);
         state.addCost(*scan);
         if (auto partitionType = index->layout->partitionType()) {
-          state.mutableCurrentGroupedLeaves().emplace(
+          state.mutableCurrentGroupedScans().emplace(
               scan, std::move(partitionType));
         }
         makeJoins(scan, state);
@@ -3827,7 +3804,7 @@ PlanP Optimization::makeUnionPlan(
             Distribution{unionPartType, effectiveDistribution->partitionKeys},
             inputs[i]->columns());
         inputStates[i].addCost(*repartition);
-        commitGroupedLeavesForRepartition(inputStates[i], repartition);
+        commitGroupedScans(inputStates[i], repartition);
         inputs[i] = repartition;
       }
     }
@@ -3880,8 +3857,7 @@ PlanP Optimization::makeUnionPlan(
       VELOX_CHECK(wrapEmitted);
       VELOX_CHECK_LT(firstSingleIndex, inputStates.size());
       inputStates.at(firstSingleIndex).addCost(*wrapped);
-      commitGroupedLeavesForRepartition(
-          inputStates.at(firstSingleIndex), wrapped);
+      commitGroupedScans(inputStates.at(firstSingleIndex), wrapped);
     }
   }
 

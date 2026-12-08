@@ -194,41 +194,40 @@ class Optimization {
   void trace(uint32_t event, int32_t id, const PlanCost& cost, RelationOp& plan)
       const;
 
-  /// Per-Repartition map from leaf RelationOp to its scaled-down
+  /// Per-Repartition map from grouped scan to its scaled-down
   /// PartitionType, captured at fragment commit. ToVelox reads it at
   /// makeRepartition emission to populate the producer
-  /// FragmentScans::groupedNodes.
-  folly::F14FastMap<const Repartition*, GroupedLeaves>&
-  repartitionGroupedLeaves() {
-    return repartitionGroupedLeaves_;
+  /// FragmentScans::groupedScans.
+  folly::F14FastMap<const Repartition*, GroupedScans>&
+  repartitionGroupedScans() {
+    return repartitionGroupedScans_;
   }
 
-  const folly::F14FastMap<const Repartition*, GroupedLeaves>&
-  repartitionGroupedLeaves() const {
-    return repartitionGroupedLeaves_;
+  const folly::F14FastMap<const Repartition*, GroupedScans>&
+  repartitionGroupedScans() const {
+    return repartitionGroupedScans_;
   }
 
-  /// Final leaf -> PartitionType map for the root fragment, set by
+  /// Grouped scans of the root fragment, set by
   /// deprecatedBestPlan() and read by ToVelox when emitting the root fragment.
-  GroupedLeaves& rootGroupedLeaves() {
-    return rootGroupedLeaves_;
+  GroupedScans& rootGroupedScans() {
+    return rootGroupedScans_;
   }
 
-  const GroupedLeaves& rootGroupedLeaves() const {
-    return rootGroupedLeaves_;
+  const GroupedScans& rootGroupedScans() const {
+    return rootGroupedScans_;
   }
 
-  /// Side table of per-Plan bucketed leaf maps, captured at Plan construction.
+  /// Side table of per-Plan grouped scans, captured at Plan construction.
   /// Lives on Optimization (not on Plan itself) because some Plans are
   /// arena-allocated via make<Plan>, where storing an F14FastMap directly on
   /// Plan would leak its heap storage.
-  folly::F14FastMap<const Plan*, GroupedLeaves>& planGroupedLeaves() {
-    return planGroupedLeaves_;
+  folly::F14FastMap<const Plan*, GroupedScans>& planGroupedScans() {
+    return planGroupedScans_;
   }
 
-  const folly::F14FastMap<const Plan*, GroupedLeaves>& planGroupedLeaves()
-      const {
-    return planGroupedLeaves_;
+  const folly::F14FastMap<const Plan*, GroupedScans>& planGroupedScans() const {
+    return planGroupedScans_;
   }
 
   /// Joins where 'table' is an end point. Empty if 'table' is in no join.
@@ -500,20 +499,19 @@ class Optimization {
   // for the lifetime of the planning session.
   std::vector<std::shared_ptr<connector::PartitionType>> derivedPartitionTypes_;
 
-  // Per-Repartition map from leaf RelationOp to its scaled-down PartitionType,
+  // Per-Repartition map from grouped scan to its scaled-down PartitionType,
   // committed at every make<Repartition>. Consumed by ToVelox at Repartition
-  // emission to populate the producer FragmentScans::groupedNodes.
-  folly::F14FastMap<const Repartition*, GroupedLeaves>
-      repartitionGroupedLeaves_;
+  // emission to populate the producer FragmentScans::groupedScans.
+  folly::F14FastMap<const Repartition*, GroupedScans> repartitionGroupedScans_;
 
-  // Final leaf -> scaled-down PartitionType map for the root (topmost)
-  // fragment, captured by deprecatedBestPlan() from the winning Plan's per-leaf
-  // map. Consumed by ToVelox at root emission.
-  GroupedLeaves rootGroupedLeaves_;
+  // Grouped scans of the root (topmost) fragment with their scaled-down
+  // PartitionTypes, captured by deprecatedBestPlan() from the winning Plan's
+  // grouped scans. Consumed by ToVelox at root emission.
+  GroupedScans rootGroupedScans_;
 
-  // Per-Plan map from leaf RelationOp to its scaled-down PartitionType,
-  // captured at Plan construction. See planGroupedLeaves() doc.
-  folly::F14FastMap<const Plan*, GroupedLeaves> planGroupedLeaves_;
+  // Per-Plan map from grouped scan to its scaled-down PartitionType,
+  // captured at Plan construction. See planGroupedScans() doc.
+  folly::F14FastMap<const Plan*, GroupedScans> planGroupedScans_;
 
   // Joins where each table is an end point, filled in while the query graph is
   // built. A node map, so references that joinedBy() returns stay valid while
@@ -522,17 +520,13 @@ class Optimization {
 };
 
 /// Captures the producer-side fragment commit. Moves
-/// 'state.currentGroupedLeaves_' (the producer's per-leaf map of native
-/// PartitionTypes) onto 'state.optimization.repartitionGroupedLeaves_' keyed by
-/// the freshly-created 'repartition', applies scaleDown(numWorkers) to each
-/// non-null entry — that's the optimizer committing the fragment to a
-/// runner-task budget — then resets state's map per the Repartition's
-/// distribution kind: hash-partitioned consumer gets a single
-/// (repartition, nullptr) entry to propagate the exchange into the consumer
-/// fragment's groupedNodes; broadcast/gather/arbitrary leave the consumer
-/// empty. Call immediately after each make<Repartition>.
-void commitGroupedLeavesForRepartition(
-    PlanState& state,
-    const Repartition* repartition);
+/// 'state.currentGroupedScans_' (the producer's grouped scans with their
+/// native PartitionTypes) onto 'state.optimization.repartitionGroupedScans_'
+/// keyed by the freshly-created 'repartition', applies scaleDown(numWorkers) to
+/// each entry — that's the optimizer committing the fragment to a runner-task
+/// budget — then resets state's map per the Repartition's distribution kind.
+/// The committed entries name only the producer fragment's own scans. Call
+/// immediately after each make<Repartition>.
+void commitGroupedScans(PlanState& state, const Repartition* repartition);
 
 } // namespace facebook::axiom::optimizer::v1

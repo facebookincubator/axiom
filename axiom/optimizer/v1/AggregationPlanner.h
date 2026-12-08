@@ -29,8 +29,8 @@ struct PlanState;
 /// subset of desiredKeys. Does nothing if data is already gathered or
 /// partitioned correctly. Returns the possibly repartitioned plan and cost. If
 /// no shuffle is added, the returned cost is 0. When a Repartition is added,
-/// snapshots 'state.currentGroupedLeaves_' onto
-/// Optimization::repartitionGroupedLeaves_ and resets the map per the new
+/// snapshots 'state.currentGroupedScans_' onto
+/// Optimization::repartitionGroupedScans_ and resets the map per the new
 /// Repartition's distribution kind.
 std::pair<RelationOpPtr, PlanCost> maybeRepartition(
     const RelationOpPtr& plan,

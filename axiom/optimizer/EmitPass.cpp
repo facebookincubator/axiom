@@ -580,10 +580,10 @@ class Emitter {
       const Partitioning& partitioning,
       const velox::RowTypePtr& outputType);
 
-  // Turns the accumulated grouped leaves into `fragment`'s groupedNodes using
+  // Turns the accumulated grouped scans into `fragment`'s groupedScans using
   // the fragment's common connector partitioning. A fragment with no bucketed
   // scan is left non-grouped.
-  void finalizeGroupedLeaves(velox::core::Stage& fragment);
+  void finalizeGroupedScans(velox::core::Stage& fragment);
 
   // Runs 'emitFn' with 'fragment' as the current fragment and its common
   // connector partitioning available to every exchange. Finalizes its grouped
@@ -601,7 +601,7 @@ class Emitter {
         .groupedPartitionType = commonFragmentPartitionType(root),
     };
     velox::core::PlanNodePtr plan = std::forward<EmitFn>(emitFn)();
-    finalizeGroupedLeaves(fragment);
+    finalizeGroupedScans(fragment);
     return plan;
   }
 
@@ -671,24 +671,11 @@ class Emitter {
   // What the scans of each fragment need, by fragment id.
   folly::F14FastMap<int32_t, FragmentScans> scans_;
 
-  // A grouped leaf of the fragment currently being built: a source that runs
-  // per bucket-group under grouped execution. `partitionType` is the
-  // partitioning planning chose for a bucketed scan, or null for a
-  // hash-partitioned consumer exchange that must route by group. Saved and
-  // restored around each child-fragment build so leaves don't leak across
-  // fragments.
-  struct PendingGroupedLeaf {
-    velox::core::PlanNodeId nodeId;
-    const connector::PartitionType* partitionType{nullptr};
-  };
-
   // State accumulated while emitting one fragment. It is replaced as emission
   // descends into a producer fragment and restored on return.
   struct FragmentState {
-    void addGroupedLeaf(
-        const velox::core::PlanNodeId& nodeId,
-        const connector::PartitionType* partitionType) {
-      groupedLeaves.push_back({nodeId, partitionType});
+    void addGroupedScan(const velox::core::PlanNodeId& nodeId) {
+      groupedScans.push_back(nodeId);
     }
 
     void addInputStage(
@@ -698,7 +685,9 @@ class Emitter {
     }
 
     velox::core::Stage* fragment{nullptr};
-    std::vector<PendingGroupedLeaf> groupedLeaves;
+    // The scans of the fragment that run one bucket group at a time if the
+    // fragment turns out bucketed.
+    std::vector<velox::core::PlanNodeId> groupedScans;
     const connector::PartitionType* groupedPartitionType{nullptr};
   };
 
@@ -825,8 +814,8 @@ velox::core::PlanNodePtr Emitter::emitScan(const Scan& scan) {
       std::move(assignments));
 
   // A grouped scan makes its fragment bucketed.
-  if (const auto* partitionType = scan.groupedPartitionType()) {
-    fragmentState_.addGroupedLeaf(scanNode->id(), partitionType);
+  if (scan.groupedPartitionType() != nullptr) {
+    fragmentState_.addGroupedScan(scanNode->id());
   }
 
   // TABLESAMPLE SYSTEM: the split source emits each split with this
@@ -2498,7 +2487,7 @@ const connector::PartitionType* commonFragmentPartitionType(NodeCP node) {
   return result;
 }
 
-void Emitter::finalizeGroupedLeaves(velox::core::Stage& fragment) {
+void Emitter::finalizeGroupedScans(velox::core::Stage& fragment) {
   if (fragmentState_.groupedPartitionType == nullptr) {
     return;
   }
@@ -2507,14 +2496,11 @@ void Emitter::finalizeGroupedLeaves(velox::core::Stage& fragment) {
   auto owned =
       queryCtx()->sharedPartitionType(fragmentState_.groupedPartitionType);
   VELOX_CHECK_NOT_NULL(
-      owned, "A grouped leaf's PartitionType must be owned by the context");
-  auto& groupedNodes = scans_[fragment.id].groupedNodes;
-  for (const auto& leaf : fragmentState_.groupedLeaves) {
-    groupedNodes.emplace(
-        leaf.nodeId,
-        leaf.partitionType != nullptr
-            ? std::const_pointer_cast<connector::PartitionType>(owned)
-            : nullptr);
+      owned, "A grouped scan's PartitionType must be owned by the context");
+  auto& groupedScans = scans_[fragment.id].groupedScans;
+  for (const auto& scanId : fragmentState_.groupedScans) {
+    groupedScans.emplace(
+        scanId, std::const_pointer_cast<connector::PartitionType>(owned));
   }
   fragment.type = velox::core::StageType::kFixed;
   fragment.numRemotePartitions =
@@ -2736,15 +2722,6 @@ velox::core::PlanNodePtr Emitter::emitExchange(const Exchange& exchange) {
       makeExchangeConsumer(partitioning, sourcePlan->outputType());
   fragmentState_.addInputStage(consumer->id(), source.id);
 
-  // A partitioned exchange feeding the outer fragment is a group-routed leaf
-  // there: if that fragment turns out bucketed, the exchange delivers per
-  // group. Recorded as a null-typed leaf, since the fragment's bucketed scans
-  // are what fix its width; `finalizeGroupedLeaves` drops it when there are
-  // none.
-  if (partitioning.kind == PartitionKind::kPartitioned) {
-    fragmentState_.addGroupedLeaf(consumer->id(), nullptr);
-  }
-
   stages_.push_back(std::move(source));
   return consumer;
 }
@@ -2819,7 +2796,7 @@ velox::core::PlanNodePtr Emitter::closeWriterFragment(
     state.fragment.type = velox::core::StageType::kFixed;
     state.fragment.numRemotePartitions = partitionType->numPartitions();
   }
-  finalizeGroupedLeaves(state.fragment);
+  finalizeGroupedScans(state.fragment);
   const auto& serdeKind = chooseExchangeSerdeKind(*result->outputType());
   state.fragment.plan =
       makeSingleOutput(result->outputType(), result, serdeKind);
@@ -3204,7 +3181,7 @@ std::vector<velox::core::Stage> Emitter::emitFragments(
     }
   }
 
-  finalizeGroupedLeaves(top);
+  finalizeGroupedScans(top);
   fragmentState_ = {};
 
   // Validate the producer fragments and the output fragment. The output
