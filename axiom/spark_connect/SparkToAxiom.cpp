@@ -222,7 +222,7 @@ SparkToAxiom::SparkToAxiom(
       builderContext_{
           catalog_,
           schema_,
-          /*queryCtxPtr=*/nullptr,
+          /*constantEvaluator=*/nullptr,
           [pythonUdfs = pythonUdfs_](
               const std::string& name,
               const std::vector<lp::ExprPtr>& args) -> lp::ExprPtr {
