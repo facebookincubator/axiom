@@ -140,7 +140,7 @@ TEST_F(JoinFilterProjectionTest, oneSidedExpressionComputedBeforeShuffle) {
           .singleAggregation({}, {"count(*)"})
           .build());
 
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
       planVelox(logicalPlan).plan,
       matchScan("big")
           .nestedLoopJoinInner(
@@ -246,7 +246,7 @@ TEST_F(JoinFilterProjectionTest, equiJoinUnknownPairs) {
             .singleAggregation({}, {"count(*)"})
             .build());
 
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(logicalPlan).plan,
         matchScan("f")
             .hashJoinInner(

@@ -78,7 +78,7 @@ TEST_F(InferenceTest, singleCall) {
                      .inference("test_inference(n_name) as embedding")
                      .project({"embedding"})
                      .build();
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // An inference call can read an equivalent inner-join key after the join
@@ -92,7 +92,7 @@ TEST_F(InferenceTest, joinKey) {
       "FROM t JOIN u ON t_k = u_k";
   SCOPED_TRACE(query);
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(query),
       matchScan("t")
           .hashJoinInner(
@@ -115,7 +115,7 @@ TEST_F(InferenceTest, leftJoinKey) {
       "LEFT JOIN (SELECT u_k, test_inference(u_k) AS e FROM u) v ON t_k = v.u_k";
   SCOPED_TRACE(query);
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(query),
       matchScan("u")
           .inference("test_inference(u_k) as e")
@@ -138,12 +138,12 @@ TEST_F(InferenceTest, emptyInput) {
       makeRowVector(ROW({{"a", VARCHAR()}, {"b", ARRAY(REAL())}}), 0);
   {
     SCOPED_TRACE("no filter above");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(query), matchValues(noRows).project({"b"}).build());
   }
   {
     SCOPED_TRACE("filter above");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(query + " WHERE test_inference(a)[1] > 0.5"),
         matchValues(noRows).project({"b"}).build());
   }
@@ -158,7 +158,7 @@ TEST_F(InferenceTest, underSpecialForm) {
                      .inference("test_inference(n_name) as e")
                      .project({"cast(e as double[])"})
                      .build();
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // A condition that does not read the call's result runs before the call, so
@@ -170,7 +170,7 @@ TEST_F(InferenceTest, filterPlacement) {
         "SELECT n_name FROM nation "
         "WHERE n_nationkey > 10 AND test_inference(n_name)[1] > 0.5";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(query),
         matchScan("nation")
             .filter("n_nationkey > 10")
@@ -184,7 +184,7 @@ TEST_F(InferenceTest, filterPlacement) {
         "SELECT n_name FROM nation "
         "WHERE rand() < 0.5 AND test_inference(n_name)[1] > 0.5";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(query),
         matchScan("nation")
             .filter("rand() < 0.5")
@@ -201,7 +201,7 @@ TEST_F(InferenceTest, filterPlacement) {
         "SELECT t_k FROM t JOIN u ON t_k = u_k "
         "WHERE cardinality(test_inference(u_k)) > length(u_k)";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(query),
         matchScan("t")
             .hashJoinInner(
@@ -249,7 +249,7 @@ TEST_F(InferenceTest, nested) {
                      .inference("test_inference(summary) as embedding")
                      .project({"embedding"})
                      .build();
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // A call appearing more than once is evaluated once.
@@ -262,7 +262,7 @@ TEST_F(InferenceTest, repeatedCall) {
                      .inference("test_inference(n_name) as e")
                      .project({"subscript(e, 1) as a", "subscript(e, 2) as b"})
                      .build();
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // A non-deterministic call is evaluated once per occurrence.
@@ -277,7 +277,7 @@ TEST_F(InferenceTest, repeatedNonDeterministicCall) {
           .inference("test_sample(n_name) as e2")
           .project({"subscript(e1, 1) as a", "subscript(e2, 2) as b"})
           .build();
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // The call is evaluated below the Window that partitions by it.
@@ -293,7 +293,7 @@ TEST_F(InferenceTest, inWindowPartitionKey) {
           .window({"rank() OVER (PARTITION BY p ORDER BY n_name) as r"})
           .project({"r"})
           .build();
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // An aggregation above an inference call does not stream on a column the
@@ -312,7 +312,7 @@ TEST_F(InferenceTest, aggregationAboveInference) {
                      .project({"x", "summary"})
                      .singleAggregation({"x"}, {"max(summary) as m"})
                      .build();
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 TEST_F(InferenceTest, inLambda) {
