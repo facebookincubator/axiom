@@ -287,12 +287,12 @@ TEST_F(TableFunctionTest, constantTypes) {
                                   {.name = std::move(name),
                                    .arguments = std::move(arguments)})
                               .planNode();
-        EXPECT_TRUE(
+        AXIOM_ASSERT_LOGICAL_PLAN(
+            plan,
             test::LogicalPlanMatcherBuilder()
                 .values()
                 .project({expected}, {.parseDecimalAsDouble = false})
-                .build()
-                ->match(plan));
+                .build());
       };
 
   expectConstant("scaled", {}, "1.50");

@@ -535,7 +535,7 @@ TEST_F(PlanBuilderTest, unnestColumnList) {
 }
 
 TEST_F(PlanBuilderTest, setOperationTypeCoercion) {
-  auto startMatcher = [] { return test::LogicalPlanMatcherBuilder().values(); };
+  auto matchValues = [] { return test::LogicalPlanMatcherBuilder().values(); };
 
   // (INTEGER, REAL) + (BIGINT, DOUBLE) -> (BIGINT, DOUBLE)
   {
@@ -553,12 +553,12 @@ TEST_F(PlanBuilderTest, setOperationTypeCoercion) {
     EXPECT_EQ(*plan->outputType(), *ROW({"c0", "c1"}, {BIGINT(), DOUBLE()}));
 
     auto matcher =
-        startMatcher()
+        matchValues()
             .project()
-            .setOperation(SetOperation::kUnionAll, startMatcher().build())
+            .setOperation(SetOperation::kUnionAll, matchValues().build())
             .project()
             .build();
-    ASSERT_TRUE(matcher->match(plan)) << plan->toString();
+    AXIOM_ASSERT_LOGICAL_PLAN(plan, matcher);
   }
 
   // Same types stay the same. No project nodes needed.
@@ -577,10 +577,10 @@ TEST_F(PlanBuilderTest, setOperationTypeCoercion) {
     EXPECT_EQ(*plan->outputType(), *ROW({"c0"}, {BIGINT()}));
 
     auto matcher =
-        startMatcher()
-            .setOperation(SetOperation::kUnionAll, startMatcher().build())
+        matchValues()
+            .setOperation(SetOperation::kUnionAll, matchValues().build())
             .build();
-    ASSERT_TRUE(matcher->match(plan)) << plan->toString();
+    AXIOM_ASSERT_LOGICAL_PLAN(plan, matcher);
   }
 
   // Incompatible types fail.
@@ -734,7 +734,7 @@ TEST_F(PlanBuilderTest, joinHints) {
 }
 
 TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
-  auto startMatcher = [] { return test::LogicalPlanMatcherBuilder().values(); };
+  auto matchValues = [] { return test::LogicalPlanMatcherBuilder().values(); };
 
   auto makeBuilders = [](PlanBuilder::Context& context,
                          const velox::RowTypePtr& leftType,
@@ -764,8 +764,8 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
         ROW({"c0", "c1", "c1_1"}, {BIGINT(), VARCHAR(), VARCHAR()}));
 
     auto matcher =
-        startMatcher().join(startMatcher().build()).project().project().build();
-    ASSERT_TRUE(matcher->match(plan)) << plan->toString();
+        matchValues().join(matchValues().build()).project().project().build();
+    AXIOM_ASSERT_LOGICAL_PLAN(plan, matcher);
   }
 
   // Same types on both sides.
@@ -782,9 +782,8 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
         plan->outputType(),
         ROW({"c0", "c1", "c1_1"}, {BIGINT(), VARCHAR(), VARCHAR()}));
 
-    auto matcher =
-        startMatcher().join(startMatcher().build()).project().build();
-    ASSERT_TRUE(matcher->match(plan)) << plan->toString();
+    auto matcher = matchValues().join(matchValues().build()).project().build();
+    AXIOM_ASSERT_LOGICAL_PLAN(plan, matcher);
   }
 
   // Incompatible types (VARCHAR vs INTEGER) fail even with coercions enabled.
@@ -829,8 +828,8 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
         ROW({"c0", "c1", "c1_1"}, {BIGINT(), VARCHAR(), VARCHAR()}));
 
     auto matcher =
-        startMatcher().join(startMatcher().build()).project().project().build();
-    ASSERT_TRUE(matcher->match(plan)) << plan->toString();
+        matchValues().join(matchValues().build()).project().project().build();
+    AXIOM_ASSERT_LOGICAL_PLAN(plan, matcher);
   }
 
   // FULL OUTER JOIN with coercion.
@@ -848,8 +847,8 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
         ROW({"c0", "c1", "c1_1"}, {BIGINT(), VARCHAR(), VARCHAR()}));
 
     auto matcher =
-        startMatcher().join(startMatcher().build()).project().project().build();
-    ASSERT_TRUE(matcher->match(plan)) << plan->toString();
+        matchValues().join(matchValues().build()).project().project().build();
+    AXIOM_ASSERT_LOGICAL_PLAN(plan, matcher);
   }
 
   // Nested ROW field names are reconciled in join keys and USING outputs.
@@ -865,8 +864,8 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
     VELOX_EXPECT_EQ_TYPES(plan->outputType(), ROW("c0", ROW("", INTEGER())));
 
     auto matcher =
-        startMatcher().join(startMatcher().build()).project().project().build();
-    ASSERT_TRUE(matcher->match(plan)) << plan->toString();
+        matchValues().join(matchValues().build()).project().project().build();
+    AXIOM_ASSERT_LOGICAL_PLAN(plan, matcher);
   }
 
   // Multiple USING columns with mixed match/mismatch.
@@ -885,8 +884,8 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
             {BIGINT(), VARCHAR(), REAL(), DOUBLE()}));
 
     auto matcher =
-        startMatcher().join(startMatcher().build()).project().project().build();
-    ASSERT_TRUE(matcher->match(plan)) << plan->toString();
+        matchValues().join(matchValues().build()).project().project().build();
+    AXIOM_ASSERT_LOGICAL_PLAN(plan, matcher);
   }
 }
 
