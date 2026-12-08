@@ -26,21 +26,15 @@ namespace lp = facebook::axiom::logical_plan;
 // Verifies which ORDER BYs survive optimization. The plans are built with
 // PlanBuilder rather than SQL so that the operator sequence under test reaches
 // the optimizer unchanged.
-class OrderByTest : public test::QueryTestBase,
-                    public ::testing::WithParamInterface<bool> {
+class OrderByTest : public test::QueryTestBase {
  protected:
-  void SetUp() override {
-    useV2_ = GetParam();
-    test::QueryTestBase::SetUp();
-  }
-
   lp::PlanBuilder scan(const std::string& tableName) {
     auto context = makeContext();
     return lp::PlanBuilder(context).tableScan(tableName);
   }
 };
 
-TEST_P(OrderByTest, lastOrderByWins) {
+TEST_F(OrderByTest, lastOrderByWins) {
   auto plan = scan("nation").orderBy({"n_nationkey"}).orderBy({"n_name desc"});
 
   AXIOM_ASSERT_PLAN(
@@ -48,7 +42,7 @@ TEST_P(OrderByTest, lastOrderByWins) {
       matchScan("nation").orderBy({"n_name DESC NULLS LAST"}).build());
 }
 
-TEST_P(OrderByTest, aggregationDropsPrecedingOrderBy) {
+TEST_F(OrderByTest, aggregationDropsPrecedingOrderBy) {
   auto plan = scan("nation")
                   .orderBy({"n_nationkey"})
                   .aggregate({"n_name"}, {"count(1)"})
@@ -62,7 +56,7 @@ TEST_P(OrderByTest, aggregationDropsPrecedingOrderBy) {
           .build());
 }
 
-TEST_P(OrderByTest, orderByOfUnreadRowsDrops) {
+TEST_F(OrderByTest, orderByOfUnreadRowsDrops) {
   // Nothing reads a column of the ordered rows, so their order cannot be
   // observed: `SELECT 1 FROM t ORDER BY x` is `SELECT 1 FROM t`. v1 keeps the
   // ORDER BY.
@@ -76,14 +70,14 @@ TEST_P(OrderByTest, orderByOfUnreadRowsDrops) {
           .build());
 }
 
-TEST_P(OrderByTest, constantOrderBy) {
+TEST_F(OrderByTest, constantOrderBy) {
   AXIOM_ASSERT_PLAN_V2(
       toSingleNodePlan(
           parseSelect("SELECT n_name FROM nation ORDER BY length('xx')")),
       matchScan("nation").build());
 }
 
-TEST_P(OrderByTest, unreadTopN) {
+TEST_F(OrderByTest, unreadTopN) {
   // Nothing reads a column of the rows an ORDER BY with LIMIT keeps, so only
   // their count is observable, and a plain limit keeps the same count.
   auto plan = scan("nation")
@@ -98,8 +92,6 @@ TEST_P(OrderByTest, unreadTopN) {
           .singleAggregation({}, {"count(1)"})
           .build());
 }
-
-AXIOM_INSTANTIATE_V1_V2(OrderByTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer

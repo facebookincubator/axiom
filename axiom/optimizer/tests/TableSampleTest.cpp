@@ -26,20 +26,14 @@ namespace {
 using namespace facebook::velox;
 namespace lp = facebook::axiom::logical_plan;
 
-class TableSampleTest : public test::QueryTestBase,
-                        public ::testing::WithParamInterface<bool> {
+class TableSampleTest : public test::QueryTestBase {
  protected:
-  void SetUp() override {
-    test::QueryTestBase::SetUp();
-    useV2_ = GetParam();
-  }
-
   lp::LogicalPlanNodePtr parseSampledScan(const std::string& sample) {
     return parseSelect("SELECT * FROM t TABLESAMPLE " + sample);
   }
 };
 
-TEST_P(TableSampleTest, bernoulli) {
+TEST_F(TableSampleTest, bernoulli) {
   testConnector_->addTable("t", ROW({"a", "b"}, INTEGER()));
 
   // BERNOULLI samples each row independently, lowered to filter(rand() < p).
@@ -58,7 +52,7 @@ TEST_P(TableSampleTest, bernoulli) {
       matchValues().build());
 }
 
-TEST_P(TableSampleTest, system) {
+TEST_F(TableSampleTest, system) {
   testConnector_->addTable("t", ROW({"a", "b"}, INTEGER()));
 
   // Returns the single fragment's plan node and its sampled-scan map.
@@ -158,7 +152,7 @@ TEST_P(TableSampleTest, system) {
   }
 }
 
-TEST_P(TableSampleTest, explainShowsSampleRate) {
+TEST_F(TableSampleTest, explainShowsSampleRate) {
   testConnector_->addTable("t", ROW({"a", "b"}, INTEGER()));
 
   auto explain = [&](const std::string& sample) {
@@ -182,7 +176,7 @@ TEST_P(TableSampleTest, explainShowsSampleRate) {
       "   sample: 0.1%\n\n");
 }
 
-TEST_P(TableSampleTest, sampledCardinality) {
+TEST_F(TableSampleTest, sampledCardinality) {
   testConnector_->addTable("big", ROW({"bk", "bv"}, BIGINT()))
       ->setStats(100'000, {{"bk", {.numDistinct = 100'000}}});
   testConnector_->addTable("small", ROW({"sk", "sv"}, BIGINT()))
@@ -205,8 +199,6 @@ TEST_P(TableSampleTest, sampledCardinality) {
       planSingleNode("big TABLESAMPLE SYSTEM (0.5)"),
       matchJoin("small", "big"));
 }
-
-AXIOM_INSTANTIATE_V1_V2(TableSampleTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer

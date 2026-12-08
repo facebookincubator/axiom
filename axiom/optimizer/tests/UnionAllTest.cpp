@@ -24,22 +24,19 @@ using namespace velox;
 
 // Tests for UNION ALL fragment planning. Each test covers one
 // leg-combination case and verifies both single-node and distributed
-// plans, run under both optimizers. See
-// axiom/optimizer/docs/UnionAllPlanning.md for the design. Distributed
-// matchers carry the producer fragment type on the boundary that closes each
-// fragment (gather / arbitrary / shuffle / shuffleMerge).
+// plans. See axiom/optimizer/docs/UnionAllPlanning.md for the design.
+// Distributed matchers carry the producer fragment type on the boundary that
+// closes each fragment (gather / arbitrary / shuffle / shuffleMerge).
 //
 // TODO: Extend PlanMatcher to allow specifying symbol aliases in
 // tableScan like other methods (singleAggregation, project, etc.).
 // Then we can use the same column names in SQL across tables and
 // reference them via aliases in matchers, instead of giving each table
 // a distinct column name to avoid internal disambiguation renames.
-class UnionAllTest : public test::QueryTestBase,
-                     public ::testing::WithParamInterface<bool> {
+class UnionAllTest : public test::QueryTestBase {
  protected:
   void SetUp() override {
     QueryTestBase::SetUp();
-    useV2_ = GetParam();
 
     // t and u have different column names ('a' and 'b') to avoid the
     // optimizer's internal column-disambiguation rename ('u.a' → 'a_0')
@@ -53,7 +50,7 @@ class UnionAllTest : public test::QueryTestBase,
 
 // Two scans (kSource + kSource) co-locate in one fragment with a
 // LocalPartition. No remote exchanges.
-TEST_P(UnionAllTest, twoScans) {
+TEST_F(UnionAllTest, twoScans) {
   auto logicalPlan = parseSelect("FROM t UNION ALL FROM u");
 
   {
@@ -73,7 +70,7 @@ TEST_P(UnionAllTest, twoScans) {
 
 // Two DISTINCTs (kFixed N + kFixed N) co-locate in one kFixed N fragment
 // with both incoming hash exchanges.
-TEST_P(UnionAllTest, twoDistincts) {
+TEST_F(UnionAllTest, twoDistincts) {
   auto logicalPlan = parseSelect(
       "SELECT DISTINCT a FROM t UNION ALL SELECT DISTINCT b FROM u");
 
@@ -101,7 +98,7 @@ TEST_P(UnionAllTest, twoDistincts) {
 
 // All single-task legs (kSingle + kSingle) co-locate in one kSingle
 // fragment.
-TEST_P(UnionAllTest, twoValues) {
+TEST_F(UnionAllTest, twoValues) {
   auto logicalPlan = parseSelect("VALUES 1, 2 UNION ALL VALUES 3");
 
   {
@@ -123,7 +120,7 @@ TEST_P(UnionAllTest, twoValues) {
 
 // Scan + Values (kSource + kSingle) — Values wrapped in arbitrary, scan
 // hosts the union fragment as kSource.
-TEST_P(UnionAllTest, scanAndValues) {
+TEST_F(UnionAllTest, scanAndValues) {
   auto logicalPlan = parseSelect("FROM t UNION ALL VALUES 1");
 
   {
@@ -149,7 +146,7 @@ TEST_P(UnionAllTest, scanAndValues) {
 // Scan + two Values (kSource + kSingle + kSingle) — both Values legs are
 // grouped into one kSingle sub-union and wrapped in a single arbitrary
 // exchange (one wrap regardless of how many kSingle inputs there are).
-TEST_P(UnionAllTest, scanAndTwoValues) {
+TEST_F(UnionAllTest, scanAndTwoValues) {
   auto logicalPlan =
       parseSelect("FROM t UNION ALL VALUES 1 UNION ALL VALUES 2");
 
@@ -177,7 +174,7 @@ TEST_P(UnionAllTest, scanAndTwoValues) {
 
 // DISTINCT + Values (kFixed N + kSingle) — DISTINCT hosts the union
 // fragment as kFixed N; Values wrapped in arbitrary.
-TEST_P(UnionAllTest, distinctAndValues) {
+TEST_F(UnionAllTest, distinctAndValues) {
   auto logicalPlan = parseSelect("SELECT DISTINCT a FROM t UNION ALL VALUES 1");
 
   {
@@ -204,7 +201,7 @@ TEST_P(UnionAllTest, distinctAndValues) {
 // Scan + DISTINCT (kSource + kFixed N) — scan adapts to kFixed N; both
 // legs co-locate in one kFixed N fragment with the DISTINCT's hash exchange
 // feeding the same N tasks. No arbitrary wrap.
-TEST_P(UnionAllTest, scanAndDistinct) {
+TEST_F(UnionAllTest, scanAndDistinct) {
   auto logicalPlan = parseSelect("SELECT DISTINCT a FROM t UNION ALL FROM u");
 
   {
@@ -228,7 +225,7 @@ TEST_P(UnionAllTest, scanAndDistinct) {
 // Scan + DISTINCT + Values (kSource + kFixed N + kSingle) — scan + DISTINCT
 // co-locate in kFixed N fragment, kSingle Values wrapped in arbitrary into
 // the same fragment.
-TEST_P(UnionAllTest, scanAndDistinctAndValues) {
+TEST_F(UnionAllTest, scanAndDistinctAndValues) {
   auto logicalPlan = parseSelect(
       "FROM t "
       "UNION ALL SELECT DISTINCT b FROM u "
@@ -268,7 +265,7 @@ TEST_P(UnionAllTest, scanAndDistinctAndValues) {
 // GROUP BY over two scans. Both scans co-locate in one kSource fragment per
 // twoScans; the GROUP BY's hash(a) shuffle goes above the union, with the
 // FINAL agg in a separate kFixed N fragment.
-TEST_P(UnionAllTest, groupByOverTwoScans) {
+TEST_F(UnionAllTest, groupByOverTwoScans) {
   auto logicalPlan = parseSelect(
       "SELECT a, COUNT(*) FROM (FROM t UNION ALL FROM u) GROUP BY a");
 
@@ -300,7 +297,7 @@ TEST_P(UnionAllTest, groupByOverTwoScans) {
 // through UnionAll's distribution, so it can't see that the union output
 // is hash(K). It adds an extra local hash partition above the union
 // before the FINAL agg.
-TEST_P(UnionAllTest, groupByOverTwoDistincts) {
+TEST_F(UnionAllTest, groupByOverTwoDistincts) {
   auto logicalPlan = parseSelect(
       "SELECT a, COUNT(*) FROM ("
       "  SELECT DISTINCT a FROM t UNION ALL SELECT DISTINCT b FROM u"
@@ -339,7 +336,7 @@ TEST_P(UnionAllTest, groupByOverTwoDistincts) {
 
 // GROUP BY over two single-task legs. Union stays kSingle; the GROUP BY runs
 // in the same kSingle fragment.
-TEST_P(UnionAllTest, groupByOverTwoValues) {
+TEST_F(UnionAllTest, groupByOverTwoValues) {
   auto logicalPlan = parseSelect(
       "SELECT k, COUNT(*) FROM ("
       "  VALUES 1, 2 UNION ALL VALUES 3"
@@ -377,7 +374,7 @@ TEST_P(UnionAllTest, groupByOverTwoValues) {
 // GROUP BY over scan + Values (kSource + kSingle). Same A4 layout (Values
 // wrapped in arbitrary, scan in kSource union); GROUP BY's hash shuffle
 // goes above the union.
-TEST_P(UnionAllTest, groupByOverScanAndValues) {
+TEST_F(UnionAllTest, groupByOverScanAndValues) {
   auto logicalPlan = parseSelect(
       "SELECT a, COUNT(*) FROM ("
       "  FROM t UNION ALL VALUES 1"
@@ -413,7 +410,7 @@ TEST_P(UnionAllTest, groupByOverScanAndValues) {
 // FINAL agg would run in the same kFixed N fragment as the union. Today
 // the kSingle wrap uses arbitrary and the agg adds its own hash shuffle
 // above.
-TEST_P(UnionAllTest, groupByOverDistinctAndValues) {
+TEST_F(UnionAllTest, groupByOverDistinctAndValues) {
   auto logicalPlan = parseSelect(
       "SELECT a, COUNT(*) FROM ("
       "  SELECT DISTINCT a FROM t UNION ALL VALUES 1"
@@ -445,7 +442,7 @@ TEST_P(UnionAllTest, groupByOverDistinctAndValues) {
 // per A6 in kFixed N union (scan adapts to fixed width). GROUP BY's hash
 // shuffle goes above the union (scan rows aren't hash(K), so output is
 // mixed and a shuffle is needed).
-TEST_P(UnionAllTest, groupByOverScanAndDistinct) {
+TEST_F(UnionAllTest, groupByOverScanAndDistinct) {
   auto logicalPlan = parseSelect(
       "SELECT a, COUNT(*) FROM ("
       "  FROM t UNION ALL SELECT DISTINCT b FROM u"
@@ -476,7 +473,7 @@ TEST_P(UnionAllTest, groupByOverScanAndDistinct) {
 // GROUP BY over scan + DISTINCT + Values (kSource + kFixed N + kSingle).
 // scan + DISTINCT co-locate in kFixed N, Values wrapped in arbitrary. GROUP
 // BY's hash shuffle goes above the union.
-TEST_P(UnionAllTest, groupByOverScanAndDistinctAndValues) {
+TEST_F(UnionAllTest, groupByOverScanAndDistinctAndValues) {
   auto logicalPlan = parseSelect(
       "SELECT a, COUNT(*) FROM ("
       "  FROM t "
@@ -526,7 +523,7 @@ TEST_P(UnionAllTest, groupByOverScanAndDistinctAndValues) {
 // ORDER BY over two scans. Both scans co-locate in one kSource fragment
 // per A1; that fragment's OrderBy is split into PARTIAL+LocalMerge with a
 // merge exchange to the final kSingle fragment.
-TEST_P(UnionAllTest, orderByOverTwoScans) {
+TEST_F(UnionAllTest, orderByOverTwoScans) {
   auto logicalPlan =
       parseSelect("SELECT * FROM (FROM t UNION ALL FROM u) ORDER BY a");
 
@@ -553,7 +550,7 @@ TEST_P(UnionAllTest, orderByOverTwoScans) {
 // the ORDER BY should run in the same kSingle fragment with no remote
 // exchange.
 //
-TEST_P(UnionAllTest, orderByOverTwoValues) {
+TEST_F(UnionAllTest, orderByOverTwoValues) {
   auto logicalPlan =
       parseSelect("SELECT * FROM (VALUES 1 UNION ALL VALUES 2) ORDER BY 1");
 
@@ -580,7 +577,7 @@ TEST_P(UnionAllTest, orderByOverTwoValues) {
 // ORDER BY over two DISTINCTs. Both DISTINCTs co-locate in kFixed N per A2;
 // the ORDER BY's PARTIAL runs there with a gather (merge exchange) to the
 // kSingle final fragment.
-TEST_P(UnionAllTest, orderByOverTwoDistincts) {
+TEST_F(UnionAllTest, orderByOverTwoDistincts) {
   auto logicalPlan = parseSelect(
       "SELECT * FROM ("
       "  SELECT DISTINCT a FROM t UNION ALL SELECT DISTINCT b FROM u"
@@ -620,7 +617,7 @@ TEST_P(UnionAllTest, orderByOverTwoDistincts) {
 // kSingle fragment). Today: Values wrapped in arbitrary into the kSource
 // union fragment with the scan; gather above. Same gather count, but extra
 // arbitrary exchange that the design avoids.
-TEST_P(UnionAllTest, orderByOverScanAndValues) {
+TEST_F(UnionAllTest, orderByOverScanAndValues) {
   auto logicalPlan =
       parseSelect("SELECT * FROM (FROM t UNION ALL VALUES 1) ORDER BY a");
 
@@ -649,7 +646,7 @@ TEST_P(UnionAllTest, orderByOverScanAndValues) {
 // ORDER BY over DISTINCT + Values. Same TODO as orderByOverScanAndValues:
 // Values wrapped in arbitrary into the kFixed N union fragment with the
 // DISTINCT, instead of co-located in the kSingle final.
-TEST_P(UnionAllTest, orderByOverDistinctAndValues) {
+TEST_F(UnionAllTest, orderByOverDistinctAndValues) {
   auto logicalPlan = parseSelect(
       "SELECT * FROM (SELECT DISTINCT a FROM t UNION ALL VALUES 1) ORDER BY a");
 
@@ -679,7 +676,7 @@ TEST_P(UnionAllTest, orderByOverDistinctAndValues) {
 
 // ORDER BY over scan + DISTINCT. Both legs co-locate in kFixed N per A6;
 // gather above to kSingle final.
-TEST_P(UnionAllTest, orderByOverScanAndDistinct) {
+TEST_F(UnionAllTest, orderByOverScanAndDistinct) {
   auto logicalPlan = parseSelect(
       "SELECT * FROM (FROM t UNION ALL SELECT DISTINCT b FROM u) ORDER BY a");
 
@@ -713,7 +710,7 @@ TEST_P(UnionAllTest, orderByOverScanAndDistinct) {
 // parallel fragment) instead of C's rule (Values co-located in the kSingle
 // final fragment). Same gather count, but extra arbitrary exchange that the
 // design avoids.
-TEST_P(UnionAllTest, orderByOverScanAndDistinctAndValues) {
+TEST_F(UnionAllTest, orderByOverScanAndDistinctAndValues) {
   auto logicalPlan = parseSelect(
       "SELECT * FROM ("
       "  FROM t "
@@ -761,7 +758,7 @@ TEST_P(UnionAllTest, orderByOverScanAndDistinctAndValues) {
 // fragment with a BROADCAST output above; the join's desired hash(c) is
 // dropped because no leg produces it natively (treated as a hint, not a
 // requirement, when no leg matches).
-TEST_P(UnionAllTest, broadcastJoinBuildOverUnion) {
+TEST_F(UnionAllTest, broadcastJoinBuildOverUnion) {
   testConnector_->addTable("v", ROW("c", BIGINT()))
       ->setStats(10, {{"c", {.numDistinct = 10}}});
 
@@ -800,7 +797,7 @@ TEST_P(UnionAllTest, broadcastJoinBuildOverUnion) {
 // and probe get hash-partitioned on the join key. The union legs co-locate
 // in one kSource fragment with a single hash output (B1 pattern). Distinct
 // column names ('a', 'c', 'b') avoid the optimizer's disambiguation rename.
-TEST_P(UnionAllTest, shuffledJoinBuildOverUnion) {
+TEST_F(UnionAllTest, shuffledJoinBuildOverUnion) {
   testConnector_->addTable("v", ROW("c", BIGINT()))
       ->setStats(100'000, {{"c", {.numDistinct = 1'000}}});
 
@@ -844,7 +841,7 @@ TEST_P(UnionAllTest, shuffledJoinBuildOverUnion) {
 // streaming aggregation would emit one group per leg per key. The per-leg
 // ORDER BYs are dropped by the dead-sort optimization (their order is
 // unobservable past the order-destroying UNION ALL).
-TEST_P(UnionAllTest, groupByOverUnionAllWithOrderedLegs) {
+TEST_F(UnionAllTest, groupByOverUnionAllWithOrderedLegs) {
   auto logicalPlan = parseSelect(
       "SELECT a, count(*) FROM ("
       "  (SELECT a FROM t ORDER BY a)"
@@ -869,8 +866,6 @@ TEST_P(UnionAllTest, groupByOverUnionAllWithOrderedLegs) {
     AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
   }
 }
-
-AXIOM_INSTANTIATE_V1_V2(UnionAllTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer

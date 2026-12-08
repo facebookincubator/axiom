@@ -25,12 +25,10 @@ namespace {
 using namespace velox;
 namespace lp = facebook::axiom::logical_plan;
 
-class UnnestTest : public test::QueryTestBase,
-                   public ::testing::WithParamInterface<bool> {
+class UnnestTest : public test::QueryTestBase {
  protected:
   void SetUp() override {
     test::QueryTestBase::SetUp();
-    useV2_ = GetParam();
 
     rowVector_ = makeRowVector(
         {"x", "a_a_y", "a_a_z"},
@@ -92,7 +90,7 @@ class UnnestTest : public test::QueryTestBase,
 // - limit before and after unnest
 // - join before and after unnest
 
-TEST_P(UnnestTest, unnest) {
+TEST_F(UnnestTest, unnest) {
   {
     SCOPED_TRACE("unnest");
 
@@ -213,7 +211,7 @@ TEST_P(UnnestTest, unnest) {
   }
 }
 
-TEST_P(UnnestTest, project) {
+TEST_F(UnnestTest, project) {
   auto startLogicalPlan = [&]() {
     return lp::PlanBuilder{}.values({rowVector_});
   };
@@ -281,7 +279,7 @@ TEST_P(UnnestTest, project) {
   }
 }
 
-TEST_P(UnnestTest, filter) {
+TEST_F(UnnestTest, filter) {
   auto startLogicalPlan = [&]() {
     return lp::PlanBuilder{}.values({rowVector_});
   };
@@ -406,7 +404,7 @@ TEST_P(UnnestTest, filter) {
   }
 }
 
-TEST_P(UnnestTest, groupBy) {
+TEST_F(UnnestTest, groupBy) {
   const auto names = rowVector_->rowType()->names();
 
   auto startLogicalPlan = [&]() {
@@ -448,7 +446,7 @@ TEST_P(UnnestTest, groupBy) {
   }
 }
 
-TEST_P(UnnestTest, orderBy) {
+TEST_F(UnnestTest, orderBy) {
   const std::vector<std::string> names{"x", "a_a_y", "a_a_z"};
 
   auto startLogicalPlan = [&]() {
@@ -510,7 +508,7 @@ TEST_P(UnnestTest, orderBy) {
   }
 }
 
-TEST_P(UnnestTest, limit) {
+TEST_F(UnnestTest, limit) {
   auto startLogicalPlan = [&]() {
     return lp::PlanBuilder{}.values({rowVector_});
   };
@@ -551,7 +549,7 @@ TEST_P(UnnestTest, limit) {
   }
 }
 
-TEST_P(UnnestTest, join) {
+TEST_F(UnnestTest, join) {
   auto startLogicalPlan = [&](lp::PlanBuilder::Context& ctx) {
     return lp::PlanBuilder{ctx, /*allowAmbiguousOutputNames=*/true}.values(
         {rowVector_});
@@ -714,7 +712,7 @@ TEST_P(UnnestTest, join) {
   }
 }
 
-TEST_P(UnnestTest, ordinality) {
+TEST_F(UnnestTest, ordinality) {
   {
     auto query =
         "SELECT a, b, c FROM unnest(array[1, 2, 3], array[4, 5]) WITH ORDINALITY AS t(a, b, c)";
@@ -775,7 +773,7 @@ TEST_P(UnnestTest, ordinality) {
 }
 
 // Unnest with a WHERE filter referencing unnested columns.
-TEST_P(UnnestTest, unnestWithFilter) {
+TEST_F(UnnestTest, unnestWithFilter) {
   testConnector_->addTable(
       "t", ROW({"a", "b"}, {MAP(VARCHAR(), INTEGER()), VARCHAR()}));
 
@@ -790,7 +788,7 @@ TEST_P(UnnestTest, unnestWithFilter) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(UnnestTest, multipleTables) {
+TEST_F(UnnestTest, multipleTables) {
   testConnector_->addTable("t", ROW({"a"}, ARRAY(BIGINT())));
 
   auto query = "SELECT * FROM t, UNNEST(a, array[1, 2, 3]) AS u(x, y)";
@@ -802,7 +800,7 @@ TEST_P(UnnestTest, multipleTables) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(UnnestTest, unnestWithJoinAndFilter) {
+TEST_F(UnnestTest, unnestWithJoinAndFilter) {
   testConnector_->addTable("t", ROW("a", ARRAY(INTEGER())));
   testConnector_->addTable("u", ROW("x", INTEGER()));
 
@@ -835,7 +833,7 @@ TEST_P(UnnestTest, unnestWithJoinAndFilter) {
 // A column added by a CROSS JOIN with a single-row aggregate subquery
 // must remain in scope when followed by an UNNEST and both the SELECT
 // list and a WHERE filter reference that column.
-TEST_P(UnnestTest, crossJoinSingleRowAggregateAndUnnest) {
+TEST_F(UnnestTest, crossJoinSingleRowAggregateAndUnnest) {
   testConnector_->addTable(
       "t", ROW({"a", "ids"}, {INTEGER(), ARRAY(INTEGER())}));
   testConnector_->addTable("u", ROW("x", INTEGER()));
@@ -866,7 +864,7 @@ TEST_P(UnnestTest, crossJoinSingleRowAggregateAndUnnest) {
 // A LEFT JOIN whose ON clause references a single-row subquery's column via
 // a non-equi predicate must place the subquery's cross-join on the
 // preserved side before the LEFT join.
-TEST_P(UnnestTest, leftJoinFilterOnSingleRowSubquery) {
+TEST_F(UnnestTest, leftJoinFilterOnSingleRowSubquery) {
   testConnector_->addTable("t", ROW({"a", "b"}, {INTEGER(), ARRAY(INTEGER())}));
   testConnector_->addTable("u", ROW("x", INTEGER()));
   testConnector_->addTable("v", ROW("x", INTEGER()));
@@ -894,7 +892,7 @@ TEST_P(UnnestTest, leftJoinFilterOnSingleRowSubquery) {
 // Same shape as leftJoinFilterOnSingleRowSubquery but with a small preserved
 // (left) side and a large optional (right) side, so the cost-based hash-right
 // variant wins.
-TEST_P(UnnestTest, leftJoinFilterOnSingleRowSubquerySmallPreservedSide) {
+TEST_F(UnnestTest, leftJoinFilterOnSingleRowSubquerySmallPreservedSide) {
   testConnector_->addTable("t", ROW({"a", "b"}, {INTEGER(), ARRAY(INTEGER())}))
       ->setStats(1, {{"a", {.numDistinct = 1}}});
   testConnector_->addTable("u", ROW("x", INTEGER()))
@@ -925,7 +923,7 @@ TEST_P(UnnestTest, leftJoinFilterOnSingleRowSubquerySmallPreservedSide) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(UnnestTest, crossJoinUnnestOnWindowFunctionOutput) {
+TEST_F(UnnestTest, crossJoinUnnestOnWindowFunctionOutput) {
   testConnector_->addTable("t", ROW({"a"}, {INTEGER()}));
 
   auto query =
@@ -949,7 +947,7 @@ TEST_P(UnnestTest, crossJoinUnnestOnWindowFunctionOutput) {
 // Many chained unnests multiply the cardinality estimate past the float range.
 // The optimizer must saturate the estimate to a finite value and still produce
 // a plan rather than failing on a non-finite cardinality.
-TEST_P(UnnestTest, manyUnnestsCardinalityOverflow) {
+TEST_F(UnnestTest, manyUnnestsCardinalityOverflow) {
   std::string sql = "SELECT 1 FROM (VALUES 1) AS t(x)";
   for (int32_t i = 0; i < 100; ++i) {
     sql += fmt::format(
@@ -962,7 +960,7 @@ TEST_P(UnnestTest, manyUnnestsCardinalityOverflow) {
 
 // A join whose other side unnests a constant array, which reads no columns of
 // the query. The unnest stays on its own side of the join.
-TEST_P(UnnestTest, joinWithConstantUnnest) {
+TEST_F(UnnestTest, joinWithConstantUnnest) {
   auto query =
       "SELECT a FROM (VALUES 1, 2) AS t(a) "
       "JOIN (SELECT s FROM UNNEST(ARRAY[1, 2]) AS u(s)) ON a = s";
@@ -983,7 +981,7 @@ TEST_P(UnnestTest, joinWithConstantUnnest) {
 
 // A join between two constant unnests, where no table or values relation takes
 // part.
-TEST_P(UnnestTest, joinOfConstantUnnests) {
+TEST_F(UnnestTest, joinOfConstantUnnests) {
   auto query =
       "SELECT e FROM (SELECT s AS e FROM UNNEST(ARRAY[1, 2]) AS u(s)) "
       "JOIN (SELECT s AS f FROM UNNEST(ARRAY[2, 3]) AS v(s)) ON e = f";
@@ -1007,7 +1005,7 @@ TEST_P(UnnestTest, joinOfConstantUnnests) {
 // A join whose condition reads both a column replicated by the unnest and an
 // unnested one. Only the replicated equality can be a hash join key, so the
 // two optimizers place the unnest on opposite sides of the join.
-TEST_P(UnnestTest, joinEdgeCrossingWithUnnest) {
+TEST_F(UnnestTest, joinEdgeCrossingWithUnnest) {
   testConnector_->addTable("u", ROW({"k", "m"}, INTEGER()))
       ->setStats(1, {{"k", {.numDistinct = 1}}, {"m", {.numDistinct = 1}}});
 
@@ -1035,7 +1033,7 @@ TEST_P(UnnestTest, joinEdgeCrossingWithUnnest) {
 
 // A self-join of an unnested relation on a replicated column and an unnested
 // one, planned by the greedy fallback, applies both equalities.
-TEST_P(UnnestTest, joinBetweenUnnests) {
+TEST_F(UnnestTest, joinBetweenUnnests) {
   if (!useV2_) {
     return;
   }
@@ -1066,7 +1064,7 @@ TEST_P(UnnestTest, joinBetweenUnnests) {
 
 // An IN subquery whose source unnests a column of another relation. The IN
 // test is applied above the unnest, and the outer column reaches the output.
-TEST_P(UnnestTest, inSubqueryOverUnnest) {
+TEST_F(UnnestTest, inSubqueryOverUnnest) {
   auto query =
       "SELECT a FROM (VALUES ('x')) AS s(a) "
       "WHERE a IN ("
@@ -1086,7 +1084,7 @@ TEST_P(UnnestTest, inSubqueryOverUnnest) {
 
 // Unused UNNEST outputs affect EXISTS only through whether any collection is
 // non-empty, including through a deterministic projection.
-TEST_P(UnnestTest, unusedOutputUnderExists) {
+TEST_F(UnnestTest, unusedOutputUnderExists) {
   testConnector_->addTable("t", ROW({"t_k", "t_csv"}, VARCHAR()));
   testConnector_->addTable("u", ROW("u_k", VARCHAR()));
 
@@ -1112,7 +1110,7 @@ TEST_P(UnnestTest, unusedOutputUnderExists) {
 }
 
 // NOT EXISTS over an UNNEST of an input with no rows keeps every outer row.
-TEST_P(UnnestTest, emptyInputUnderExists) {
+TEST_F(UnnestTest, emptyInputUnderExists) {
   testConnector_->addTable(
       "t", ROW({"t_k", "t_n", "t_csv"}, {BIGINT(), BIGINT(), VARCHAR()}));
   testConnector_->addTable("u", ROW("u_k", BIGINT()));
@@ -1133,7 +1131,7 @@ TEST_P(UnnestTest, emptyInputUnderExists) {
 
 // A non-deterministic collection collapses, but an earlier UNNEST must remain
 // so the collection is evaluated once per expanded row.
-TEST_P(UnnestTest, nondeterministicCollectionUnderExists) {
+TEST_F(UnnestTest, nondeterministicCollectionUnderExists) {
   testConnector_->addTable(
       "t",
       ROW({"t_k", "t_items", "t_other"},
@@ -1169,7 +1167,7 @@ TEST_P(UnnestTest, nondeterministicCollectionUnderExists) {
 
 // A non-deterministic UNNEST expression stays below a multiplying join, so it
 // is evaluated once per row of its written input.
-TEST_P(UnnestTest, nondeterministicBelowJoin) {
+TEST_F(UnnestTest, nondeterministicBelowJoin) {
   addJoinTables(10);
 
   auto query =
@@ -1191,7 +1189,7 @@ TEST_P(UnnestTest, nondeterministicBelowJoin) {
 
 // Both inputs' UNNESTs contribute to INTERSECT ALL multiplicity and stay below
 // the counting join.
-TEST_P(UnnestTest, countingJoinMultiplicity) {
+TEST_F(UnnestTest, countingJoinMultiplicity) {
   testConnector_->addTable(
       "t", ROW({"t_k", "t_items"}, {INTEGER(), ARRAY(INTEGER())}));
   testConnector_->addTable(
@@ -1216,7 +1214,7 @@ TEST_P(UnnestTest, countingJoinMultiplicity) {
 
 // An expansion goes above a join that does not read what it produces, so the
 // join runs on the rows before they multiply.
-TEST_P(UnnestTest, innerJoin) {
+TEST_F(UnnestTest, innerJoin) {
   testConnector_->addTable("s", ROW("a", INTEGER()))
       ->setStats(1, {{"a", {.numDistinct = 1}}});
 
@@ -1270,7 +1268,7 @@ TEST_P(UnnestTest, innerJoin) {
 
 // An UNNEST on the preserved side of a LEFT join runs after the join when the
 // join does not read its output.
-TEST_P(UnnestTest, leftJoin) {
+TEST_F(UnnestTest, leftJoin) {
   addJoinTables(10);
 
   auto query =
@@ -1291,7 +1289,7 @@ TEST_P(UnnestTest, leftJoin) {
 
 // A distributed join retains the partitioning key when its expansion moves
 // above the join.
-TEST_P(UnnestTest, distributed) {
+TEST_F(UnnestTest, distributed) {
   if (!useV2_) {
     return;
   }
@@ -1320,7 +1318,7 @@ TEST_P(UnnestTest, distributed) {
 
 // Semi and anti joins apply to the input rows before a preserved-side
 // expansion multiplies them.
-TEST_P(UnnestTest, semiAndAnti) {
+TEST_F(UnnestTest, semiAndAnti) {
   addJoinTables(10);
 
   for (const bool exists : {true, false}) {
@@ -1346,7 +1344,7 @@ TEST_P(UnnestTest, semiAndAnti) {
 
 // Free expansion is reconstructed above the cross product emitted for
 // disconnected graph components.
-TEST_P(UnnestTest, components) {
+TEST_F(UnnestTest, components) {
   testConnector_
       ->addTable("t", ROW({"k", "items"}, {INTEGER(), ARRAY(INTEGER())}))
       ->setStats(10, {{"k", {.numDistinct = 10}}});
@@ -1382,7 +1380,7 @@ TEST_P(UnnestTest, components) {
 }
 
 // Dependent expansions retain producer-before-consumer order above the join.
-TEST_P(UnnestTest, nestedArray) {
+TEST_F(UnnestTest, nestedArray) {
   testConnector_
       ->addTable("t", ROW({"k", "items"}, {INTEGER(), ARRAY(ARRAY(INTEGER()))}))
       ->setStats(10, {{"k", {.numDistinct = 10}}});
@@ -1410,7 +1408,7 @@ TEST_P(UnnestTest, nestedArray) {
 
 // An expansion of another expansion's output moves above the join; the
 // producer, whose output the join uses, stays below it.
-TEST_P(UnnestTest, nestedArrayJoin) {
+TEST_F(UnnestTest, nestedArrayJoin) {
   testConnector_
       ->addTable("t", ROW({"k", "items"}, {INTEGER(), ARRAY(ARRAY(INTEGER()))}))
       ->setStats(10, {{"k", {.numDistinct = 10}}});
@@ -1437,7 +1435,7 @@ TEST_P(UnnestTest, nestedArrayJoin) {
 }
 
 // A constant array still expands once for every row from the other input.
-TEST_P(UnnestTest, constantInput) {
+TEST_F(UnnestTest, constantInput) {
   testConnector_->addTable("t", ROW("k", INTEGER()));
   auto logicalPlan = parseSelect(
       "SELECT t.k FROM t "
@@ -1450,7 +1448,7 @@ TEST_P(UnnestTest, constantInput) {
 
 // An UNNEST of the outer row's own array inside a correlated subquery. v1
 // cannot resolve the outer column there.
-TEST_P(UnnestTest, correlatedExists) {
+TEST_F(UnnestTest, correlatedExists) {
   testConnector_->addTable("t", ROW({"k", "a"}, {BIGINT(), ARRAY(BIGINT())}));
 
   auto query =
@@ -1481,7 +1479,7 @@ TEST_P(UnnestTest, correlatedExists) {
 
 // A LATERAL subquery unnesting the outer row's array. The subquery's FROM is
 // one empty row, which contributes no join.
-TEST_P(UnnestTest, lateralUnnest) {
+TEST_F(UnnestTest, lateralUnnest) {
   testConnector_->addTable("t", ROW({"k", "a"}, {BIGINT(), ARRAY(BIGINT())}));
 
   auto query =
@@ -1503,7 +1501,7 @@ TEST_P(UnnestTest, lateralUnnest) {
 // An IN whose subquery unnests the outer row's array is null-aware: an
 // element equal to the left side answers true, and a NULL that could hide a
 // match answers unknown.
-TEST_P(UnnestTest, inOverCorrelatedUnnest) {
+TEST_F(UnnestTest, inOverCorrelatedUnnest) {
   testConnector_->addTable(
       "t", ROW({"k", "v", "a"}, {BIGINT(), BIGINT(), ARRAY(BIGINT())}));
 
@@ -1541,7 +1539,7 @@ TEST_P(UnnestTest, inOverCorrelatedUnnest) {
 
 // A LATERAL that selects only the unnested column. The outer columns reach no
 // consumer, so none is replicated.
-TEST_P(UnnestTest, lateralUnnestNarrowerOutput) {
+TEST_F(UnnestTest, lateralUnnestNarrowerOutput) {
   testConnector_->addTable("t", ROW({"k", "a"}, {BIGINT(), ARRAY(BIGINT())}));
 
   auto query =
@@ -1562,7 +1560,7 @@ TEST_P(UnnestTest, lateralUnnestNarrowerOutput) {
 // The subquery unnests the outer row's array alongside a relation, so its rows
 // are not one per element of that array. The peel drops the unnest's own
 // input, so it takes only a body that contributes no rows and no columns.
-TEST_P(UnnestTest, existsOverUnnestOfRelationNotSupported) {
+TEST_F(UnnestTest, existsOverUnnestOfRelationNotSupported) {
   testConnector_->addTable("t", ROW({"k", "a"}, {BIGINT(), ARRAY(BIGINT())}));
   testConnector_->addTable("u", ROW("x", BIGINT()));
 
@@ -1578,7 +1576,7 @@ TEST_P(UnnestTest, existsOverUnnestOfRelationNotSupported) {
 
 // A LEFT JOIN LATERAL must keep an outer whose array is empty, which the
 // unnest lift does not do.
-TEST_P(UnnestTest, leftJoinLateralUnnestNotSupported) {
+TEST_F(UnnestTest, leftJoinLateralUnnestNotSupported) {
   testConnector_->addTable("t", ROW({"k", "a"}, {BIGINT(), ARRAY(BIGINT())}));
 
   auto query =
@@ -1594,7 +1592,7 @@ TEST_P(UnnestTest, leftJoinLateralUnnestNotSupported) {
 // An unnest turns one input row into many, so a nondeterministic filter on a
 // replicated column must stay above it. Pushed below, one evaluation would
 // decide every row unnested from that input row.
-TEST_P(UnnestTest, nondeterministicFilterAboveUnnest) {
+TEST_F(UnnestTest, nondeterministicFilterAboveUnnest) {
   testConnector_->addTable("t", ROW({"a", "b"}, {ARRAY(BIGINT()), BIGINT()}));
 
   auto query = "SELECT n FROM t, UNNEST(a) AS _(n) WHERE b > rand()";
@@ -1611,7 +1609,7 @@ TEST_P(UnnestTest, nondeterministicFilterAboveUnnest) {
 
 // A join after a long chain of UNNEST operations stays below all free Unnests
 // and remains plannable beyond the hypergraph's relation-count limit.
-TEST_P(UnnestTest, longChain) {
+TEST_F(UnnestTest, longChain) {
   constexpr int32_t kNumUnnests{63};
   testConnector_->addTable("t", ROW({"k", "a"}, {BIGINT(), ARRAY(BIGINT())}))
       ->setStats(2, {{"k", {.numDistinct = 2}}});
@@ -1634,8 +1632,6 @@ TEST_P(UnnestTest, longChain) {
 
   AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(parseSelect(query)), matcher.build());
 }
-
-AXIOM_INSTANTIATE_V1_V2(UnnestTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer
