@@ -39,6 +39,22 @@ SELECT a, b FROM t WHERE 1 IN (a, a + 1)
 -- IN list with mix of literal and non-literal elements.
 SELECT a, b FROM t WHERE a IN (b, 1)
 ----
+-- A cast in an IN value applies before the value widens to the list's type:
+-- the 12:34:56 timestamp is on the date 2024-01-01, so it matches.
+SELECT ts
+FROM (VALUES
+  (TIMESTAMP '2024-01-01 12:34:56'),
+  (TIMESTAMP '2024-01-01 00:00:00'),
+  (TIMESTAMP '2024-01-03 00:00:00')) AS v(ts)
+WHERE CAST(ts AS DATE) IN (TIMESTAMP '2024-01-01 00:00:00', TIMESTAMP '2024-01-02 00:00:00')
+----
+-- A cast in a VALUES row applies before the column widens to its rows' common
+-- type: the first row is the date 2024-01-01, at midnight.
+SELECT x
+FROM (VALUES
+  (CAST(TIMESTAMP '2024-01-01 12:34:56' AS DATE)),
+  (TIMESTAMP '2024-01-02 00:00:00')) AS v(x)
+----
 -- Aggregation.
 SELECT a, sum(b) FROM t GROUP BY 1
 ----

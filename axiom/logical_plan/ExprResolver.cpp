@@ -244,12 +244,6 @@ ExprPtr applyCoercion(
     const velox::TypePtr& type,
     const std::shared_ptr<velox::core::PlanNodeIdGenerator>&
         planNodeIdGenerator) {
-  if (input->isSpecialForm() &&
-      input->as<SpecialFormExpr>()->form() == SpecialForm::kCast) {
-    return std::make_shared<SpecialFormExpr>(
-        type, SpecialForm::kCast, input->inputAt(0));
-  }
-
   if (input->isSubquery()) {
     const auto* subqueryExpr = input->as<SubqueryExpr>();
     const auto& subquery = subqueryExpr->subquery();

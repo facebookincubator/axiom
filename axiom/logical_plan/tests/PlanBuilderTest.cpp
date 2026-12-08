@@ -61,6 +61,11 @@ class PlanBuilderTest : public testing::Test {
  protected:
   static constexpr auto kConnectorId = "test";
 
+  // Returns a matcher builder starting with a values node.
+  static test::LogicalPlanMatcherBuilder matchValues() {
+    return test::LogicalPlanMatcherBuilder().values();
+  }
+
   // Returns a builder that scans table 't', with columns 'a' and 'b' and
   // hidden columns '$path' and '$row_id', including its hidden columns.
   PlanBuilder scanWithHiddenColumns() {
@@ -535,8 +540,6 @@ TEST_F(PlanBuilderTest, unnestColumnList) {
 }
 
 TEST_F(PlanBuilderTest, setOperationTypeCoercion) {
-  auto matchValues = [] { return test::LogicalPlanMatcherBuilder().values(); };
-
   // (INTEGER, REAL) + (BIGINT, DOUBLE) -> (BIGINT, DOUBLE)
   {
     PlanBuilder::Context context;
@@ -734,8 +737,6 @@ TEST_F(PlanBuilderTest, joinHints) {
 }
 
 TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
-  auto matchValues = [] { return test::LogicalPlanMatcherBuilder().values(); };
-
   auto makeBuilders = [](PlanBuilder::Context& context,
                          const velox::RowTypePtr& leftType,
                          const velox::RowTypePtr& rightType,
@@ -1106,34 +1107,34 @@ LogicalPlanNodePtr buildValues(
 
 TEST_F(PlanBuilderTest, valuesTypeCoercion) {
   // Scalar: BIGINT + INTEGER → BIGINT, with nulls.
-  EXPECT_EQ(
-      *buildValues(
-           {"a", "b"},
-           {{"CAST(123 AS bigint)", "CAST(1 AS integer)"},
-            {"CAST(null AS integer)", "CAST(null AS bigint)"}})
-           ->outputType(),
-      *ROW({"a", "b"}, {BIGINT(), BIGINT()}));
+  VELOX_EXPECT_EQ_TYPES(
+      buildValues(
+          {"a", "b"},
+          {{"CAST(123 AS bigint)", "CAST(1 AS integer)"},
+           {"CAST(null AS integer)", "CAST(null AS bigint)"}})
+          ->outputType(),
+      ROW({"a", "b"}, {BIGINT(), BIGINT()}));
 
   // Progressive widening: INTEGER → BIGINT → DOUBLE.
-  EXPECT_EQ(
-      *buildValues(
-           {"x"},
-           {{"CAST(1 AS integer)"},
-            {"CAST(2 AS bigint)"},
-            {"CAST(3.0 AS double)"}})
-           ->outputType(),
-      *ROW({"x"}, {DOUBLE()}));
+  VELOX_EXPECT_EQ_TYPES(
+      buildValues(
+          {"x"},
+          {{"CAST(1 AS integer)"},
+           {"CAST(2 AS bigint)"},
+           {"CAST(3.0 AS double)"}})
+          ->outputType(),
+      ROW({"x"}, {DOUBLE()}));
 
   // Complex type with mixed-direction coercion per child.
   // MAP(INTEGER, DOUBLE) + MAP(BIGINT, REAL): key widens INT→BIGINT,
   // value widens REAL→DOUBLE. leastCommonSuperType picks direction per child.
-  EXPECT_EQ(
-      *buildValues(
-           {"x"},
-           {{"MAP(ARRAY[CAST(1 AS integer)], ARRAY[CAST(1.0 AS double)])"},
-            {"MAP(ARRAY[CAST(2 AS bigint)], ARRAY[CAST(2.0 AS real)])"}})
-           ->outputType(),
-      *ROW({"x"}, {MAP(BIGINT(), DOUBLE())}));
+  VELOX_EXPECT_EQ_TYPES(
+      buildValues(
+          {"x"},
+          {{"MAP(ARRAY[CAST(1 AS integer)], ARRAY[CAST(1.0 AS double)])"},
+           {"MAP(ARRAY[CAST(2 AS bigint)], ARRAY[CAST(2.0 AS real)])"}})
+          ->outputType(),
+      ROW({"x"}, {MAP(BIGINT(), DOUBLE())}));
 }
 
 TEST_F(PlanBuilderTest, valuesTypeCoercionErrors) {
