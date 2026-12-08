@@ -38,6 +38,7 @@ struct ParserOptions : public facebook::velox::config::ConfigProvider {
   static constexpr std::string_view kMaxExpressionWidth =
       "max_expression_width";
   static constexpr std::string_view kMaxSubqueryDepth = "max_subquery_depth";
+  static constexpr std::string_view kMaxLeafNodes = "max_leaf_nodes";
   static constexpr std::string_view kInformationSchemaConnectorId =
       "information_schema_connector_id";
 
@@ -47,6 +48,7 @@ struct ParserOptions : public facebook::velox::config::ConfigProvider {
   static constexpr uint32_t kMaxExpressionDepthDefault = 1024;
   static constexpr uint32_t kMaxExpressionWidthDefault = 100'000;
   static constexpr uint32_t kMaxSubqueryDepthDefault = 1024;
+  static constexpr uint32_t kMaxLeafNodesDefault = 10'000;
   static constexpr std::string_view kInformationSchemaConnectorIdDefault =
       "system";
 
@@ -90,6 +92,10 @@ struct ParserOptions : public facebook::velox::config::ConfigProvider {
   /// Maximum subquery nesting depth; deeper nesting is rejected to avoid a
   /// stack overflow.
   uint32_t maxSubqueryDepth{kMaxSubqueryDepthDefault};
+
+  /// Maximum leaf nodes (table scans and VALUES) in a plan, with CTE and view
+  /// bodies counted per reference; larger plans are rejected to bound memory.
+  uint32_t maxLeafNodes{kMaxLeafNodesDefault};
 
   /// Connector serving the information_schema relations. A name like
   /// 'hive.information_schema.columns' resolves to this connector, with the

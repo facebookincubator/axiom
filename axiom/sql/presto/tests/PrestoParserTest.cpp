@@ -889,6 +889,47 @@ TEST_F(PrestoParserTest, subqueryDepthCapped) {
       "Subquery exceeds maximum nesting depth");
 }
 
+TEST_F(PrestoParserTest, leafNodeCountCapped) {
+  static constexpr auto kError =
+      "Number of leaf nodes in logical plan exceeds threshold set in "
+      "max_leaf_nodes";
+
+  connector_->createView(
+      facebook::axiom::SchemaTableName{"default", "w"},
+      ROW("a", BIGINT()),
+      "SELECT n_nationkey AS a FROM nation");
+
+  // Each table scan and VALUES clause counts, and a CTE or view body counts
+  // again at each reference: the scan in t is planned four times.
+  const std::vector<std::pair<std::string_view, uint32_t>> queries = {
+      {"WITH t AS (SELECT n_nationkey AS a FROM nation), "
+       "u AS (SELECT a FROM t UNION ALL SELECT a FROM t), "
+       "v AS (SELECT a FROM u UNION ALL SELECT a FROM u) "
+       "SELECT a FROM v",
+       4},
+      {"SELECT a FROM w UNION ALL SELECT a FROM w", 2},
+      {"SELECT * FROM nation, region, (VALUES 1) AS t(a)", 3},
+  };
+  for (const auto& [sql, numLeafNodes] : queries) {
+    SCOPED_TRACE(sql);
+    parserOptions_.maxLeafNodes = numLeafNodes;
+    EXPECT_NO_THROW(parseSql(sql));
+
+    parserOptions_.maxLeafNodes = numLeafNodes - 1;
+    AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(parseSql(sql), kError);
+  }
+
+  // The error points at the first leaf past the limit.
+  parserOptions_.maxLeafNodes = 2;
+  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+      parseSql("SELECT * FROM nation, region, (VALUES 1) AS t(a)"),
+      fmt::format("Semantic error at 0:31: {}", kError));
+
+  // Subqueries without a table, and a SELECT without FROM, add none.
+  parserOptions_.maxLeafNodes = 0;
+  EXPECT_NO_THROW(parseSql("SELECT (SELECT 1), (SELECT 2)"));
+}
+
 TEST_F(PrestoParserTest, parseDepthCapped) {
   // Deeply nested parentheses recurse the parser before any AST exists.
   const std::string sql =
