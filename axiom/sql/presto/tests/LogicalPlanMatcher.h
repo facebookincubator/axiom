@@ -343,3 +343,11 @@ class LogicalPlanMatcherBuilder {
 };
 
 } // namespace facebook::axiom::logical_plan::test
+
+/// Asserts that 'plan' matches 'matcher', a LogicalPlanMatcher pointer, and
+/// prints the plan if it does not.
+#define AXIOM_ASSERT_LOGICAL_PLAN(plan, matcher)                             \
+  {                                                                          \
+    auto _axiom_plan_ = (plan);                                              \
+    ASSERT_TRUE((matcher)->match(_axiom_plan_)) << _axiom_plan_->toString(); \
+  }
