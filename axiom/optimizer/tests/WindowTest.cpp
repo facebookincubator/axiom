@@ -88,7 +88,7 @@ TEST_F(WindowTest, constantKeysAfterJoin) {
                        .project({"n_nationkey"})
                        .window({expectedWindow})
                        .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 }
 
@@ -127,17 +127,14 @@ TEST_F(WindowTest, multipleFunctionsSameSpec) {
             .window({"sum(n_nationkey) OVER () as s", "count() OVER () as c"})
             .project({"s", "c"})
             .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   // A RANGE frame that measures a bound on its ORDER BY key keeps the key even
   // when it equals a partition key, under a column of its own, so its window
-  // forms its own group. v1 rejects that frame.
+  // forms its own group.
   {
     SCOPED_TRACE("RANGE frame with a boundary value");
-    if (!useV2_) {
-      return;
-    }
     auto plan = toSingleNodePlan(
         "SELECT "
         "sum(n_nationkey) OVER (PARTITION BY n_regionkey ORDER BY n_regionkey "
@@ -160,7 +157,7 @@ TEST_F(WindowTest, multipleFunctionsSameSpec) {
             .window({"count() OVER (PARTITION BY n_regionkey) as c"})
             .project({"s", "c"})
             .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 }
 
@@ -310,28 +307,16 @@ TEST_F(WindowTest, expressionInputs) {
 
   // The expression n_regionkey + 1 appears once in the precompute project,
   // shared by the partition key and the frame end. Use aliases to capture
-  // auto-generated names for symbol propagation. The two optimizers
-  // materialize the window's inputs in a different order, and v1 also carries
-  // `n_nationkey`, which only `sumArg` reads.
-  const std::vector<std::string> precomputed = useV2_
-      ? std::vector<std::string>{
-            "n_name",
-            "n_regionkey",
-            "n_nationkey * 2 as sumArg",
-            "n_regionkey + 1 as partKey",
-            "upper(n_name) as orderKey",
-        }
-      : std::vector<std::string>{
-            "n_nationkey",
-            "n_name",
-            "n_regionkey",
-            "n_nationkey * 2 as sumArg",
-            "n_regionkey + 1 as partKey",
-            "upper(n_name) as orderKey",
-        };
+  // auto-generated names for symbol propagation.
   auto matcher =
       matchScan("nation")
-          .project(precomputed)
+          .project({
+              "n_name",
+              "n_regionkey",
+              "n_nationkey * 2 as sumArg",
+              "n_regionkey + 1 as partKey",
+              "upper(n_name) as orderKey",
+          })
           .window({"sum(sumArg) OVER (PARTITION BY partKey ORDER BY orderKey "
                    "ROWS BETWEEN n_regionkey PRECEDING AND partKey FOLLOWING)"})
           .project({"n_name", "s"})
@@ -363,14 +348,11 @@ TEST_F(WindowTest, filterOnWindowOutput) {
       "  FROM nation"
       ") WHERE s > 10");
 
-  // v1 prunes columns before the filter, v2 after.
-  auto window = [] {
-    return matchScan("nation").window(
-        {"sum(n_regionkey) OVER (ORDER BY n_name) as s"});
-  };
-  auto matcher = useV2_
-      ? window().filter("s > 10").project({"n_name", "s"}).build()
-      : window().project({"n_name", "s"}).filter("s > 10").build();
+  auto matcher = matchScan("nation")
+                     .window({"sum(n_regionkey) OVER (ORDER BY n_name) as s"})
+                     .filter("s > 10")
+                     .project({"n_name", "s"})
+                     .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
@@ -418,7 +400,6 @@ TEST_F(WindowTest, windowOnWindowInFrameBounds) {
   auto matcher =
       matchScan("nation")
           .window({"row_number() OVER (ORDER BY n_name) as rn"})
-          .projectIf(!useV2_, {"n_name", "n_nationkey", "rn"})
           .window({"sum(n_nationkey) OVER (ORDER BY n_name "
                    "ROWS BETWEEN rn PRECEDING AND CURRENT ROW) as s"})
           .project({"n_name", "s"})
@@ -505,41 +486,31 @@ TEST_F(WindowTest, nonRedundantOrderByWithPartitionKeys) {
       "sum(n_regionkey) OVER (PARTITION BY n_regionkey ORDER BY n_name) as s "
       "FROM nation ORDER BY n_name LIMIT 10";
 
-  // v2 prunes the window's columns before the TopN; both rename the output
-  // above it.
   auto plan = toSingleNodePlan(sql);
-  auto window = [] {
-    return matchScan("nation").window(
-        {"sum(n_regionkey) OVER (PARTITION BY n_regionkey ORDER BY n_name)"});
-  };
-  auto matcher = useV2_ ? window().project({"n_name", "s"}).topN(10).build()
-                        : window().topN(10).project({"n_name", "s"}).build();
+  auto matcher =
+      matchScan("nation")
+          .window(
+              {"sum(n_regionkey) OVER (PARTITION BY n_regionkey ORDER BY n_name)"})
+          .project({"n_name", "s"})
+          .topN(10)
+          .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
 
   auto distributedPlan = toDistributedPlan(sql);
-  // v2 also limits per worker before the merge exchange.
-  auto distributedWindow = [] {
-    return matchScan("nation")
-        .shuffle({"n_regionkey"})
-        .localPartition({"n_regionkey"})
-        .window(
-            {"sum(n_regionkey) OVER (PARTITION BY n_regionkey ORDER BY n_name)"});
-  };
-  auto distributedMatcher = useV2_ ? distributedWindow()
-                                         .project({"n_name", "s"})
-                                         .topN(10)
-                                         .localMerge({"n_name"})
-                                         .finalLimit(0, 10)
-                                         .shuffleMerge()
-                                         .finalLimit(0, 10)
-                                         .build()
-                                   : distributedWindow()
-                                         .topN(10)
-                                         .localMerge({"n_name"})
-                                         .shuffleMerge()
-                                         .finalLimit(0, 10)
-                                         .project({"n_name", "s"})
-                                         .build();
+  // Each worker also limits its rows before the merge exchange.
+  auto distributedMatcher =
+      matchScan("nation")
+          .shuffle({"n_regionkey"})
+          .localPartition({"n_regionkey"})
+          .window(
+              {"sum(n_regionkey) OVER (PARTITION BY n_regionkey ORDER BY n_name)"})
+          .project({"n_name", "s"})
+          .topN(10)
+          .localMerge({"n_name"})
+          .finalLimit(0, 10)
+          .shuffleMerge()
+          .finalLimit(0, 10)
+          .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
@@ -549,30 +520,26 @@ TEST_F(WindowTest, nonRedundantOrderByWithDifferentKeys) {
       "SELECT n_name, n_nationkey, sum(n_regionkey) OVER (ORDER BY n_name) "
       "FROM nation ORDER BY n_nationkey LIMIT 10";
 
-  // v2 prunes columns before the TopN, v1 after.
   auto plan = toSingleNodePlan(sql);
-  auto window = [] {
-    return matchScan("nation").window(
-        {"sum(n_regionkey) OVER (ORDER BY n_name)"});
-  };
-  auto matcher = useV2_ ? window().project().topN(10).project().build()
-                        : window().topN(10).project().build();
+  auto matcher = matchScan("nation")
+                     .window({"sum(n_regionkey) OVER (ORDER BY n_name)"})
+                     .project()
+                     .topN(10)
+                     .project()
+                     .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
 
-  // No partition keys — gather, then Window + TopN + project, all on the one
-  // task the gather already produced.
+  // No partition keys, so everything after the gather runs on its one task.
   auto distributedPlan = toDistributedPlan(sql);
-  auto distributedWindow = [] {
-    return matchScan("nation").gather().localGather().window(
-        {"sum(n_regionkey) OVER (ORDER BY n_name)"});
-  };
-  auto distributedMatcher = distributedWindow()
-                                .projectIf(useV2_)
-                                .topN(10)
-                                .localMergeIf(!useV2_)
-                                .finalLimitIf(!useV2_, 0, 10)
-                                .project()
-                                .build();
+  auto distributedMatcher =
+      matchScan("nation")
+          .gather()
+          .localGather()
+          .window({"sum(n_regionkey) OVER (ORDER BY n_name)"})
+          .project()
+          .topN(10)
+          .project()
+          .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
 
@@ -586,29 +553,27 @@ TEST_F(WindowTest, redundantOrderByMultipleWindowsSameOrderBy) {
       "FROM nation ORDER BY n_name LIMIT 10";
 
   // The window already emits rows in n_name order, so the query ORDER BY needs
-  // no sort. v2 prunes columns before the limit, v1 after.
+  // no sort.
   auto plan = toSingleNodePlan(sql);
-  auto windows = [] {
-    return matchScan("nation").window(
-        {"sum(n_regionkey) OVER (ORDER BY n_name)",
-         "avg(n_nationkey) OVER (ORDER BY n_name)"});
-  };
-  auto matcher = useV2_ ? windows().project().finalLimit(0, 10).build()
-                        : windows().finalLimit(0, 10).project().build();
+  auto matcher = matchScan("nation")
+                     .window(
+                         {"sum(n_regionkey) OVER (ORDER BY n_name)",
+                          "avg(n_nationkey) OVER (ORDER BY n_name)"})
+                     .project()
+                     .finalLimit(0, 10)
+                     .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
 
-  // No partition keys — gather, then Window + limit + project.
+  // No partition keys, so everything after the gather runs on its one task.
   auto distributedPlan = toDistributedPlan(sql);
-  auto distributedWindows = [] {
-    return matchScan("nation").gather().localGather().window(
-        {"sum(n_regionkey) OVER (ORDER BY n_name)",
-         "avg(n_nationkey) OVER (ORDER BY n_name)"});
-  };
-  auto distributedMatcher = distributedWindows()
-                                .projectIf(useV2_)
-                                .localLimitIf(!useV2_, 0, 10)
-                                .finalLimitIf(useV2_, 0, 10)
-                                .projectIf(!useV2_)
+  auto distributedMatcher = matchScan("nation")
+                                .gather()
+                                .localGather()
+                                .window(
+                                    {"sum(n_regionkey) OVER (ORDER BY n_name)",
+                                     "avg(n_nationkey) OVER (ORDER BY n_name)"})
+                                .project()
+                                .finalLimit(0, 10)
                                 .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
@@ -622,20 +587,17 @@ TEST_F(WindowTest, nonRedundantOrderByMultipleWindowsDifferentOrderBy) {
       "avg(n_nationkey) OVER (ORDER BY n_nationkey) as a "
       "FROM nation ORDER BY n_name LIMIT 10";
 
-  // v2 prunes columns before the TopN, v1 after.
   auto plan = toSingleNodePlan(sql);
-  auto windows = [] {
-    return matchScan("nation")
-        .window({"sum(n_regionkey) OVER (ORDER BY n_name)"})
-        .project()
-        .window({"avg(n_nationkey) OVER (ORDER BY n_nationkey)"});
-  };
-  auto matcher = useV2_ ? windows().project().topN(10).build()
-                        : windows().topN(10).project().build();
+  auto matcher = matchScan("nation")
+                     .window({"sum(n_regionkey) OVER (ORDER BY n_name)"})
+                     .project()
+                     .window({"avg(n_nationkey) OVER (ORDER BY n_nationkey)"})
+                     .project()
+                     .topN(10)
+                     .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
 
-  // No partition keys — gather, then two Windows + TopN + project, all on the
-  // one task the gather already produced.
+  // No partition keys, so everything after the gather runs on its one task.
   auto distributedPlan = toDistributedPlan(sql);
   auto distributedMatcher =
       matchScan("nation")
@@ -643,13 +605,9 @@ TEST_F(WindowTest, nonRedundantOrderByMultipleWindowsDifferentOrderBy) {
           .localGather()
           .window({"sum(n_regionkey) OVER (ORDER BY n_name)"})
           .project()
-          .localGatherIf(!useV2_)
           .window({"avg(n_nationkey) OVER (ORDER BY n_nationkey)"})
-          .projectIf(useV2_)
+          .project()
           .topN(10)
-          .localMergeIf(!useV2_)
-          .finalLimitIf(!useV2_, 0, 10)
-          .projectIf(!useV2_)
           .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan, distributedMatcher);
 }
@@ -665,7 +623,6 @@ TEST_F(WindowTest, windowOutputAsGroupByKey) {
   auto matcher =
       matchScan("nation")
           .window({"max(n_regionkey) OVER (ORDER BY n_nationkey) as max_key"})
-          .projectIf(!useV2_)
           .singleAggregation({"n_regionkey", "max_key"}, {"sum(n_nationkey)"})
           .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
@@ -693,7 +650,7 @@ TEST_F(WindowTest, aggregationAboveWindow) {
             .project({"x", "s"})
             .singleAggregation({"x"}, {"count(*) as c", "max(s) as m"})
             .build();
-    AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(query), matcher);
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
   }
 
   {
@@ -713,7 +670,7 @@ TEST_F(WindowTest, aggregationAboveWindow) {
             .project({"y", "s"})
             .streamingAggregation({"y"}, {"count(*) as c", "max(s) as m"})
             .build();
-    AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(query), matcher);
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
   }
 }
 
@@ -739,7 +696,7 @@ TEST_F(WindowTest, reusedKey) {
                        .singleAggregation({"k"}, {"max(rn) as m"})
                        .project({"k", "m"})
                        .build();
-    AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(query), matcher);
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
 
     auto distributedMatcher = matchScan("t")
                                   .project({"mod(x, 2) as k"})
@@ -750,8 +707,7 @@ TEST_F(WindowTest, reusedKey) {
                                   .project({"k", "m"})
                                   .gather()
                                   .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        toDistributedPlan(query), distributedMatcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(toDistributedPlan(query), distributedMatcher);
   }
 
   {
@@ -770,7 +726,7 @@ TEST_F(WindowTest, reusedKey) {
                        .singleAggregation({"k"}, {"max(r) as m"})
                        .project({"k", "m"})
                        .build();
-    AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(query), matcher);
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
   }
 }
 
@@ -807,7 +763,6 @@ TEST_F(WindowTest, dependentWindowFunctions) {
                                   .localGather()
                                   .window({"lag(b) OVER (ORDER BY a) as w"})
                                   .project({"a", "a + w as n"})
-                                  .localGatherIf(!useV2_)
                                   .window({"sum(n) OVER (ORDER BY a)"})
                                   .project()
                                   .build();
@@ -845,10 +800,8 @@ TEST_F(WindowTest, dependentWindowFunctions) {
 
     AXIOM_ASSERT_PLAN(plan, matcher);
 
-    // Distributed plan: single shuffle before the first window (all three
-    // windows share the same partition key). The second and third local
-    // partitions are redundant — data is already partitioned by 'a' from
-    // the first local partition.
+    // Distributed plan: one shuffle and one local partition on 'a' serve all
+    // three windows, which share that partition key.
     auto distributedPlan = toDistributedPlan(query);
 
     auto distributedMatcher =
@@ -856,13 +809,11 @@ TEST_F(WindowTest, dependentWindowFunctions) {
             .shuffle({"a"})
             .localPartition({"a"})
             .window({"sum(b) OVER (PARTITION BY a ORDER BY b) as cum_sum"})
-            .localPartitionIf(!useV2_, {"a"})
             .window({"sum(b) OVER (PARTITION BY a) as total_sum"})
             .project(
                 {"a",
                  "b",
                  "floor(cast(cum_sum as double) * 100.0 / cast(total_sum as double)) as pct"})
-            .localPartitionIf(!useV2_, {"a"})
             .window({"lag(pct) OVER (PARTITION BY a ORDER BY b) as lag_pct"})
             .project({"lag_pct"})
             .gather()
@@ -889,14 +840,12 @@ TEST_F(WindowTest, leftJoinWithWindowOrderingByRightSideColumn) {
                      .window({"row_number() OVER (ORDER BY y)"})
                      .project()
                      .build();
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // A deterministic predicate on a partition key keeps or drops a partition
 // whole, so it may push below the window. A nondeterministic one instead thins
 // the partition, changing what the window function reads, so it stays above.
-// Asserted for v2 only: v1 still pushes the predicate below the window and
-// computes the aggregate over the thinned partition.
 TEST_F(WindowTest, nondeterministicFilterOnPartitionKey) {
   auto plan = toSingleNodePlan(
       "SELECT n_regionkey, s FROM ("
@@ -910,7 +859,7 @@ TEST_F(WindowTest, nondeterministicFilterOnPartitionKey) {
           .filter("n_regionkey::double > rand()")
           .project({"n_regionkey", "s"})
           .build();
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 } // namespace

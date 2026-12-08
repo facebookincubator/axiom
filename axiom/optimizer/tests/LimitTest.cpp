@@ -110,14 +110,14 @@ TEST_F(LimitTest, distinctLimit) {
   constexpr auto sql =
       "SELECT DISTINCT n_regionkey FROM nation OFFSET 2 LIMIT 3";
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(sql),
       matchScan("nation")
           .singleAggregation({"n_regionkey"}, {})
           .finalLimit(2, 3)
           .build());
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(sql, /*numDrivers=*/4),
       matchScan("nation")
           .singleAggregation({"n_regionkey"}, {})
@@ -127,7 +127,7 @@ TEST_F(LimitTest, distinctLimit) {
           .finalLimit(2, 3)
           .build());
 
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
       toDistributedPlan(sql),
       matchScan("nation")
           .singleAggregation({"n_regionkey"}, {})
@@ -142,10 +142,6 @@ TEST_F(LimitTest, distinctLimit) {
 // Input already partitioned on the distinct keys across tasks but not across
 // drivers still gathers each driver's limited distinct keys to one driver.
 TEST_F(LimitTest, distinctLimitOverPartitionedInput) {
-  if (!useV2_) {
-    return;
-  }
-
   testConnector_->addTable("t", ROW("t_k", BIGINT()))
       ->setStats(1'000'000, {{"t_k", {.numDistinct = 1'000'000}}});
   testConnector_->addTable("u", ROW("u_k", BIGINT()))
@@ -153,7 +149,7 @@ TEST_F(LimitTest, distinctLimitOverPartitionedInput) {
   optimizerOptions_.broadcastSizeLimit = 1;
 
   constexpr auto sql = "SELECT DISTINCT t_k FROM t JOIN u ON t_k = u_k LIMIT 3";
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
       toDistributedPlan(sql),
       matchScan("t")
           .shuffle({"t_k"})
@@ -171,17 +167,13 @@ TEST_F(LimitTest, distinctLimitOverPartitionedInput) {
 // Input already partitioned on the distinct keys across tasks and drivers
 // deduplicates once, before the limit.
 TEST_F(LimitTest, distinctLimitOverCoLocatedInput) {
-  if (!useV2_) {
-    return;
-  }
-
   constexpr auto sql =
       "SELECT DISTINCT n_regionkey, "
       "  rank() OVER (PARTITION BY n_regionkey ORDER BY n_name) AS r "
       "FROM nation "
       "LIMIT 3";
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(sql, /*numDrivers=*/4),
       matchScan("nation")
           .localPartition({"n_regionkey"})
@@ -192,7 +184,7 @@ TEST_F(LimitTest, distinctLimitOverCoLocatedInput) {
           .localLimit(0, 3)
           .build());
 
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
       toDistributedPlan(sql),
       matchScan("nation")
           .shuffle({"n_regionkey"})
@@ -249,14 +241,13 @@ TEST_F(LimitTest, orderByLimit) {
           .build());
 
   // Each worker limits what it sends over the merge exchange, and the final
-  // limit trims the merged output of all workers. v1 omits the per-worker
-  // limit and ships each worker's full merged TopN output.
+  // limit trims the merged output of all workers.
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
       toDistributedPlan(sql),
       matchScan("nation")
           .topN(10)
           .localMerge({"n_name DESC"})
-          .finalLimitIf(useV2_, 0, 10)
+          .finalLimit(0, 10)
           .shuffleMerge()
           .finalLimit(0, 10)
           .build());
@@ -276,7 +267,7 @@ TEST_F(LimitTest, orderByOffsetAndLimit) {
       matchScan("nation")
           .topN(15)
           .localMerge({"n_name DESC"})
-          .finalLimitIf(useV2_, 0, 15)
+          .finalLimit(0, 15)
           .shuffleMerge()
           .finalLimit(5, 10)
           .build());
@@ -332,8 +323,7 @@ TEST_F(LimitTest, limitBeforeProject) {
       toSingleNodePlan("SELECT a + b as c FROM (SELECT * FROM t LIMIT 10)"),
       matchScan("t").finalLimit(0, 10).project({"a + b as c"}).build());
 
-  // v1 pushes the limit below the projection only when it is at most 8192
-  // rows; v2 does so for any limit.
+  // The limit goes below the projection however large it is.
   //
   // TODO: The limit gathers into a single pipeline, so everything above it
   // runs single-threaded. Pushing the limit below the projection
@@ -341,12 +331,7 @@ TEST_F(LimitTest, limitBeforeProject) {
   // limit is large.
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan("SELECT a + b as c FROM (SELECT * FROM t LIMIT 10000)"),
-      useV2_
-          ? matchScan("t").finalLimit(0, 10'000).project({"a + b as c"}).build()
-          : matchScan("t")
-                .project({"a + b as c"})
-                .finalLimit(0, 10'000)
-                .build());
+      matchScan("t").finalLimit(0, 10'000).project({"a + b as c"}).build());
 }
 
 TEST_F(LimitTest, limitAfterOrderBy) {
@@ -397,7 +382,7 @@ TEST_F(LimitTest, zeroLimit) {
 
   const auto emptyJoinPlan = toSingleNodePlan(
       "SELECT * FROM t, (SELECT * FROM u LIMIT 0) s WHERE a = x");
-  AXIOM_ASSERT_PLAN_V2(emptyJoinPlan, matchValues().build());
+  AXIOM_ASSERT_PLAN(emptyJoinPlan, matchValues().build());
 }
 
 // A TopN whose columns nothing reads keeps only a row count, which is zero
@@ -414,7 +399,7 @@ TEST_F(LimitTest, emptyUnreadTopN) {
       "       OR (a = 3 AND a = 4) "
       "    ORDER BY a "
       "    LIMIT 5)";
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(query),
       matchEmptyValues().singleAggregation({}, {"count(*) as cnt"}).build());
 }

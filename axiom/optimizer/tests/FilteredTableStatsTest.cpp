@@ -94,9 +94,6 @@ TEST_F(FilteredTableStatsTest, noFilter) {
 // and variable-width columns by the average size their table's writes
 // recorded.
 TEST_F(FilteredTableStatsTest, rowSize) {
-  if (!useV2_) {
-    return;
-  }
   auto scanRowSize = [&](const std::string& sql) {
     auto planAndStats = plan(sql);
     for (const auto& [id, prediction] : planAndStats.prediction) {
@@ -132,10 +129,6 @@ TEST_F(FilteredTableStatsTest, dataFilter) {
 }
 
 TEST_F(FilteredTableStatsTest, bucketFilter) {
-  if (!useV2_) {
-    return;
-  }
-
   {
     // Each of the 25 distinct a values appears 25 times.
     runCtas(
@@ -226,10 +219,6 @@ TEST_F(FilteredTableStatsTest, bucketFilter) {
 
 // Bucket selection preserves each individual key's NDV for composite keys.
 TEST_F(FilteredTableStatsTest, multiKeyBucketFilter) {
-  if (!useV2_) {
-    return;
-  }
-
   runCtas(
       "CREATE TABLE u WITH (bucket_count = 8, bucketed_by = ARRAY['a', 'b']) AS "
       "SELECT n_nationkey AS a, r.r_regionkey AS b "
@@ -278,9 +267,6 @@ TEST_F(FilteredTableStatsTest, partitionFilter) {
 // A filter on "$path" selects whole files: the scan's rows and the rows it
 // reads are those of the files the filter keeps.
 TEST_F(FilteredTableStatsTest, pathFilter) {
-  if (!useV2_) {
-    return;
-  }
   const auto numFiles = runVelox(parseSelect(
                                      "SELECT count(DISTINCT \"$path\") FROM t",
                                      velox::exec::test::kHiveConnectorId))
@@ -371,7 +357,7 @@ TEST_F(FilteredTableStatsTest, emptyPartition) {
           },
       }) {
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(query), matcher);
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
   }
 
   // An EXISTS whose body is one row once its scan is known empty becomes its
@@ -398,7 +384,7 @@ TEST_F(FilteredTableStatsTest, emptyPartition) {
                 {"n_name",
                  "coalesce(nullif(n_nationkey, 21) > 20, false) as e"})
             .build();
-    AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(sql), matcher);
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(sql), matcher);
   }
 }
 

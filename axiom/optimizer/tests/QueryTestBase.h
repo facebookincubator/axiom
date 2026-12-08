@@ -673,10 +673,11 @@ inline auto in(
     }                                                   \
   }
 
-// Asserts the plan shape under v2 only. Use this in new tests: v1 is on its
-// way out, so v2 is the shape worth pinning. Under v1 the query still has to
-// plan, which the call producing `plan` verifies, but its shape is not
-// compared. Reads `useV2_` from the fixture.
+// Asserts the plan shape under v2 only. Use this in new tests of a suite that
+// runs under both optimizers: v1 is on its way out, so v2 is the shape worth
+// pinning. Under v1 the query still has to plan, which the call producing
+// `plan` verifies, but its shape is not compared. Reads `useV2_` from the
+// fixture.
 #define AXIOM_ASSERT_PLAN_V2(plan, matcher)       \
   {                                               \
     auto _axiom_plan_ = (plan);                   \

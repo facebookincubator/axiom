@@ -49,15 +49,11 @@ TEST_F(IndexLookupJoinTest, indexLookup) {
       matchScan("t")
           .indexLookupJoin(
               matchScan("lookup"), core::JoinType::kInner, {"a = k1"})
-          .projectIf(useV2_, {"a", "b", "a as k1", "k2", "v"})
+          .project({"a", "b", "a as k1", "k2", "v"})
           .build());
 }
 
 TEST_F(IndexLookupJoinTest, lookupOnLeft) {
-  if (!useV2_) {
-    return;
-  }
-
   const auto sql = "SELECT * FROM lookup JOIN t ON lookup.k1 = t.a";
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(parseSelect(sql)),
@@ -69,10 +65,6 @@ TEST_F(IndexLookupJoinTest, lookupOnLeft) {
 }
 
 TEST_F(IndexLookupJoinTest, leftJoin) {
-  if (!useV2_) {
-    return;
-  }
-
   const auto sql = "SELECT * FROM t LEFT JOIN lookup ON t.a = lookup.k1";
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(parseSelect(sql)),
@@ -83,10 +75,6 @@ TEST_F(IndexLookupJoinTest, leftJoin) {
 }
 
 TEST_F(IndexLookupJoinTest, multiKey) {
-  if (!useV2_) {
-    return;
-  }
-
   const auto sql =
       "SELECT * FROM t JOIN lookup ON t.a = lookup.k2 AND t.b = lookup.k1";
   AXIOM_ASSERT_PLAN(
@@ -99,10 +87,6 @@ TEST_F(IndexLookupJoinTest, multiKey) {
 }
 
 TEST_F(IndexLookupJoinTest, residualFilter) {
-  if (!useV2_) {
-    return;
-  }
-
   {
     SCOPED_TRACE("Filter on a selected lookup column");
     const auto sql =
@@ -136,10 +120,6 @@ TEST_F(IndexLookupJoinTest, residualFilter) {
 }
 
 TEST_F(IndexLookupJoinTest, prefixCoverage) {
-  if (!useV2_) {
-    return;
-  }
-
   const auto sql = "SELECT * FROM t JOIN lookup ON t.a = lookup.k2";
   VELOX_ASSERT_THROW(
       toSingleNodePlan(parseSelect(sql)),
@@ -147,10 +127,6 @@ TEST_F(IndexLookupJoinTest, prefixCoverage) {
 }
 
 TEST_F(IndexLookupJoinTest, duplicateLookupKey) {
-  if (!useV2_) {
-    return;
-  }
-
   {
     const auto sql =
         "SELECT * FROM t JOIN lookup ON t.a = lookup.k1 AND t.b = lookup.k1";
@@ -180,10 +156,6 @@ TEST_F(IndexLookupJoinTest, duplicateLookupKey) {
 }
 
 TEST_F(IndexLookupJoinTest, partitionedLookupUnsupported) {
-  if (!useV2_) {
-    return;
-  }
-
   const auto sql =
       "SELECT * FROM t JOIN partitioned_lookup ON t.a = "
       "partitioned_lookup.k";
@@ -195,10 +167,6 @@ TEST_F(IndexLookupJoinTest, partitionedLookupUnsupported) {
 // The join's filter applies a lookup conjunct the connector rejects, so a left
 // join keeps a probe row whose matches all fail the conjunct.
 TEST_F(IndexLookupJoinTest, connectorRejectedFilter) {
-  if (!useV2_) {
-    return;
-  }
-
   {
     SCOPED_TRACE("Inner join");
     const auto sql =
@@ -248,10 +216,6 @@ TEST_F(IndexLookupJoinTest, connectorRejectedFilter) {
 // A filter the probe enforces is not applied to the lookup table: every row the
 // lookup reads has keys equal to a probe row's.
 TEST_F(IndexLookupJoinTest, probeFilters) {
-  if (!useV2_) {
-    return;
-  }
-
   {
     SCOPED_TRACE("Filter on the probe");
     const auto sql =
@@ -317,10 +281,6 @@ TEST_F(IndexLookupJoinTest, probeFilters) {
 }
 
 TEST_F(IndexLookupJoinTest, downstreamJoin) {
-  if (!useV2_) {
-    return;
-  }
-
   const auto sql =
       "SELECT * FROM (t JOIN lookup ON t.a = lookup.k1) JOIN u ON t.b = u.x";
   AXIOM_ASSERT_PLAN(
