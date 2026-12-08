@@ -110,8 +110,6 @@ The index properties differ:
 
 | Property | Presto | Axiom |
 | --- | --- | --- |
-| `index_type` | For example `'ivf_rabitq4'` | `flat`, `ivf_flat`, `ivf_sq` or `hnsw_sq` |
-| `distance_metric` | For example `'cosine'` | `cosine` |
 | `index_options` | A string, such as `'nlist=100000,nb=8'` | A `MAP(VARCHAR, VARCHAR)`, such as `MAP(ARRAY['ivf.nlist'], ARRAY['1000'])` |
 | `partitioned_by` | The index's partition columns | The index's partitions are the table's |
 | `num_clusters`, `dimension` | — | Required |
