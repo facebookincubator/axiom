@@ -86,13 +86,13 @@ void PrestoParserTestBase::testExplain(
         explainStatement->statement()->as<SelectStatement>();
 
     auto logicalPlan = selectStatement->plan();
-    ASSERT_TRUE(matcher.build()->match(logicalPlan)) << logicalPlan->toString();
+    AXIOM_ASSERT_LOGICAL_PLAN(logicalPlan, matcher.build());
   } else if (explainStatement->statement()->isInsert()) {
     auto* insertStatement =
         explainStatement->statement()->as<InsertStatement>();
 
     auto logicalPlan = insertStatement->plan();
-    ASSERT_TRUE(matcher.build()->match(logicalPlan)) << logicalPlan->toString();
+    AXIOM_ASSERT_LOGICAL_PLAN(logicalPlan, matcher.build());
   } else {
     FAIL() << "Unexpected statement: "
            << explainStatement->statement()->kindName();
@@ -125,7 +125,7 @@ void PrestoParserTestBase::testSelect(
   auto* selectStatement = statement->as<SelectStatement>();
 
   auto logicalPlan = selectStatement->plan();
-  ASSERT_TRUE(matcher.build()->match(logicalPlan)) << logicalPlan->toString();
+  AXIOM_ASSERT_LOGICAL_PLAN(logicalPlan, matcher.build());
 
   ASSERT_EQ(views.size(), selectStatement->views().size());
 
@@ -148,7 +148,7 @@ void PrestoParserTestBase::testInsert(
   auto insertStatement = statement->as<InsertStatement>();
 
   auto logicalPlan = insertStatement->plan();
-  ASSERT_TRUE(matcher.build()->match(logicalPlan)) << logicalPlan->toString();
+  AXIOM_ASSERT_LOGICAL_PLAN(logicalPlan, matcher.build());
 }
 
 void PrestoParserTestBase::testDelete(
@@ -163,7 +163,7 @@ void PrestoParserTestBase::testDelete(
   auto deleteStatement = statement->as<DeleteStatement>();
 
   auto logicalPlan = deleteStatement->plan();
-  ASSERT_TRUE(matcher.build()->match(logicalPlan)) << logicalPlan->toString();
+  AXIOM_ASSERT_LOGICAL_PLAN(logicalPlan, matcher.build());
 
   const auto* write = logicalPlan->as<lp::TableWriteNode>();
   EXPECT_EQ(lp::WriteKind::kDelete, write->writeKind());
@@ -189,7 +189,7 @@ void PrestoParserTestBase::testCtas(
   ASSERT_TRUE(*ctasStatement->tableSchema() == *tableSchema);
 
   auto logicalPlan = ctasStatement->plan();
-  ASSERT_TRUE(matcher.build()->match(logicalPlan)) << logicalPlan->toString();
+  AXIOM_ASSERT_LOGICAL_PLAN(logicalPlan, matcher.build());
 
   assertProperties(ctasStatement->properties(), properties);
 }
