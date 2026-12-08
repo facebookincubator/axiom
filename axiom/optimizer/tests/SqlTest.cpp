@@ -38,6 +38,7 @@
 #include "velox/common/testutil/TempDirectoryPath.h"
 #include "velox/connectors/ConnectorRegistry.h"
 #include "velox/connectors/hive/HiveConnector.h"
+#include "velox/core/QueryCtx.h"
 #include "velox/dwio/common/FileSink.h"
 #include "velox/dwio/dwrf/RegisterDwrfReader.h"
 #include "velox/dwio/dwrf/RegisterDwrfWriter.h"
@@ -136,7 +137,10 @@ bool runSetupStatement(
           connector::makeTestStatWriter(),
           connector::Properties{},
           ::axiom::sql::presto::ParserOptions{},
-          /*vectorIndexCodecTrainer=*/nullptr));
+          /*vectorIndexCodecTrainer=*/nullptr,
+          /*tableFunctions=*/nullptr,
+          logical_plan::ExprResolver::makeConstantEvaluator(
+              velox::core::QueryCtx::create())));
   auto stmt = parser.parse(sql);
 
   auto session = connector::makeTestContext("test")->sessionFor(connectorId);

@@ -518,6 +518,11 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
   // Connector used by parseSelect(sql). Subclasses may change it in SetUp.
   std::string defaultConnectorId_{kTestConnectorId};
 
+  // Whether the parse helpers fold constant expressions while parsing, as the
+  // Axiom CLI and Axel do. A subclass testing a parser user that does not fold
+  // clears it.
+  bool foldConstantsWhileParsing_{true};
+
   // Sink for the component sessions this fixture spawns (parser, optimizer,
   // runner). Kept separate from connectorStatsWriter_ so a subclass can assert
   // which side recorded a metric.

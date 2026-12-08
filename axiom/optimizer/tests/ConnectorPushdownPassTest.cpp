@@ -33,6 +33,7 @@
 #include "folly/coro/CurrentExecutor.h"
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/connectors/ConnectorRegistry.h"
+#include "velox/core/QueryCtx.h"
 
 namespace facebook::axiom::optimizer::test {
 namespace {
@@ -130,7 +131,10 @@ class ConnectorPushdownPassTest : public optimizer::test::QueryTestBase {
             connector::makeTestStatWriter(),
             connector::Properties{},
             ::axiom::sql::presto::ParserOptions{},
-            /*vectorIndexCodecTrainer=*/nullptr));
+            /*vectorIndexCodecTrainer=*/nullptr,
+            /*tableFunctions=*/nullptr,
+            logical_plan::ExprResolver::makeConstantEvaluator(
+                velox::core::QueryCtx::create())));
     auto statement = parser.parse(sql);
     VELOX_CHECK(statement->isInsert());
     return statement->as<::axiom::sql::presto::InsertStatement>()->plan();

@@ -19,6 +19,7 @@
 #include <string>
 #include <utility>
 
+#include "axiom/logical_plan/ExprResolver.h"
 #include "axiom/session/BaseSession.h"
 #include "axiom/sql/presto/ParserOptions.h"
 
@@ -32,8 +33,9 @@ class VectorIndexCodecTrainer;
 
 /// What the parser is given for one query: the query's context and its writer,
 /// plus the typed ParserOptions parsed from the parser's slice of the query's
-/// session properties, the engine's vector index codec trainer, and the table
-/// functions the query can call.
+/// session properties, the engine's vector index codec trainer, the table
+/// functions the query can call, and the evaluator that folds constant
+/// expressions.
 class ParserSession final : public facebook::axiom::BaseSession {
  public:
   ParserSession(
@@ -44,14 +46,17 @@ class ParserSession final : public facebook::axiom::BaseSession {
       std::shared_ptr<const VectorIndexCodecTrainer> vectorIndexCodecTrainer,
       std::shared_ptr<
           const facebook::axiom::logical_plan::TableFunctionRegistry>
-          tableFunctions = nullptr)
+          tableFunctions,
+      facebook::axiom::logical_plan::ExprResolver::ConstantEvaluator
+          constantEvaluator)
       : BaseSession(
             std::move(context),
             std::move(statsWriter),
             std::move(properties)),
         options_{std::move(options)},
         vectorIndexCodecTrainer_{std::move(vectorIndexCodecTrainer)},
-        tableFunctions_{std::move(tableFunctions)} {}
+        tableFunctions_{std::move(tableFunctions)},
+        constantEvaluator_{std::move(constantEvaluator)} {}
 
   const ParserOptions& options() const {
     return options_;
@@ -72,12 +77,22 @@ class ParserSession final : public facebook::axiom::BaseSession {
     return tableFunctions_;
   }
 
+  /// Folds the constant expressions of the query, including table function
+  /// arguments, or null to leave them unfolded. A query that calls a table
+  /// function requires it.
+  const facebook::axiom::logical_plan::ExprResolver::ConstantEvaluator&
+  constantEvaluator() const {
+    return constantEvaluator_;
+  }
+
  private:
   const ParserOptions options_;
   const std::shared_ptr<const VectorIndexCodecTrainer> vectorIndexCodecTrainer_;
   const std::shared_ptr<
       const facebook::axiom::logical_plan::TableFunctionRegistry>
       tableFunctions_;
+  const facebook::axiom::logical_plan::ExprResolver::ConstantEvaluator
+      constantEvaluator_;
 };
 
 using ParserSessionPtr = std::shared_ptr<ParserSession>;

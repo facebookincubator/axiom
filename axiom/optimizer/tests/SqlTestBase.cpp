@@ -33,6 +33,7 @@
 #include "velox/connectors/ConnectorRegistry.h"
 #include "velox/core/QueryConfig.h"
 #include "velox/core/QueryConfigProvider.h"
+#include "velox/core/QueryCtx.h"
 #include "velox/exec/tests/utils/LocalExchangeSource.h"
 #include "velox/expression/Expr.h"
 #include "velox/functions/axiom/Register.h"
@@ -243,7 +244,9 @@ std::shared_ptr<runner::LocalRunner> SqlTestBase::makeRunner(
           std::move(parserProperties),
           std::move(parserOptions),
           /*vectorIndexCodecTrainer=*/nullptr,
-          tableFunctions_));
+          tableFunctions_,
+          logical_plan::ExprResolver::makeConstantEvaluator(
+              velox::core::QueryCtx::create())));
   auto statement = parser.parse(sql);
 
   VELOX_CHECK(

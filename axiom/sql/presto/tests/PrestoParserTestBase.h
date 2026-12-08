@@ -26,6 +26,7 @@
 #include "axiom/sql/presto/PrestoSqlError.h"
 #include "axiom/sql/presto/tests/ExpectPrestoSqlError.h"
 #include "axiom/sql/presto/tests/LogicalPlanMatcher.h"
+#include "velox/core/QueryCtx.h"
 
 namespace axiom::sql::presto::test {
 
@@ -156,6 +157,18 @@ class PrestoParserTestBase : public testing::Test {
         .values(outputType);
   }
 
+  // Returns a QueryCtx with a session time zone, as a Presto session has, so
+  // CURRENT_TIMESTAMP and the like fold.
+  static std::shared_ptr<facebook::velox::core::QueryCtx> makeQueryCtx() {
+    using facebook::velox::core::QueryConfig;
+    return facebook::velox::core::QueryCtx::create(
+        /*executor=*/nullptr,
+        QueryConfig{{
+            {QueryConfig::kSessionTimezone, "America/Los_Angeles"},
+            {QueryConfig::kAdjustTimestampToTimezone, "true"},
+        }});
+  }
+
   ParserSessionPtr makeParserSession(ParserOptions options = {}) {
     return std::make_shared<ParserSession>(
         facebook::axiom::connector::makeTestContext(/*queryId=*/"test"),
@@ -163,7 +176,8 @@ class PrestoParserTestBase : public testing::Test {
         facebook::axiom::connector::Properties{},
         std::move(options),
         vectorIndexCodecTrainer_,
-        tableFunctions_);
+        tableFunctions_,
+        constantEvaluator_);
   }
 
   /// Creates a PrestoParser configured with the test connector and
@@ -197,6 +211,14 @@ class PrestoParserTestBase : public testing::Test {
   std::shared_ptr<const facebook::axiom::logical_plan::TableFunctionRegistry>
       tableFunctions_{facebook::axiom::logical_plan::test::TestTableFunctions::
                           makePrestoRegistry()};
+
+  /// Folds constant expressions in the parser sessions makeParserSession()
+  /// creates, as the Axiom CLI and Axel do. A subclass may replace it; null
+  /// leaves constant expressions unfolded.
+  facebook::axiom::logical_plan::ExprResolver::ConstantEvaluator
+      constantEvaluator_{
+          facebook::axiom::logical_plan::ExprResolver::makeConstantEvaluator(
+              makeQueryCtx())};
 };
 
 } // namespace axiom::sql::presto::test

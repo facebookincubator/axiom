@@ -19,6 +19,7 @@
 #include <folly/container/F14Set.h>
 
 #include "velox/common/base/Exceptions.h"
+#include "velox/core/Expressions.h"
 #include "velox/expression/SignatureBinder.h"
 
 namespace facebook::axiom::logical_plan {
@@ -451,12 +452,15 @@ std::vector<BoundArgument> bindArguments(
         parameter.name);
     bound[index].index = i;
     if (!isTable) {
-      bound[index].constant = std::get<ConstantExprPtr>(argument.value);
-      VELOX_CHECK_NOT_NULL(
-          bound[index].constant,
-          "Constant argument must not be a null pointer: {}({})",
+      const auto& expr = std::get<ExprApi>(argument.value).expr();
+      VELOX_CHECK(
+          expr->is(velox::core::IExpr::Kind::kConstant),
+          "Constant argument must be a literal: {}({})",
           call.name,
           parameter.name);
+      const auto* literal = expr->as<velox::core::ConstantExpr>();
+      bound[index].constant = std::make_shared<ConstantExpr>(
+          literal->type(), std::make_shared<velox::Variant>(literal->value()));
     }
   }
 
@@ -621,6 +625,35 @@ Binding bindBestSignature(
   return std::move(*best);
 }
 
+// Returns 'constant' coerced to 'type', a literal. 'evaluator' casts a value
+// the coercion changes.
+ExprApi coerce(
+    const ConstantExpr& constant,
+    const velox::TypePtr& type,
+    const ExprResolver::ConstantEvaluator& evaluator,
+    std::string_view functionName,
+    std::string_view parameterName) {
+  if (auto value =
+          ConstantExpr::tryConvert(*constant.value(), constant.type(), type)) {
+    return Lit(std::move(*value), type);
+  }
+  auto value = evaluator(
+      std::make_shared<velox::core::CastTypedExpr>(
+          type,
+          std::make_shared<velox::core::ConstantTypedExpr>(
+              constant.type(), *constant.value()),
+          /*isTryCast=*/false));
+  if (value.hasError()) {
+    VELOX_USER_FAIL(
+        "Cannot coerce argument: {}({}) to {}: {}",
+        functionName,
+        parameterName,
+        type->toString(),
+        value.error().message());
+  }
+  return Lit(std::move(value).value(), type);
+}
+
 } // namespace
 
 TableFunctionArguments::TableFunctionArguments(
@@ -651,10 +684,15 @@ TableFunctionArguments::TableFunctionArguments(
           });
     } else {
       const auto& constant = *binding.arguments[i].constant;
-      auto literal = Lit(*constant.value(), constant.type());
       constants_.emplace(
           parameters[i].name,
-          coerced != nullptr ? Cast(coerced, literal) : std::move(literal));
+          coerced != nullptr ? coerce(
+                                   constant,
+                                   coerced,
+                                   context_.constantEvaluator,
+                                   name_,
+                                   parameters[i].name)
+                             : Lit(*constant.value(), constant.type()));
     }
   }
 }

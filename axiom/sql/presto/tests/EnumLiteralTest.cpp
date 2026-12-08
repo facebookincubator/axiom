@@ -299,12 +299,12 @@ TEST_F(EnumLiteralTest, enumLiteralInClauses) {
 
 TEST_F(EnumLiteralTest, compareEnumLiterals) {
   testSelect(
-      "SELECT tc.myschema.Status.ACTIVE = tc.myschema.Status.INACTIVE "
-      "FROM nation",
+      "SELECT CAST(n_regionkey AS tc.myschema.Status) = "
+      "tc.myschema.Status.INACTIVE FROM nation",
       matchScan()
           .project({lp::Call(
               "eq",
-              lp::Lit(int64_t{0}, statusType_),
+              lp::Cast(statusType_, lp::Col("n_regionkey")),
               lp::Lit(int64_t{1}, statusType_))})
           .output());
 }

@@ -28,6 +28,7 @@
 #include "velox/dwio/parquet/RegisterParquetWriter.h"
 
 #include <folly/coro/BlockingWait.h>
+#include "velox/core/QueryCtx.h"
 
 DEFINE_string(
     tpch_data_path,
@@ -99,7 +100,10 @@ void HiveQueriesTestBase::SetUp() {
           connector::makeTestStatWriter(),
           connector::Properties{},
           ::axiom::sql::presto::ParserOptions{},
-          /*vectorIndexCodecTrainer=*/nullptr));
+          /*vectorIndexCodecTrainer=*/nullptr,
+          /*tableFunctions=*/nullptr,
+          logical_plan::ExprResolver::makeConstantEvaluator(
+              velox::core::QueryCtx::create())));
 }
 
 // static
@@ -116,6 +120,9 @@ void HiveQueriesTestBase::createTpchTables(
 }
 
 void HiveQueriesTestBase::TearDown() {
+  // Its constant evaluator holds a QueryCtx, which must go before the memory
+  // manager does.
+  prestoParser_.reset();
   hiveMetadata_ = nullptr;
   connector::ConnectorMetadataRegistry::global().erase(
       velox::exec::test::kHiveConnectorId);

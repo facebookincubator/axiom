@@ -21,6 +21,7 @@
 #include "axiom/sql/presto/tests/PrestoParserTestBase.h"
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/expression/rpc/AsyncRPCFunctionRegistry.h"
+#include "velox/functions/prestosql/types/JsonType.h"
 #include "velox/functions/prestosql/types/QDigestRegistration.h"
 #include "velox/functions/prestosql/types/QDigestType.h"
 #include "velox/functions/prestosql/types/TDigestRegistration.h"
@@ -96,16 +97,18 @@ class ExpressionParserTest : public PrestoParserTestBase {
 TEST_F(ExpressionParserTest, types) {
   // Verifies that cast and try_cast produce the expected type and are preserved
   // as kCast and kTryCast special forms respectively.
-  auto test = [&](std::string_view castArgs, const TypePtr& expectedType) {
-    SCOPED_TRACE(castArgs);
+  auto test = [&](std::string_view type, const TypePtr& expectedType) {
+    SCOPED_TRACE(type);
 
-    auto castExpr = parseExpr(fmt::format("cast({})", castArgs));
+    auto castExpr =
+        parseExpr(fmt::format("cast(n_name as {}) FROM nation", type));
     VELOX_EXPECT_EQ_TYPES(castExpr->type(), expectedType);
     ASSERT_TRUE(castExpr->isSpecialForm());
     ASSERT_EQ(
         castExpr->as<lp::SpecialFormExpr>()->form(), lp::SpecialForm::kCast);
 
-    auto tryCastExpr = parseExpr(fmt::format("try_cast({})", castArgs));
+    auto tryCastExpr =
+        parseExpr(fmt::format("try_cast(n_name as {}) FROM nation", type));
     VELOX_EXPECT_EQ_TYPES(tryCastExpr->type(), expectedType);
     ASSERT_TRUE(tryCastExpr->isSpecialForm());
     ASSERT_EQ(
@@ -113,35 +116,33 @@ TEST_F(ExpressionParserTest, types) {
         lp::SpecialForm::kTryCast);
   };
 
-  test("null as boolean", BOOLEAN());
-  test("'1' as tinyint", TINYINT());
-  test("null as smallint", SMALLINT());
-  test("'2' as int", INTEGER());
-  test("null as integer", INTEGER());
-  test("'3' as bIgInT", BIGINT());
-  test("'2020-01-01' as date", DATE());
-  test("null as timestamp", TIMESTAMP());
-  test("1 as decimal(3)", DECIMAL(3, 0));
-  test("null as decimal(3, 2)", DECIMAL(3, 2));
-  test("null as decimal(33, 10)", DECIMAL(33, 10));
+  test("boolean", BOOLEAN());
+  test("tinyint", TINYINT());
+  test("smallint", SMALLINT());
+  test("int", INTEGER());
+  test("integer", INTEGER());
+  test("bIgInT", BIGINT());
+  test("date", DATE());
+  test("timestamp", TIMESTAMP());
+  test("decimal(3)", DECIMAL(3, 0));
+  test("decimal(3, 2)", DECIMAL(3, 2));
+  test("decimal(33, 10)", DECIMAL(33, 10));
   // DECIMAL without parameters defaults to DECIMAL(38, 0), matching Presto.
-  test("null as decimal", DECIMAL(38, 0));
-  test("12 as decimal", DECIMAL(38, 0));
-  test("12.45 as decimal", DECIMAL(38, 0));
+  test("decimal", DECIMAL(38, 0));
 
   facebook::velox::registerTDigestType();
   facebook::velox::registerQDigestType();
 
-  test("null as tdigest(double)", TDIGEST(DOUBLE()));
-  test("null as qdigest(bigint)", QDIGEST(BIGINT()));
-  test("null as qdigest(real)", QDIGEST(REAL()));
-  test("null as qdigest(double)", QDIGEST(DOUBLE()));
+  test("tdigest(double)", TDIGEST(DOUBLE()));
+  test("qdigest(bigint)", QDIGEST(BIGINT()));
+  test("qdigest(real)", QDIGEST(REAL()));
+  test("qdigest(double)", QDIGEST(DOUBLE()));
 
-  test("null as int array", ARRAY(INTEGER()));
-  test("null as varchar array", ARRAY(VARCHAR()));
-  test("null as map(integer, real)", MAP(INTEGER(), REAL()));
-  test("null as row(int, double)", ROW({INTEGER(), DOUBLE()}));
-  test("null as row(a int, b double)", ROW({"a", "b"}, {INTEGER(), DOUBLE()}));
+  test("int array", ARRAY(INTEGER()));
+  test("varchar array", ARRAY(VARCHAR()));
+  test("map(integer, real)", MAP(INTEGER(), REAL()));
+  test("row(int, double)", ROW({INTEGER(), DOUBLE()}));
+  test("row(a int, b double)", ROW({"a", "b"}, {INTEGER(), DOUBLE()}));
 }
 
 TEST_F(ExpressionParserTest, decimal) {
@@ -495,56 +496,52 @@ TEST_F(ExpressionParserTest, timeLiteral) {
 // json_parse interprets the value as JSON.
 TEST_F(ExpressionParserTest, jsonLiteral) {
   auto expr = parseExpr(R"(json '{"a": 1}')");
-  ASSERT_TRUE(expr->isCall());
-  auto* call = expr->as<lp::CallExpr>();
-  ASSERT_EQ(call->name(), "json_parse");
-  ASSERT_EQ(call->inputs().size(), 1);
-  ASSERT_TRUE(call->inputAt(0)->isConstant());
-  ASSERT_EQ(
-      call->inputAt(0)
-          ->as<lp::ConstantExpr>()
-          ->value()
-          ->value<TypeKind::VARCHAR>(),
-      R"({"a": 1})");
+  ASSERT_TRUE(expr->isConstant());
+  VELOX_EXPECT_EQ_TYPES(expr->type(), JSON());
+  EXPECT_EQ(
+      expr->as<lp::ConstantExpr>()->value()->value<TypeKind::VARCHAR>(),
+      R"({"a":1})");
 }
 
 TEST_F(ExpressionParserTest, normalize) {
   // The 1-arg normalize() defaults the form to NFC in Velox.
-  ASSERT_TRUE(match(parseExpr("normalize('abc')"), "normalize('abc')"));
+  ASSERT_TRUE(
+      match(parseExpr("normalize(n_name) FROM nation"), "normalize(n_name)"));
 
-  ASSERT_TRUE(
-      match(parseExpr("normalize('abc', NFC)"), "normalize('abc', 'NFC')"));
-  ASSERT_TRUE(
-      match(parseExpr("normalize('abc', NFD)"), "normalize('abc', 'NFD')"));
-  ASSERT_TRUE(
-      match(parseExpr("normalize('abc', NFKC)"), "normalize('abc', 'NFKC')"));
-  ASSERT_TRUE(
-      match(parseExpr("normalize('abc', NFKD)"), "normalize('abc', 'NFKD')"));
+  ASSERT_TRUE(match(
+      parseExpr("normalize(n_name, NFC) FROM nation"),
+      "normalize(n_name, 'NFC')"));
+  ASSERT_TRUE(match(
+      parseExpr("normalize(n_name, NFD) FROM nation"),
+      "normalize(n_name, 'NFD')"));
+  ASSERT_TRUE(match(
+      parseExpr("normalize(n_name, NFKC) FROM nation"),
+      "normalize(n_name, 'NFKC')"));
+  ASSERT_TRUE(match(
+      parseExpr("normalize(n_name, NFKD) FROM nation"),
+      "normalize(n_name, 'NFKD')"));
 
   // The form is passed through as written, not upper-cased.
-  ASSERT_TRUE(
-      match(parseExpr("normalize('abc', nfc)"), "normalize('abc', 'nfc')"));
+  ASSERT_TRUE(match(
+      parseExpr("normalize(n_name, nfc) FROM nation"),
+      "normalize(n_name, 'nfc')"));
 }
 
 TEST_F(ExpressionParserTest, atTimeZone) {
   // AT TIME ZONE translates to at_timezone().
-  EXPECT_EQ(
-      "at_timezone(from_unixtime(CAST(1700000000 AS DOUBLE), UTC), America/New_York)",
-      parseExpr(
-          "from_unixtime(1700000000, 'UTC') AT TIME ZONE 'America/New_York'")
-          ->toString());
-  EXPECT_EQ(
-      "date_format(date_trunc(hour, at_timezone(from_unixtime(CAST(1700000000 AS DOUBLE), UTC), GMT)), %Y-%m-%d+%H:00)",
-      parseExpr(
-          "date_format(date_trunc('hour', from_unixtime(1700000000, 'UTC') AT TIME ZONE 'GMT'), '%Y-%m-%d+%H:00')")
-          ->toString());
+  testNationExpr(
+      "from_unixtime(n_nationkey, 'UTC') AT TIME ZONE 'America/New_York'",
+      "at_timezone(from_unixtime(CAST(n_nationkey AS DOUBLE), UTC), America/New_York)");
+  testNationExpr(
+      "date_format(date_trunc('hour', from_unixtime(n_nationkey, 'UTC') AT TIME ZONE 'GMT'), '%Y-%m-%d+%H:00')",
+      "date_format(date_trunc(hour, at_timezone(from_unixtime(CAST(n_nationkey AS DOUBLE), UTC), GMT)), %Y-%m-%d+%H:00)");
 }
 
 TEST_F(ExpressionParserTest, extract) {
   // EXTRACT(field FROM x) translates to a scalar function call.
   auto test = [&](std::string_view field, const std::string& expectedFunction) {
-    auto sql =
-        fmt::format("EXTRACT({} FROM TIMESTAMP '2020-06-15 12:30:45')", field);
+    auto sql = fmt::format(
+        "EXTRACT({} FROM cast(n_name AS TIMESTAMP)) FROM nation", field);
     SCOPED_TRACE(sql);
     auto expr = parseExpr(sql);
     ASSERT_TRUE(expr->isCall());
@@ -560,13 +557,21 @@ TEST_F(ExpressionParserTest, extract) {
 }
 
 TEST_F(ExpressionParserTest, specialDateTimeFunctions) {
-  // Special date/time keywords translate to zero-argument function calls.
-  EXPECT_EQ("current_date()", parseExpr("CURRENT_DATE")->toString());
-  EXPECT_EQ("current_date()", parseExpr("current_date")->toString());
-  EXPECT_EQ("current_time()", parseExpr("CURRENT_TIME")->toString());
-  EXPECT_EQ("current_timestamp()", parseExpr("CURRENT_TIMESTAMP")->toString());
-  EXPECT_EQ("localtime()", parseExpr("LOCALTIME")->toString());
-  EXPECT_EQ("localtimestamp()", parseExpr("LOCALTIMESTAMP")->toString());
+  // Special date/time keywords translate to zero-argument function calls,
+  // which fold to the query's start time.
+  for (const auto& [sql, type] : std::vector<std::pair<std::string, TypePtr>>{
+           {"CURRENT_DATE", DATE()},
+           {"current_date", DATE()},
+           {"CURRENT_TIME", TIME_WITH_TIME_ZONE()},
+           {"CURRENT_TIMESTAMP", TIMESTAMP_WITH_TIME_ZONE()},
+           {"LOCALTIME", TIME()},
+           {"LOCALTIMESTAMP", TIMESTAMP()},
+       }) {
+    SCOPED_TRACE(sql);
+    const auto expr = parseExpr(sql);
+    EXPECT_TRUE(expr->isConstant());
+    VELOX_EXPECT_EQ_TYPES(expr->type(), type);
+  }
 
   // Precision is not supported.
   AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
@@ -641,17 +646,18 @@ TEST_F(ExpressionParserTest, nullif) {
 }
 
 TEST_F(ExpressionParserTest, null) {
-  EXPECT_EQ("is_null(1)", parseExpr("1 is null")->toString());
-  EXPECT_EQ("is_null(1)", parseExpr("1 IS NULL")->toString());
+  testNationExpr("n_name is null", "is_null(n_name)");
+  testNationExpr("n_name IS NULL", "is_null(n_name)");
 
-  EXPECT_EQ("not(is_null(1))", parseExpr("1 is not null")->toString());
-  EXPECT_EQ("not(is_null(1))", parseExpr("1 IS NOT NULL")->toString());
+  testNationExpr("n_name is not null", "not(is_null(n_name))");
+  testNationExpr("n_name IS NOT NULL", "not(is_null(n_name))");
 }
 
 TEST_F(ExpressionParserTest, unaryArithmetic) {
   EXPECT_EQ("-1", parseExpr("-1")->toString());
   EXPECT_EQ("1", parseExpr("+1")->toString());
-  EXPECT_EQ("negate(plus(1, 1))", parseExpr("-(1+1)")->toString());
+  testNationExpr(
+      "-(n_nationkey + n_regionkey)", "negate(plus(n_nationkey, n_regionkey))");
 }
 
 TEST_F(ExpressionParserTest, integerLiteralBoundaries) {
@@ -682,41 +688,41 @@ TEST_F(ExpressionParserTest, integerLiteralBoundaries) {
 }
 
 TEST_F(ExpressionParserTest, distinctFrom) {
-  EXPECT_EQ(
-      "distinct_from(1, 2)", parseExpr("1 is distinct from 2")->toString());
-  EXPECT_EQ(
-      "not(distinct_from(1, 2))",
-      parseExpr("1 is not distinct from 2")->toString());
+  testNationExpr(
+      "n_nationkey is distinct from n_regionkey",
+      "distinct_from(n_nationkey, n_regionkey)");
+  testNationExpr(
+      "n_nationkey is not distinct from n_regionkey",
+      "not(distinct_from(n_nationkey, n_regionkey))");
 }
 
 TEST_F(ExpressionParserTest, ifClause) {
-  EXPECT_EQ(
-      "IF(gt(1, 2), 100, null)", parseExpr("if (1 > 2, 100)")->toString());
-  EXPECT_EQ(
-      "IF(gt(1, 2), 100, 200)", parseExpr("if (1 > 2, 100, 200)")->toString());
+  testNationExpr(
+      "if (n_nationkey > n_regionkey, 100)",
+      "IF(gt(n_nationkey, n_regionkey), 100, null)");
+  testNationExpr(
+      "if (n_nationkey > n_regionkey, 100, 200)",
+      "IF(gt(n_nationkey, n_regionkey), 100, 200)");
 
   testNationExpr(
       "if (n_nationkey between 10 and 13, 'foo')",
-      "IF(between(n_nationkey, CAST(10 AS BIGINT), CAST(13 AS BIGINT)), foo, null)");
+      "IF(between(n_nationkey, 10, 13), foo, null)");
 }
 
 TEST_F(ExpressionParserTest, notBetween) {
   // NOT BETWEEN translates to not(between(x, low, high)).
   testNationExpr(
-      "n_nationkey NOT BETWEEN 10 AND 20",
-      "not(between(n_nationkey, CAST(10 AS BIGINT), CAST(20 AS BIGINT)))");
+      "n_nationkey NOT BETWEEN 10 AND 20", "not(between(n_nationkey, 10, 20))");
 }
 
 TEST_F(ExpressionParserTest, switch) {
   // Searched CASE (CASE WHEN cond THEN result).
-  EXPECT_EQ(
-      "SWITCH(gt(1, 2), 100, gt(3, 4), 200)",
-      parseExpr("case when 1 > 2 then 100 when 3 > 4 then 200 end")
-          ->toString());
-  EXPECT_EQ(
-      "SWITCH(gt(1, 2), 100, gt(3, 4), 200, 300)",
-      parseExpr("case when 1 > 2 then 100 when 3 > 4 then 200 else 300 end")
-          ->toString());
+  testNationExpr(
+      "case when n_nationkey > 2 then 100 when n_regionkey > 4 then 200 end",
+      "SWITCH(gt(n_nationkey, 2), 100, gt(n_regionkey, 4), 200)");
+  testNationExpr(
+      "case when n_nationkey > 2 then 100 when n_regionkey > 4 then 200 else 300 end",
+      "SWITCH(gt(n_nationkey, 2), 100, gt(n_regionkey, 4), 200, 300)");
 
   // An UNKNOWN condition, such as NULL, is coerced to boolean, and the CASE
   // keeps the type of its results.
@@ -730,67 +736,69 @@ TEST_F(ExpressionParserTest, switch) {
     SCOPED_TRACE(sql);
     VELOX_EXPECT_EQ_TYPES(parseExpr(sql)->type(), type);
   }
-  EXPECT_EQ(
-      "SWITCH(CAST(null AS BOOLEAN), 1)",
-      parseExpr("case when null then 1 end")->toString());
+  testNationExpr(
+      "case when null then n_nationkey end", "SWITCH(null, n_nationkey)");
 
   // Simple CASE (CASE x WHEN v THEN result) parses to CASE(x, v, result, ...,
   // [else]).
-  EXPECT_EQ(
-      "CASE(1, 1, 100, 2, 200)",
-      parseExpr("case 1 when 1 then 100 when 2 then 200 end")->toString());
-  EXPECT_EQ(
-      "CASE(1, 1, 100, 2, 200, 300)",
-      parseExpr("case 1 when 1 then 100 when 2 then 200 else 300 end")
-          ->toString());
+  testNationExpr(
+      "case n_nationkey when 1 then 100 when 2 then 200 end",
+      "CASE(n_nationkey, 1, 100, 2, 200)");
+  testNationExpr(
+      "case n_nationkey when 1 then 100 when 2 then 200 else 300 end",
+      "CASE(n_nationkey, 1, 100, 2, 200, 300)");
 
   // The operand and the WHEN values are coerced to a common type.
-  EXPECT_EQ(
-      "CASE(CAST(1 AS BIGINT), 3000000000, 100)",
-      parseExpr("case 1 when 3000000000 then 100 end")->toString());
+  testNationExpr(
+      "case cast(n_nationkey as integer) when 3000000000 then 100 end",
+      "CASE(CAST(CAST(n_nationkey AS INTEGER) AS BIGINT), 3000000000, 100)");
 
   // So are the results.
-  EXPECT_EQ(
-      "CASE(1, 1, CAST(1 AS DOUBLE), 2.5)",
-      parseExpr("case 1 when 1 then 1 else 2.5 end")->toString());
+  testNationExpr(
+      "case n_nationkey when 1 then n_regionkey else 2.5 end",
+      "CASE(n_nationkey, 1, CAST(n_regionkey AS DOUBLE), 2.5)");
 }
 
 TEST_F(ExpressionParserTest, in) {
   // A list of literals is IN_ARRAY over one ARRAY constant.
-  EXPECT_EQ("IN_ARRAY(1, [2,3,4])", parseExpr("1 in (2,3,4)")->toString());
-  EXPECT_EQ("IN_ARRAY(1, [2,3,4])", parseExpr("1 IN (2,3,4)")->toString());
+  testNationExpr("n_nationkey in (2,3,4)", "IN_ARRAY(n_nationkey, [2,3,4])");
+  testNationExpr("n_nationkey IN (2,3,4)", "IN_ARRAY(n_nationkey, [2,3,4])");
 
-  EXPECT_EQ(
-      "not(IN_ARRAY(1, [2,3,4]))", parseExpr("1 not in (2,3,4)")->toString());
-  EXPECT_EQ(
-      "not(IN_ARRAY(1, [2,3,4]))", parseExpr("1 NOT IN (2,3,4)")->toString());
+  testNationExpr(
+      "n_nationkey not in (2,3,4)", "not(IN_ARRAY(n_nationkey, [2,3,4]))");
+  testNationExpr(
+      "n_nationkey NOT IN (2,3,4)", "not(IN_ARRAY(n_nationkey, [2,3,4]))");
 
   // Integer literals widen to the widest of them.
-  EXPECT_EQ(
-      "IN_ARRAY(CAST(1 AS BIGINT), [2,3000000000])",
-      parseExpr("1 in (2, 3000000000)")->toString());
+  testNationExpr(
+      "n_nationkey in (2, 3000000000)",
+      "IN_ARRAY(n_nationkey, [2,3000000000])");
 
   // A NULL takes the type of the other literals.
-  EXPECT_EQ("IN_ARRAY(1, [2,null])", parseExpr("1 in (2, null)")->toString());
+  testNationExpr("n_nationkey in (2, null)", "IN_ARRAY(n_nationkey, [2,null])");
 
   // Rows of literals, field by field.
-  EXPECT_EQ(
-      "IN_ARRAY([1,2], [[1,2],[3,null]])",
-      parseExpr("(1, 2) in ((1, 2), (3, null))")->toString());
+  testNationExpr(
+      "(n_nationkey, n_regionkey) in ((1, 2), (3, null))",
+      "IN_ARRAY(ROW_CONSTRUCTOR(n_nationkey, n_regionkey), [[1,2],[3,null]])");
 
   // A single value, or any non-literal value, keeps IN with one input per
   // value.
-  EXPECT_EQ("IN(1, 2)", parseExpr("1 in (2)")->toString());
-  EXPECT_EQ("IN(1, 2, plus(1, 1))", parseExpr("1 in (2, 1 + 1)")->toString());
+  testNationExpr("n_nationkey in (2)", "IN(n_nationkey, 2)");
+  testNationExpr(
+      "1 in (n_nationkey, n_regionkey)", "IN(1, n_nationkey, n_regionkey)");
+  testNationExpr(
+      "n_nationkey in (2, n_regionkey + 1)",
+      "IN(n_nationkey, 2, plus(n_regionkey, 1))");
 
   // Coercion converts the values when it leaves them unchanged: integer
   // widening, NULLs, and rows of those.
   testNationExpr("n_nationkey in (1, 2, 3)", "IN_ARRAY(n_nationkey, [1,2,3])");
 
   // Any other conversion keeps IN with one input per value, each cast.
-  EXPECT_EQ(
-      "IN(CAST(1 AS DOUBLE), CAST(1 AS DOUBLE), CAST(2 AS DOUBLE))",
-      parseExpr("cast(1 as double) in (1, 2)")->toString());
+  testNationExpr(
+      "cast(n_nationkey as double) in (1, 2)",
+      "IN(CAST(n_nationkey AS DOUBLE), 1, 2)");
 
   // Subquery IN in WHERE clause produces a filter with IN(column, subquery).
   testSelect(
@@ -861,8 +869,7 @@ TEST_F(ExpressionParserTest, coalesce) {
   testNationExpr("COALESCE(n_name, 'foo')", "COALESCE(n_name, foo)");
 
   // Coercions.
-  testNationExpr(
-      "coalesce(n_regionkey, 1)", "COALESCE(n_regionkey, CAST(1 AS BIGINT))");
+  testNationExpr("coalesce(n_regionkey, 1)", "COALESCE(n_regionkey, 1)");
 }
 
 TEST_F(ExpressionParserTest, concat) {
@@ -890,10 +897,12 @@ TEST_F(ExpressionParserTest, random) {
 }
 
 TEST_F(ExpressionParserTest, subscript) {
-  EXPECT_EQ(
-      "subscript(array_constructor(1, 2, 3), 1)",
-      parseExpr("array[1, 2, 3][1]")->toString());
-  EXPECT_EQ("DEREFERENCE([1,2], 1)", parseExpr("row(1, 2)[2]")->toString());
+  testNationExpr(
+      "array[n_nationkey, 2, 3][1]",
+      "subscript(array_constructor(n_nationkey, 2, 3), 1)");
+  testNationExpr(
+      "row(n_nationkey, 2)[2]",
+      "DEREFERENCE(ROW_CONSTRUCTOR(n_nationkey, 2), 1)");
 
   VELOX_ASSERT_THROW(
       parseExpr("row(1, 2)['a']"),
@@ -916,17 +925,17 @@ TEST_F(ExpressionParserTest, unsupportedIdentifiers) {
 
 TEST_F(ExpressionParserTest, dereference) {
   // Named field dereference.
-  EXPECT_EQ(
-      "DEREFERENCE(CAST([1,2] AS ROW<a:INTEGER,b:INTEGER>), a)",
-      parseExpr("cast(row(1, 2) as row(a int, b int)).a")->toString());
+  testNationExpr(
+      "cast(row(n_nationkey, 2) as row(a int, b int)).a",
+      "DEREFERENCE(CAST(ROW_CONSTRUCTOR(n_nationkey, 2) AS ROW<a:INTEGER,b:INTEGER>), a)");
 
   // Legacy field name dereference.
-  EXPECT_EQ("DEREFERENCE([1,2], 0)", parseExpr("row(1, 2).field0")->toString());
-  EXPECT_EQ(
-      "DEREFERENCE([1,2], 0)", parseExpr("row(1, 2).field000")->toString());
-  EXPECT_EQ("DEREFERENCE([1,2], 1)", parseExpr("row(1, 2).field1")->toString());
-  EXPECT_EQ(
-      "DEREFERENCE([1,2], 1)", parseExpr("row(1, 2).field01")->toString());
+  for (const auto& [field, index] : std::vector<std::pair<std::string, int>>{
+           {"field0", 0}, {"field000", 0}, {"field1", 1}, {"field01", 1}}) {
+    testNationExpr(
+        fmt::format("row(n_nationkey, 2).{}", field),
+        fmt::format("DEREFERENCE(ROW_CONSTRUCTOR(n_nationkey, 2), {})", index));
+  }
 
   VELOX_ASSERT_THROW(
       parseExpr("row(1, 2).field2"), "Invalid legacy field name: field2");
@@ -1009,34 +1018,26 @@ TEST_F(ExpressionParserTest, inferenceFunction) {
 
 TEST_F(ExpressionParserTest, methodCall) {
   // Basic method call: expr.func() desugars to func(expr).
-  EXPECT_EQ("upper(hello)", parseExpr("'hello'.upper()")->toString());
+  testNationExpr("n_name.upper()", "upper(n_name)");
 
   // Method call with arguments: expr.func(args) desugars to func(expr, args).
-  EXPECT_EQ(
-      "substr(hello, 1, 3)", parseExpr("'hello'.substr(1, 3)")->toString());
-
-  // Multi-level chaining: a.f().g() desugars to g(f(a)).
-  EXPECT_EQ(
-      "upper(trim(hello))", parseExpr("'hello'.trim().upper()")->toString());
-
-  // Chaining on parenthesized expression.
-  EXPECT_EQ("abs(plus(1, 2))", parseExpr("(1 + 2).abs()")->toString());
-
-  // Chaining on function call result.
-  EXPECT_EQ(
-      "substr(upper(hello), 1, 3)",
-      parseExpr("upper('hello').substr(1, 3)")->toString());
-
-  // Column-based method call: col.func(args) desugars to func(col, args).
   testNationExpr("n_name.substr(1, 3)", "substr(n_name, 1, 3)");
 
-  // Chaining on column: col.func().func2().
+  // Multi-level chaining: a.f().g() desugars to g(f(a)).
   testNationExpr("n_name.trim().upper()", "upper(trim(n_name))");
 
+  // Chaining on parenthesized expression.
+  testNationExpr(
+      "(n_nationkey + n_regionkey).abs()",
+      "abs(plus(n_nationkey, n_regionkey))");
+
+  // Chaining on function call result.
+  testNationExpr("upper(n_name).substr(1, 3)", "substr(upper(n_name), 1, 3)");
+
   // Dereference without parentheses still works as struct field access.
-  EXPECT_EQ(
-      "DEREFERENCE(CAST([1,2] AS ROW<a:INTEGER,b:INTEGER>), a)",
-      parseExpr("cast(row(1, 2) as row(a int, b int)).a")->toString());
+  testNationExpr(
+      "cast(row(n_nationkey, 2) as row(a int, b int)).a",
+      "DEREFERENCE(CAST(ROW_CONSTRUCTOR(n_nationkey, 2) AS ROW<a:INTEGER,b:INTEGER>), a)");
 }
 
 TEST_F(ExpressionParserTest, methodCallNoFriendlySql) {
@@ -1061,8 +1062,8 @@ TEST_F(ExpressionParserTest, lateralColumnAlias) {
   testSelect(
       "SELECT n_regionkey + 1 AS j, j + 2 AS k FROM nation",
       matchScan()
-          .project(withNation({"n_regionkey + 1::bigint as j"}))
-          .project({"j", "j + 2::bigint as k"})
+          .project(withNation({"n_regionkey + 1 as j"}))
+          .project({"j", "j + 2 as k"})
           .output({"j", "k"}));
 
   // Each alias references the previous one. A column needs no projection of
@@ -1070,8 +1071,8 @@ TEST_F(ExpressionParserTest, lateralColumnAlias) {
   testSelect(
       "SELECT n_regionkey AS x, x + 1 AS y, y * 2 AS z FROM nation",
       matchScan()
-          .project(withNation({"n_regionkey + 1::bigint as y"}))
-          .project({"n_regionkey as x", "y", "y * 2::bigint as z"})
+          .project(withNation({"n_regionkey + 1 as y"}))
+          .project({"n_regionkey as x", "y", "y * 2 as z"})
           .output({"x", "y", "z"}));
 
   testSelect(
@@ -1085,16 +1086,18 @@ TEST_F(ExpressionParserTest, lateralColumnAlias) {
       "SELECT random() AS r, r + 1 AS s FROM nation",
       matchScan()
           .project(withNation({"rand() as r"}))
-          .project({"r", "r + 1::double as s"})
+          .project({"r", "r + 1.0 as s"})
           .output({"r", "s"}));
 
   // A lambda body reads the aliased item's column too.
   testSelect(
-      "SELECT random() AS r, transform(array[1.0], x -> x + r) AS t "
+      "SELECT random() AS r, transform(array[n_nationkey], x -> x + r) AS t "
       "FROM nation",
       matchScan()
           .project(withNation({"rand() as r"}))
-          .project({"r", "transform(array_constructor(1.0), x -> x + r) as t"})
+          .project(
+              {"r",
+               "transform(array_constructor(n_nationkey), x -> cast(x as double) + r) as t"})
           .output({"r", "t"}));
 
   // The window function and k read j's column; j is computed once.
@@ -1102,7 +1105,7 @@ TEST_F(ExpressionParserTest, lateralColumnAlias) {
       "SELECT n_regionkey + 1 AS j, j + row_number() OVER (ORDER BY j) AS k "
       "FROM nation",
       matchScan()
-          .project(withNation({"n_regionkey + 1::bigint as j"}))
+          .project(withNation({"n_regionkey + 1 as j"}))
           .project(withNation({"j", "row_number() OVER (ORDER BY j) as rn"}))
           .project({"j", "j + rn as k"})
           .output({"j", "k"}));
@@ -1327,7 +1330,7 @@ TEST_F(ExpressionParserTest, windowFunction) {
   // 1 is INTEGER.
   testNationExpr(
       "ntile(1) OVER (ORDER BY n_nationkey)",
-      "ntile(CAST(1 AS BIGINT)) OVER (ORDER BY n_nationkey ASC NULLS LAST RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)");
+      "ntile(1) OVER (ORDER BY n_nationkey ASC NULLS LAST RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)");
 
   // Aggregate as window function with coercion: corr is registered for both
   // (real, real) and (double, double); columns are BIGINT. Presto's coercer
@@ -1364,7 +1367,7 @@ TEST_F(ExpressionParserTest, namedWindowResolution) {
       "WINDOW w AS (ORDER BY n_nationkey)",
       matchScan()
           .project({
-              "sum(n_nationkey) OVER (ORDER BY n_nationkey ASC NULLS LAST RANGE BETWEEN minus(n_nationkey, CAST(1 AS BIGINT)) PRECEDING AND CURRENT ROW)",
+              "sum(n_nationkey) OVER (ORDER BY n_nationkey ASC NULLS LAST RANGE BETWEEN minus(n_nationkey, 1) PRECEDING AND CURRENT ROW)",
           })
           .output());
 }
@@ -1467,9 +1470,9 @@ TEST_F(ExpressionParserTest, lambda) {
 // qualified reference in the body still reads the column.
 TEST_F(ExpressionParserTest, lambdaShadowing) {
   testNationExpr(
-      "transform(array[1], n_regionkey -> n_regionkey + nation.n_regionkey)",
-      "transform(array_constructor(1), "
-      "n_regionkey_1 -> plus(CAST(n_regionkey_1 AS BIGINT), n_regionkey))");
+      "transform(array[n_nationkey], n_regionkey -> n_regionkey + nation.n_regionkey)",
+      "transform(array_constructor(n_nationkey), "
+      "n_regionkey_1 -> plus(n_regionkey_1, n_regionkey))");
 }
 
 // A lambda parameter named like an outer table alias shadows the alias
@@ -1512,7 +1515,7 @@ TEST_F(ExpressionParserTest, bigintToRealCoercion) {
 // targets.
 TEST_F(ExpressionParserTest, integerToDecimal) {
   const auto division =
-      parseExpr("CAST('777253211338.00900000' AS DECIMAL(38, 8)) / 100");
+      parseExpr("CAST(n_name AS DECIMAL(38, 8)) / 100 FROM nation");
   VELOX_EXPECT_EQ_TYPES(division->inputAt(1)->type(), DECIMAL(10, 0));
   VELOX_EXPECT_EQ_TYPES(division->type(), DECIMAL(38, 8));
 
@@ -1533,7 +1536,8 @@ TEST_F(ExpressionParserTest, integerToDecimal) {
     SCOPED_TRACE(testCase.integerLiteral);
     const auto expr = parseExpr(
         fmt::format(
-            "CAST(1.25 AS DECIMAL(10, 2)) + {}", testCase.integerLiteral));
+            "CAST(n_nationkey AS DECIMAL(10, 2)) + {} FROM nation",
+            testCase.integerLiteral));
     VELOX_EXPECT_EQ_TYPES(expr->inputAt(1)->type(), testCase.coercionType);
     VELOX_EXPECT_EQ_TYPES(expr->type(), testCase.resultType);
   }
@@ -1541,8 +1545,8 @@ TEST_F(ExpressionParserTest, integerToDecimal) {
 
 // Operands sharing DECIMAL parameters widen to one common DECIMAL type.
 TEST_F(ExpressionParserTest, sharedDecimalCoercion) {
-  const auto between =
-      parseExpr("CAST(1.25 AS DECIMAL(10, 2)) BETWEEN 1 AND 2");
+  const auto between = parseExpr(
+      "CAST(n_nationkey AS DECIMAL(10, 2)) BETWEEN 1 AND 2 FROM nation");
   ASSERT_EQ(between->inputs().size(), 3);
   for (const auto& input : between->inputs()) {
     VELOX_EXPECT_EQ_TYPES(input->type(), DECIMAL(12, 2));
@@ -1551,7 +1555,8 @@ TEST_F(ExpressionParserTest, sharedDecimalCoercion) {
 
 // An UNKNOWN operand uses DECIMAL(1, 0) in decimal arithmetic.
 TEST_F(ExpressionParserTest, unknownToDecimal) {
-  const auto withNull = parseExpr("CAST(1.25 AS DECIMAL(10, 2)) + NULL");
+  const auto withNull =
+      parseExpr("CAST(n_nationkey AS DECIMAL(10, 2)) + NULL FROM nation");
   VELOX_EXPECT_EQ_TYPES(withNull->inputAt(1)->type(), DECIMAL(1, 0));
   VELOX_EXPECT_EQ_TYPES(withNull->type(), DECIMAL(11, 2));
 }
@@ -1629,20 +1634,25 @@ TEST_F(ExpressionParserTest, deepChainFlattens) {
 // Operands keep source order after flattening.
 TEST_F(ExpressionParserTest, flattenPreservesOperandOrder) {
   ASSERT_TRUE(match(
-      parseExpr("1 = 2 OR 3 = 4 OR 5 = 6"), R"("or"(1 = 2, 3 = 4, 5 = 6))"));
+      parseExpr(
+          "n_nationkey = n_regionkey OR n_nationkey < n_regionkey OR n_nationkey > n_regionkey FROM nation"),
+      R"("or"(n_nationkey = n_regionkey, n_nationkey < n_regionkey, n_nationkey > n_regionkey))"));
 }
 
 // Operators of different kinds are not merged; the AND stays nested in the OR.
 TEST_F(ExpressionParserTest, mixedOperatorsNotFlattened) {
   ASSERT_TRUE(match(
-      parseExpr("1 = 0 AND 2 = 0 OR 3 = 0"), "(1 = 0 AND 2 = 0) OR 3 = 0"));
+      parseExpr(
+          "n_nationkey = n_regionkey AND n_nationkey < n_regionkey OR n_nationkey > n_regionkey FROM nation"),
+      "(n_nationkey = n_regionkey AND n_nationkey < n_regionkey) OR n_nationkey > n_regionkey"));
 }
 
 // A parenthesized chain stays grouped; only a plain chain is flattened.
 TEST_F(ExpressionParserTest, parenthesizedChainNotFlattened) {
   ASSERT_TRUE(match(
-      parseExpr("1 = 0 OR (2 = 0 OR 3 = 0)"),
-      R"("or"(1 = 0, "or"(2 = 0, 3 = 0)))"));
+      parseExpr(
+          "n_nationkey = n_regionkey OR (n_nationkey < n_regionkey OR n_nationkey > n_regionkey) FROM nation"),
+      R"("or"(n_nationkey = n_regionkey, "or"(n_nationkey < n_regionkey, n_nationkey > n_regionkey)))"));
 }
 
 // A flattened chain wider than max_expression_width is rejected.

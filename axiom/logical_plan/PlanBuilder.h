@@ -36,7 +36,7 @@ class TableFunctionRegistry;
 /// function's name and the arguments, positional or named. PlanBuilder::
 /// tableFunction() binds it to a function of Context::tableFunctions.
 struct TableFunctionCall {
-  /// An argument of the call: a table or a constant.
+  /// An argument of the call: a table or a constant expression.
   struct Argument {
     /// Plans a table argument as a new subtree over the caller's context, each
     /// time it is called. The builder it returns may resolve columns by name
@@ -48,8 +48,8 @@ struct TableFunctionCall {
     /// The parameter it binds to, or std::nullopt for a positional argument.
     std::optional<std::string> name;
 
-    /// A table argument's planner or a constant argument, with its type.
-    std::variant<TablePlanner, ConstantExprPtr> value;
+    /// A table argument's planner or a constant argument's expression.
+    std::variant<TablePlanner, ExprApi> value;
   };
 
   /// The function's name, as the call writes it.
@@ -195,7 +195,8 @@ class PlanBuilder {
     connector::ConnectorContextPtr connectorContext;
 
     /// The table functions tableFunction() calls. Null if the caller offers
-    /// none.
+    /// none. Calling one requires 'constantEvaluator', which folds its
+    /// constant arguments.
     std::shared_ptr<const TableFunctionRegistry> tableFunctions;
 
     /// How a builder resolves an unqualified column reference, Col(x):
@@ -292,6 +293,10 @@ class PlanBuilder {
   /// Context::tableFunctions (see TableFunctionArguments) and adds the plan
   /// the function expands to, with its output columns. Must be the first node
   /// in the plan.
+  ///
+  /// Folds each constant argument to a literal with Context::constantEvaluator.
+  /// Throws a user error if an argument reads a column or does not fold, e.g.
+  /// because it calls a non-deterministic function or its evaluation fails.
   PlanBuilder& tableFunction(TableFunctionCall call);
 
   /// Adds a leaf Values node producing literal rows. Must be the first node

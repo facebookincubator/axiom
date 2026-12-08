@@ -30,6 +30,7 @@
 #include "axiom/optimizer/v1/Plan.h"
 #include "axiom/optimizer/v1/VeloxHistory.h"
 #include "axiom/sql/presto/PrestoParser.h"
+#include "velox/core/QueryCtx.h"
 #include "velox/dwio/common/tests/utils/DataFiles.h"
 #include "velox/exec/tests/utils/LocalExchangeSource.h"
 #include "velox/exec/tests/utils/QueryAssertions.h"
@@ -174,7 +175,8 @@ namespace {
     std::string_view sql,
     const std::string& defaultConnectorId,
     const std::string& defaultSchema,
-    std::shared_ptr<const logical_plan::TableFunctionRegistry> tableFunctions) {
+    std::shared_ptr<const logical_plan::TableFunctionRegistry> tableFunctions,
+    bool foldConstants) {
   ::axiom::sql::presto::ParserOptions parserOptions;
   parserOptions.graphQueries = true;
   ::axiom::sql::presto::PrestoParser parser(
@@ -186,7 +188,10 @@ namespace {
           connector::Properties{},
           parserOptions,
           /*vectorIndexCodecTrainer=*/nullptr,
-          std::move(tableFunctions)));
+          std::move(tableFunctions),
+          foldConstants ? logical_plan::ExprResolver::makeConstantEvaluator(
+                              velox::core::QueryCtx::create())
+                        : nullptr));
   return parser.parse(sql);
 }
 } // namespace
@@ -195,8 +200,12 @@ logical_plan::LogicalPlanNodePtr QueryTestBase::parseSelect(
     std::string_view sql,
     const std::string& defaultConnectorId,
     const std::string& defaultSchema) {
-  auto statement =
-      parseStatement(sql, defaultConnectorId, defaultSchema, tableFunctions_);
+  auto statement = parseStatement(
+      sql,
+      defaultConnectorId,
+      defaultSchema,
+      tableFunctions_,
+      foldConstantsWhileParsing_);
 
   VELOX_CHECK(statement->isSelect());
   return statement->as<::axiom::sql::presto::SelectStatement>()->plan();
@@ -204,8 +213,12 @@ logical_plan::LogicalPlanNodePtr QueryTestBase::parseSelect(
 
 logical_plan::LogicalPlanNodePtr QueryTestBase::parseDelete(
     std::string_view sql) {
-  auto statement =
-      parseStatement(sql, defaultConnectorId_, "default", tableFunctions_);
+  auto statement = parseStatement(
+      sql,
+      defaultConnectorId_,
+      "default",
+      tableFunctions_,
+      foldConstantsWhileParsing_);
 
   VELOX_CHECK(statement->isDelete());
   return statement->as<::axiom::sql::presto::DeleteStatement>()->plan();
@@ -214,9 +227,14 @@ logical_plan::LogicalPlanNodePtr QueryTestBase::parseDelete(
 namespace {
 ::axiom::sql::presto::SqlStatementPtr parseRefreshStatement(
     std::string_view sql,
-    const std::string& defaultConnectorId) {
+    const std::string& defaultConnectorId,
+    bool foldConstants) {
   auto statement = parseStatement(
-      sql, defaultConnectorId, "default", /*tableFunctions=*/nullptr);
+      sql,
+      defaultConnectorId,
+      "default",
+      /*tableFunctions=*/nullptr,
+      foldConstants);
   VELOX_CHECK(statement->isRefreshVectorIndex());
   return statement;
 }
@@ -224,7 +242,8 @@ namespace {
 
 ::axiom::sql::presto::RefreshVectorIndexStatement::Plans
 QueryTestBase::parseRefresh(std::string_view sql) {
-  return parseRefreshStatement(sql, defaultConnectorId_)
+  return parseRefreshStatement(
+             sql, defaultConnectorId_, foldConstantsWhileParsing_)
       ->as<::axiom::sql::presto::RefreshVectorIndexStatement>()
       ->plans();
 }
@@ -232,7 +251,8 @@ QueryTestBase::parseRefresh(std::string_view sql) {
 std::pair<int64_t, int64_t> QueryTestBase::refreshVectorIndex(
     std::string_view sql) {
   return refreshVectorIndex(
-      *parseRefreshStatement(sql, defaultConnectorId_)
+      *parseRefreshStatement(
+           sql, defaultConnectorId_, foldConstantsWhileParsing_)
            ->as<::axiom::sql::presto::RefreshVectorIndexStatement>());
 }
 

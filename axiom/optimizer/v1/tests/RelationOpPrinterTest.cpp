@@ -124,7 +124,9 @@ class RelationOpPrinterTest : public ::testing::Test {
             connector::makeTestStatWriter(),
             connector::Properties{},
             ::axiom::sql::presto::ParserOptions{},
-            /*vectorIndexCodecTrainer=*/nullptr)};
+            /*vectorIndexCodecTrainer=*/nullptr,
+            /*tableFunctions=*/nullptr,
+            /*constantEvaluator=*/nullptr)};
     auto statement = parser.parse(sql);
     VELOX_CHECK(statement->isSelect());
 

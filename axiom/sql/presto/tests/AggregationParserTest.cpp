@@ -400,7 +400,7 @@ TEST_F(AggregationParserTest, groupByLateralAlias) {
       "SELECT random() AS r, r + 1 AS s FROM nation GROUP BY 1, 2",
       matchScan()
           .project(withNation({"rand() as r"}))
-          .aggregate({"r", "r + 1::double as s"}, {})
+          .aggregate({"r", "r + 1.0 as s"}, {})
           .output({"r", "s"}));
 
   // The grouping key and the aggregate's FILTER read j.
@@ -408,8 +408,8 @@ TEST_F(AggregationParserTest, groupByLateralAlias) {
       "SELECT n_regionkey + 1 AS j, count(*) FILTER (WHERE j > 2) AS c "
       "FROM nation GROUP BY 1",
       matchScan()
-          .project(withNation({"n_regionkey + 1::bigint as j"}))
-          .aggregate({"j"}, {"count(*) FILTER (WHERE j > 2::bigint) as c"})
+          .project(withNation({"n_regionkey + 1 as j"}))
+          .aggregate({"j"}, {"count(*) FILTER (WHERE j > 2) as c"})
           .output({"j", "c"}));
 
   // j is read only by the grouping key k, so j itself is not grouped.
@@ -1301,7 +1301,7 @@ TEST_F(AggregationParserTest, havingWithoutGroupBy) {
       "SELECT 1 FROM nation HAVING sum(n_regionkey) > 100",
       matchScan()
           .aggregate({}, {"sum(n_regionkey)"})
-          .filter("sum > 100::bigint")
+          .filter("sum > 100")
           .project({"1"})
           .output());
 
@@ -1309,8 +1309,8 @@ TEST_F(AggregationParserTest, havingWithoutGroupBy) {
   testSelect(
       "SELECT 1 FROM nation HAVING count(*) FILTER (WHERE n_regionkey = 1) > 0",
       matchScan()
-          .aggregate({}, {"count() FILTER (WHERE n_regionkey = 1::bigint)"})
-          .filter("count > 0::bigint")
+          .aggregate({}, {"count() FILTER (WHERE n_regionkey = 1)"})
+          .filter("count > 0")
           .project({"1"})
           .output());
 
@@ -1324,16 +1324,13 @@ TEST_F(AggregationParserTest, havingWithoutGroupBy) {
 TEST_F(AggregationParserTest, havingWithoutGroupByOrAggregate) {
   testSelect(
       "SELECT n_name FROM nation HAVING n_regionkey > 2",
-      matchScan()
-          .filter("n_regionkey > 2::bigint")
-          .project({"n_name"})
-          .output());
+      matchScan().filter("n_regionkey > 2").project({"n_name"}).output());
 
   // The predicate applies before DISTINCT.
   testSelect(
       "SELECT DISTINCT n_name FROM nation HAVING n_regionkey > 2",
       matchScan()
-          .filter("n_regionkey > 2::bigint")
+          .filter("n_regionkey > 2")
           .project({"n_name"})
           .distinct()
           .output());
@@ -1432,8 +1429,8 @@ TEST_F(AggregationParserTest, aggregateDeduplication) {
               {"sum(n_regionkey) as s1", "sum(DISTINCT n_regionkey) as s2"})
           .project({
               "n_name",
-              "s1 + 1::bigint",
-              "s2 * 2::bigint",
+              "s1 + 1",
+              "s2 * 2",
           })
           .output());
 
@@ -1447,13 +1444,13 @@ TEST_F(AggregationParserTest, aggregateDeduplication) {
           .aggregate(
               {"n_name"},
               {
-                  "sum(n_regionkey) FILTER (WHERE n_nationkey > 5::bigint) as s1",
-                  "sum(n_regionkey) FILTER (WHERE n_nationkey < 10::bigint) as s2",
+                  "sum(n_regionkey) FILTER (WHERE n_nationkey > 5) as s1",
+                  "sum(n_regionkey) FILTER (WHERE n_nationkey < 10) as s2",
               })
           .project({
               "n_name",
-              "s1 + 1::bigint",
-              "s2 * 2::bigint",
+              "s1 + 1",
+              "s2 * 2",
           })
           .output());
 
@@ -1481,11 +1478,11 @@ TEST_F(AggregationParserTest, aggregateDeduplication) {
       matchScan()
           .aggregate(
               {"n_name"},
-              {"sum(DISTINCT n_regionkey) FILTER (WHERE n_nationkey > 5::bigint)"})
+              {"sum(DISTINCT n_regionkey) FILTER (WHERE n_nationkey > 5)"})
           .project({
               "n_name",
-              "sum + 1::bigint",
-              "sum * 2::bigint",
+              "sum + 1",
+              "sum * 2",
           })
           .output());
 }
@@ -1790,7 +1787,7 @@ TEST_F(AggregationParserTest, qualifiedColumnInGroupBy) {
       matchScan("nation")
           .join(matchScan("supplier").build())
           .aggregate({"n_name"}, {"count(DISTINCT s_acctbal) as cnt"})
-          .filter("cnt > 5::bigint")
+          .filter("cnt > 5")
           .project()
           .output());
 }

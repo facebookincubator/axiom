@@ -166,6 +166,13 @@ TEST_F(PlanBuilderTest, constantFolding) {
       project("1 / 0"),
       DuckSql("cast(fail('division by zero') as bigint)").expr());
 
+  // The message is kept verbatim, braces included.
+  test::ExprMatcher::match(
+      project("cast('{a}' as integer)"),
+      DuckSql(
+          "cast(fail('Cannot cast VARCHAR ''{a}'' to INTEGER. Invalid leading character: \"\"') as integer)")
+          .expr());
+
   // TRY_CAST folds to NULL even with a fail function.
   expectConstant(
       "try_cast('a' as integer)", Variant::null(TypeKind::INTEGER), INTEGER());

@@ -614,7 +614,8 @@ TEST_F(PrestoSqlQueryRunnerTest, parseAndRunMixedStatementTypes) {
       "SELECT 42; SELECT CAST(1 AS BIGINT) AS value WHERE false; "
       "EXPLAIN (TYPE LOGICAL) SELECT 1; select 7",
       {},
-      /*context=*/nullptr);
+      /*context=*/nullptr,
+      /*queryCtx=*/nullptr);
   ASSERT_EQ(4, statements.size());
 
   auto selectResult = runner_->runUnchecked(*statements[0], {});
@@ -668,8 +669,9 @@ TEST_F(PrestoSqlQueryRunnerTest, queryKind) {
   }
 }
 
-// The connector sees the token provider execution uses: run() replaces the
-// caller's with the permission check's, and runUnchecked() keeps the caller's.
+// The connector sees the token provider execution uses: run() uses the
+// permission check's and rejects the caller's, and runUnchecked() uses the
+// caller's.
 TEST_F(PrestoSqlQueryRunnerTest, tokenProvider) {
   using filesystems::PlainUserNameTokenProvider;
   using filesystems::TokenProvider;
@@ -694,11 +696,14 @@ TEST_F(PrestoSqlQueryRunnerTest, tokenProvider) {
   const auto caller = std::make_shared<PlainUserNameTokenProvider>("caller");
   const auto granted = std::make_shared<PlainUserNameTokenProvider>("checked");
   checked = granted;
-  runner->run("SELECT a FROM t", {.tokenProvider = caller});
+  runner->run("SELECT a FROM t", {});
   checked = nullptr;
-  runner->run("SELECT a FROM t", {.tokenProvider = caller});
-  const auto statements =
-      runner->parseMultiple("SELECT a FROM t", {}, /*context=*/nullptr);
+  runner->run("SELECT a FROM t", {});
+  VELOX_ASSERT_THROW(
+      runner->run("SELECT a FROM t", {.tokenProvider = caller}),
+      "run() must not get a token provider: the permission check provides it");
+  const auto statements = runner->parseMultiple(
+      "SELECT a FROM t", {}, /*context=*/nullptr, /*queryCtx=*/nullptr);
   runner->runUnchecked(*statements[0], {.tokenProvider = caller});
 
   EXPECT_THAT(providers, ::testing::ElementsAre(granted, nullptr, caller));
@@ -735,7 +740,10 @@ TEST_F(PrestoSqlQueryRunnerTest, invalidStatementThrows) {
 TEST_F(PrestoSqlQueryRunnerTest, parseMultipleWithInvalidStatement) {
   EXPECT_THROW(
       runner_->parseMultiple(
-          "SELECT 1; INVALID; SELECT 2", {}, /*context=*/nullptr),
+          "SELECT 1; INVALID; SELECT 2",
+          {},
+          /*context=*/nullptr,
+          /*queryCtx=*/nullptr),
       std::exception);
 }
 
@@ -2008,8 +2016,7 @@ TEST_F(PrestoSqlQueryRunnerTest, logicalPlanCheck) {
   using facebook::axiom::logical_plan::LogicalPlanNode;
   using facebook::axiom::logical_plan::NodeKind;
 
-  // Rejects a plan that still names TIMESTAMP WITH TIME ZONE, which the
-  // optimizer folds away, or that writes a table.
+  // Rejects a plan that names TIMESTAMP WITH TIME ZONE or that writes a table.
   int32_t numChecks{0};
   runner_ = makeRunner(
       "plan_check",
@@ -2032,12 +2039,16 @@ TEST_F(PrestoSqlQueryRunnerTest, logicalPlanCheck) {
   }
 
   // The cast reaches the check, so the rejection makes it back to the caller.
-  // The optimized plan carries only the folded literal.
-  numChecks = 0;
+  VELOX_ASSERT_THROW(
+      run("SELECT to_unixtime(CAST(x AS TIMESTAMP WITH TIME ZONE)) "
+          "FROM (VALUES TIMESTAMP '2026-07-28 18:30:00') AS t(x)"),
+      "blocked by test check");
+
+  // The check also sees each constant expression before parsing folds it, so
+  // folding cannot remove a type the check rejects.
   VELOX_ASSERT_THROW(
       run("SELECT to_unixtime(TIMESTAMP '2026-07-28 18:30:00 Asia/Bangkok')"),
       "blocked by test check");
-  EXPECT_EQ(numChecks, 1);
 
   // A rejected CTAS leaves no target table, on the plain path and on the
   // EXPLAIN ANALYZE one, which creates the table for real. SHOW TABLES carries

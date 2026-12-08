@@ -175,7 +175,7 @@ class RelationPlanner : public AstVisitor {
     lp::PlanBuilder::Context ctx{
         defaultConnectorId,
         defaultSchema,
-        /*constantEvaluator=*/nullptr,
+        session->constantEvaluator(),
         /*hook=*/nullptr,
         std::make_shared<lp::ThrowingSqlExpressionsParser>(),
         &::facebook::velox::functions::prestosql::typeCoercer()};
@@ -183,6 +183,7 @@ class RelationPlanner : public AstVisitor {
     ctx.connectorContext = session->context();
     ctx.columnsById = true;
     ctx.equalityFunction = "eq";
+    ctx.failFunction = "fail";
     ctx.tableFunctions = session->tableFunctions();
     ctx.sqlFunctionResolver =
         makeSqlFunctionResolver(session, parseSql, ctx.coercer);
@@ -800,8 +801,7 @@ class RelationPlanner : public AstVisitor {
   }
 
   // The arguments of 'call', a call of a session's table function. A table
-  // argument is planned by 'planTable' each time the function reads it. Any
-  // other argument must be a literal.
+  // argument is planned by 'planTable' each time the function reads it.
   std::vector<lp::TableFunctionCall::Argument> toTableFunctionArguments(
       const TableFunctionInvocation& call,
       const std::function<lp::PlanBuilder(const RelationPtr&)>& planTable) {
@@ -828,19 +828,8 @@ class RelationPlanner : public AstVisitor {
         continue;
       }
 
-      const auto value = toExpr(argument->expression());
-      AXIOM_PRESTO_SEMANTIC_CHECK(
-          value.expr()->is(core::IExpr::Kind::kConstant),
-          argument->location(),
-          name.value_or(call.name()->suffix()),
-          "Table function argument must be a table or a literal: {}",
-          call.name()->fullyQualifiedName());
-      const auto* constant = value.expr()->as<core::ConstantExpr>();
       arguments.push_back(
-          {.name = std::move(name),
-           .value = std::make_shared<lp::ConstantExpr>(
-               constant->type(),
-               std::make_shared<Variant>(constant->value()))});
+          {.name = std::move(name), .value = toExpr(argument->expression())});
     }
     return arguments;
   }

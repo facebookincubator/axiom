@@ -23,6 +23,7 @@
 #include "axiom/sql/presto/tests/ExpectPrestoSqlError.h"
 #include "axiom/sql/presto/tests/PrestoParserTestBase.h"
 #include "velox/common/base/tests/GTestUtils.h"
+#include "velox/core/QueryCtx.h"
 
 namespace axiom::sql::presto::test {
 
@@ -210,12 +211,13 @@ TEST_F(PrestoParserTest, unnest) {
 TEST_F(PrestoParserTest, tableFunction) {
   connector_->addTable("e", ROW({"src", "dst"}, BIGINT()));
 
-  // Arguments bind by position or by name. The function reads its table twice.
+  // Arguments bind by position or by name, and a constant argument folds. The
+  // function reads its table twice.
   for (
       const auto* sql : {
           "SELECT * FROM TABLE(above_then_all(TABLE(SELECT src AS k FROM e), 5))",
           "SELECT * FROM TABLE(above_then_all("
-          "  threshold => 5, input => TABLE(SELECT src AS k FROM e)))",
+          "  threshold => 2 + 3, input => TABLE(SELECT src AS k FROM e)))",
       }) {
     SCOPED_TRACE(sql);
     testSelect(
@@ -224,7 +226,7 @@ TEST_F(PrestoParserTest, tableFunction) {
             .aliases({"s"})
             .project({"s AS k"})
             .project({"k"})
-            .filter("k > CAST(5 AS BIGINT)")
+            .filter("k > 5")
             .unionAll(matchScan("e")
                           .aliases({"s"})
                           .project({"s AS k"})
@@ -239,9 +241,6 @@ TEST_F(PrestoParserTest, tableFunction) {
   AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
       parseSql("SELECT * FROM TABLE(s.f(x => 1))"),
       "Qualified table function names are not supported yet");
-  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
-      parseSql("SELECT * FROM TABLE(sequence(stop => 1 + 1))"),
-      "Table function argument must be a table or a literal: sequence");
   AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
       parseSql("SELECT * FROM TABLE(row_sum(DESCRIPTOR(a)))"),
       "Descriptor arguments are not supported: row_sum");
@@ -2816,7 +2815,7 @@ TEST_F(PrestoParserTest, nestedWindowFunction) {
               R"("$row_id")",
               "sum(a) OVER (PARTITION BY b) AS w",
           })
-          .project({"w * 2::bigint"})
+          .project({"w * 2"})
           .output({"doubled"}));
 
   // Multiple nested window functions with aliases.
@@ -2831,7 +2830,7 @@ TEST_F(PrestoParserTest, nestedWindowFunction) {
               "sum(a) OVER (PARTITION BY b) AS s",
               "count() OVER () AS c",
           })
-          .project({"s + 1::bigint", "c * 2::bigint"})
+          .project({"s + 1", "c * 2"})
           .output({"s", "c"}));
 
   // Mix of top-level and nested window functions. Only the nested window
@@ -2849,7 +2848,7 @@ TEST_F(PrestoParserTest, nestedWindowFunction) {
           })
           .project({
               "row_number() OVER (ORDER BY a ASC NULLS LAST RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
-              "w * 2::bigint",
+              "w * 2",
           })
           .output({"rn", "doubled"}));
 
@@ -2863,7 +2862,7 @@ TEST_F(PrestoParserTest, nestedWindowFunction) {
               R"("$row_id")",
               "sum(a) OVER (PARTITION BY b) AS w",
           })
-          .project({"b", "w * 2::bigint"})
+          .project({"b", "w * 2"})
           .output());
 }
 

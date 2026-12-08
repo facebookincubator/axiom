@@ -64,7 +64,7 @@ TEST_F(SortParserTest, basic) {
   {
     auto matcher = matchScan("nation")
                        .aggregate({"n_regionkey"}, {"count(1)"})
-                       .project({"n_regionkey", "count * 2::bigint as x"})
+                       .project({"n_regionkey", "count * 2 as x"})
                        .sort({"x"})
                        .output({"n_regionkey", "x"});
 
@@ -81,15 +81,14 @@ TEST_F(SortParserTest, basic) {
   }
 
   {
-    auto matcher = matchScan("nation")
-                       .aggregate({"n_regionkey"}, {"count(1)"})
-                       .project(
-                           {"n_regionkey",
-                            "count * 2::bigint as doubled",
-                            "count * 3::bigint as tripled"})
-                       .sort({"tripled"})
-                       .project({"n_regionkey", "doubled"})
-                       .output({"n_regionkey", "doubled"});
+    auto matcher =
+        matchScan("nation")
+            .aggregate({"n_regionkey"}, {"count(1)"})
+            .project(
+                {"n_regionkey", "count * 2 as doubled", "count * 3 as tripled"})
+            .sort({"tripled"})
+            .project({"n_regionkey", "doubled"})
+            .output({"n_regionkey", "doubled"});
 
     testSelect(
         "SELECT n_regionkey, count(1) * 2 AS doubled "
@@ -603,7 +602,7 @@ TEST_F(SortParserTest, outputAliasInExpression) {
       "SELECT random() AS r FROM t ORDER BY r + 1",
       matchScan()
           .project({"a", "\"$row_id\"", "rand() as r"})
-          .project({"r", "r + 1::double as key"})
+          .project({"r", "r + 1.0 as key"})
           .sort({"key"})
           .project({"r"})
           .output({"r"}));
@@ -613,7 +612,7 @@ TEST_F(SortParserTest, outputAliasInExpression) {
       matchScan()
           .aggregate({"a"}, {})
           .project({"a", "rand() as r"})
-          .project({"a", "r", "r + 1::double as key"})
+          .project({"a", "r", "r + 1.0 as key"})
           .sort({"key"})
           .project({"a", "r"})
           .output({"a", "r"}));

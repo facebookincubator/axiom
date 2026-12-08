@@ -202,10 +202,8 @@ class TableFunctionArguments {
   /// Call it once per subtree of the plan that reads the argument.
   PlanBuilder table(std::string_view name) const;
 
-  /// Returns a constant argument, the call's or the default, as an expression
-  /// of its bound type: a literal, or a cast of one when the argument's type
-  /// differs, which the optimizer folds. Not NULL unless the parameter is
-  /// nullable.
+  /// Returns a constant argument, the call's or the default, as a literal of
+  /// its bound type. Not NULL unless the parameter is nullable.
   const ExprApi& constant(std::string_view name) const;
 
   /// Returns the constant argument 'name' if the signature the call bound to

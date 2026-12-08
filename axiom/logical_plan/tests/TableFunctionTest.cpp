@@ -24,6 +24,7 @@
 #include "axiom/sql/presto/tests/LogicalPlanMatcher.h"
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/connectors/ConnectorRegistry.h"
+#include "velox/core/QueryCtx.h"
 
 using namespace facebook::velox;
 
@@ -53,6 +54,8 @@ class TableFunctionTest : public testing::Test {
     context_.connectorContext = connector::makeTestContext(kConnectorId);
     context_.coercer = &TypeCoercer::defaults();
     context_.tableFunctions = registry_;
+    context_.constantEvaluator =
+        ExprResolver::makeConstantEvaluator(core::QueryCtx::create());
   }
 
   void TearDown() override {
@@ -114,7 +117,7 @@ class TableFunctionTest : public testing::Test {
 
 TEST_F(TableFunctionTest, invalidArguments) {
   const auto input = planner("t", {"b AS k", "a"});
-  const auto five = ConstantExpr::fromVariant(Variant(int64_t{5}));
+  const auto five = Lit(int64_t{5});
 
   VELOX_ASSERT_USER_THROW(
       call("missing", {}), "Table function not found: missing");
@@ -150,14 +153,28 @@ TEST_F(TableFunctionTest, invalidArguments) {
       call(
           "above_then_all",
           {{.value = input},
-           {.value =
-                ConstantExpr::fromVariant(Variant::null(TypeKind::BIGINT))}}),
+           {.value = Lit(Variant::null(TypeKind::BIGINT), BIGINT())}}),
       "Argument must not be NULL: above_then_all(threshold)");
+
+  // A constant argument must fold to a constant.
+  const auto threshold = [&](const std::string& sql) {
+    return call("above_then_all", {{.value = input}, {.value = DuckSql(sql)}});
+  };
   VELOX_ASSERT_USER_THROW(
-      call(
-          "above_then_all",
-          {{.value = input},
-           {.value = ConstantExpr::fromVariant(Variant("high"))}}),
+      threshold("k"), "Argument must not read a column: above_then_all(#2): k");
+  VELOX_ASSERT_USER_THROW(
+      threshold("cast(rand() * 10 as bigint)"),
+      "Argument must fold to a constant: above_then_all(#2)");
+  VELOX_ASSERT_USER_THROW(
+      threshold("1 / 0"),
+      "Argument must fold to a constant: above_then_all(#2): divide(1, 0)");
+  context_.failFunction = "fail";
+  VELOX_ASSERT_USER_THROW(
+      threshold("1 / 0"),
+      "Argument must fold to a constant: above_then_all(#2): CAST(fail(division by zero) AS BIGINT)");
+  context_.failFunction.clear();
+  VELOX_ASSERT_USER_THROW(
+      call("above_then_all", {{.value = input}, {.value = Lit("high")}}),
       "Arguments do not match the signature: above_then_all(input table(k bigint)");
   VELOX_ASSERT_USER_THROW(
       call(
@@ -191,8 +208,7 @@ TEST_F(TableFunctionTest, invalidArguments) {
   VELOX_ASSERT_USER_THROW(
       call(
           "above_then_all",
-          {{.value = planner("s", {"a AS k"})},
-           {.value = ConstantExpr::fromVariant(Variant(int32_t{5}))}}),
+          {{.value = planner("s", {"a AS k"})}, {.value = Lit(int32_t{5})}}),
       "Arguments do not match the signature: above_then_all(input table(k bigint)");
   context_.coercer = &TypeCoercer::defaults();
 
@@ -244,9 +260,9 @@ TEST_F(TableFunctionTest, plannerCalls) {
   EXPECT_EQ(numCalls("row_sum"), 1);
 }
 
-// A constant argument reaches the function as a literal of its own type, cast
-// to the bound type when the two differ. A default has its parameter's type, or
-// its own when that type uses a variable.
+// A constant argument, any expression that folds to a constant, reaches the
+// function as a literal of the bound type. A default has its parameter's type,
+// or its own when that type uses a variable.
 TEST_F(TableFunctionTest, constantTypes) {
   const auto expand = [](const TableFunctionArguments& arguments) {
     return arguments.newPlan()
@@ -272,8 +288,7 @@ TEST_F(TableFunctionTest, constantTypes) {
       expand);
 
   const auto decimal = [](int64_t unscaled, const TypePtr& type) {
-    return std::make_shared<ConstantExpr>(
-        type, std::make_shared<Variant>(unscaled));
+    return Lit(Variant(unscaled), type);
   };
 
   // Expects a call of 'name' with 'arguments' to project 'expected', in SQL.
@@ -297,11 +312,9 @@ TEST_F(TableFunctionTest, constantTypes) {
 
   expectConstant("scaled", {}, "1.50");
   expectConstant("scaled", {{.value = decimal(125, DECIMAL(10, 2))}}, "1.25");
-  expectConstant(
-      "scaled",
-      {{.value = decimal(15, DECIMAL(4, 1))}},
-      "CAST(1.5 AS DECIMAL(10, 2))");
+  expectConstant("scaled", {{.value = decimal(15, DECIMAL(4, 1))}}, "1.50");
   expectConstant("echo", {}, "7");
+  expectConstant("echo", {{.value = DuckSql("3 + 4")}}, "7");
 }
 
 // A table argument whose columns need a coercion is cast to its bound types,
