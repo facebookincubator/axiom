@@ -557,7 +557,6 @@ WHERE u.b > 0
 ----
 -- The same RANGE frames over an ORDER BY key the query repeats from
 -- PARTITION BY, ascending and descending.
--- error_v1: Window frame of type RANGE PRECEDING or FOLLOWING requires single sorting key in ORDER BY
 SELECT
   a,
   b,
@@ -569,7 +568,6 @@ FROM t
 -- RANGE frames with value bounds over two keys that each repeat a partition
 -- key. A NULL key frames the whole partition, and a non-NULL key frames no
 -- rows.
--- error_v1: Window frame of type RANGE PRECEDING or FOLLOWING requires single sorting key in ORDER BY
 SELECT
   a,
   b,
@@ -629,7 +627,6 @@ WHERE r <= 1
 ----
 -- GROUP BY on a column the window's input is sorted on, above a window
 -- partitioned on another column.
--- disabled_v1: wrong results
 SELECT x, count(*) AS c, max(s) AS m
 FROM (
   SELECT x, sum(x) OVER (PARTITION BY y) AS s
@@ -638,7 +635,6 @@ FROM (
 GROUP BY x
 ----
 -- Same, with an ordered aggregate.
--- disabled_v1: wrong results
 SELECT x, array_agg(s ORDER BY s) AS a
 FROM (
   SELECT x, sum(x) OVER (PARTITION BY y) AS s

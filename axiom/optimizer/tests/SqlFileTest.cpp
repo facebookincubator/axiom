@@ -93,45 +93,15 @@ TEST_F(SqlFileTest, error) {
       "SELECT missing FROM t");
   ASSERT_THAT(entries, testing::SizeIs(1));
   EXPECT_EQ(entries[0].expectedError, "Column not found");
-  // `-- error:` sets both per-optimizer fields.
-  EXPECT_EQ(entries[0].expectedErrorV1, "Column not found");
-  EXPECT_EQ(entries[0].expectedErrorV2, "Column not found");
 }
 
-TEST_F(SqlFileTest, errorPerSuite) {
-  auto entries = parseQueries(
-      "-- error_v1: v1 message\n"
-      "-- error_v2: v2 message\n"
-      "SELECT bad FROM t");
-  ASSERT_THAT(entries, testing::SizeIs(1));
-  EXPECT_EQ(entries[0].type, QueryEntry::Type::kResults);
-  EXPECT_EQ(entries[0].expectedError, "");
-  EXPECT_EQ(entries[0].expectedErrorV1, "v1 message");
-  EXPECT_EQ(entries[0].expectedErrorV2, "v2 message");
-}
-
-TEST_F(SqlFileTest, errorV1Only) {
-  auto entries = parseQueries(
-      "-- error_v1: v1 message\n"
-      "SELECT bad FROM t");
-  ASSERT_THAT(entries, testing::SizeIs(1));
-  EXPECT_EQ(entries[0].expectedErrorV1, "v1 message");
-  EXPECT_EQ(entries[0].expectedErrorV2, "");
-}
-
-TEST_F(SqlFileTest, errorAndPerSuiteAreExclusive) {
+TEST_F(SqlFileTest, duplicateError) {
   VELOX_ASSERT_THROW(
       parseQueries(
-          "-- error: both\n"
-          "-- error_v1: v1 message\n"
+          "-- error: first\n"
+          "-- error: second\n"
           "SELECT bad FROM t"),
-      "cannot be combined");
-  VELOX_ASSERT_THROW(
-      parseQueries(
-          "-- error_v2: v2 message\n"
-          "-- error: both\n"
-          "SELECT bad FROM t"),
-      "cannot be combined");
+      "duplicate -- error:");
 }
 
 TEST_F(SqlFileTest, duckdb) {
@@ -173,23 +143,17 @@ TEST_F(SqlFileTest, disabled) {
 // separator, and surrounding whitespace is not part of it.
 TEST_F(SqlFileTest, directiveValueSpacing) {
   auto entries = parseQueries(
-      "-- error_v1:v1 message\n"
-      "-- error_v2:   v2 message   \n"
+      "-- error:   message   \n"
       "-- duckdb:SELECT 1 AS x\n"
       "SELECT 1 x");
   ASSERT_THAT(entries, testing::SizeIs(1));
-  EXPECT_EQ(entries[0].expectedErrorV1, "v1 message");
-  EXPECT_EQ(entries[0].expectedErrorV2, "v2 message");
+  EXPECT_EQ(entries[0].expectedError, "message");
   EXPECT_EQ(entries[0].duckDbSql, std::optional<std::string>("SELECT 1 AS x"));
 }
 
 TEST_F(SqlFileTest, directiveRequiresValue) {
   for (const auto* annotation :
-       {"-- error:\n",
-        "-- error_v1:\n",
-        "-- error_v2:\n",
-        "-- duckdb:\n",
-        "-- session:\n"}) {
+       {"-- error:\n", "-- duckdb:\n", "-- session:\n"}) {
     SCOPED_TRACE(annotation);
     VELOX_ASSERT_THROW(
         parseQueries(annotation + std::string("SELECT 1")), "requires a");
@@ -235,75 +199,6 @@ TEST_F(SqlFileTest, session) {
           "-- session: optimizer.broadcast_size_limit = 1MB\n"
           "SELECT 1"),
       "duplicate -- session: property optimizer.broadcast_size_limit");
-}
-
-TEST_F(SqlFileTest, disabledV1) {
-  for (const auto* annotation :
-       {"-- disabled_v1: wrong results\n", "-- disabled_v1:wrong results\n"}) {
-    SCOPED_TRACE(annotation);
-    auto entries = parseQueries(annotation + std::string("SELECT 1"));
-    ASSERT_THAT(entries, testing::SizeIs(1));
-    EXPECT_EQ(entries[0].sql, "SELECT 1");
-    ASSERT_TRUE(entries[0].disabledV1Reason.has_value());
-    EXPECT_EQ(*entries[0].disabledV1Reason, "wrong results");
-  }
-}
-
-TEST_F(SqlFileTest, disabledV1RequiresReason) {
-  for (const auto* annotation :
-       {"-- disabled_v1\n", "-- disabled_v1:\n", "-- disabled_v1:   \n"}) {
-    SCOPED_TRACE(annotation);
-    VELOX_ASSERT_THROW(
-        parseQueries(annotation + std::string("SELECT 1")),
-        "requires a reason");
-  }
-}
-
-TEST_F(SqlFileTest, disabledV1Conflicts) {
-  VELOX_ASSERT_THROW(
-      parseQueries(
-          "-- disabled\n"
-          "-- disabled_v1: wrong results\n"
-          "SELECT 1"),
-      "cannot be combined");
-  VELOX_ASSERT_THROW(
-      parseQueries(
-          "-- disabled_v1: wrong results\n"
-          "-- error_v1: boom\n"
-          "SELECT 1"),
-      "cannot be combined");
-  VELOX_ASSERT_THROW(
-      parseQueries(
-          "-- error_v1: boom\n"
-          "-- disabled_v1: wrong results\n"
-          "SELECT 1"),
-      "cannot be combined");
-  VELOX_ASSERT_THROW(
-      parseQueries(
-          "-- disabled_v1: wrong results\n"
-          "-- error: boom\n"
-          "SELECT 1"),
-      "cannot be combined");
-  VELOX_ASSERT_THROW(
-      parseQueries(
-          "-- disabled_v1: wrong results\n"
-          "-- duplicate\n"
-          "-- disabled_v1: again\n"
-          "SELECT 1"),
-      "duplicate");
-}
-
-// `-- columns` compares column names against DuckDB, so it needs a run that
-// both happens and succeeds. With v1 disabled and v2 expected to fail, none
-// does.
-TEST_F(SqlFileTest, columnsWithDisabledV1AndFailingV2) {
-  VELOX_ASSERT_THROW(
-      parseQueries(
-          "-- disabled_v1: wrong results\n"
-          "-- error_v2: boom\n"
-          "-- columns\n"
-          "SELECT 1"),
-      "'-- columns' can only be used with");
 }
 
 TEST_F(SqlFileTest, trailingWhitespace) {
@@ -369,7 +264,7 @@ TEST_F(SqlFileTest, columnsWithCount) {
           "-- count 5\n"
           "-- columns\n"
           "SELECT * FROM t"),
-      "'-- columns' can only be used with 'results' or 'ordered' queries");
+      "'-- columns' can only be used with 'results' or 'ordered' queries that are expected to succeed at line 3");
 }
 
 TEST_F(SqlFileTest, columnsWithError) {
@@ -378,7 +273,7 @@ TEST_F(SqlFileTest, columnsWithError) {
           "-- error: bad\n"
           "-- columns\n"
           "SELECT * FROM t"),
-      "'-- columns' can only be used with 'results' or 'ordered' queries");
+      "'-- columns' can only be used with 'results' or 'ordered' queries that are expected to succeed at line 3");
 }
 
 TEST_F(SqlFileTest, setupBlock) {

@@ -1,13 +1,11 @@
 -- setup_file: common_setup.sql
 
 -- A reused non-deterministic binding yields equal values at both references.
--- error_v1: Non-deterministic expression reused
 SELECT x = y
 FROM (SELECT u AS x, u AS y FROM (SELECT cast(uuid() AS varchar) AS u FROM t))
 ----
 -- A reused complex-typed non-deterministic source read through subfields; the
 -- two references never diverge.
--- error_v1: Non-deterministic expression reused
 -- count 0
 SELECT x
 FROM (SELECT s[1] AS x, s[1] AS y FROM (SELECT shuffle(sequence(1, 5)) AS s FROM t))
@@ -16,21 +14,18 @@ WHERE x <> y
 -- A non-deterministic source reused across a filter and a projection observes
 -- the same single draw: a value that passed the r > 0.5 filter is never <= 0.5
 -- in the projection.
--- error_v1: Non-deterministic expression reused
 -- count 0
 SELECT o
 FROM (SELECT r AS o FROM (SELECT random() AS r FROM t) WHERE r > 0.5)
 WHERE o <= 0.5
 ----
 -- A reused complex source read once as a whole value and once via a subfield.
--- error_v1: Non-deterministic expression reused
 -- count 0
 SELECT x
 FROM (SELECT s AS x, s[1] AS y FROM (SELECT shuffle(sequence(1, 5)) AS s FROM t))
 WHERE x[1] <> y
 ----
 -- A reused lambda result.
--- error_v1: Non-deterministic expression reused
 -- count 0
 SELECT x
 FROM (
@@ -40,7 +35,6 @@ WHERE x <> y
 ----
 -- Reuse of a name bound to a struct field read out of a non-deterministic
 -- source.
--- error_v1: Non-deterministic expression reused
 -- count 0
 SELECT x
 FROM (
@@ -49,7 +43,6 @@ FROM (
 WHERE x <> y
 ----
 -- Nested non-deterministic subscript over a non-deterministic call.
--- error_v1: Non-deterministic expression reused
 -- count 0
 SELECT x
 FROM (SELECT s[1] AS x, s[1] AS y FROM (SELECT shuffle(array[sequence(1, 5)])[1] AS s FROM t))
@@ -57,7 +50,6 @@ WHERE x <> y
 ----
 -- Reading two subfields of a struct with a non-deterministic field returns the
 -- deterministic subfield and an in-range draw.
--- error_v1: Non-deterministic expression reused
 -- count 0
 SELECT p
 FROM (
@@ -66,7 +58,6 @@ FROM (
 WHERE p <> a OR q < 0 OR q >= 1
 ----
 -- An aliased non-deterministic subscript index reads a valid array element.
--- error_v1: Non-deterministic expression reused
 -- count 0
 SELECT u
 FROM (
@@ -111,7 +102,6 @@ SELECT count(*) FROM t t1 JOIN t t2 ON t1.a = t2.a WHERE t1.a > -1 * random()
 ----
 -- A simple CASE evaluates its operand once per row: random(3) is 0, 1 or 2, so
 -- a CASE that lists all three values never returns NULL.
--- error_v1: Non-deterministic expression reused
 -- count 0
 SELECT c
 FROM (
