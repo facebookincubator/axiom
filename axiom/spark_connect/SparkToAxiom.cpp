@@ -569,9 +569,9 @@ void SparkToAxiom::visitExtension(
             label);
         arguments.push_back({
             .name = std::move(name),
-            .value = std::make_shared<lp::ConstantExpr>(
-                SparkTypes::toVeloxType(literal),
-                SparkTypes::toVariant(literal)),
+            .value = lp::Lit(
+                *SparkTypes::toVariant(literal),
+                SparkTypes::toVeloxType(literal)),
         });
         break;
       }

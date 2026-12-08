@@ -297,8 +297,8 @@ class PrestoSqlQueryRunner {
 
     /// Token provider for authenticated file system access, which connectors
     /// also get through ConnectorSession::tokenProvider(). Used by
-    /// runUnchecked() as-is. run() replaces it with the result of the
-    /// permission check callback.
+    /// runUnchecked(). Must be null for run(), which gets the provider from
+    /// the permission check callback.
     std::shared_ptr<facebook::velox::filesystems::TokenProvider> tokenProvider;
 
     /// Override for session start time (milliseconds since epoch). If not
@@ -490,22 +490,27 @@ class PrestoSqlQueryRunner {
   /// Parses SQL text containing one or more semicolon-separated statements.
   /// @param sql SQL text to parse.
   /// @param context The query's connector context, so the parser's sessions
-  /// are the ones the rest of the query uses. A null value makes a context for
-  /// the parse alone.
+  /// are the ones the rest of the query uses, or null for one of the parse's
+  /// own.
+  /// @param queryCtx The query's QueryCtx, which folds constant expressions,
+  /// or null to leave them unfolded.
   /// @return Vector of parsed statements.
   std::vector<presto::SqlStatementPtr> parseMultiple(
       std::string_view sql,
       const RunOptions& options,
-      const facebook::axiom::connector::ConnectorContextPtr& context);
+      const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx);
 
   /// Parses SQL text containing one statement.
   /// @param context See parseMultiple().
+  /// @param queryCtx See parseMultiple().
   /// @return Parsed statement.
   /// @throw VeloxUserError if the SQL text contains multiple statements.
   presto::SqlStatementPtr parseSingle(
       std::string_view sql,
       const RunOptions& options,
-      const facebook::axiom::connector::ConnectorContextPtr& context);
+      const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx);
 
   /// Generates DOT representation of the logical plan for a single SELECT
   /// statement. The output can be rendered using Graphviz:
@@ -663,6 +668,7 @@ class PrestoSqlQueryRunner {
       const facebook::axiom::ExplainOptions& explainOptions,
       const RunOptions& options,
       const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx,
       QueryTiming& timing,
       std::shared_ptr<facebook::axiom::connector::SchemaResolver>
           schemaResolver = nullptr,
@@ -675,6 +681,7 @@ class PrestoSqlQueryRunner {
       const facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
       const RunOptions& options,
       const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx,
       QueryTiming& timing,
       std::shared_ptr<facebook::axiom::connector::SchemaResolver>
           schemaResolver);
@@ -686,6 +693,7 @@ class PrestoSqlQueryRunner {
       const facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
       const RunOptions& options,
       const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx,
       QueryTiming& timing,
       std::shared_ptr<facebook::axiom::connector::SchemaResolver>
           schemaResolver,
@@ -697,11 +705,16 @@ class PrestoSqlQueryRunner {
   std::vector<facebook::velox::RowVectorPtr> runShowStatsForQuery(
       const presto::SqlStatement& sqlStatement,
       const RunOptions& options,
-      const facebook::axiom::connector::ConnectorContextPtr& context);
+      const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx);
 
-  // Parses SQL and returns the logical plan.
+  // Parses SQL and returns the logical plan. See parseMultiple() for
+  // 'context' and 'queryCtx'.
   facebook::axiom::logical_plan::LogicalPlanNodePtr toLogicalPlan(
-      std::string_view sql);
+      std::string_view sql,
+      const RunOptions& options,
+      const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx);
 
   // Optimizes provided logical plan.
   // @param checkDerivedTable Optional lambda to call after to-graph stage of
@@ -750,6 +763,7 @@ class PrestoSqlQueryRunner {
       const presto::SqlStatement& statement,
       const RunOptions& options,
       const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx,
       QueryTiming& timing,
       std::string& planString);
 
@@ -759,6 +773,7 @@ class PrestoSqlQueryRunner {
       std::string_view queryId,
       const RunOptions& options,
       const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx,
       QueryTiming& timing);
 
   // Executes a CTAS, INSERT, or SELECT statement and yields its result batches.
@@ -767,6 +782,7 @@ class PrestoSqlQueryRunner {
       std::string_view queryId,
       const RunOptions& options,
       const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx,
       QueryTiming& timing,
       std::string& planString);
 
@@ -779,6 +795,7 @@ class PrestoSqlQueryRunner {
       std::string_view queryId,
       const RunOptions& options,
       const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx,
       QueryTiming& timing,
       std::string& planString,
       bool analyze,
@@ -794,6 +811,7 @@ class PrestoSqlQueryRunner {
       const presto::SqlStatement& statement,
       const RunOptions& options,
       const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx,
       QueryTiming& timing,
       std::string& planString);
 
@@ -803,6 +821,7 @@ class PrestoSqlQueryRunner {
       const presto::ShowSessionStatement& statement,
       const RunOptions& options,
       const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx,
       QueryTiming& timing,
       std::string& planString);
 
@@ -815,6 +834,7 @@ class PrestoSqlQueryRunner {
       const facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
       const RunOptions& options,
       const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx,
       QueryTiming& timing,
       std::string& planString,
       std::shared_ptr<facebook::axiom::connector::SchemaResolver>

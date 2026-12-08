@@ -57,8 +57,11 @@ class ExprResolver {
 
   /// Evaluates 'expr', which reads no columns and calls only deterministic
   /// functions, to a value of its type. Returns a user error status if the
-  /// evaluation raises a user error, e.g. a division by zero. Other errors
-  /// propagate.
+  /// evaluation raises a user error, e.g. a division by zero; the resolver may
+  /// replace the expression with a call to its fail function then. May also
+  /// throw to reject 'expr', e.g. because it uses a function the application
+  /// does not allow. The exception propagates out of planning; callers must not
+  /// catch and ignore it.
   using ConstantEvaluator = std::function<velox::Expected<velox::Variant>(
       const velox::core::TypedExprPtr& expr)>;
 
@@ -66,6 +69,15 @@ class ExprResolver {
   /// memory from a child of its pool.
   static ConstantEvaluator makeConstantEvaluator(
       std::shared_ptr<velox::core::QueryCtx> queryCtx);
+
+  /// Returns 'evaluator' with 'check' run first on a plan of each expression it
+  /// evaluates: the expression projected over an empty VALUES. 'check' rejects
+  /// the expression by throwing, as it rejects a plan. Lets an application that
+  /// checks plans for features it does not allow check constant expressions
+  /// too, before folding removes them from the plan.
+  static ConstantEvaluator withPlanCheck(
+      ConstantEvaluator evaluator,
+      std::function<void(const LogicalPlanNode&)> check);
 
   /// Wraps a resolved SQL-function body so a null in any argument yields null
   /// without evaluating the body. Receives the resolved body (already coerced
@@ -149,6 +161,10 @@ class ExprResolver {
   ExprPtr resolveScalarTypes(
       const velox::core::ExprPtr& expr,
       const InputNameResolver& inputNameResolver) const;
+
+  /// Returns 'input' cast to 'type', an implicit coercion. Folds the cast of a
+  /// constant with the constant evaluator, if there is one.
+  ExprPtr coerce(const ExprPtr& input, const velox::TypePtr& type) const;
 
   /// Returns 'predicate' if it is boolean, and otherwise 'predicate' coerced to
   /// boolean. A predicate that cannot be coerced to boolean is a user error.

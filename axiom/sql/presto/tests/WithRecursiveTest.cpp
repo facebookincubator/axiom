@@ -780,7 +780,7 @@ TEST_F(WithRecursiveTest, shadowedByInnerWith) {
       SELECT x FROM r
     ) t
   )",
-      matchValues().project({"99::bigint"}).project().output({"x"}));
+      matchValues().project({lp::Lit(int64_t{99})}).project().output({"x"}));
 }
 
 // An inner WITH binding inside the recursive step body shadows the outer

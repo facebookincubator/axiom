@@ -22,6 +22,7 @@
 
 #include "axiom/logical_plan/ExprApi.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
+#include "velox/core/Expressions.h"
 #include "velox/core/QueryCtx.h"
 #include "velox/exec/Aggregate.h"
 #include "velox/exec/AggregateFunctionRegistry.h"
@@ -72,15 +73,15 @@ std::string toString(
 
 void applyCoercions(
     std::vector<ExprPtr>& inputs,
-    const std::vector<velox::TypePtr>& coercions) {
+    const std::vector<velox::TypePtr>& coercions,
+    const ExprResolver& resolver) {
   if (coercions.empty()) {
     return;
   }
 
   for (auto i = 0; i < inputs.size(); ++i) {
-    if (const auto& coersion = coercions.at(i)) {
-      inputs[i] = std::make_shared<SpecialFormExpr>(
-          coersion, SpecialForm::kCast, inputs[i]);
+    if (const auto& coercion = coercions.at(i)) {
+      inputs[i] = resolver.coerce(inputs[i], coercion);
     }
   }
 }
@@ -191,7 +192,8 @@ std::vector<velox::TypePtr> toTypes(const std::vector<ExprPtr>& exprs) {
 velox::TypePtr resolveScalarFunction(
     const std::string& name,
     std::vector<ExprPtr>& args,
-    const velox::TypeCoercer* coercer) {
+    const velox::TypeCoercer* coercer,
+    const ExprResolver& resolver) {
   const auto argTypes = toTypes(args);
 
   std::vector<velox::TypePtr> coercions;
@@ -216,7 +218,7 @@ velox::TypePtr resolveScalarFunction(
     throwCannotResolveScalarFunction(name, argTypes);
   }
 
-  applyCoercions(args, coercions);
+  applyCoercions(args, coercions, resolver);
 
   if (hasFunctionCoercion) {
     return nullptr;
@@ -229,13 +231,14 @@ ExprPtr resolveSpecialFormWithCoercions(
     SpecialForm form,
     const std::string& name,
     std::vector<ExprPtr>& inputs,
-    const velox::TypeCoercer& coercer) {
+    const velox::TypeCoercer& coercer,
+    const ExprResolver& resolver) {
   std::vector<velox::TypePtr> coercions;
   auto returnType = resolveCallableSpecialFormWithCoercions(
       name, toTypes(inputs), coercions, coercer);
   VELOX_CHECK_NOT_NULL(returnType);
 
-  applyCoercions(inputs, coercions);
+  applyCoercions(inputs, coercions, resolver);
   return std::make_shared<SpecialFormExpr>(returnType, form, inputs);
 }
 
@@ -335,9 +338,8 @@ ExprPtr resolveDereference(const std::vector<ExprPtr>& resolvedInputs) {
 // least common super type.
 ExprPtr resolveIn(
     std::vector<ExprPtr>& resolvedInputs,
-    const std::shared_ptr<velox::core::PlanNodeIdGenerator>&
-        planNodeIdGenerator,
-    const velox::TypeCoercer* coercer) {
+    const velox::TypeCoercer* coercer,
+    const ExprResolver& resolver) {
   if (coercer != nullptr) {
     VELOX_USER_CHECK_GE(
         resolvedInputs.size(), 2, "IN must have at least two inputs");
@@ -358,7 +360,7 @@ ExprPtr resolveIn(
 
     for (auto& input : resolvedInputs) {
       if (!input->type()->equivalent(*type)) {
-        input = applyCoercion(input, type, planNodeIdGenerator);
+        input = resolver.coerce(input, type);
       }
     }
   }
@@ -406,9 +408,8 @@ ExprPtr resolveNullIf(
 ExprPtr tryResolveSpecialForm(
     const std::string& name,
     std::vector<ExprPtr>& resolvedInputs,
-    const std::shared_ptr<velox::core::PlanNodeIdGenerator>&
-        planNodeIdGenerator,
-    const velox::TypeCoercer* coercer) {
+    const velox::TypeCoercer* coercer,
+    const ExprResolver& resolver) {
   if (name == velox::expression::kAnd || name == velox::expression::kOr) {
     const bool isAnd = (name == velox::expression::kAnd);
     const auto form = isAnd ? SpecialForm::kAnd : SpecialForm::kOr;
@@ -418,7 +419,8 @@ ExprPtr tryResolveSpecialForm(
           form,
           isAnd ? velox::expression::kAnd : velox::expression::kOr,
           resolvedInputs,
-          *coercer);
+          *coercer,
+          resolver);
     }
 
     return std::make_shared<SpecialFormExpr>(
@@ -444,7 +446,8 @@ ExprPtr tryResolveSpecialForm(
           SpecialForm::kCoalesce,
           velox::expression::kCoalesce,
           resolvedInputs,
-          *coercer);
+          *coercer,
+          resolver);
     }
 
     return std::make_shared<SpecialFormExpr>(
@@ -460,7 +463,11 @@ ExprPtr tryResolveSpecialForm(
 
     if (coercer != nullptr) {
       return resolveSpecialFormWithCoercions(
-          SpecialForm::kIf, velox::expression::kIf, resolvedInputs, *coercer);
+          SpecialForm::kIf,
+          velox::expression::kIf,
+          resolvedInputs,
+          *coercer,
+          resolver);
     }
 
     return std::make_shared<SpecialFormExpr>(
@@ -473,7 +480,8 @@ ExprPtr tryResolveSpecialForm(
           SpecialForm::kSwitch,
           velox::expression::kSwitch,
           resolvedInputs,
-          *coercer);
+          *coercer,
+          resolver);
     }
     return std::make_shared<SpecialFormExpr>(
         resolvedInputs.at(1)->type(), SpecialForm::kSwitch, resolvedInputs);
@@ -485,7 +493,8 @@ ExprPtr tryResolveSpecialForm(
           SpecialForm::kCase,
           velox::expression::kCase,
           resolvedInputs,
-          *coercer);
+          *coercer,
+          resolver);
     }
     return std::make_shared<SpecialFormExpr>(
         resolvedInputs.at(2)->type(), SpecialForm::kCase, resolvedInputs);
@@ -496,7 +505,7 @@ ExprPtr tryResolveSpecialForm(
   }
 
   if (name == velox::expression::kIn) {
-    return resolveIn(resolvedInputs, planNodeIdGenerator, coercer);
+    return resolveIn(resolvedInputs, coercer, resolver);
   }
 
   if (name == "exists") {
@@ -728,7 +737,7 @@ ExprPtr ExprResolver::tryResolveCallWithLambdas(
 
   const auto name = velox::exec::sanitizeName(callExpr->name());
 
-  auto returnType = resolveScalarFunction(name, children, coercer_);
+  auto returnType = resolveScalarFunction(name, children, coercer_, *this);
   if (returnType == nullptr) {
     VELOX_CHECK_NOT_NULL(coercer_);
     if (!resolveLambdaArguments(
@@ -736,7 +745,8 @@ ExprPtr ExprResolver::tryResolveCallWithLambdas(
       return nullptr;
     }
 
-    returnType = resolveScalarFunction(name, children, /*coercer=*/nullptr);
+    returnType =
+        resolveScalarFunction(name, children, /*coercer=*/nullptr, *this);
     VELOX_CHECK_NOT_NULL(returnType);
   }
 
@@ -757,13 +767,68 @@ ExprResolver::ConstantEvaluator ExprResolver::makeConstantEvaluator(
       vector = velox::exec::tryEvaluateConstantExpression(
           expr, pool.get(), queryCtx, /*suppressEvaluationFailures=*/false);
     } catch (const velox::VeloxUserError& e) {
-      return folly::makeUnexpected(velox::Status::UserError(e.message()));
+      return folly::makeUnexpected(velox::Status::UserError("{}", e.message()));
     }
     VELOX_CHECK_NOT_NULL(
         vector,
         "Constant evaluation must receive a constant, deterministic expression: {}",
         expr->toString());
     return vector->variantAt(0);
+  };
+}
+
+namespace {
+// Returns 'expr', a constant expression the resolver folds, as a logical
+// expression: a call or a cast whose inputs are calls, casts or constants.
+ExprPtr toLogicalExpr(const velox::core::TypedExprPtr& expr) {
+  std::vector<ExprPtr> inputs;
+  inputs.reserve(expr->inputs().size());
+  for (const auto& input : expr->inputs()) {
+    inputs.push_back(toLogicalExpr(input));
+  }
+  if (expr->isConstantKind()) {
+    const auto* constant = expr->asUnchecked<velox::core::ConstantTypedExpr>();
+    VELOX_CHECK(
+        !constant->hasValueVector(),
+        "Constant to fold must hold a value: {}",
+        expr->toString());
+    return std::make_shared<ConstantExpr>(
+        expr->type(), std::make_shared<velox::Variant>(constant->value()));
+  }
+  if (expr->isCastKind()) {
+    return std::make_shared<SpecialFormExpr>(
+        expr->type(),
+        expr->asUnchecked<velox::core::CastTypedExpr>()->isTryCast()
+            ? SpecialForm::kTryCast
+            : SpecialForm::kCast,
+        std::move(inputs));
+  }
+  VELOX_CHECK(
+      expr->isCallKind(),
+      "Expression to fold must be a call, a cast or a constant: {}",
+      expr->toString());
+  return std::make_shared<CallExpr>(
+      expr->type(),
+      expr->asUnchecked<velox::core::CallTypedExpr>()->name(),
+      std::move(inputs));
+}
+} // namespace
+
+ExprResolver::ConstantEvaluator ExprResolver::withPlanCheck(
+    ConstantEvaluator evaluator,
+    std::function<void(const LogicalPlanNode&)> check) {
+  VELOX_CHECK_NOT_NULL(evaluator);
+  VELOX_CHECK_NOT_NULL(check);
+  return [evaluator = std::move(evaluator),
+          check = std::move(check)](const velox::core::TypedExprPtr& expr) {
+    const ProjectNode plan(
+        "0",
+        std::make_shared<ValuesNode>(
+            "1", velox::ROW({}), ValuesNode::Variants{}),
+        {"expr"},
+        {toLogicalExpr(expr)});
+    check(plan);
+    return evaluator(expr);
   };
 }
 
@@ -830,7 +895,9 @@ ExprPtr ExprResolver::tryFoldSpecialForm(
     std::vector<velox::Variant> arrayElements;
     arrayElements.reserve(inputs.size() - 1);
     for (size_t i = 1; i < inputs.size(); i++) {
-      VELOX_USER_CHECK(inputs.at(i)->isConstant());
+      if (!inputs.at(i)->isConstant()) {
+        return nullptr;
+      }
       arrayElements.push_back(*inputs.at(i)->as<ConstantExpr>()->value());
     }
 
@@ -896,7 +963,7 @@ ExprPtr ExprResolver::tryResolveConstantIn(
   if (type != nullptr && type->kind() != velox::TypeKind::UNKNOWN) {
     if (auto array = tryMakeLiteralArray(literals, type)) {
       if (!value->type()->equivalent(*type)) {
-        value = applyCoercion(value, type, planNodeIdGenerator_);
+        value = coerce(value, type);
       }
       ExprPtr values = makeConstantExpr(velox::ARRAY(type), std::move(*array));
       if (value->isConstant()) {
@@ -916,7 +983,7 @@ ExprPtr ExprResolver::tryResolveConstantIn(
   // A conversion that changes a value, or a type error: IN with one input per
   // literal coerces each one, or reports the error.
   auto inputs = listInputs();
-  auto in = resolveIn(inputs, planNodeIdGenerator_, coercer_);
+  auto in = resolveIn(inputs, coercer_, *this);
   if (auto folded = tryFoldSpecialForm("in", inputs)) {
     return folded;
   }
@@ -1029,8 +1096,7 @@ ExprPtr ExprResolver::resolveSqlFunction(
   for (size_t i = 0; i < inputs.size(); ++i) {
     auto arg = inputs[i]->type()->equivalent(*resolved->argumentTypes[i])
         ? inputs[i]
-        : std::make_shared<SpecialFormExpr>(
-              resolved->argumentTypes[i], SpecialForm::kCast, inputs[i]);
+        : coerce(inputs[i], resolved->argumentTypes[i]);
     VELOX_USER_CHECK(
         bindings.emplace(resolved->argumentNames[i], arg).second,
         "Duplicate argument name in SQL function: {}: {}",
@@ -1087,8 +1153,7 @@ ExprPtr ExprResolver::resolveSqlFunction(
         body->type()->toString(),
         resolved->returnType->toString(),
         name);
-    body = std::make_shared<SpecialFormExpr>(
-        resolved->returnType, SpecialForm::kCast, body);
+    body = coerce(body, resolved->returnType);
   }
 
   // TODO: Skip the wrapper when the resolved body already propagates nulls from
@@ -1193,8 +1258,8 @@ ExprPtr ExprResolver::resolveScalarTypes(
       }
     }
 
-    if (auto specialForm = tryResolveSpecialForm(
-            name, inputs, planNodeIdGenerator_, coercer_)) {
+    if (auto specialForm =
+            tryResolveSpecialForm(name, inputs, coercer_, *this)) {
       if (auto folded = tryFoldSpecialForm(name, inputs)) {
         return folded;
       }
@@ -1205,7 +1270,7 @@ ExprPtr ExprResolver::resolveScalarTypes(
       return inlined;
     }
 
-    auto type = resolveScalarFunction(name, inputs, coercer_);
+    auto type = resolveScalarFunction(name, inputs, coercer_, *this);
     VELOX_CHECK_NOT_NULL(type);
 
     auto folded = tryFoldCall(type, name, inputs);
@@ -1320,7 +1385,7 @@ ExprResolver::ResolvedCall ExprResolver::resolveCallTypes(
       }
     }
   }
-  applyCoercions(inputs, coercions);
+  applyCoercions(inputs, coercions, *this);
 
   if (reResolveLambdas) {
     VELOX_CHECK(
@@ -1380,6 +1445,14 @@ AggregateExprPtr ExprResolver::resolveSpecialFormAgg(
       expr.specialAggregateKind(), std::move(inputs), expr.allowFallback());
 }
 
+ExprPtr ExprResolver::coerce(const ExprPtr& input, const velox::TypePtr& type)
+    const {
+  if (auto folded = tryFoldCast(type, input, /*isTryCast=*/false)) {
+    return folded;
+  }
+  return applyCoercion(input, type, planNodeIdGenerator_);
+}
+
 ExprPtr ExprResolver::coerceToBoolean(
     const ExprPtr& predicate,
     std::string_view label) const {
@@ -1395,7 +1468,7 @@ ExprPtr ExprResolver::coerceToBoolean(
       label,
       predicate->type()->toString());
 
-  return applyCoercion(predicate, velox::BOOLEAN(), planNodeIdGenerator_);
+  return coerce(predicate, velox::BOOLEAN());
 }
 
 AggregateExprPtr ExprResolver::resolveAggregateTypes(

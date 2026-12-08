@@ -270,7 +270,7 @@ TEST_F(ColumnFilteringTest, selectColumnsInExpression) {
   testSelect(
       "SELECT COLUMNS('.*key') + 1 FROM nation",
       matchScan("nation")
-          .project({"n_nationkey + 1::bigint", "n_regionkey + 1::bigint"})
+          .project({"n_nationkey + 1", "n_regionkey + 1"})
           .output());
 
   // The pseudo-function is recognized whatever capitalization it is written
@@ -278,14 +278,14 @@ TEST_F(ColumnFilteringTest, selectColumnsInExpression) {
   testSelect(
       "SELECT columns('.*key') + 1 FROM nation",
       matchScan("nation")
-          .project({"n_nationkey + 1::bigint", "n_regionkey + 1::bigint"})
+          .project({"n_nationkey + 1", "n_regionkey + 1"})
           .output());
 
   // Alias applies to all expanded columns.
   testSelect(
       "SELECT COLUMNS('.*key') + 1 AS x FROM nation",
       matchScan("nation")
-          .project({"n_nationkey + 1::bigint", "n_regionkey + 1::bigint"})
+          .project({"n_nationkey + 1", "n_regionkey + 1"})
           .output({"x", "x"}));
 
   // Cast over matched columns.
@@ -363,9 +363,7 @@ TEST_F(ColumnFilteringTest, columnsInGroupBy) {
       "GROUP BY COLUMNS('.*key') + 1",
       matchScan("nation")
           .aggregate(
-              {"plus(n_nationkey, CAST(1 AS BIGINT))",
-               "plus(n_regionkey, CAST(1 AS BIGINT))"},
-              {"count()"})
+              {"plus(n_nationkey, 1)", "plus(n_regionkey, 1)"}, {"count()"})
           .output());
 
   // No columns match in GROUP BY.
@@ -426,7 +424,7 @@ TEST_F(ColumnFilteringTest, columnsInWhere) {
   testSelect(
       "SELECT * FROM nation WHERE COLUMNS('.*key') > 0",
       matchScan("nation")
-          .filter("n_nationkey > 0::bigint AND n_regionkey > 0::bigint")
+          .filter("n_nationkey > 0 AND n_regionkey > 0")
           .project()
           .output({"n_nationkey", "n_name", "n_regionkey", "n_comment"}));
 
@@ -434,7 +432,7 @@ TEST_F(ColumnFilteringTest, columnsInWhere) {
   testSelect(
       "SELECT * FROM nation WHERE COLUMNS('n_nationkey') > 0",
       matchScan("nation")
-          .filter("n_nationkey > 0::bigint")
+          .filter("n_nationkey > 0")
           .project()
           .output({"n_nationkey", "n_name", "n_regionkey", "n_comment"}));
 
@@ -443,8 +441,8 @@ TEST_F(ColumnFilteringTest, columnsInWhere) {
       "SELECT * FROM nation WHERE COLUMNS('.*key') + 1 > 10",
       matchScan("nation")
           .filter(
-              "n_nationkey + 1::bigint > 10::bigint AND "
-              "n_regionkey + 1::bigint > 10::bigint")
+              "n_nationkey + 1 > 10 AND "
+              "n_regionkey + 1 > 10")
           .project()
           .output({"n_nationkey", "n_name", "n_regionkey", "n_comment"}));
 

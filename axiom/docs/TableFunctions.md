@@ -94,10 +94,9 @@ The expander reads the bound arguments through TableFunctionArguments:
 - `table(name)` returns a new plan of a table argument, with exactly its
   parameter's columns, coerced to their bound types. Call it once for each
   place the plan reads the argument.
-- `constant(name)` returns a constant, the call's or the default, as an
-  expression of its bound type: a literal, or a cast of one, which the
-  optimizer folds. A default has its parameter's type, or its own when that
-  type uses a variable.
+- `constant(name)` returns a constant, the call's or the default, as a
+  literal of its bound type. A default has its parameter's type, or its own
+  when that type uses a variable.
 - `newPlan()` starts a plan from something other than a table argument, such
   as a Values node.
 - `has(name)` tells which signature the call bound to, for a function with
@@ -146,20 +145,22 @@ auto plan =
         .tableFunction(
             {.name = "sequence",
              .arguments = {
-                 {.value = ConstantExpr::fromVariant(Variant(int64_t{1}))},
-                 {.name = "stop",
-                  .value = ConstantExpr::fromVariant(Variant(int64_t{10}))},
+                 {.value = Lit(int64_t{1})},
+                 {.name = "stop", .value = Lit(int64_t{10})},
              }})
         .build();
 ```
 
-An argument is positional or named, and holds a table planner or a typed
-constant. A table planner plans the argument each time it is called, because each read
-needs a subtree of its own. Its plan may resolve columns by name or by ID.
+An argument is positional or named, and holds a table planner or a constant
+expression. A table planner plans the argument each time it is called, because
+each read needs a subtree of its own. Its plan may resolve columns by name or by
+ID. PlanBuilder folds a constant expression to a literal with
+`Context::constantEvaluator`, which a call requires. An expression that reads a
+column, or that does not fold, fails the call.
 
 The Presto parser calls the functions of its ParserSession's registry. A
 `TABLE(t)` or `TABLE(query)` argument becomes a table argument. Any other
-argument must be a literal. SHOW FUNCTIONS lists the registry's functions, with
+argument is a constant expression, such as `2 + 3`. SHOW FUNCTIONS lists the registry's functions, with
 the type `table`, one row per signature.
 
 A PySpark client calls the functions a Collagen server registers in
@@ -187,6 +188,5 @@ SparkToAxiom translates into a TableFunctionCall for PlanBuilder.
   rows.
 - **DESCRIPTOR arguments**: a call with one fails with "Descriptor arguments
   are not supported".
-- **Constant expressions as arguments**: the Presto parser takes literals
-  only, and fails on other expressions with "Table function argument must be a
-  table or a literal". The PySpark client takes Python values only.
+- **Constant expressions from PySpark**: the PySpark client takes Python
+  values only.

@@ -897,8 +897,12 @@ PrestoSqlQueryRunner::co_run(std::string sql, RunOptions options) {
   auto initialRunOptions = std::move(options);
   initialRunOptions.queryId =
       initialRunOptions.queryId.value_or(queryIdGenerator_());
+  VELOX_CHECK_NULL(
+      initialRunOptions.tokenProvider,
+      "run() must not get a token provider: the permission check provides it");
   const auto context =
       makeConnectorContext(*initialRunOptions.queryId, initialRunOptions);
+  const auto queryCtx = newQuery(initialRunOptions);
   const auto& catalog =
       initialRunOptions.defaultConnectorId.value_or(defaultConnectorId_);
   const auto& schema = initialRunOptions.defaultSchema.value_or(defaultSchema_);
@@ -927,7 +931,7 @@ PrestoSqlQueryRunner::co_run(std::string sql, RunOptions options) {
     presto::SqlStatementPtr statement;
     {
       velox::MicrosecondTimer parseTimer(&completionInfo.timing.parse);
-      statement = parseSingle(sql, runOptions, context);
+      statement = parseSingle(sql, runOptions, context, queryCtx);
     }
     completionInfo.startInfo.queryType = statement->kind();
     completionInfo.referencedTables = statement->referencedTables();
@@ -942,6 +946,9 @@ PrestoSqlQueryRunner::co_run(std::string sql, RunOptions options) {
         completionInfo,
         statement->views(),
         statement->referencedTables());
+    if (runOptions.tokenProvider != nullptr) {
+      queryCtx->setTokenProvider(runOptions.tokenProvider);
+    }
     cliWriter->addTiming(
         facebook::axiom::ComponentMetrics::kPermissionCheckWallNanos,
         std::chrono::microseconds(completionInfo.timing.checkPermission));
@@ -952,6 +959,7 @@ PrestoSqlQueryRunner::co_run(std::string sql, RunOptions options) {
             *statement,
             runOptions,
             context,
+            queryCtx,
             completionInfo.timing,
             completionInfo.planString));
     while (auto chunk = co_await generator.next()) {
@@ -985,21 +993,24 @@ PrestoSqlQueryRunner::co_run(std::string sql, RunOptions options) {
 }
 
 std::string PrestoSqlQueryRunner::toLogicalPlanDot(std::string_view sql) {
+  const RunOptions options;
+  const auto queryCtx = newQuery(options);
+  const auto context = makeConnectorContext(queryCtx->queryId(), options);
   return application::Explain::logical(
-      *toLogicalPlan(sql), ExplainOptions::Format::kGraphviz);
+      *toLogicalPlan(sql, options, context, queryCtx),
+      ExplainOptions::Format::kGraphviz);
 }
 
 std::string PrestoSqlQueryRunner::toMultiFragmentPlanDot(
     std::string_view sql,
     int32_t numWorkers,
     int32_t numDrivers) {
-  const auto logicalPlan = toLogicalPlan(sql);
-
   RunOptions options;
   options.numWorkers = numWorkers;
   options.numDrivers = numDrivers;
   auto queryCtx = newQuery(options);
   const auto context = makeConnectorContext(queryCtx->queryId(), options);
+  const auto logicalPlan = toLogicalPlan(sql, options, context, queryCtx);
   auto planAndStats = optimize(logicalPlan, queryCtx, options, context);
   VELOX_CHECK_NOT_NULL(planAndStats.plan);
 
@@ -1010,9 +1021,11 @@ std::string PrestoSqlQueryRunner::toMultiFragmentPlanDot(
 }
 
 logical_plan::LogicalPlanNodePtr PrestoSqlQueryRunner::toLogicalPlan(
-    std::string_view sql) {
-  RunOptions options;
-  auto statements = parseMultiple(sql, options, /*context=*/nullptr);
+    std::string_view sql,
+    const RunOptions& options,
+    const connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx) {
+  auto statements = parseMultiple(sql, options, context, queryCtx);
   VELOX_CHECK_EQ(statements.size(), 1, "Expected a single SELECT statement.");
 
   auto statement = statements[0];
@@ -1036,21 +1049,36 @@ std::vector<std::string_view> PrestoSqlQueryRunner::splitStatements(
 std::vector<presto::SqlStatementPtr> PrestoSqlQueryRunner::parseMultiple(
     std::string_view sql,
     const RunOptions& options,
-    const connector::ConnectorContextPtr& context) {
+    const connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx) {
   const std::string& defaultConnectorId =
       options.defaultConnectorId.value_or(defaultConnectorId_);
   const auto& defaultSchema = options.defaultSchema.value_or(defaultSchema_);
 
+  auto connectorContext = context
+      ? context
+      : makeConnectorContext(
+            options.queryId.value_or(queryIdGenerator_()), options);
+
   auto properties = sessionConfig_->effectiveValues(kParserPrefix);
   auto parserOptions = presto::ParserOptions::from(properties);
+  logical_plan::ExprResolver::ConstantEvaluator constantEvaluator;
+  if (queryCtx != nullptr) {
+    constantEvaluator =
+        logical_plan::ExprResolver::makeConstantEvaluator(queryCtx);
+    if (logicalPlanCheck_) {
+      constantEvaluator = logical_plan::ExprResolver::withPlanCheck(
+          std::move(constantEvaluator), logicalPlanCheck_);
+    }
+  }
   auto parserSession = std::make_shared<presto::ParserSession>(
-      context ? context
-              : makeConnectorContext(
-                    options.queryId.value_or(queryIdGenerator_()), options),
+      std::move(connectorContext),
       std::make_shared<velox::NoopRuntimeStatWriter>(),
       std::move(properties),
       std::move(parserOptions),
-      vectorIndexCodecTrainer_);
+      vectorIndexCodecTrainer_,
+      /*tableFunctions=*/nullptr,
+      std::move(constantEvaluator));
   auto prestoParser = std::make_unique<presto::PrestoParser>(
       defaultConnectorId, defaultSchema, std::move(parserSession));
   return prestoParser->parseMultiple(sql, /*enableTracing=*/false);
@@ -1059,9 +1087,10 @@ std::vector<presto::SqlStatementPtr> PrestoSqlQueryRunner::parseMultiple(
 presto::SqlStatementPtr PrestoSqlQueryRunner::parseSingle(
     std::string_view sql,
     const RunOptions& options,
-    const connector::ConnectorContextPtr& context) {
+    const connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx) {
   std::vector<presto::SqlStatementPtr> statements =
-      parseMultiple(sql, options, context);
+      parseMultiple(sql, options, context, queryCtx);
   VELOX_USER_CHECK_EQ(
       statements.size(),
       1,
@@ -1078,10 +1107,11 @@ PrestoSqlQueryRunner::SqlResult PrestoSqlQueryRunner::runUnchecked(
   auto runOptions = options;
   runOptions.queryId = runOptions.queryId.value_or(queryIdGenerator_());
   const auto context = makeConnectorContext(*runOptions.queryId, runOptions);
+  const auto queryCtx = newQuery(runOptions);
   return folly::coro::blockingWait(
       folly::coro::co_invoke([&]() -> folly::coro::Task<SqlResult> {
         co_return co_await materializeResult(co_runUnchecked(
-            sqlStatement, runOptions, context, timing, planString));
+            sqlStatement, runOptions, context, queryCtx, timing, planString));
       }));
 }
 
@@ -1091,6 +1121,7 @@ PrestoSqlQueryRunner::co_runExplainStatement(
     std::string_view queryId,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
     QueryTiming& timing) {
   const auto& statement = explain.statement();
 
@@ -1231,6 +1262,7 @@ PrestoSqlQueryRunner::co_runExplainStatement(
           queryId,
           options,
           context,
+          queryCtx,
           timing,
           text,
           /*analyze=*/true,
@@ -1248,6 +1280,7 @@ PrestoSqlQueryRunner::co_runExplainStatement(
           explain.options(),
           options,
           makeStatementContext(queryId, options, explain.queryKind()),
+          queryCtx,
           timing,
           schemaResolver,
           placeholderValues);
@@ -1295,7 +1328,13 @@ PrestoSqlQueryRunner::co_runExplainStatement(
 
   if (explain.type() == presto::ExplainStatement::Type::kIo) {
     co_yield SqlResultChunk{runExplainIo(
-        *statement, logicalPlan, options, context, timing, schemaResolver)};
+        *statement,
+        logicalPlan,
+        options,
+        context,
+        queryCtx,
+        timing,
+        schemaResolver)};
     co_return;
   }
 
@@ -1304,6 +1343,7 @@ PrestoSqlQueryRunner::co_runExplainStatement(
         logicalPlan,
         options,
         context,
+        queryCtx,
         timing,
         schemaResolver,
         /*placeholderValues=*/{},
@@ -1315,6 +1355,7 @@ PrestoSqlQueryRunner::co_runExplainStatement(
       explain.options(),
       options,
       context,
+      queryCtx,
       timing,
       schemaResolver)};
 }
@@ -1325,6 +1366,7 @@ PrestoSqlQueryRunner::co_runPlanStatement(
     std::string_view queryId,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
     QueryTiming& timing,
     std::string& planString) {
   // Keep the plan in this coroutine frame because co_runLogicalPlan takes it
@@ -1363,6 +1405,7 @@ PrestoSqlQueryRunner::co_runPlanStatement(
           logicalPlan,
           options,
           context,
+          queryCtx,
           timing,
           planString,
           schemaResolver,
@@ -1436,6 +1479,7 @@ PrestoSqlQueryRunner::co_runSessionStatement(
     const presto::SqlStatement& sqlStatement,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
     QueryTiming& timing,
     std::string& planString) {
   if (sqlStatement.isShowSession()) {
@@ -1445,6 +1489,7 @@ PrestoSqlQueryRunner::co_runSessionStatement(
             *sqlStatement.as<presto::ShowSessionStatement>(),
             options,
             context,
+            queryCtx,
             timing,
             planString));
     while (auto chunk = co_await generator.next()) {
@@ -1496,6 +1541,7 @@ PrestoSqlQueryRunner::co_runRefreshVectorIndex(
     std::string_view queryId,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
     QueryTiming& timing,
     std::string& planString,
     bool analyze,
@@ -1516,6 +1562,7 @@ PrestoSqlQueryRunner::co_runRefreshVectorIndex(
     planOptions.queryId = fmt::format("{}_{}", queryId, name);
     const auto planContext =
         makeStatementContext(queryId, planOptions, refresh.queryKind());
+    const auto planQueryCtx = newQuery(planOptions);
     std::vector<velox::Variant> placeholderValues;
     placeholderValues.emplace_back(codecId);
     if (analyze) {
@@ -1523,6 +1570,7 @@ PrestoSqlQueryRunner::co_runRefreshVectorIndex(
           plan,
           planOptions,
           planContext,
+          planQueryCtx,
           timing,
           /*schemaResolver=*/nullptr,
           std::move(placeholderValues),
@@ -1535,6 +1583,7 @@ PrestoSqlQueryRunner::co_runRefreshVectorIndex(
             plan,
             planOptions,
             planContext,
+            planQueryCtx,
             timing,
             text,
             /*schemaResolver=*/nullptr,
@@ -1587,6 +1636,7 @@ PrestoSqlQueryRunner::co_runUnchecked(
     const presto::SqlStatement& sqlStatement,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
     QueryTiming& timing,
     std::string& planString) {
   const std::string queryId = options.queryId.value_or(queryIdGenerator_());
@@ -1601,6 +1651,7 @@ PrestoSqlQueryRunner::co_runUnchecked(
         queryId,
         options,
         context,
+        queryCtx,
         timing);
     while (auto chunk = co_await generator.next()) {
       co_yield std::move(*chunk);
@@ -1613,7 +1664,13 @@ PrestoSqlQueryRunner::co_runUnchecked(
     auto&& [generator] = co_await folly::coro::co_scope_exit(
         folly::coro::co_cleanup,
         co_runPlanStatement(
-            sqlStatement, queryId, options, context, timing, planString));
+            sqlStatement,
+            queryId,
+            options,
+            context,
+            queryCtx,
+            timing,
+            planString));
     while (auto chunk = co_await generator.next()) {
       co_yield std::move(*chunk);
     }
@@ -1626,6 +1683,7 @@ PrestoSqlQueryRunner::co_runUnchecked(
         queryId,
         options,
         context,
+        queryCtx,
         timing,
         planString,
         /*analyze=*/false,
@@ -1649,7 +1707,8 @@ PrestoSqlQueryRunner::co_runUnchecked(
   }
 
   if (sqlStatement.isShowStatsForQuery()) {
-    auto results = runShowStatsForQuery(sqlStatement, options, context);
+    auto results =
+        runShowStatsForQuery(sqlStatement, options, context, queryCtx);
     for (auto& batch : results) {
       co_yield SqlResultChunk{std::move(batch)};
     }
@@ -1661,7 +1720,7 @@ PrestoSqlQueryRunner::co_runUnchecked(
     auto&& [generator] = co_await folly::coro::co_scope_exit(
         folly::coro::co_cleanup,
         co_runSessionStatement(
-            sqlStatement, options, context, timing, planString));
+            sqlStatement, options, context, queryCtx, timing, planString));
     while (auto chunk = co_await generator.next()) {
       co_yield std::move(*chunk);
     }
@@ -1672,7 +1731,13 @@ PrestoSqlQueryRunner::co_runUnchecked(
   auto&& [generator] = co_await folly::coro::co_scope_exit(
       folly::coro::co_cleanup,
       co_runPlanStatement(
-          sqlStatement, queryId, options, context, timing, planString));
+          sqlStatement,
+          queryId,
+          options,
+          context,
+          queryCtx,
+          timing,
+          planString));
   while (auto chunk = co_await generator.next()) {
     co_yield std::move(*chunk);
   }
@@ -1757,9 +1822,9 @@ std::string PrestoSqlQueryRunner::runExplainIo(
     const logical_plan::LogicalPlanNodePtr& logicalPlan,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
     QueryTiming& timing,
     std::shared_ptr<connector::SchemaResolver> schemaResolver) {
-  auto queryCtx = newQuery(options);
   PhaseTimer phaseTimer(
       timing.optimize,
       options.componentStatWriterProvider(
@@ -1802,6 +1867,7 @@ std::string PrestoSqlQueryRunner::runExplain(
     const ExplainOptions& explainOptions,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
     QueryTiming& timing,
     std::shared_ptr<connector::SchemaResolver> schemaResolver,
     const std::vector<velox::Variant>& placeholderValues) {
@@ -1823,7 +1889,6 @@ std::string PrestoSqlQueryRunner::runExplain(
     VELOX_USER_CHECK(
         !explainOptions.verbose, "EXPLAIN VERBOSE must be used with ANALYZE");
     std::string text;
-    auto queryCtx = newQuery(options);
     {
       PhaseTimer phaseTimer(
           timing.optimize,
@@ -1860,7 +1925,6 @@ std::string PrestoSqlQueryRunner::runExplain(
 
     case Type::kOptimized: {
       if (useOptimizerV2_) {
-        auto queryCtx = newQuery(options);
         PhaseTimer phaseTimer(
             timing.optimize,
             options.componentStatWriterProvider(
@@ -1885,7 +1949,6 @@ std::string PrestoSqlQueryRunner::runExplain(
       VELOX_USER_CHECK(
           settings.empty(), "EXPLAIN settings are not supported with v1");
       std::string text;
-      auto queryCtx = newQuery(options);
       {
         PhaseTimer phaseTimer(
             timing.optimize,
@@ -1917,7 +1980,6 @@ std::string PrestoSqlQueryRunner::runExplain(
 
     case Type::kExecutable: {
       optimizer::PlanAndStats planAndStats;
-      auto queryCtx = newQuery(options);
       {
         PhaseTimer phaseTimer(
             timing.optimize,
@@ -2154,11 +2216,11 @@ folly::coro::Task<std::string> PrestoSqlQueryRunner::co_runExplainAnalyze(
     const logical_plan::LogicalPlanNodePtr& logicalPlan,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
     QueryTiming& timing,
     std::shared_ptr<connector::SchemaResolver> schemaResolver,
     std::vector<velox::Variant> placeholderValues,
     bool verbose) {
-  auto queryCtx = newQuery(options);
   optimizer::PlanAndStats planAndStats;
   {
     PhaseTimer phaseTimer(
@@ -2335,6 +2397,7 @@ PrestoSqlQueryRunner::co_showSession(
     const presto::ShowSessionStatement& statement,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
     QueryTiming& timing,
     std::string& planString) {
   // Materialize the plan into a local before the await: co_runLogicalPlan
@@ -2351,6 +2414,7 @@ PrestoSqlQueryRunner::co_showSession(
           plan,
           options,
           context,
+          queryCtx,
           timing,
           planString,
           /*schemaResolver=*/nullptr,
@@ -2370,12 +2434,11 @@ PrestoSqlQueryRunner::co_runLogicalPlan(
     const logical_plan::LogicalPlanNodePtr& logicalPlan,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
     QueryTiming& timing,
     std::string& planString,
     std::shared_ptr<facebook::axiom::connector::SchemaResolver> schemaResolver,
     std::vector<velox::Variant> placeholderValues) {
-  auto queryCtx = newQuery(options);
-
   optimizer::PlanAndStats planAndStats;
   {
     PhaseTimer phaseTimer(
@@ -2437,7 +2500,8 @@ std::optional<int64_t> roundEstimate(std::optional<float> estimate) {
 std::vector<velox::RowVectorPtr> PrestoSqlQueryRunner::runShowStatsForQuery(
     const presto::SqlStatement& sqlStatement,
     const RunOptions& options,
-    const connector::ConnectorContextPtr& context) {
+    const connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx) {
   const auto* showStats = sqlStatement.as<presto::ShowStatsForQueryStatement>();
   const auto& innerStatement = showStats->statement();
   VELOX_CHECK(innerStatement->isSelect());
@@ -2454,7 +2518,7 @@ std::vector<velox::RowVectorPtr> PrestoSqlQueryRunner::runShowStatsForQuery(
         options,
         context,
         *logicalPlan,
-        newQuery(options),
+        queryCtx,
         /*schemaResolver=*/nullptr,
         /*explain=*/false,
         /*placeholderValues=*/{},
@@ -2478,7 +2542,7 @@ std::vector<velox::RowVectorPtr> PrestoSqlQueryRunner::runShowStatsForQuery(
   } else {
     optimize(
         logicalPlan,
-        newQuery(options),
+        queryCtx,
         options,
         context,
         [&](const optimizer::v1::DerivedTable& rootDt) {

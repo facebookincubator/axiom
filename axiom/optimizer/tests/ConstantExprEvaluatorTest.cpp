@@ -19,6 +19,7 @@
 #include "axiom/connectors/tests/TestConnectorContext.h"
 #include "axiom/functions/prestosql/PrestoFunctions.h"
 #include "axiom/sql/presto/PrestoParser.h"
+#include "velox/core/QueryCtx.h"
 
 namespace facebook::axiom::optimizer {
 namespace {
@@ -41,7 +42,10 @@ class ConstantExprEvaluatorTest : public ::testing::Test {
             connector::makeTestStatWriter(),
             connector::Properties{},
             ::axiom::sql::presto::ParserOptions{},
-            /*vectorIndexCodecTrainer=*/nullptr));
+            /*vectorIndexCodecTrainer=*/nullptr,
+            /*tableFunctions=*/nullptr,
+            logical_plan::ExprResolver::makeConstantEvaluator(
+                velox::core::QueryCtx::create())));
     return ConstantExprEvaluator::evaluateConstantExpr(
         *parser.parseExpression(sql));
   }

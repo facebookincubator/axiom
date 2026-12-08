@@ -25,16 +25,57 @@
 
 namespace facebook::axiom::logical_plan {
 
+namespace {
+
+// Returns 'argument', the argument at 'index' of a call of 'functionName',
+// folded to a literal.
+ExprApi foldArgument(
+    const ExprResolver& resolver,
+    std::string_view functionName,
+    const TableFunctionCall::Argument& argument,
+    size_t index) {
+  const auto label = argument.name.value_or(fmt::format("#{}", index + 1));
+  const auto folded = resolver.resolveScalarTypes(
+      std::get<ExprApi>(argument.value).expr(),
+      [&](const auto& /*alias*/, const auto& name) -> ExprPtr {
+        VELOX_USER_FAIL(
+            "Argument must not read a column: {}({}): {}",
+            functionName,
+            label,
+            name);
+      });
+  VELOX_USER_CHECK(
+      folded->isConstant(),
+      "Argument must fold to a constant: {}({}): {}",
+      functionName,
+      label,
+      folded->toString());
+  return Lit(*folded->as<ConstantExpr>()->value(), folded->type());
+}
+
+} // namespace
+
 PlanBuilder& PlanBuilder::tableFunction(TableFunctionCall call) {
   VELOX_USER_CHECK_NULL(node_, "Table function call must be the leaf node");
   VELOX_USER_CHECK_NOT_NULL(
       context_.tableFunctions,
       "Table function calls are not supported: {}",
       call.name);
+  VELOX_CHECK_NOT_NULL(
+      context_.constantEvaluator,
+      "Table function calls require a constant evaluator: {}",
+      call.name);
 
   const auto* function = context_.tableFunctions->find(call.name);
   VELOX_USER_CHECK_NOT_NULL(
       function, "Table function not found: {}", call.name);
+
+  for (size_t i = 0; i < call.arguments.size(); ++i) {
+    auto& argument = call.arguments[i];
+    if (std::holds_alternative<ExprApi>(argument.value)) {
+      argument.value = foldArgument(resolver_, call.name, argument, i);
+    }
+  }
 
   const auto plan =
       TableFunctionArguments(*function, context_, std::move(call)).expand();
@@ -132,10 +173,6 @@ void passThrough(
   outputMapping.copyUserName(id, inputMapping);
 }
 
-ExprPtr applyCoercion(const ExprPtr& input, const velox::TypePtr& type) {
-  return std::make_shared<SpecialFormExpr>(type, SpecialForm::kCast, input);
-}
-
 // Creates an InputRef for the given column, casting to targetType if it
 // differs from the column's actual type.
 ExprPtr makeCoercedRef(
@@ -144,7 +181,8 @@ ExprPtr makeCoercedRef(
     const velox::TypePtr& targetType) {
   auto ref = makeInputRef(columnType, name);
   if (targetType != nullptr && *columnType != *targetType) {
-    return applyCoercion(ref, targetType);
+    return std::make_shared<SpecialFormExpr>(
+        targetType, SpecialForm::kCast, std::move(ref));
   }
   return ref;
 }
@@ -227,7 +265,7 @@ PlanBuilder& PlanBuilder::addValues(
     for (auto& row : exprs) {
       for (auto j = 0; j < numColumns; ++j) {
         if (!row[j]->type()->equivalent(*types[j])) {
-          row[j] = applyCoercion(row[j], types[j]);
+          row[j] = resolver_.coerce(row[j], types[j]);
         }
       }
     }
@@ -1941,7 +1979,7 @@ void PlanBuilder::coerceSetInputs(std::vector<LogicalPlanNodePtr>& nodes) {
         exprs.push_back(makeInputRef(inputType, inputRowType->nameOf(i)));
       } else {
         needsCast = true;
-        exprs.push_back(applyCoercion(
+        exprs.push_back(resolver_.coerce(
             makeInputRef(inputType, inputRowType->nameOf(i)), targetType));
         outputNames[i] = newName(inputRowType->nameOf(i));
       }
@@ -2088,7 +2126,7 @@ PlanBuilder& PlanBuilder::tableWrite(
           if (context_.coercer != nullptr &&
               context_.coercer->coerce(inputType, schemaType)) {
             columnExpressions[i] =
-                applyCoercion(columnExpressions[i], schemaType);
+                resolver_.coerce(columnExpressions[i], schemaType);
           } else {
             VELOX_USER_FAIL(
                 "Wrong column type: {} vs. {}, column '{}' in table {}",
@@ -2252,7 +2290,7 @@ PlanBuilder& PlanBuilder::sample(
   if (!expr->type()->isDouble()) {
     if (context_.coercer != nullptr) {
       if (context_.coercer->coerce(expr->type(), velox::DOUBLE())) {
-        expr = applyCoercion(expr, velox::DOUBLE());
+        expr = resolver_.coerce(expr, velox::DOUBLE());
       } else {
         VELOX_USER_FAIL(
             "Sample percentage must be coercible to double: {}",

@@ -62,11 +62,11 @@ TEST_F(SqlFunctionTest, inlines) {
 
   testSelect(
       "SELECT tc.default.identity(123) FROM nation",
-      matchScan("nation").project({"123::bigint"}).output());
+      matchScan("nation").project({"123"}).output());
 
   testSelect(
       "SELECT tc.default.identity(n_nationkey + 123) FROM nation",
-      matchScan("nation").project({"n_nationkey + 123::bigint"}).output());
+      matchScan("nation").project({"n_nationkey + 123"}).output());
 
   // Capitalization does not change the resolved expression, so a SELECT
   // expression still matches a grouping key that spells the name differently.
@@ -89,7 +89,7 @@ TEST_F(SqlFunctionTest, inlines) {
       "SELECT tc.default.combine(10, tc.default.combine(n_nationkey, n_regionkey)) "
       "FROM nation",
       matchScan("nation")
-          .project({"10::bigint + (n_nationkey + n_regionkey)"})
+          .project({"10 + (n_nationkey + n_regionkey)"})
           .output());
 
   // f(x) := x * x references its argument more than once; each occurrence is
@@ -123,8 +123,8 @@ TEST_F(SqlFunctionTest, inlines) {
   testSelect(
       "SELECT tc.default.bucket(n_nationkey) FROM nation",
       matchScan("nation")
-          .project({"case when n_nationkey < 10::bigint then 1 "
-                    "     when n_nationkey < 20::bigint then 2 "
+          .project({"case when n_nationkey < 10 then 1 "
+                    "     when n_nationkey < 20 then 2 "
                     "     else 3 end"})
           .output());
   testSelect(
@@ -132,8 +132,8 @@ TEST_F(SqlFunctionTest, inlines) {
       "WHERE tc.default.bucket(n_nationkey + n_regionkey) = 2",
       matchScan("nation")
           .filter(
-              "(case when n_nationkey + n_regionkey < 10::bigint then 1 "
-              "      when n_nationkey + n_regionkey < 20::bigint then 2 "
+              "(case when n_nationkey + n_regionkey < 10 then 1 "
+              "      when n_nationkey + n_regionkey < 20 then 2 "
               "      else 3 end) "
               " = 2")
           .project()
@@ -150,8 +150,17 @@ TEST_F(SqlFunctionTest, inlines) {
   testSelect(
       "SELECT tc.default.colors()[n_nationkey % 3 + 1] FROM nation",
       matchScan("nation")
-          .project({"array_constructor('red', 'green', 'blue')"
-                    "   [(n_nationkey % 3::bigint) + 1::bigint]"})
+          .project({facebook::axiom::logical_plan::Call(
+              "subscript",
+              facebook::axiom::logical_plan::Lit(
+                  Variant::array({"red", "green", "blue"}), ARRAY(VARCHAR())),
+              facebook::axiom::logical_plan::Call(
+                  "plus",
+                  facebook::axiom::logical_plan::Call(
+                      "mod",
+                      facebook::axiom::logical_plan::Col("n_nationkey"),
+                      facebook::axiom::logical_plan::Lit(int64_t{3})),
+                  facebook::axiom::logical_plan::Lit(int64_t{1})))})
           .output());
 }
 
@@ -302,7 +311,7 @@ TEST_F(SqlFunctionTest, nullOnNullInput) {
       });
   testSelect(
       "SELECT tc.default.answer() FROM nation",
-      matchScan("nation").project({"42::bigint"}).output());
+      matchScan("nation").project({"42"}).output());
 }
 
 // Malformed calls and definitions fail with clear user errors.
