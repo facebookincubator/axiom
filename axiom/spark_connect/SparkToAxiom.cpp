@@ -214,7 +214,8 @@ SparkToAxiom::SparkToAxiom(
     MemoryPool* pool,
     std::string pythonEnvironmentUri,
     bool ansiEnabled,
-    std::shared_ptr<const lp::TableFunctionRegistry> tableFunctions)
+    std::shared_ptr<const lp::TableFunctionRegistry> tableFunctions,
+    lp::ExprResolver::ConstantEvaluator constantEvaluator)
     : catalog_(std::move(catalog)),
       schema_(std::move(schema)),
       pool_(pool),
@@ -222,7 +223,7 @@ SparkToAxiom::SparkToAxiom(
       builderContext_{
           catalog_,
           schema_,
-          /*constantEvaluator=*/nullptr,
+          std::move(constantEvaluator),
           [pythonUdfs = pythonUdfs_](
               const std::string& name,
               const std::vector<lp::ExprPtr>& args) -> lp::ExprPtr {
@@ -392,17 +393,22 @@ std::vector<std::string> splitTableName(std::string_view name) {
 
 } // namespace
 
+// static
 SparkToAxiom::TableName SparkToAxiom::resolveTableName(
-    std::string_view name) const {
+    std::string_view name,
+    std::string_view catalog,
+    std::string_view schema) {
   const auto parts = splitTableName(name);
-  const auto& catalog = parts.size() > 2 ? parts[0] : catalog_;
-  const auto& schema = parts.size() > 1 ? parts[parts.size() - 2] : schema_;
+  std::string resolvedCatalog{parts.size() > 2 ? parts[0] : catalog};
+  const std::string resolvedSchema{
+      parts.size() > 1 ? parts[parts.size() - 2] : schema};
   const auto metadata =
-      facebook::axiom::connector::ConnectorMetadataRegistry::tryGet(catalog);
-  VELOX_USER_CHECK_NOT_NULL(metadata, "Catalog not found: {}", catalog);
+      facebook::axiom::connector::ConnectorMetadataRegistry::tryGet(
+          resolvedCatalog);
+  VELOX_USER_CHECK_NOT_NULL(metadata, "Catalog not found: {}", resolvedCatalog);
   return {
-      .catalog = catalog,
-      .schema = metadata->normalizeIdentifier(schema),
+      .catalog = std::move(resolvedCatalog),
+      .schema = metadata->normalizeIdentifier(resolvedSchema),
       .table = metadata->normalizeIdentifier(parts.back()),
   };
 }
@@ -411,7 +417,7 @@ void SparkToAxiom::visit(
     const spark::connect::Read_NamedTable& namedTable,
     SparkPlanVisitorContext& context) {
   const auto& identifier = namedTable.unparsed_identifier();
-  const auto table = resolveTableName(identifier);
+  const auto table = resolveTableName(identifier, catalog_, schema_);
 
   builder_.emplace(newBuilder());
   builder_->tableScan(
@@ -851,7 +857,7 @@ void SparkToAxiom::visit(
       name);
 
   write(
-      resolveTableName(name),
+      resolveTableName(name, catalog_, schema_),
       toWriteKind(writeOperation.mode()),
       /*partitionColumns=*/{},
       bucketing,
@@ -859,6 +865,46 @@ void SparkToAxiom::visit(
           ? std::optional<std::string_view>(writeOperation.source())
           : std::nullopt,
       writeOperation.options());
+}
+
+// static
+facebook::axiom::connector::ConnectorProperties
+SparkToAxiom::connectorProperties(
+    const spark::connect::Plan& plan,
+    std::string_view catalog,
+    std::string_view schema) {
+  const auto* writeOperation = writeOperationV2(plan);
+  if (writeOperation == nullptr ||
+      writeOperation->mode() !=
+          spark::connect::WriteOperationV2::MODE_OVERWRITE_PARTITIONS) {
+    return {};
+  }
+
+  // The Hive session property insert_existing_partitions_behavior set to
+  // OVERWRITE makes an insert replace the partitions it writes.
+  const auto& name = writeOperation->table_name();
+  const auto table = resolveTableName(name, catalog, schema);
+  const facebook::axiom::connector::TablePtr existing =
+      facebook::axiom::connector::ConnectorMetadataRegistry::get(table.catalog)
+          ->findTable({table.schema, table.table});
+  VELOX_USER_CHECK_NOT_NULL(existing, "Table not found: {}", name);
+  const auto* layout =
+      existing->primaryLayout()
+          ->as<facebook::axiom::connector::hive::HiveTableLayout>();
+  VELOX_NYI_CHECK_NOT_NULL(
+      layout,
+      "df.writeTo overwritePartitions into a non-Hive table is not supported: {}",
+      name);
+  VELOX_USER_CHECK(
+      !layout->hivePartitionColumns().empty(),
+      "df.writeTo overwritePartitions must write to a partitioned table: {}",
+      name);
+  return {
+      {table.catalog,
+       {{velox::connector::hive::HiveConfig::
+             kInsertExistingPartitionsBehaviorSession,
+         "OVERWRITE"}}},
+  };
 }
 
 void SparkToAxiom::visit(
@@ -917,7 +963,7 @@ void SparkToAxiom::visit(
         column.unresolved_attribute().unparsed_identifier());
   }
 
-  const auto table = resolveTableName(name);
+  const auto table = resolveTableName(name, catalog_, schema_);
 
   lp::WriteKind kind;
   switch (writeOperation.mode()) {
@@ -927,33 +973,10 @@ void SparkToAxiom::visit(
     case WriteOperationV2::MODE_APPEND:
       kind = lp::WriteKind::kInsert;
       break;
-    case WriteOperationV2::MODE_OVERWRITE_PARTITIONS: {
-      // The Hive session property insert_existing_partitions_behavior set to
-      // OVERWRITE makes an insert replace the partitions it writes.
-      const facebook::axiom::connector::TablePtr existing =
-          facebook::axiom::connector::ConnectorMetadataRegistry::get(
-              table.catalog)
-              ->findTable({table.schema, table.table});
-      VELOX_USER_CHECK_NOT_NULL(existing, "Table not found: {}", name);
-      const auto* layout =
-          existing->primaryLayout()
-              ->as<facebook::axiom::connector::hive::HiveTableLayout>();
-      VELOX_NYI_CHECK_NOT_NULL(
-          layout,
-          "df.writeTo overwritePartitions into a non-Hive table is not supported: {}",
-          name);
-      VELOX_USER_CHECK(
-          !layout->hivePartitionColumns().empty(),
-          "df.writeTo overwritePartitions must write to a partitioned table: {}",
-          name);
+    case WriteOperationV2::MODE_OVERWRITE_PARTITIONS:
+      // An insert with the session properties connectorProperties() returns.
       kind = lp::WriteKind::kInsert;
-      writeTarget_
-          .connectorProperties[table.catalog]
-                              [velox::connector::hive::HiveConfig::
-                                   kInsertExistingPartitionsBehaviorSession] =
-          "OVERWRITE";
       break;
-    }
     default:
       VELOX_NYI(
           "df.writeTo mode is not supported: {}",

@@ -16,6 +16,8 @@
 
 #include "axiom/pyspark/CollagenService.h"
 
+#include <tuple>
+
 #include "axiom/application/Explain.h"
 #include "axiom/application/SessionProperties.h"
 #include "axiom/common/ConfigRegistry.h"
@@ -149,18 +151,16 @@ auto CollagenService::readSession(const std::string& sessionId, TRead read)
 
 CollagenService::Translation CollagenService::translate(
     const spark::connect::Plan& plan,
-    const std::string& sessionId) const {
-  const auto [schema, ansiEnabled] =
-      readSession(sessionId, [](const Session& session) {
-        return std::pair(session.schema, session.conf.ansiEnabled());
-      });
+    const Query& query) const {
   spark_connect::SparkToAxiom converter(
       catalog_,
-      schema,
+      query.schema,
       pool_.get(),
       pythonEnvironment_,
-      ansiEnabled,
-      tableFunctions_);
+      query.ansiEnabled,
+      tableFunctions_,
+      facebook::axiom::logical_plan::ExprResolver::makeConstantEvaluator(
+          query.runner->queryCtx()));
   spark_connect::SparkPlanVisitorContext context;
   converter.visit(plan, context);
   return {
@@ -221,13 +221,17 @@ CollagenService::newConnectorContext(
 }
 
 CollagenService::Query CollagenService::startQuery(
+    const spark::connect::Plan& plan,
     const std::string& sessionId,
-    const std::string& user,
-    const facebook::axiom::connector::ConnectorProperties&
-        connectorProperties) {
-  const auto session = readSession(
-      sessionId, [](const Session& state) { return state.conf.session(); });
-  auto properties = queryConnectorProperties(session, connectorProperties);
+    const std::string& user) {
+  auto [session, schema, ansiEnabled] =
+      readSession(sessionId, [](const Session& state) {
+        return std::tuple(
+            state.conf.session(), state.schema, state.conf.ansiEnabled());
+      });
+  auto properties = queryConnectorProperties(
+      session,
+      spark_connect::SparkToAxiom::connectorProperties(plan, catalog_, schema));
   auto connectorContext = newConnectorContext(user, properties);
   using facebook::axiom::application::SessionProperties;
   auto runner = runnerFactory_.makeRunner(
@@ -240,6 +244,8 @@ CollagenService::Query CollagenService::startQuery(
       .optimizerProperties = session.effectiveValues(kOptimizerPrefix),
       .connectorContext = std::move(connectorContext),
       .runner = std::move(runner),
+      .schema = std::move(schema),
+      .ansiEnabled = ansiEnabled,
   };
 }
 
@@ -293,11 +299,11 @@ grpc::Status CollagenService::ExecutePlan(
   velox::RowTypePtr outputType;
   PlanAndStats planAndStats;
   try {
-    const auto translation = translate(request->plan(), request->session_id());
     query = startQuery(
+        request->plan(),
         request->session_id(),
-        request->user_context().user_id(),
-        translation.writeTarget.connectorProperties);
+        request->user_context().user_id());
+    const auto translation = translate(request->plan(), query);
     outputType = translation.plan->outputType();
     planAndStats = planner(translation, query).toPlan(/*explain=*/false);
   } catch (const std::exception& e) {
@@ -367,8 +373,10 @@ grpc::Status CollagenService::AnalyzePlan(
 
   // Returns the Spark schema of the output of 'plan'.
   auto sparkSchema = [&](const spark::connect::Plan& plan) {
+    const auto query = startQuery(
+        plan, request->session_id(), request->user_context().user_id());
     return spark_connect::SparkTypes::toSparkType(
-        translate(plan, request->session_id()).plan->outputType());
+        translate(plan, query).plan->outputType());
   };
 
   try {
@@ -438,12 +446,11 @@ std::string CollagenService::explainText(
       VELOX_NYI("Explain mode is not supported: {}", static_cast<int>(mode));
   }
 
-  const auto translation =
-      translate(request.explain().plan(), request.session_id());
   const auto query = startQuery(
+      request.explain().plan(),
       request.session_id(),
-      request.user_context().user_id(),
-      translation.writeTarget.connectorProperties);
+      request.user_context().user_id());
+  const auto translation = translate(request.explain().plan(), query);
   const auto queryPlanner = planner(translation, query);
   if (mode == SparkExplain::EXPLAIN_MODE_COST) {
     return fmt::format(
@@ -522,11 +529,9 @@ std::string CollagenService::axiomExplainText(
       options.type);
   Explain::check(options);
 
-  const auto translation = translate(plan, request.session_id());
-  const auto query = startQuery(
-      request.session_id(),
-      request.user_context().user_id(),
-      translation.writeTarget.connectorProperties);
+  const auto query =
+      startQuery(plan, request.session_id(), request.user_context().user_id());
+  const auto translation = translate(plan, query);
   const auto queryPlanner = planner(translation, query);
 
   if (options.analyze) {
@@ -570,7 +575,7 @@ velox::RowVectorPtr CollagenService::catalogResult(
         sessionOf(sessions, sessionId).schema = name;
       });
       // As in Spark, the result has no columns.
-      return velox::RowVector::createEmpty(velox::ROW({}, {}), pool_.get());
+      return velox::RowVector::createEmpty(velox::ROW({}), pool_.get());
     }
     case spark::connect::Catalog::kCurrentDatabase:
       return makeText(

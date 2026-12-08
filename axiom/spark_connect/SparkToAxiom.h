@@ -40,7 +40,7 @@ namespace axiom::spark_connect {
 ///
 ///   SparkToAxiom converter(
 ///       catalog, schema, pool, pythonEnvironmentUri, ansiEnabled,
-///       tableFunctions);
+///       tableFunctions, constantEvaluator);
 ///   SparkPlanVisitorContext context;
 ///   converter.visit(plan, context);
 ///   auto logicalPlan = converter.planNode();
@@ -60,6 +60,8 @@ class SparkToAxiom : public SparkPlanVisitor {
   /// ones.
   /// @param tableFunctions Table functions a relation extension can call, or
   /// null for none.
+  /// @param constantEvaluator Folds constant expressions, such as a table
+  /// function's arguments, with the query's QueryCtx.
   SparkToAxiom(
       std::string catalog,
       std::string schema,
@@ -68,7 +70,20 @@ class SparkToAxiom : public SparkPlanVisitor {
       bool ansiEnabled,
       std::shared_ptr<
           const facebook::axiom::logical_plan::TableFunctionRegistry>
-          tableFunctions);
+          tableFunctions,
+      facebook::axiom::logical_plan::ExprResolver::ConstantEvaluator
+          constantEvaluator);
+
+  /// Returns the connector session properties that 'plan' sets, resolving
+  /// table names against 'catalog' and 'schema'. A write that replaces the
+  /// partitions it writes sets one for its Hive connector.
+  ///
+  /// The query's QueryCtx is built with these properties, and the converter
+  /// folds constants with that QueryCtx. Call this before converting the plan.
+  static facebook::axiom::connector::ConnectorProperties connectorProperties(
+      const spark::connect::Plan& plan,
+      std::string_view catalog,
+      std::string_view schema);
 
   void visit(
       const spark::connect::Read_NamedTable& namedTable,
@@ -255,10 +270,6 @@ class SparkToAxiom : public SparkPlanVisitor {
     /// The options to create the table with, for a write that creates one,
     /// such as its partition columns.
     folly::F14FastMap<std::string, facebook::velox::Variant> tableOptions;
-
-    /// The session properties the write sets on its connector, such as
-    /// overwriting the partitions it writes.
-    facebook::axiom::connector::ConnectorProperties connectorProperties;
   };
 
   /// Returns what the visited write needs. Empty for a query.
@@ -290,8 +301,11 @@ class SparkToAxiom : public SparkPlanVisitor {
   };
 
   // Resolves a table name, such as "t", "schema.t" or "catalog.schema.t",
-  // against the default catalog and schema.
-  TableName resolveTableName(std::string_view name) const;
+  // against 'catalog' and 'schema'.
+  static TableName resolveTableName(
+      std::string_view name,
+      std::string_view catalog,
+      std::string_view schema);
 
   // The columns a table is bucketed by, its number of buckets, and the columns
   // each bucket is sorted by, ascending.

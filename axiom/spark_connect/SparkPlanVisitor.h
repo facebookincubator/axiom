@@ -51,7 +51,6 @@ class SparkPlanVisitor {
   }
 
   virtual ~SparkPlanVisitor() = default;
-
   // 'Relation' visitor methods:
 
   virtual void visit(
@@ -548,6 +547,17 @@ class SparkPlanVisitor {
     for (const auto& argument : function.arguments()) {
       visit(argument, context);
     }
+  }
+
+ protected:
+  // Returns the write 'plan' runs, such as df.writeTo("t").append(), or null
+  // if 'plan' is not a WriteOperationV2 command.
+  static const spark::connect::WriteOperationV2* writeOperationV2(
+      const spark::connect::Plan& plan) {
+    if (!plan.has_command() || !plan.command().has_write_operation_v2()) {
+      return nullptr;
+    }
+    return &plan.command().write_operation_v2();
   }
 };
 

@@ -88,12 +88,16 @@ class CollagenService final
   using PlanAndStats = facebook::axiom::optimizer::PlanAndStats;
 
   // A query: the session properties of the optimizer, the connector context
-  // its planning and execution share, and its runner, which holds the query's
-  // QueryCtx.
+  // its planning and execution share, its runner, which holds the query's
+  // QueryCtx, and the session settings its plan is translated with.
   struct Query {
     facebook::axiom::connector::Properties optimizerProperties;
     facebook::axiom::connector::ConnectorContextPtr connectorContext;
     std::unique_ptr<runner::Runner> runner;
+    // The database unqualified table names resolve in.
+    std::string schema;
+    // Selects Spark's ANSI coercion rules over its legacy ones.
+    bool ansiEnabled{false};
   };
 
   // A Spark session's state.
@@ -105,25 +109,23 @@ class CollagenService final
     std::string schema;
   };
 
-  // An Axiom logical plan translated from Spark Connect, and the table and
-  // connector settings of its write, if it writes.
+  // An Axiom logical plan translated from Spark Connect, and the table options
+  // of its write, if it writes.
   struct Translation {
     // The plan to optimize.
     facebook::axiom::logical_plan::LogicalPlanNodePtr plan;
 
-    // The table options and connector properties of the write. Empty for a
-    // query.
+    // The table options of the write. Empty for a query.
     spark_connect::SparkToAxiom::WriteTarget writeTarget;
   };
 
-  // Starts a query of 'user' in Spark session 'sessionId', with the session's
-  // settings and, over them, the connector properties in
-  // 'connectorProperties'.
+  // Starts the query of Spark Connect 'plan' for 'user' in Spark session
+  // 'sessionId', with the session's settings and, over them, the connector
+  // properties 'plan' sets.
   Query startQuery(
+      const spark::connect::Plan& plan,
       const std::string& sessionId,
-      const std::string& user,
-      const facebook::axiom::connector::ConnectorProperties&
-          connectorProperties);
+      const std::string& user);
 
   // Returns a new connector context for a query of 'user' with connector
   // properties 'properties'.
@@ -131,11 +133,11 @@ class CollagenService final
       const std::string& user,
       facebook::axiom::connector::ConnectorProperties properties);
 
-  // Translates Spark Connect 'plan' to an Axiom logical plan, with the
-  // settings of session 'sessionId'.
-  Translation translate(
-      const spark::connect::Plan& plan,
-      const std::string& sessionId) const;
+  // Translates Spark Connect 'plan' to an Axiom logical plan for 'query',
+  // which startQuery() started for 'plan': with its session settings, folding
+  // constant expressions with its QueryCtx.
+  Translation translate(const spark::connect::Plan& plan, const Query& query)
+      const;
 
   // Returns the planner of 'translation' for 'query'.
   QueryPlanner planner(const Translation& translation, const Query& query)
