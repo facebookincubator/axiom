@@ -138,8 +138,21 @@ std::optional<float> groupsOf(const Value& key) {
   return key.cardinality;
 }
 
+// The smaller of two row bounds. An unknown bound limits nothing.
+std::optional<float> tighterBound(
+    std::optional<float> lhs,
+    std::optional<float> rhs) {
+  if (!lhs.has_value()) {
+    return rhs;
+  }
+  if (!rhs.has_value()) {
+    return lhs;
+  }
+  return std::min(*lhs, *rhs);
+}
+
 // The number of groups 'keys' form: the product of each key's groups, capped
-// at 'inputCardinality'. Unknown when any key's NDV or 'inputCardinality' is.
+// at 'inputCardinality' when it is known. Unknown when any key's NDV is.
 std::optional<float> estimateNumGroups(
     const ExprVector& keys,
     const ConstraintMap& constraints,
@@ -148,7 +161,10 @@ std::optional<float> estimateNumGroups(
   for (ExprCP key : keys) {
     product = mul(product, groupsOf(value(constraints, key)));
   }
-  return minOf(inputCardinality, product);
+  if (!product.has_value()) {
+    return std::nullopt;
+  }
+  return tighterBound(inputCardinality, product);
 }
 
 // The statistics of a grouping key's output column, one row per group out of
@@ -188,19 +204,6 @@ std::optional<float> keptRowsOfOuterJoin(
     default:
       return std::nullopt;
   }
-}
-
-// The smaller of two row bounds. An unknown bound limits nothing.
-std::optional<float> tighterBound(
-    std::optional<float> lhs,
-    std::optional<float> rhs) {
-  if (!lhs.has_value()) {
-    return rhs;
-  }
-  if (!rhs.has_value()) {
-    return lhs;
-  }
-  return std::min(*lhs, *rhs);
 }
 
 // The most rows a join of 'joinType' can emit given the bounds of its inputs.

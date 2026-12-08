@@ -112,6 +112,7 @@ const Value* const* Value::makeChildren(
   return result;
 }
 
+// static
 const Value* const* Value::makeChildren(
     TypeCP type,
     std::span<const Value> children) {

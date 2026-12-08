@@ -354,6 +354,86 @@ TEST_F(EstimateProviderTest, projection) {
         const Value& y = column(root, estimate, "y");
         EXPECT_EQ(y.cardinality, 1'000);
       });
+
+  // A NULL has no distinct non-null values, as a constant or as an element of
+  // a constant array.
+  verifyEstimate(
+      "SELECT "
+      "  CAST(NULL AS BIGINT) AS z, "
+      "  element_at(ARRAY[CAST(NULL AS BIGINT)], a % 1 + 1) AS w "
+      "FROM t",
+      10'000,
+      [&](NodeCP root, const Estimate& estimate) {
+        const Value& z = column(root, estimate, "z");
+        EXPECT_EQ(z.cardinality, 0);
+        EXPECT_EQ(z.nullFraction, 1);
+        EXPECT_EQ(column(root, estimate, "w").cardinality, 0);
+      });
+
+  // A conditional returns one of its results, so its statistics are those of
+  // a union of its results, whatever its conditions or CASE subject read: 'e',
+  // which has no statistics. A null result adds no value or bound but makes the
+  // conditional nullable. A result with unknown statistics leaves the
+  // conditional's unknown. How often each result is returned is unknown, so
+  // its null fraction is known only where the results' agree. A coalesce is
+  // null only where every argument is. A result that appears more than once
+  // counts once.
+  verifyEstimate(
+      "SELECT "
+      "  CASE WHEN e > 0 THEN 'x' WHEN e < 0 THEN 'y' ELSE 'z' END AS s, "
+      "  CASE e WHEN 1 THEN 'x' ELSE 'y' END AS c, "
+      "  if(e > 0, 'x') AS i, "
+      "  CASE "
+      "    WHEN e > 0 THEN a "
+      "    WHEN e < 0 THEN CAST(5 AS BIGINT) "
+      "    ELSE CAST(2000 AS BIGINT) "
+      "  END AS m, "
+      "  coalesce(e, CAST(5 AS BIGINT)) AS u, "
+      "  CASE WHEN e > 0 THEN a ELSE NULL END AS n, "
+      "  coalesce(b, CASE WHEN e > 0 THEN a ELSE NULL END) AS k, "
+      "  CASE WHEN e > 0 THEN b WHEN e < 0 THEN a ELSE b END AS q "
+      "FROM t",
+      10'000,
+      [&](NodeCP root, const Estimate& estimate) {
+        const Value& s = column(root, estimate, "s");
+        EXPECT_EQ(s.cardinality, 3);
+        EXPECT_FALSE(s.nullable);
+        EXPECT_EQ(s.nullFraction, 0);
+
+        EXPECT_EQ(column(root, estimate, "c").cardinality, 2);
+
+        const Value& i = column(root, estimate, "i");
+        EXPECT_EQ(i.cardinality, 1);
+        EXPECT_TRUE(i.nullable);
+        EXPECT_EQ(i.nullFraction, std::nullopt);
+
+        // 'a' has 1'000 values from 0 to 999: 5 is one of them, 2'000 is not.
+        const Value& m = column(root, estimate, "m");
+        EXPECT_EQ(m.cardinality, 1'001);
+        AXIOM_ASSERT_RANGE(m, 0, 2'000);
+
+        // 5 is never null, so neither is the coalesce.
+        const Value& u = column(root, estimate, "u");
+        EXPECT_EQ(u.cardinality, std::nullopt);
+        AXIOM_ASSERT_NORANGE(u);
+        EXPECT_FALSE(u.nullable);
+        EXPECT_EQ(u.nullFraction, 0);
+
+        // Half of 'b' is null, and 'n' is null where 'e' is not positive,
+        // which is unknown.
+        const Value& k = column(root, estimate, "k");
+        EXPECT_EQ(k.cardinality, 1'010);
+        EXPECT_TRUE(k.nullable);
+        EXPECT_EQ(k.nullFraction, std::nullopt);
+
+        // 'b' has 10 values and 'a' 1'000.
+        EXPECT_EQ(column(root, estimate, "q").cardinality, 1'010);
+
+        const Value& n = column(root, estimate, "n");
+        EXPECT_EQ(n.cardinality, 1'000);
+        AXIOM_ASSERT_RANGE(n, 0, 999);
+        EXPECT_TRUE(n.nullable);
+      });
 }
 
 TEST_F(EstimateProviderTest, aggregate) {
@@ -430,6 +510,15 @@ TEST_F(EstimateProviderTest, aggregate) {
         EXPECT_EQ(n.nullFraction, std::nullopt);
       });
 
+  // The input's row count is unknown without the NDV of 'e', but 'b' forms at
+  // most 10 + 1 groups, including null.
+  verifyEstimate(
+      "SELECT b, count(*) AS n FROM t WHERE e = 5 GROUP BY b",
+      11,
+      [&](NodeCP root, const Estimate& estimate) {
+        EXPECT_EQ(column(root, estimate, "b").cardinality, 10);
+      });
+
   // The group count is unknown without the NDV of 'e', but 'b' is still null
   // in 1 of its 11 groups.
   verifyEstimate(
@@ -454,7 +543,7 @@ TEST_F(EstimateProviderTest, aggregate) {
         EXPECT_EQ(n.nullFraction, std::nullopt);
       });
 
-  // An all-null key forms a single group.
+  // An all-null key forms a single group, of no distinct non-null values.
   verifyEstimate(
       "SELECT x, count(*) AS n "
       "FROM (SELECT CAST(NULL AS BIGINT) AS x, a FROM t) "
@@ -464,7 +553,7 @@ TEST_F(EstimateProviderTest, aggregate) {
         ASSERT_EQ(2, root->outputColumns().size());
 
         const Value& x = column(root, estimate, "x");
-        EXPECT_EQ(x.cardinality, 1);
+        EXPECT_EQ(x.cardinality, 0);
         AXIOM_ASSERT_NORANGE(x);
         EXPECT_EQ(x.nullFraction, 1);
 
@@ -1022,7 +1111,8 @@ TEST_F(EstimateProviderTest, unionAll) {
 
   // An input with an unknown row count leaves the union's unknown. The value 5
   // falls in the range of 'a', so the union has 1'000 + 1 - 1 = 1'000 values
-  // from 0 to 999.
+  // from 0 to 999. Neither input has nulls, so the union has none, whatever
+  // their row counts.
   verifyEstimate(
       "SELECT a FROM t UNION ALL SELECT c FROM u WHERE c = 5",
       std::nullopt,
@@ -1032,7 +1122,7 @@ TEST_F(EstimateProviderTest, unionAll) {
         const Value& a = column(root, estimate, "a");
         EXPECT_EQ(a.cardinality, 1'000);
         AXIOM_ASSERT_RANGE(a, 0, 999);
-        EXPECT_EQ(a.nullFraction, std::nullopt);
+        EXPECT_EQ(a.nullFraction, 0);
       });
 
   // The values 1'000 and up fall outside the range of 'a': 1'000 + 1 values.
@@ -1045,7 +1135,7 @@ TEST_F(EstimateProviderTest, unionAll) {
         const Value& a = column(root, estimate, "a");
         EXPECT_EQ(a.cardinality, 1'001);
         AXIOM_ASSERT_RANGE(a, 0, 1'000);
-        EXPECT_EQ(a.nullFraction, std::nullopt);
+        EXPECT_EQ(a.nullFraction, 0);
       });
 
   // The inputs' values do not overlap, so they add up in any order: 3 values.
@@ -1062,10 +1152,12 @@ TEST_F(EstimateProviderTest, unionAll) {
         const Value& x = column(root, estimate, "x");
         EXPECT_EQ(x.cardinality, 3);
         AXIOM_ASSERT_RANGE(x, 0, 2);
-        EXPECT_EQ(x.nullFraction, std::nullopt);
+        EXPECT_EQ(x.nullFraction, 0);
       });
 
-  // An all-null input adds no values: both other inputs hold only 5.
+  // An all-null input adds no values: both other inputs hold only 5. The
+  // inputs' null fractions differ and their row counts are unknown, so the
+  // union's null fraction is unknown.
   verifyEstimate(
       "SELECT CAST(NULL AS BIGINT) AS x FROM u "
       "UNION ALL "
@@ -1080,6 +1172,20 @@ TEST_F(EstimateProviderTest, unionAll) {
         EXPECT_EQ(x.cardinality, 1);
         AXIOM_ASSERT_RANGE(x, 5, 5);
         EXPECT_EQ(x.nullFraction, std::nullopt);
+      });
+
+  // A row's fields combine as columns do: the first field has 10 values from 0
+  // to 9 in the first input and 1'000 from 0 to 999 in the second.
+  verifyEstimate(
+      "SELECT ROW(a, a) AS x FROM t WHERE a < 10 "
+      "UNION ALL "
+      "SELECT ROW(a, a) FROM t",
+      10'100,
+      [&](NodeCP root, const Estimate& estimate) {
+        const Value* field = column(root, estimate, "x").child(0);
+        ASSERT_NE(field, nullptr);
+        EXPECT_EQ(field->cardinality, 1'000);
+        AXIOM_ASSERT_RANGE(*field, 0, 999);
       });
 }
 
@@ -1310,7 +1416,7 @@ TEST_F(EstimateProviderTest, fixedPoint) {
       });
 
   // Each row of the state matches 10 rows of 't': the state grows, so its
-  // size is unknown.
+  // size and the statistics of its columns are unknown.
   verifyEstimate(
       *loop([&](auto& state) {
         state
@@ -1322,8 +1428,8 @@ TEST_F(EstimateProviderTest, fixedPoint) {
             .project({"a", "b"});
       }),
       std::nullopt,
-      [&](NodeCP root, const Estimate& /*estimate*/) {
-        ASSERT_EQ(2, root->outputColumns().size());
+      [&](NodeCP /*root*/, const Estimate& estimate) {
+        EXPECT_TRUE(estimate.constraints.empty());
       });
 }
 
