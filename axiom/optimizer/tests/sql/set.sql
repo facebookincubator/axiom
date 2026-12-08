@@ -131,6 +131,17 @@ SELECT a FROM t WHERE a <= 2
 INTERSECT ALL
 SELECT a FROM t WHERE a = 1
 ----
+-- Chained EXCEPT with a filter on the output.
+-- Rows of the first input that pass it: (1, 10), (2, 50), (1, 70), (2, 110),
+-- (1, 130). The other inputs remove (2, 110), (1, 130) and (1, 10).
+SELECT x, y FROM (
+  SELECT a AS x, b AS y FROM t WHERE a < 3
+  EXCEPT
+  SELECT a, b FROM t WHERE b > 100
+  EXCEPT
+  SELECT a, b FROM t WHERE b <= 20
+) WHERE y % 20 = 10
+----
 -- Expression in SELECT: a + 1 is projected before the join.
 -- Left: a + 1 for all rows = {2x5, 3x5, 4x5}.
 -- Right: a for a = 2 = {2x5}.
@@ -204,6 +215,14 @@ SELECT k FROM (SELECT 1 AS k UNION SELECT a AS k FROM t) WHERE k > 1
 SELECT a FROM t WHERE b > 50
 UNION ALL
 SELECT a FROM t WHERE b > 100
+----
+-- A filter above UNION ALL on one of two names for the same column, next to a
+-- constant leg.
+SELECT y FROM (
+  SELECT a AS x, a AS y FROM t
+  UNION ALL
+  SELECT 2, 3
+) WHERE x > 1
 ----
 -- INTERSECT where each leg filters on a column absent from the output.
 SELECT a FROM t WHERE b > 50
