@@ -288,8 +288,7 @@ int64_t toIntegerValue(const ConstantExpr& expr) {
       return expr.value()->value<int8_t>();
     default:
       VELOX_USER_FAIL(
-          "Expected an integer value: {} - {}",
-          expr.type()->toString(),
+          "ROW subscript index must be an integer constant: {}",
           expr.toString());
   }
 }
@@ -321,7 +320,9 @@ ExprPtr resolveDereference(const std::vector<ExprPtr>& resolvedInputs) {
   const auto& rowType = resolvedInputs.at(0)->type()->asRow();
 
   const auto& fieldExpr = resolvedInputs.at(1);
-  VELOX_USER_CHECK(fieldExpr->isConstant());
+  VELOX_USER_CHECK(
+      fieldExpr->isConstant(),
+      "ROW subscript index must be an integer constant");
 
   const auto index = toIntegerValue(*fieldExpr->as<ConstantExpr>());
   VELOX_USER_CHECK_GE(index, 1, "Subscript index must be 1-based");
@@ -945,10 +946,7 @@ int32_t parseLegacyRowFieldOrdinal(
     const std::string& name,
     const velox::RowType& rowType) {
   VELOX_USER_CHECK(
-      boost::istarts_with(name, "field"),
-      "Invalid field name: {}. Available names are: {}",
-      name,
-      folly::join(", ", rowType.names()));
+      boost::istarts_with(name, "field"), "Cannot resolve field: {}", name);
 
   const auto* start = name.c_str() + 5;
   const auto* end = name.c_str() + name.size();
@@ -1136,11 +1134,11 @@ ExprPtr ExprResolver::resolveScalarTypes(
 
     auto input = resolveScalarTypes(fieldAccess->input(), inputNameResolver);
 
-    VELOX_USER_CHECK_EQ(
-        input->type()->kind(),
-        velox::TypeKind::ROW,
-        "Expected a struct, but got {}",
-        input->type()->toString());
+    VELOX_USER_CHECK(
+        input->type()->isRow(),
+        "Cannot access a field of a non-ROW type: {}. Field: {}",
+        input->type()->toString(),
+        name);
 
     const auto& inputRowType = input->type()->asRow();
 

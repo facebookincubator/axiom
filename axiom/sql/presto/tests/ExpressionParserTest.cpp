@@ -894,6 +894,13 @@ TEST_F(ExpressionParserTest, subscript) {
       "subscript(array_constructor(1, 2, 3), 1)",
       parseExpr("array[1, 2, 3][1]")->toString());
   EXPECT_EQ("DEREFERENCE([1,2], 1)", parseExpr("row(1, 2)[2]")->toString());
+
+  VELOX_ASSERT_THROW(
+      parseExpr("row(1, 2)['a']"),
+      "ROW subscript index must be an integer constant: a");
+  VELOX_ASSERT_THROW(
+      parseExpr("row(1, 2)[rand()]"),
+      "ROW subscript index must be an integer constant");
 }
 
 TEST_F(ExpressionParserTest, unsupportedIdentifiers) {
@@ -923,6 +930,14 @@ TEST_F(ExpressionParserTest, dereference) {
 
   VELOX_ASSERT_THROW(
       parseExpr("row(1, 2).field2"), "Invalid legacy field name: field2");
+
+  VELOX_ASSERT_THROW(
+      parseExpr("cast(row(1, 2) as row(a int, b int)).c"),
+      "Cannot resolve field: c");
+
+  VELOX_ASSERT_THROW(
+      parseExpr("array[1].a"),
+      "Cannot access a field of a non-ROW type: ARRAY<INTEGER>. Field: a");
 
   VELOX_ASSERT_THROW(
       parseExpr("cast(row(1, 2) as row(a int, b int)).field0"),
@@ -1108,6 +1123,14 @@ TEST_F(ExpressionParserTest, lateralColumnAliasErrors) {
   AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
       parseStrictSql("SELECT n_regionkey + 1 AS j, j + 2 AS k FROM nation"),
       "Cannot resolve column: j");
+}
+
+TEST_F(ExpressionParserTest, unresolvedColumn) {
+  // The error names the column, not the columns in scope.
+  EXPECT_THAT(
+      [&]() { parseSql("SELECT a FROM nation"); },
+      testing::Throws<PrestoSqlError>(testing::Property(
+          &PrestoSqlError::message, testing::Eq("Cannot resolve column: a"))));
 }
 
 TEST_F(ExpressionParserTest, unresolvedOperandOrder) {

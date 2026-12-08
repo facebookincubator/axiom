@@ -124,10 +124,6 @@ class ExpressionPlanner {
       const std::string& name,
       const NodeLocation& location)>;
 
-  /// Describes the columns in the innermost scope, for the error raised by a
-  /// reference that binds to no column.
-  using ScopeDescriber = std::function<std::string()>;
-
   /// Returns the qualifier a column reference should use when 'parts' names a
   /// relation in scope by a suffix of its qualified name (`schema.table` or
   /// `catalog.schema.table`); nullopt when none matches. Lets
@@ -144,13 +140,11 @@ class ExpressionPlanner {
       SortingKeyResolver sortingKeyResolver,
       const ParserOptions& options,
       ColumnBinder columnBinder = nullptr,
-      ScopeDescriber scopeDescriber = nullptr,
       RelationQualifierResolver relationQualifierResolver = nullptr)
       : session_{std::move(session)},
         subqueryPlanner_(std::move(subqueryPlanner)),
         sortingKeyResolver_(std::move(sortingKeyResolver)),
         columnBinder_(std::move(columnBinder)),
-        scopeDescriber_(std::move(scopeDescriber)),
         relationQualifierResolver_(std::move(relationQualifierResolver)),
         options_{options} {
     VELOX_CHECK_NOT_NULL(session_);
@@ -475,7 +469,6 @@ class ExpressionPlanner {
   SubqueryPlanner subqueryPlanner_;
   SortingKeyResolver sortingKeyResolver_;
   ColumnBinder columnBinder_;
-  ScopeDescriber scopeDescriber_;
 
   // False while an UnboundNames guard lives.
   bool bindNames_{true};
