@@ -1206,11 +1206,11 @@ class PlanMatcherBuilder {
       const std::string& groupIdAlias,
       const std::vector<std::pair<std::string, std::string>>& keyAliases = {});
 
-  /// Asserts the current fragment has a non-empty groupedNodes map (bucketed
+  /// Asserts the current fragment has a non-empty groupedScans map (bucketed
   /// scheduling is active).
   PlanMatcherBuilder& bucketed();
 
-  /// Asserts the current fragment has an empty groupedNodes map (no bucketed
+  /// Asserts the current fragment has an empty groupedScans map (no bucketed
   /// scheduling).
   PlanMatcherBuilder& notBucketed();
 
@@ -1228,10 +1228,6 @@ class PlanMatcherBuilder {
 
     /// Scans read one bucket group at a time. Each must be a TableScan.
     std::optional<int32_t> bucketedScans;
-
-    /// Exchanges delivering bucket-aligned partitions to those same groups.
-    /// Each must be an Exchange.
-    std::optional<int32_t> bucketedExchanges;
   };
 
   /// Asserts 'details' about the fragment holding the current node.

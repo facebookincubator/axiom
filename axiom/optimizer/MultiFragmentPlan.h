@@ -148,20 +148,19 @@ class FinishWrite {
 };
 
 /// Describes what a runner needs to read the scans of one stage of a
-/// MultiFragmentPlan: which leaves run one bucket group at a time, and which
+/// MultiFragmentPlan: which scans run one bucket group at a time, and which
 /// scans sample. Empty for most stages.
 struct FragmentScans {
-  /// The leaf nodes of a stage that runs one bucket group at a time. A scan
+  /// The scans of a stage that run one bucket group at a time. A scan
   /// read that way maps to the partitioning it is read by, already coarsened to
   /// the worker count, and the connector tags each emitted Split with a
-  /// remotePartition the runtime routes by. An exchange feeding the same stage
-  /// maps to null: its partitions line up with those groups by construction.
-  /// All non-null entries share numPartitions(), which is the stage's
-  /// numRemotePartitions. Empty when the stage does not run grouped.
+  /// remotePartition the runtime routes by. Every entry carries a non-null
+  /// PartitionType, and all entries share numPartitions(), which is the
+  /// stage's numRemotePartitions. Empty when the stage does not run grouped.
   folly::F14FastMap<
       velox::core::PlanNodeId,
       std::shared_ptr<connector::PartitionType>>
-      groupedNodes;
+      groupedScans;
 
   /// Sample percentage per scan node for TABLESAMPLE SYSTEM. The split source
   /// for the scan emits each split with this probability, in the open interval
