@@ -97,21 +97,9 @@ class SqlTestBase : public velox::exec::test::OperatorTestBase {
   /// infrastructure. Suite-scoped fixtures use this to bind their static
   /// MemoryManager / executor / AsyncDataCache into a runnerFactory for
   /// runSetupStatement.
-  static std::shared_ptr<runner::LocalRunner> makeLocalRunner(
-      const logical_plan::LogicalPlanNodePtr& logicalPlan,
-      folly::Executor* executor,
-      velox::cache::AsyncDataCache* asyncDataCache,
-      const std::shared_ptr<velox::memory::MemoryPool>& rootPool,
-      const std::shared_ptr<velox::memory::MemoryPool>& optimizerPool,
-      int32_t numWorkers,
-      int32_t numDrivers,
-      const SessionConfig& session);
-
-  /// Like makeLocalRunner, but optimizes 'logicalPlan' through the v2
-  /// optimizer pipeline (axiom/optimizer) instead of v1.
   /// @param placeholderValues The values of the plan's placeholders in order
   /// of position.
-  static std::shared_ptr<runner::LocalRunner> makeLocalRunnerV2(
+  static std::shared_ptr<runner::LocalRunner> makeLocalRunner(
       const logical_plan::LogicalPlanNodePtr& logicalPlan,
       folly::Executor* executor,
       velox::cache::AsyncDataCache* asyncDataCache,
@@ -159,10 +147,6 @@ class SqlTestBase : public velox::exec::test::OperatorTestBase {
   std::shared_ptr<const logical_plan::TableFunctionRegistry> tableFunctions_{
       logical_plan::test::TestTableFunctions::makePrestoRegistry()};
 
-  // When true, makeRunner routes queries through the v2 optimizer
-  // (axiom/optimizer) instead of v1.
-  bool useV2_{true};
-
   // Returns the DuckDbQueryRunner used for table installation and result
   // comparison. The default returns 'duckDbQueryRunner_' (per-test,
   // inherited from OperatorTestBase). Subclasses that want suite-scoped
@@ -197,8 +181,7 @@ class SqlTestBase : public velox::exec::test::OperatorTestBase {
   std::shared_ptr<runner::LocalRunner> makeRunner(std::string_view sql);
 
   // Builds a LocalRunner that runs 'logicalPlan' end-to-end (optimize +
-  // execute), routing through the v2 optimizer when useV2_ is set and v1
-  // otherwise.
+  // execute).
   std::shared_ptr<runner::LocalRunner> makeRunner(
       const logical_plan::LogicalPlanNodePtr& logicalPlan);
 
