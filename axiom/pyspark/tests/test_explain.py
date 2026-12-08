@@ -22,6 +22,7 @@ from typing import Any
 
 from axiom.pyspark.explain import explain, explain_writes
 from pyspark.errors.exceptions.connect import SparkConnectGrpcException
+from pyspark.sql.connect import functions as F
 
 from .collagen_test_base import CollagenTest
 
@@ -83,6 +84,13 @@ class ExplainTest(CollagenTest):
         self.assertIn("Fragment", explain(self._df))
         self.assertIn("inputTableColumnInfos", json.loads(explain(self._df, type="io")))
         self.assertEqual(explain(self._df, type="validate"), "true")
+
+    def test_constant_folding(self) -> None:
+        """The logical plan holds a constant expression's value."""
+        logical = explain(
+            self._df.select((F.lit(1) + F.lit(2)).alias("x")), type="logical"
+        )
+        self.assertIn("x := 3\n", logical)
 
     def test_axiom_settings(self) -> None:
         """Settings pick the last optimizer pass and the summary of the
