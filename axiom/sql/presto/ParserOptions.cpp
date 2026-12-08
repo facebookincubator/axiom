@@ -67,6 +67,14 @@ std::vector<ConfigProperty> buildProperties(
           "a stack overflow.",
       },
       {
+          std::string(ParserOptions::kMaxLeafNodes),
+          ConfigPropertyType::kInteger,
+          fmt::to_string(ParserOptions::kMaxLeafNodesDefault),
+          "Maximum leaf nodes (table scans and VALUES) in a plan, with CTE and "
+          "view bodies counted per reference; larger plans are rejected to "
+          "bound memory.",
+      },
+      {
           std::string(ParserOptions::kInformationSchemaConnectorId),
           ConfigPropertyType::kString,
           std::string(ParserOptions::kInformationSchemaConnectorIdDefault),
@@ -143,6 +151,7 @@ ParserOptions ParserOptions::from(
   setBool(kParseDecimalLiteralAsDouble, options.parseDecimalLiteralAsDouble);
   setUint32(kMaxExpressionDepth, options.maxExpressionDepth);
   setUint32(kMaxSubqueryDepth, options.maxSubqueryDepth);
+  setUint32(kMaxLeafNodes, options.maxLeafNodes);
   setUint32(kMaxExpressionWidth, options.maxExpressionWidth);
 
   setString(

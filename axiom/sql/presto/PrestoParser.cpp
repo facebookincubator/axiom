@@ -266,6 +266,7 @@ class RelationPlanner : public AstVisitor {
       const std::string& connectorId,
       const facebook::axiom::SchemaTableName& storageTable) {
     builder_ = newBuilder();
+    trackLeafNode(node.location());
     builder_->tableScan(connectorId, storageTable.schema, storageTable.table);
     builder_->as(canonicalizeName(node.tableName()->suffix()));
     addFilter(node.where());
@@ -663,6 +664,19 @@ class RelationPlanner : public AstVisitor {
     return false;
   }
 
+  // Records a table scan or VALUES clause; fails the statement past
+  // options_.maxLeafNodes.
+  void trackLeafNode(const NodeLocation& location) {
+    AXIOM_PRESTO_SEMANTIC_CHECK_LT(
+        numLeafNodes_,
+        options_.maxLeafNodes,
+        location,
+        /*token=*/std::nullopt,
+        "Number of leaf nodes in logical plan exceeds threshold set in "
+        "max_leaf_nodes");
+    ++numLeafNodes_;
+  }
+
   void processTable(const Table& table) {
     processTable(table.location(), *table.name());
   }
@@ -693,6 +707,7 @@ class RelationPlanner : public AstVisitor {
       displayNames_.lastNames.clear();
       inputTables_.insert(
           facebook::axiom::CatalogSchemaTableName{connectorId, connectorTable});
+      trackLeafNode(location);
       builder_->tableScan(
           connectorId,
           connectorTable.schema,
@@ -1906,6 +1921,7 @@ class RelationPlanner : public AstVisitor {
       rows.emplace_back(std::move(values));
     }
 
+    trackLeafNode(node->location());
     builder_->values(rows);
   }
 
@@ -2094,6 +2110,8 @@ class RelationPlanner : public AstVisitor {
   ParserOptions options_;
   // Current processQuery recursion depth.
   uint32_t subqueryDepth_{0};
+  // Table scans and VALUES clauses planned so far.
+  uint32_t numLeafNodes_{0};
   ExpressionPlanner exprPlanner_{
       session_,
       [this](Query* query) { return planSubquery(query); },
