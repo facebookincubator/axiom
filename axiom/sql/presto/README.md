@@ -12,6 +12,12 @@ syntax, lateral column aliases, method-call syntax), `EXCEPT ALL` /
 `INTERSECT ALL`, and additional `EXPLAIN` types. See
 [docs/PrestoSqlExtensions.md](docs/PrestoSqlExtensions.md) for details.
 
+## Differences from Presto
+
+Some Presto SQL runs differently on Axiom by design, such as comparator
+lambdas in `array_sort`. See
+[docs/PrestoSqlDifferences.md](docs/PrestoSqlDifferences.md).
+
 ## Architecture
 
 The parser processes SQL in four phases.
