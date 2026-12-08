@@ -106,8 +106,9 @@ const RowTypePtr& columnChunksSchema() {
 
 std::unique_ptr<parquet::ParquetReader> openFile(
     const std::string& filePath,
-    memory::MemoryPool* pool) {
-  dwio::common::ReaderOptions readerOptions(pool);
+    memory::MemoryPool* pool,
+    std::shared_ptr<velox::common::ScanSpec> scanSpec) {
+  dwio::common::ReaderOptions readerOptions(pool, std::move(scanSpec));
   auto fileSystem = filesystems::getFileSystem(filePath, /*config=*/nullptr);
   auto readFile = fileSystem->openFileForRead(filePath);
 
@@ -143,14 +144,13 @@ class ParquetDataSource : public StreamingDataSource {
 
  protected:
   void onSplit(const std::string& filePath) override {
-    reader_ = openFile(filePath, pool_);
+    auto scanSpec = std::make_shared<velox::common::ScanSpec>("");
+    scanSpec->addAllChildFields(*outputType_);
+    reader_ = openFile(filePath, pool_, std::move(scanSpec));
     dwio::common::RowReaderOptions rowReaderOptions;
     rowReaderOptions.select(
         std::make_shared<dwio::common::ColumnSelector>(
             reader_->rowType(), projectedColumns_));
-    auto scanSpec = std::make_shared<velox::common::ScanSpec>("");
-    scanSpec->addAllChildFields(*outputType_);
-    rowReaderOptions.setScanSpec(std::move(scanSpec));
     rowReader_ = reader_->createRowReader(rowReaderOptions);
     output_ = BaseVector::create(outputType_, 1, pool_);
   }
@@ -188,7 +188,7 @@ class RowGroupsDataSource : public MetadataDataSource {
 
  protected:
   RowVectorPtr build() override {
-    auto reader = openFile(split_->filePath, pool_);
+    auto reader = openFile(split_->filePath, pool_, /*scanSpec=*/nullptr);
     auto fileMetadata = reader->fileMetaData();
     auto numRowGroups = static_cast<vector_size_t>(fileMetadata.numRowGroups());
 
@@ -329,7 +329,7 @@ class ColumnChunksDataSource : public MetadataDataSource {
 
  protected:
   RowVectorPtr build() override {
-    auto reader = openFile(split_->filePath, pool_);
+    auto reader = openFile(split_->filePath, pool_, /*scanSpec=*/nullptr);
     auto fileMetadata = reader->fileMetaData();
 
     std::vector<TypePtr> leafTypes;
@@ -496,7 +496,7 @@ void registerParquetHandler() {
 velox::RowTypePtr ParquetFileHandler::resolve(
     const std::string& filePath,
     velox::memory::MemoryPool* pool) const {
-  return openFile(filePath, pool)->rowType();
+  return openFile(filePath, pool, /*scanSpec=*/nullptr)->rowType();
 }
 
 std::unique_ptr<velox::connector::DataSource>
