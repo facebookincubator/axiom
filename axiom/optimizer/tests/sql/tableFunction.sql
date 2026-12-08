@@ -83,10 +83,9 @@ SELECT x.vertex
 FROM TABLE(reachable(TABLE(edges), 2)) x
 JOIN TABLE(reachable(TABLE(edges), 3)) y ON x.vertex = y.vertex
 ----
--- A loop whose jump join ships its keys: each vertex with the smallest vertex
--- of its component, 1 for the first five and 6 for 6 and 7. The edges with a
--- null endpoint are ignored. Nothing is broadcast, so the state stays
--- partitioned.
+-- Each vertex with the smallest vertex of its component, 1 for the first five
+-- and 6 for 6 and 7. The edges with a null endpoint are ignored. Nothing is
+-- broadcast, so the state stays partitioned.
 -- session: optimizer.broadcast_size_limit = 0B
 -- duckdb: WITH RECURSIVE
 --   u(a, b) AS (SELECT src, dst FROM edges UNION SELECT dst, src FROM edges),
@@ -98,6 +97,17 @@ FROM TABLE(connected_components(TABLE(
   UNION ALL
   SELECT * FROM (VALUES (CAST(8 AS BIGINT), CAST(NULL AS BIGINT)),
                         (CAST(NULL AS BIGINT), CAST(1 AS BIGINT))) AS v(src, dst))))
+----
+-- The same labels when the jump join is forced to ship its keys.
+-- session: optimizer.broadcast_size_limit = 0B
+-- duckdb: WITH RECURSIVE
+--   u(a, b) AS (SELECT src, dst FROM edges UNION SELECT dst, src FROM edges),
+--   r(v, w) AS (SELECT a, a FROM u UNION SELECT r.v, u.b FROM r JOIN u ON r.w = u.a)
+--  SELECT v AS vertex, min(w) AS label FROM r GROUP BY v
+SELECT *
+FROM TABLE(connected_components(
+  TABLE(edges),
+  hints => MAP(ARRAY['force_ship_keys'], ARRAY['true'])))
 ----
 -- A call's table argument is itself a call.
 -- duckdb: SELECT range * 11 AS total FROM range(1, 4)

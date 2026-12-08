@@ -560,23 +560,24 @@ void SparkToAxiom::visitExtension(
         });
         break;
       }
-      case TableFunctionArgument::kLiteral: {
-        spark::connect::Expression::Literal literal;
+      case TableFunctionArgument::kExpression: {
+        spark::connect::Expression expression;
         VELOX_USER_CHECK(
-            literal.ParseFromString(argument.literal()),
+            expression.ParseFromString(argument.expression()),
             "Constant argument must be a serialized "
-            "spark.connect.Expression.Literal: {}",
+            "spark.connect.Expression: {}",
             label);
         arguments.push_back({
             .name = std::move(name),
-            .value = lp::Lit(
-                *SparkTypes::toVariant(literal),
-                SparkTypes::toVeloxType(literal)),
+            .value = toExpr(expression, context),
         });
         break;
       }
       default:
-        VELOX_USER_FAIL("Argument has no value: {}", label);
+        VELOX_USER_FAIL(
+            "Argument has no value: {}. A constant argument must be sent as "
+            "'expression'",
+            label);
     }
   }
 

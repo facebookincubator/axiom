@@ -317,6 +317,85 @@ TEST_F(TableFunctionTest, constantTypes) {
   expectConstant("echo", {{.value = DuckSql("3 + 4")}}, "7");
 }
 
+TEST_F(TableFunctionTest, hints) {
+  // The hints the last call's expander read: 'a', or 'none'; 'b', or 'unset';
+  // and 'c' as a bool, or false.
+  std::tuple<std::string, std::string, bool> read;
+  const auto expand = [&](const TableFunctionArguments& arguments) {
+    read = {
+        arguments.hint("a").value_or("none"),
+        arguments.hint("b", "unset"),
+        arguments.boolHint("c", false)};
+    return arguments.newPlan().values(
+        ROW("a", VARCHAR()), std::vector<Variant>{});
+  };
+  const auto output = "row(a varchar)";
+
+  registerFunction(
+      "known",
+      TableFunctionSignature::Builder()
+          .withHints({"a", "b", "c"})
+          .outputType(output),
+      expand);
+  registerFunction(
+      "open",
+      TableFunctionSignature::Builder().withHints().outputType(output),
+      expand);
+
+  const auto hints = [](std::string_view map) {
+    return TableFunctionCall::Argument{
+        .name = std::string(TableFunctionSignature::kHints),
+        .value = DuckSql(std::string(map))};
+  };
+
+  // Expects a call of 'name' with 'arguments' to read 'a', 'b' and 'c'.
+  const auto expectHints =
+      [&](std::string name,
+          std::vector<TableFunctionCall::Argument> arguments,
+          const std::string& a,
+          const std::string& b,
+          bool c) {
+        SCOPED_TRACE(fmt::format("{}: {}, {}, {}", name, a, b, c));
+        read = {};
+        call(std::move(name), std::move(arguments));
+        EXPECT_EQ(read, std::make_tuple(a, b, c));
+      };
+
+  expectHints("known", {}, "none", "unset", false);
+  expectHints("known", {hints("map(['a'], ['x'])")}, "x", "unset", false);
+  expectHints("known", {hints("map(['a', 'b'], ['x', 'y'])")}, "x", "y", false);
+  expectHints("known", {hints("map(['c'], ['true'])")}, "none", "unset", true);
+  expectHints(
+      "known", {hints("map(['c'], ['false'])")}, "none", "unset", false);
+  expectHints(
+      "open", {hints("map(['b', 'd'], ['y', 'z'])")}, "none", "y", false);
+
+  VELOX_ASSERT_USER_THROW(
+      call("known", {hints("map(['d'], ['z'])")}), "Unknown hint: known(d)");
+  VELOX_ASSERT_USER_THROW(
+      call("known", {hints("map(['a'], [cast(null as varchar)])")}),
+      "Hint value must not be NULL: known(a)");
+  VELOX_ASSERT_USER_THROW(
+      call("known", {hints("cast(null as map(varchar, varchar))")}),
+      "Argument must not be NULL: known(hints)");
+  VELOX_ASSERT_USER_THROW(
+      call("known", {hints("map(['c'], ['yes'])")}),
+      "Hint must be 'true' or 'false': known(c): yes");
+
+  // The function reads a hint its signature does not accept.
+  registerFunction(
+      "misread",
+      TableFunctionSignature::Builder().withHints({"a"}).outputType(output),
+      expand);
+  VELOX_ASSERT_THROW(
+      call("misread", {}), "Hint not accepted by the signature: misread(b)");
+
+  // The function reads a hint, but its signature has none.
+  registerFunction(
+      "no-hints", TableFunctionSignature::Builder().outputType(output), expand);
+  VELOX_ASSERT_THROW(call("no-hints", {}), "Signature has no hints parameter");
+}
+
 // A table argument whose columns need a coercion is cast to its bound types,
 // also when the columns bind one type variable.
 TEST_F(TableFunctionTest, tableCoercion) {
@@ -436,6 +515,66 @@ TEST_F(TableFunctionTest, invalidSignature) {
           .build(),
       "Output type must be a row of named fields: integer");
 
+  VELOX_ASSERT_USER_THROW(
+      TableFunctionSignature::Builder()
+          .constant("hints", "integer", Variant(1))
+          .outputType("row(a bigint)")
+          .build(),
+      "Hints parameter must be of type map(varchar,varchar): integer");
+  VELOX_ASSERT_USER_THROW(
+      TableFunctionSignature::Builder()
+          .nullableConstant("hints", "map(varchar, varchar)", Variant::map({}))
+          .outputType("row(a bigint)")
+          .build(),
+      "Hints parameter must not be nullable");
+  VELOX_ASSERT_USER_THROW(
+      TableFunctionSignature::Builder()
+          .constant("hints", "map(varchar, varchar)")
+          .outputType("row(a bigint)")
+          .build(),
+      "Hints parameter must have a default");
+  VELOX_ASSERT_USER_THROW(
+      TableFunctionSignature::Builder()
+          .constant(
+              "hints",
+              "map(varchar, varchar)",
+              Variant::map({{Variant("a"), Variant("b")}}))
+          .outputType("row(a bigint)")
+          .build(),
+      "Hints parameter's default must be an empty map");
+  VELOX_ASSERT_USER_THROW(
+      TableFunctionSignature::Builder()
+          .table("hints", "row(a bigint)")
+          .outputType("row(a bigint)")
+          .build(),
+      "Hints parameter must be a constant");
+  VELOX_ASSERT_USER_THROW(
+      TableFunctionSignature::Builder()
+          .withHints({"a", "a"})
+          .outputType("row(a bigint)")
+          .build(),
+      "Duplicate hint: a");
+  VELOX_ASSERT_USER_THROW(
+      TableFunctionSignature::Builder()
+          .withHints({""})
+          .outputType("row(a bigint)")
+          .build(),
+      "Hint name is empty");
+  VELOX_ASSERT_USER_THROW(
+      TableFunctionSignature::Builder()
+          .withHints()
+          .withHints()
+          .outputType("row(a bigint)")
+          .build(),
+      "Duplicate parameter: hints");
+  VELOX_ASSERT_USER_THROW(
+      TableFunctionSignature(
+          {},
+          {},
+          exec::parseTypeSignature("row(a bigint)"),
+          std::vector<std::string>{"a"}),
+      "Hint names require a hints parameter");
+
   // The builder cannot give a table a default, but the constructor checks.
   VELOX_ASSERT_USER_THROW(
       TableFunctionSignature(
@@ -445,7 +584,8 @@ TEST_F(TableFunctionTest, invalidSignature) {
             .type = exec::parseTypeSignature("row(a bigint)"),
             .nullable = true,
             .defaultValue = std::nullopt}},
-          exec::parseTypeSignature("row(a bigint)")),
+          exec::parseTypeSignature("row(a bigint)"),
+          /*hintNames=*/std::nullopt),
       "Table parameter must not be nullable or have a default: input");
 }
 

@@ -104,14 +104,64 @@ velox::exec::FunctionSignaturePtr makeArgumentSignature(
       /*variableArity=*/false);
 }
 
+// The type of the kHints parameter.
+const velox::exec::TypeSignature& hintsType() {
+  static const auto kType =
+      velox::exec::parseTypeSignature("map(varchar, varchar)");
+  return kType;
+}
+
+// Returns whether 'parameters' include kHints. Throws a user error unless that
+// parameter, if any, and 'hintNames' meet TableFunctionSignature's invariants.
+bool checkHints(
+    const std::vector<TableFunctionSignature::Parameter>& parameters,
+    const std::optional<std::vector<std::string>>& hintNames) {
+  const auto it = std::ranges::find(
+      parameters,
+      TableFunctionSignature::kHints,
+      &TableFunctionSignature::Parameter::name);
+  if (it != parameters.end()) {
+    VELOX_USER_CHECK(
+        it->kind == TableFunctionSignature::Parameter::Kind::kConstant,
+        "Hints parameter must be a constant");
+    VELOX_USER_CHECK(
+        it->type == hintsType(),
+        "Hints parameter must be of type {}: {}",
+        hintsType().toString(),
+        it->type.toString());
+    VELOX_USER_CHECK(!it->nullable, "Hints parameter must not be nullable");
+    VELOX_USER_CHECK(
+        it->defaultValue.has_value(), "Hints parameter must have a default");
+    VELOX_USER_CHECK(
+        !it->defaultValue->isNull() &&
+            it->defaultValue->kind() == velox::TypeKind::MAP &&
+            it->defaultValue->map().empty(),
+        "Hints parameter's default must be an empty map");
+  }
+  if (!hintNames.has_value()) {
+    return it != parameters.end();
+  }
+  VELOX_USER_CHECK(
+      it != parameters.end(), "Hint names require a hints parameter");
+  folly::F14FastSet<std::string_view> names;
+  for (const auto& name : *hintNames) {
+    VELOX_USER_CHECK(!name.empty(), "Hint name is empty");
+    VELOX_USER_CHECK(names.insert(name).second, "Duplicate hint: {}", name);
+  }
+  return true;
+}
+
 } // namespace
 
 TableFunctionSignature::TableFunctionSignature(
     std::unordered_map<std::string, velox::exec::SignatureVariable> variables,
     std::vector<TableFunctionSignature::Parameter> parameters,
-    velox::exec::TypeSignature outputType)
+    velox::exec::TypeSignature outputType,
+    std::optional<std::vector<std::string>> hintNames)
     : parameters_{std::move(parameters)},
       outputType_{std::move(outputType)},
+      hintNames_{std::move(hintNames)},
+      hasHints_{checkHints(parameters_, hintNames_)},
       argumentSignature_{makeArgumentSignature(
           std::move(variables),
           parameters_,
@@ -157,6 +207,12 @@ TableFunctionSignature::TableFunctionSignature(
       isNamedRow(outputType_),
       "Output type must be a row of named fields: {}",
       outputType_.toString());
+}
+
+bool TableFunctionSignature::acceptsHint(std::string_view name) const {
+  VELOX_CHECK(hasHints_, "Signature has no hints parameter");
+  return !hintNames_.has_value() ||
+      std::ranges::find(*hintNames_, name) != hintNames_->end();
 }
 
 namespace {
@@ -274,6 +330,23 @@ TableFunctionSignature::Builder::nullableConstant(
   return *this;
 }
 
+TableFunctionSignature::Builder& TableFunctionSignature::Builder::withHints() {
+  parameters_.push_back({
+      .name = std::string(kHints),
+      .kind = Parameter::Kind::kConstant,
+      .type = hintsType(),
+      .nullable = false,
+      .defaultValue = velox::Variant::map({}),
+  });
+  return *this;
+}
+
+TableFunctionSignature::Builder& TableFunctionSignature::Builder::withHints(
+    std::vector<std::string> names) {
+  hintNames_ = std::move(names);
+  return withHints();
+}
+
 TableFunctionSignature::Builder& TableFunctionSignature::Builder::outputType(
     std::string_view type) {
   outputType_.emplace(velox::exec::parseTypeSignature(std::string(type)));
@@ -296,7 +369,10 @@ TableFunctionSignature TableFunctionSignature::Builder::build() {
   auto variables =
       variables_.returnType(outputType_->toString()).build()->variables();
   return TableFunctionSignature(
-      std::move(variables), std::move(parameters_), std::move(*outputType_));
+      std::move(variables),
+      std::move(parameters_),
+      std::move(*outputType_),
+      std::move(hintNames_));
 }
 
 namespace {
@@ -654,6 +730,33 @@ ExprApi coerce(
   return Lit(std::move(value).value(), type);
 }
 
+// Returns the hints in 'map', the kHints argument of a call of 'functionName'
+// bound to 'signature', by name. Throws a user error if a value is NULL or
+// 'signature' does not accept a name.
+folly::F14FastMap<std::string, std::string> readHints(
+    const velox::Variant& map,
+    const TableFunctionSignature& signature,
+    std::string_view functionName) {
+  // The parameter is not nullable, so binding rejects a NULL map.
+  VELOX_CHECK(!map.isNull());
+  folly::F14FastMap<std::string, std::string> result;
+  for (const auto& [name, value] : map.map()) {
+    const auto& hintName = name.value<std::string>();
+    VELOX_USER_CHECK(
+        !value.isNull(),
+        "Hint value must not be NULL: {}({})",
+        functionName,
+        hintName);
+    VELOX_USER_CHECK(
+        signature.acceptsHint(hintName),
+        "Unknown hint: {}({})",
+        functionName,
+        hintName);
+    result.emplace(hintName, value.value<std::string>());
+  }
+  return result;
+}
+
 } // namespace
 
 TableFunctionArguments::TableFunctionArguments(
@@ -663,6 +766,7 @@ TableFunctionArguments::TableFunctionArguments(
     : name_{call.name}, function_{function}, context_{std::move(context)} {
   context_.columnsById = false;
   auto binding = bindBestSignature(call, function_, context_.coercer);
+  signature_ = binding.signature;
   const auto& parameters = binding.signature->parameters();
   outputType_ = std::move(binding.types.outputType);
   for (size_t i = 0; i < parameters.size(); ++i) {
@@ -684,6 +788,9 @@ TableFunctionArguments::TableFunctionArguments(
           });
     } else {
       const auto& constant = *binding.arguments[i].constant;
+      if (parameters[i].name == TableFunctionSignature::kHints) {
+        hints_ = readHints(*constant.value(), *signature_, name_);
+      }
       constants_.emplace(
           parameters[i].name,
           coerced != nullptr ? coerce(
@@ -745,6 +852,41 @@ ExprApi TableFunctionArguments::constant(
     const ExprApi& otherwise) const {
   const auto it = constants_.find(name);
   return it == constants_.end() ? otherwise : it->second;
+}
+
+std::optional<std::string> TableFunctionArguments::hint(
+    std::string_view name) const {
+  VELOX_CHECK(
+      signature_->acceptsHint(name),
+      "Hint not accepted by the signature: {}({})",
+      name_,
+      name);
+  const auto it = hints_.find(name);
+  if (it == hints_.end()) {
+    return std::nullopt;
+  }
+  return it->second;
+}
+
+std::string TableFunctionArguments::hint(
+    std::string_view name,
+    std::string_view otherwise) const {
+  return hint(name).value_or(std::string(otherwise));
+}
+
+bool TableFunctionArguments::boolHint(std::string_view name, bool otherwise)
+    const {
+  const auto value = hint(name);
+  if (!value.has_value()) {
+    return otherwise;
+  }
+  VELOX_USER_CHECK(
+      *value == "true" || *value == "false",
+      "Hint must be 'true' or 'false': {}({}): {}",
+      name_,
+      name,
+      *value);
+  return *value == "true";
 }
 
 PlanBuilder TableFunctionArguments::newPlan() const {

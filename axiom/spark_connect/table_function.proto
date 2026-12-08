@@ -29,6 +29,9 @@ message TableFunctionCall {
 }
 
 message TableFunctionArgument {
+  reserved 3;
+  reserved "literal";
+
   // The parameter the argument binds to. Absent for a positional argument.
   optional string name = 1;
 
@@ -36,7 +39,8 @@ message TableFunctionArgument {
     // A table argument: a serialized spark.connect.Relation.
     bytes relation = 2;
 
-    // A constant argument: a serialized spark.connect.Expression.Literal.
-    bytes literal = 3;
+    // A constant argument: a serialized spark.connect.Expression that reads
+    // no columns, such as a literal or map('k', 'v').
+    bytes expression = 4;
   }
 }

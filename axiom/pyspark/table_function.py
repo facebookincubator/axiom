@@ -19,7 +19,9 @@ from axiom.pyspark.table_function import table_function
 numbers = table_function(spark, "sequence", 1, 10, step=3)
 
 Arguments bind as in SQL: positional ones in parameter order, then named ones
-by name. Each DataFrame argument is a table argument; any other is a constant.
+by name. Each DataFrame argument is a table argument; any other is a constant:
+a Column that reads no columns, such as F.create_map(F.lit("k"), F.lit("v")),
+or a Python value, sent as a literal.
 """
 
 from typing import Any
@@ -30,6 +32,7 @@ from axiom.spark_connect.table_function_pb2 import (
     TableFunctionCall,
 )
 from pyspark.sql.connect.client import SparkConnectClient
+from pyspark.sql.connect.column import Column
 from pyspark.sql.connect.dataframe import DataFrame
 from pyspark.sql.connect.expressions import LiteralExpression
 from pyspark.sql.connect.plan import LogicalPlan
@@ -64,8 +67,12 @@ class _TableFunctionPlan(LogicalPlan):
                     raise ValueError(f"Table argument {name or position} has no plan")
                 argument.relation = value._plan.plan(session).SerializeToString()
             else:
-                literal = LiteralExpression._from_value(value).to_plan(session).literal
-                argument.literal = literal.SerializeToString()
+                expression = (
+                    value._expr
+                    if isinstance(value, Column)
+                    else LiteralExpression._from_value(value)
+                )
+                argument.expression = expression.to_plan(session).SerializeToString()
             call.arguments.append(argument)
         relation = self._create_proto_relation()
         relation.extension.Pack(call)
