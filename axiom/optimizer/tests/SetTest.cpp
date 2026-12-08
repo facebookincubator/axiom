@@ -621,29 +621,31 @@ TEST_P(SetTest, except) {
 
   auto plan = toSingleNodePlan(logicalPlan);
   // Aliases bind stable names to each leg's scan output (the non-first scans of
-  // nation are disambiguated). The t1 (probe) leg also carries the combined
-  // (regionkey + 1) % 3 = 1 predicate pushed down from above the except.
-  // TODO Fix this plan to push down (n_regionkey + 1) % 3 = 1 to all branches
-  // of 'except'.
+  // nation are disambiguated). A t1 row is removed only by an equal row of t2
+  // or t3, so every leg carries both (n_regionkey + 1) % 3 = 1 from above the
+  // except and t1's n_nationkey < 21.
   auto matchLeg = [](const std::string& filter) {
     return matchScan("nation")
         .aliases({"nationkey", "regionkey"})
         .filter(filter);
   };
-  auto matcher = matchLeg("nationkey < 21 and (regionkey + 1) % 3 = 1")
-                     .hashJoin(
-                         matchLeg("nationkey > 16"),
-                         core::JoinType::kAnti,
-                         {.nullAware = false})
-                     .hashJoin(
-                         matchLeg("nationkey <= 5"),
-                         core::JoinType::kAnti,
-                         {.nullAware = false})
-                     .singleAggregation()
-                     .project()
-                     .build();
+  auto matcher =
+      matchLeg("nationkey < 21 and (regionkey + 1) % 3 = 1")
+          .hashJoin(
+              matchLeg(
+                  "\"and\"(nationkey <= 5, nationkey < 21, (regionkey + 1) % 3 = 1)"),
+              core::JoinType::kAnti,
+              {.nullAware = false})
+          .hashJoin(
+              matchLeg(
+                  "\"and\"(nationkey > 16, nationkey < 21, (regionkey + 1) % 3 = 1)"),
+              core::JoinType::kAnti,
+              {.nullAware = false})
+          .singleAggregation()
+          .project()
+          .build();
 
-  AXIOM_ASSERT_PLAN_V1(plan, matcher);
+  AXIOM_ASSERT_PLAN_V2(plan, matcher);
 }
 
 TEST_P(SetTest, exceptAll) {
@@ -681,16 +683,17 @@ TEST_P(SetTest, exceptAll) {
     // Multi-driver: local hash repartition on probe side. The second
     // counting join reuses the partition from the first (no extra repartition).
     auto plan = toSingleNodePlan(logicalPlan, /*numDrivers=*/4);
-    auto matcher =
-        matchScan("nation")
-            .filter("n_nationkey < 21")
-            .localPartition({"n_nationkey", "n_regionkey"})
-            .hashJoin(
-                matchBuild("nationkey > 16"), core::JoinType::kCountingAnti)
-            .hashJoin(
-                matchBuild("nationkey <= 5"), core::JoinType::kCountingAnti)
-            .build();
-    AXIOM_ASSERT_PLAN_V1(plan, matcher);
+    auto matcher = matchScan("nation")
+                       .filter("n_nationkey < 21")
+                       .localPartition({"n_nationkey", "n_regionkey"})
+                       .hashJoin(
+                           matchBuild("nationkey > 16 and nationkey < 21"),
+                           core::JoinType::kCountingAnti)
+                       .hashJoin(
+                           matchBuild("nationkey <= 5 and nationkey < 21"),
+                           core::JoinType::kCountingAnti)
+                       .build();
+    AXIOM_ASSERT_PLAN_V2(plan, matcher);
   }
 
   auto matchPartitionedBuild = [](const std::string& filter) {
@@ -703,19 +706,20 @@ TEST_P(SetTest, exceptAll) {
   {
     // Distributed: all sides co-partitioned by join keys (no broadcast).
     auto distributedPlan = planVelox(logicalPlan);
-    auto matcher = matchScan("nation")
-                       .filter("n_nationkey < 21")
-                       .shuffle({"n_nationkey", "n_regionkey"})
-                       .localPartition({"n_nationkey", "n_regionkey"})
-                       .hashJoin(
-                           matchPartitionedBuild("nationkey > 16"),
-                           core::JoinType::kCountingAnti)
-                       .hashJoin(
-                           matchPartitionedBuild("nationkey <= 5"),
-                           core::JoinType::kCountingAnti)
-                       .gather()
-                       .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V1(distributedPlan.plan, matcher);
+    auto matcher =
+        matchScan("nation")
+            .filter("n_nationkey < 21")
+            .shuffle({"n_nationkey", "n_regionkey"})
+            .localPartition({"n_nationkey", "n_regionkey"})
+            .hashJoin(
+                matchPartitionedBuild("nationkey > 16 and nationkey < 21"),
+                core::JoinType::kCountingAnti)
+            .hashJoin(
+                matchPartitionedBuild("nationkey <= 5 and nationkey < 21"),
+                core::JoinType::kCountingAnti)
+            .gather()
+            .build();
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan.plan, matcher);
   }
 }
 
@@ -814,7 +818,7 @@ TEST_P(SetTest, intersectAll) {
                            core::JoinType::kCountingLeftSemiFilter)
                        .gather()
                        .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V1(distributedPlan.plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan.plan, matcher);
   }
 }
 
@@ -843,7 +847,7 @@ TEST_P(SetTest, intersectAllSideSwap) {
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), startMatcher().build());
 
     auto distributedPlan = planVelox(logicalPlan);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V1(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         distributedPlan.plan, startDistributedMatcher().gather().build());
   }
 
@@ -859,7 +863,7 @@ TEST_P(SetTest, intersectAllSideSwap) {
     // Output rename project: join outputs 'a' (probe) but query expects
     // 'x' (the original left side column name).
     auto distributedPlan = planVelox(logicalPlan);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V1(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         distributedPlan.plan,
         startDistributedMatcher().project({"a as x"}).gather().build());
   }
@@ -1026,10 +1030,10 @@ TEST_P(SetTest, filterOnDuplicateColumnInUnionAll) {
     auto matcher = matchScan("t")
                        .filter("x > 0")
                        .project()
-                       .localPartition(matchValues().project().arbitrary())
+                       .localPartition(matchValues().arbitrary().project())
                        .gather()
                        .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V1(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
   }
 }
 
