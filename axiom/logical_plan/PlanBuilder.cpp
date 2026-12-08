@@ -133,12 +133,6 @@ void passThrough(
 }
 
 ExprPtr applyCoercion(const ExprPtr& input, const velox::TypePtr& type) {
-  if (input->isSpecialForm() &&
-      input->as<SpecialFormExpr>()->form() == SpecialForm::kCast) {
-    return std::make_shared<SpecialFormExpr>(
-        type, SpecialForm::kCast, input->inputAt(0));
-  }
-
   return std::make_shared<SpecialFormExpr>(type, SpecialForm::kCast, input);
 }
 
