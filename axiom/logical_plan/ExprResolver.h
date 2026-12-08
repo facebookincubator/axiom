@@ -21,12 +21,16 @@
 
 #include "axiom/logical_plan/Expr.h"
 #include "axiom/logical_plan/ExprApi.h"
+#include "velox/common/base/Status.h"
 #include "velox/core/ITypedExpr.h"
-#include "velox/core/QueryCtx.h"
 #include "velox/expression/FunctionSignature.h"
 #include "velox/parse/Expressions.h"
 #include "velox/parse/PlanNodeIdGenerator.h"
 #include "velox/type/TypeCoercer.h"
+
+namespace facebook::velox::core {
+class QueryCtx;
+} // namespace facebook::velox::core
 
 namespace facebook::axiom::logical_plan {
 
@@ -50,6 +54,18 @@ class ExprResolver {
   /// arguments, e.g. Koski's make_row_from_map().
   using FunctionRewriteHook = std::function<
       ExprPtr(const std::string& name, const std::vector<ExprPtr>& args)>;
+
+  /// Evaluates 'expr', which reads no columns and calls only deterministic
+  /// functions, to a value of its type. Returns a user error status if the
+  /// evaluation raises a user error, e.g. a division by zero. Other errors
+  /// propagate.
+  using ConstantEvaluator = std::function<velox::Expected<velox::Variant>(
+      const velox::core::TypedExprPtr& expr)>;
+
+  /// Returns a ConstantEvaluator that evaluates expressions in 'queryCtx', with
+  /// memory from a child of its pool.
+  static ConstantEvaluator makeConstantEvaluator(
+      std::shared_ptr<velox::core::QueryCtx> queryCtx);
 
   /// Wraps a resolved SQL-function body so a null in any argument yields null
   /// without evaluating the body. Receives the resolved body (already coerced
@@ -97,30 +113,35 @@ class ExprResolver {
       const std::string& name,
       const std::vector<velox::TypePtr>& argTypes)>;
 
-  /// @param queryCtx Query context for constant folding.
+  /// @param constantEvaluator Folds calls and casts of constants, or nullptr to
+  /// disable constant folding. A call is folded only if its function is
+  /// deterministic.
   /// @param coercer Coercion rule set used for implicit type conversions,
   /// or nullptr to disable implicit coercions.
   /// @param hook Optional rewrite hook for special functions.
-  /// @param pool Memory pool for constant folding evaluation.
   /// @param planNodeIdGenerator Plan node ID generator for subquery
   /// expressions.
   /// @param sqlFunctionResolver Optional resolver for SQL-invoked functions
   /// inlined from connectors. Requires a non-null 'coercer', since inlining
   /// coerces the arguments and body to their declared types.
+  /// @param failFunction The dialect's function that raises an error with a
+  /// VARCHAR message and returns UNKNOWN. An expression whose evaluation fails
+  /// becomes a cast of a call to it, with the error's message, to the
+  /// expression's type. Empty to leave such an expression unfolded.
   ExprResolver(
-      std::shared_ptr<velox::core::QueryCtx> queryCtx,
+      ConstantEvaluator constantEvaluator,
       const velox::TypeCoercer* coercer,
       FunctionRewriteHook hook = nullptr,
-      std::shared_ptr<velox::memory::MemoryPool> pool = nullptr,
       std::shared_ptr<velox::core::PlanNodeIdGenerator> planNodeIdGenerator =
           nullptr,
-      SqlFunctionResolver sqlFunctionResolver = nullptr)
-      : queryCtx_(std::move(queryCtx)),
+      SqlFunctionResolver sqlFunctionResolver = nullptr,
+      std::string failFunction = {})
+      : constantEvaluator_{std::move(constantEvaluator)},
         coercer_{coercer},
         hook_(std::move(hook)),
-        pool_(std::move(pool)),
         planNodeIdGenerator_{std::move(planNodeIdGenerator)},
-        sqlFunctionResolver_{std::move(sqlFunctionResolver)} {}
+        sqlFunctionResolver_{std::move(sqlFunctionResolver)},
+        failFunction_{std::move(failFunction)} {}
 
   /// Resolves an untyped scalar expression into a typed expression. Handles
   /// column references, function calls, casts, literals, lambdas, and
@@ -239,13 +260,15 @@ class ExprResolver {
       const std::string& name,
       const std::vector<ExprPtr>& inputs) const;
 
-  ExprPtr tryFoldCast(const velox::TypePtr& type, const ExprPtr& input) const;
+  ExprPtr tryFoldCast(
+      const velox::TypePtr& type,
+      const ExprPtr& input,
+      bool isTryCast) const;
 
-  velox::core::TypedExprPtr makeConstantTypedExpr(const ExprPtr& expr) const;
-
-  ExprPtr makeConstant(const velox::VectorPtr& vector) const;
-
-  ExprPtr tryFoldCall(const velox::TypePtr& type, ExprPtr input) const;
+  // Returns 'expr' folded to a constant, or to a cast of a failFunction_ call
+  // if its evaluation fails. Returns nullptr if it fails and failFunction_ is
+  // empty.
+  ExprPtr tryFold(const velox::core::TypedExprPtr& expr) const;
 
   ExprPtr tryFoldSpecialForm(
       const std::string& name,
@@ -261,13 +284,13 @@ class ExprResolver {
       const velox::core::IExpr& expr,
       const InputNameResolver& inputNameResolver) const;
 
-  std::shared_ptr<velox::core::QueryCtx> queryCtx_;
+  ConstantEvaluator constantEvaluator_;
   // Nullable: nullptr means implicit coercions are disabled.
   const velox::TypeCoercer* coercer_;
   FunctionRewriteHook hook_;
-  std::shared_ptr<velox::memory::MemoryPool> pool_;
   std::shared_ptr<velox::core::PlanNodeIdGenerator> planNodeIdGenerator_;
   SqlFunctionResolver sqlFunctionResolver_;
+  std::string failFunction_;
 
   // Names of SQL-invoked functions currently being inlined on the active
   // resolveScalarTypes recursion, used to reject recursive definitions. This

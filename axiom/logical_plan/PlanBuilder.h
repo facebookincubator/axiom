@@ -23,7 +23,6 @@
 #include "axiom/logical_plan/ExprResolver.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
 #include "axiom/logical_plan/NameAllocator.h"
-#include "velox/core/QueryCtx.h"
 #include "velox/parse/ExpressionsParser.h"
 #include "velox/parse/PlanNodeIdGenerator.h"
 
@@ -137,8 +136,8 @@ class ThrowingSqlExpressionsParser : public velox::parse::SqlExpressionsParser {
 /// Set Context.coercer to a non-null TypeCoercer (e.g.
 /// velox::TypeCoercer::defaults() or a dialect coercer) to automatically
 /// insert implicit CASTs when expression types don't match
-/// (e.g. INTEGER + BIGINT). Set Context.queryCtx to enable constant folding,
-/// i.e. evaluating constant expressions at plan-build time
+/// (e.g. INTEGER + BIGINT). Set Context.constantEvaluator to enable constant
+/// folding, i.e. evaluating constant expressions at plan-build time
 /// (e.g. 1 + 2 becomes 3).
 ///
 /// Filter predicates and join conditions must be boolean. Without a coercer,
@@ -165,9 +164,9 @@ class PlanBuilder {
     /// Context.
     std::shared_ptr<NameAllocator> nameAllocator;
 
-    /// Enables constant folding when set. Also provides a memory pool for
-    /// evaluating constant expressions.
-    std::shared_ptr<velox::core::QueryCtx> queryCtx;
+    /// Folds constant expressions at plan-build time, or nullptr to leave
+    /// them unfolded. See ExprResolver::makeConstantEvaluator.
+    ExprResolver::ConstantEvaluator constantEvaluator;
 
     /// Rewrites function calls during expression resolution, e.g. maps
     /// SQL function names to Velox runtime functions.
@@ -176,10 +175,6 @@ class PlanBuilder {
     /// Resolves SQL-invoked (inlined) functions from connectors during
     /// expression resolution. Optional; SQL frontends install it.
     ExprResolver::SqlFunctionResolver sqlFunctionResolver;
-
-    /// Provides memory for allocating literal values during constant folding.
-    /// Automatically derived from queryCtx.
-    std::shared_ptr<velox::memory::MemoryPool> pool;
 
     /// Coercion rule set used during planning to resolve function overloads
     /// and special-form result types when argument types don't match
@@ -219,10 +214,13 @@ class PlanBuilder {
     /// USING columns with. Required for joinUsing.
     std::string equalityFunction;
 
+    /// The dialect's fail function. See ExprResolver's 'failFunction'.
+    std::string failFunction;
+
     explicit Context(
         const std::optional<std::string>& defaultConnectorId = std::nullopt,
         const std::optional<std::string>& defaultSchema = std::nullopt,
-        std::shared_ptr<velox::core::QueryCtx> queryCtxPtr = nullptr,
+        ExprResolver::ConstantEvaluator constantEvaluator = nullptr,
         ExprResolver::FunctionRewriteHook hook = nullptr,
         std::shared_ptr<velox::parse::SqlExpressionsParser> sqlParser =
             std::make_shared<velox::parse::DuckSqlExpressionsParser>(
@@ -234,12 +232,8 @@ class PlanBuilder {
           planNodeIdGenerator{
               std::make_shared<velox::core::PlanNodeIdGenerator>()},
           nameAllocator{std::make_shared<NameAllocator>()},
-          queryCtx{std::move(queryCtxPtr)},
+          constantEvaluator{std::move(constantEvaluator)},
           hook{std::move(hook)},
-          pool{
-              queryCtx && queryCtx->pool()
-                  ? queryCtx->pool()->addLeafChild("literals")
-                  : nullptr},
           coercer{coercer} {}
   };
 
@@ -277,12 +271,12 @@ class PlanBuilder {
         outerScope_{std::move(outerScope)},
         allowAmbiguousOutputNames_{allowAmbiguousOutputNames},
         resolver_{
-            context.queryCtx,
+            context.constantEvaluator,
             context.coercer,
             context.hook,
-            context.pool,
             context.planNodeIdGenerator,
-            context.sqlFunctionResolver} {
+            context.sqlFunctionResolver,
+            context.failFunction} {
     VELOX_CHECK_NOT_NULL(context_.planNodeIdGenerator);
     VELOX_CHECK_NOT_NULL(context_.nameAllocator);
   }

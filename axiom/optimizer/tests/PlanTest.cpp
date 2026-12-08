@@ -93,7 +93,7 @@ TEST_P(PlanTest, rejectedFilters) {
     lp::PlanBuilder::Context ctx(
         kTestConnectorId,
         kDefaultSchema,
-        newQueryCtx(),
+        /*constantEvaluator=*/nullptr,
         test::resolveDfFunction);
     ctx.coercer = &velox::TypeCoercer::defaults();
     ctx.connectorContext = connector::makeTestContext("test");
@@ -508,8 +508,7 @@ TEST_P(PlanTest, inList) {
       "numbers", ROW({"a", "b", "c"}, {BIGINT(), DOUBLE(), VARCHAR()}));
 
   auto scan = [&]() {
-    lp::PlanBuilder::Context context(
-        kTestConnectorId, kDefaultSchema, newQueryCtx());
+    lp::PlanBuilder::Context context(kTestConnectorId, kDefaultSchema);
     context.connectorContext = connector::makeTestContext("test");
     return lp::PlanBuilder(context).tableScan("numbers");
   };

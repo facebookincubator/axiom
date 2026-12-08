@@ -175,7 +175,7 @@ class RelationPlanner : public AstVisitor {
     lp::PlanBuilder::Context ctx{
         defaultConnectorId,
         defaultSchema,
-        /*queryCtxPtr=*/nullptr,
+        /*constantEvaluator=*/nullptr,
         /*hook=*/nullptr,
         std::make_shared<lp::ThrowingSqlExpressionsParser>(),
         &::facebook::velox::functions::prestosql::typeCoercer()};

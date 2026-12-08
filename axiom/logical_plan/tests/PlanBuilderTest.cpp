@@ -21,9 +21,11 @@
 #include "axiom/connectors/tests/TestConnectorContext.h"
 #include "axiom/functions/prestosql/PrestoFunctions.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
+#include "axiom/sql/presto/tests/ExprMatcher.h"
 #include "axiom/sql/presto/tests/LogicalPlanMatcher.h"
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/connectors/ConnectorRegistry.h"
+#include "velox/core/QueryCtx.h"
 
 using namespace facebook::velox;
 
@@ -117,6 +119,51 @@ TEST_F(PlanBuilderTest, anonymousOutputNames) {
           Name{std::nullopt, "expr"},
           Name{std::nullopt, "b"},
           Name{std::nullopt, "expr_0"}));
+}
+
+TEST_F(PlanBuilderTest, constantFolding) {
+  PlanBuilder::Context context;
+  context.constantEvaluator =
+      ExprResolver::makeConstantEvaluator(core::QueryCtx::create());
+  const auto project = [&](const std::string& expr) {
+    const auto plan =
+        PlanBuilder(context)
+            .values(ROW("a", BIGINT()), {Variant::row({int64_t{1}})})
+            .project({expr})
+            .build();
+    return plan->as<ProjectNode>()->expressionAt(0);
+  };
+  const auto expectConstant =
+      [&](const std::string& expr, const Variant& value, const TypePtr& type) {
+        SCOPED_TRACE(expr);
+        const ExprPtr folded = project(expr);
+        ASSERT_TRUE(folded->isConstant());
+        EXPECT_EQ(*folded->as<ConstantExpr>()->value(), value);
+        EXPECT_EQ(*folded->type(), *type);
+      };
+
+  expectConstant("1 + 2", Variant(int64_t{3}), BIGINT());
+  expectConstant("cast('7' as integer)", Variant(int32_t{7}), INTEGER());
+  expectConstant("1 in (1, 2)", Variant(true), BOOLEAN());
+
+  // The function is non-deterministic, or a column is read.
+  EXPECT_FALSE(project("rand()")->isConstant());
+  EXPECT_FALSE(project("a + 1")->isConstant());
+
+  // Evaluation fails: without a fail function, the expression stays.
+  test::ExprMatcher::match(project("1 / 0"), DuckSql("1 / 0").expr());
+  test::ExprMatcher::match(
+      project("cast('a' as integer)"), DuckSql("cast('a' as integer)").expr());
+
+  // With one, it becomes cast(fail(<message>) AS <type>).
+  context.failFunction = "fail";
+  test::ExprMatcher::match(
+      project("1 / 0"),
+      DuckSql("cast(fail('division by zero') as bigint)").expr());
+
+  // TRY_CAST folds to NULL even with a fail function.
+  expectConstant(
+      "try_cast('a' as integer)", Variant::null(TypeKind::INTEGER), INTEGER());
 }
 
 TEST_F(PlanBuilderTest, projectWithHiddenColumns) {

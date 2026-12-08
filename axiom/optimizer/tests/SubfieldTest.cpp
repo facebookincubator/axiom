@@ -272,7 +272,7 @@ class SubfieldTest : public HiveQueriesTestBase,
     lp::PlanBuilder::Context ctx(
         exec::test::kHiveConnectorId,
         kDefaultSchema,
-        newQueryCtx(),
+        /*constantEvaluator=*/nullptr,
         resolveDfFunction);
     ctx.connectorContext = connector::makeTestContext("test");
     auto logicalPlan =
@@ -1533,7 +1533,10 @@ TEST_P(SubfieldTest, blackbox) {
   createTable("t", {data});
 
   lp::PlanBuilder::Context ctx(
-      kHiveConnectorId, kDefaultSchema, newQueryCtx(), resolveDfFunction);
+      kHiveConnectorId,
+      kDefaultSchema,
+      /*constantEvaluator=*/nullptr,
+      resolveDfFunction);
   ctx.connectorContext = connector::makeTestContext("test");
 
   auto logicalPlan =

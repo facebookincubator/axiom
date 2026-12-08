@@ -22,6 +22,7 @@
 
 #include "axiom/logical_plan/ExprApi.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
+#include "velox/core/QueryCtx.h"
 #include "velox/exec/Aggregate.h"
 #include "velox/exec/AggregateFunctionRegistry.h"
 #include "velox/exec/WindowFunction.h"
@@ -32,7 +33,6 @@
 #include "velox/expression/rpc/AsyncRPCFunctionRegistry.h"
 #include "velox/functions/FunctionRegistry.h"
 #include "velox/parse/Expressions.h"
-#include "velox/vector/VariantToVector.h"
 
 namespace facebook::axiom::logical_plan {
 
@@ -748,50 +748,84 @@ ExprPtr ExprResolver::tryResolveCallWithLambdas(
   return std::make_shared<CallExpr>(returnType, name, children);
 }
 
-velox::core::TypedExprPtr ExprResolver::makeConstantTypedExpr(
-    const ExprPtr& expr) const {
-  auto vector = variantToVector(
-      expr->type(), *expr->as<ConstantExpr>()->value(), pool_.get());
-  return std::make_shared<velox::core::ConstantTypedExpr>(vector);
+// static
+ExprResolver::ConstantEvaluator ExprResolver::makeConstantEvaluator(
+    std::shared_ptr<velox::core::QueryCtx> queryCtx) {
+  VELOX_CHECK_NOT_NULL(queryCtx);
+  std::shared_ptr<velox::memory::MemoryPool> pool =
+      queryCtx->pool()->addLeafChild("constantEvaluation");
+  return [queryCtx = std::move(queryCtx),
+          pool = std::move(pool)](const velox::core::TypedExprPtr& expr)
+             -> velox::Expected<velox::Variant> {
+    velox::VectorPtr vector;
+    try {
+      vector = velox::exec::tryEvaluateConstantExpression(
+          expr, pool.get(), queryCtx, /*suppressEvaluationFailures=*/false);
+    } catch (const velox::VeloxUserError& e) {
+      return folly::makeUnexpected(velox::Status::UserError(e.message()));
+    }
+    VELOX_CHECK_NOT_NULL(
+        vector,
+        "Constant evaluation must receive a constant, deterministic expression: {}",
+        expr->toString());
+    return vector->variantAt(0);
+  };
 }
 
-ExprPtr ExprResolver::makeConstant(const velox::VectorPtr& vector) const {
-  auto variant = std::make_shared<velox::Variant>(vector->variantAt(0));
-  return std::make_shared<ConstantExpr>(vector->type(), std::move(variant));
+namespace {
+velox::core::TypedExprPtr toTypedConstant(const ExprPtr& expr) {
+  return std::make_shared<velox::core::ConstantTypedExpr>(
+      expr->type(), *expr->as<ConstantExpr>()->value());
+}
+} // namespace
+
+ExprPtr ExprResolver::tryFold(const velox::core::TypedExprPtr& expr) const {
+  velox::Expected<velox::Variant> value = constantEvaluator_(expr);
+  if (value.hasError()) {
+    if (failFunction_.empty()) {
+      return nullptr;
+    }
+    return std::make_shared<SpecialFormExpr>(
+        expr->type(),
+        SpecialForm::kCast,
+        std::make_shared<CallExpr>(
+            velox::UNKNOWN(),
+            failFunction_,
+            makeConstantExpr(velox::VARCHAR(), value.error().message())));
+  }
+  return std::make_shared<ConstantExpr>(
+      expr->type(), std::make_shared<velox::Variant>(std::move(value).value()));
 }
 
 ExprPtr ExprResolver::tryFoldCall(
     const velox::TypePtr& type,
     const std::string& name,
     const std::vector<ExprPtr>& inputs) const {
-  if (!queryCtx_) {
+  if (!constantEvaluator_) {
     return nullptr;
   }
   for (const auto& arg : inputs) {
-    if (arg->kind() != ExprKind::kConstant) {
+    if (!arg->isConstant()) {
       return nullptr;
     }
+  }
+  if (!velox::isDeterministic(name).value_or(false)) {
+    return nullptr;
   }
   std::vector<velox::core::TypedExprPtr> args;
   args.reserve(inputs.size());
   for (const auto& arg : inputs) {
-    args.push_back(makeConstantTypedExpr(arg));
+    args.push_back(toTypedConstant(arg));
   }
-  auto vector = velox::exec::tryEvaluateConstantExpression(
-      std::make_shared<velox::core::CallTypedExpr>(type, std::move(args), name),
-      pool_.get(),
-      queryCtx_,
-      true);
-  if (vector) {
-    return makeConstant(vector);
-  }
-  return nullptr;
+  return tryFold(
+      std::make_shared<velox::core::CallTypedExpr>(
+          type, std::move(args), name));
 }
 
 ExprPtr ExprResolver::tryFoldSpecialForm(
     const std::string& name,
     const std::vector<ExprPtr>& inputs) const {
-  if (!queryCtx_) {
+  if (!constantEvaluator_) {
     return nullptr;
   }
   if (name == "in" && inputs.at(0)->isConstant() &&
@@ -870,7 +904,7 @@ ExprPtr ExprResolver::tryResolveConstantIn(
         value = applyCoercion(value, type, planNodeIdGenerator_);
       }
       ExprPtr values = makeConstantExpr(velox::ARRAY(type), std::move(*array));
-      if (queryCtx_ && value->isConstant()) {
+      if (value->isConstant()) {
         if (auto folded =
                 tryFoldCall(velox::BOOLEAN(), "in", {value, values})) {
           return folded;
@@ -896,20 +930,14 @@ ExprPtr ExprResolver::tryResolveConstantIn(
 
 ExprPtr ExprResolver::tryFoldCast(
     const velox::TypePtr& type,
-    const ExprPtr& input) const {
-  if (!queryCtx_ || input->kind() != ExprKind::kConstant) {
+    const ExprPtr& input,
+    bool isTryCast) const {
+  if (!constantEvaluator_ || !input->isConstant()) {
     return nullptr;
   }
-  auto vector = velox::exec::tryEvaluateConstantExpression(
+  return tryFold(
       std::make_shared<velox::core::CastTypedExpr>(
-          type, makeConstantTypedExpr(input), false),
-      pool_.get(),
-      queryCtx_,
-      true);
-  if (vector) {
-    return makeConstant(vector);
-  }
-  return nullptr;
+          type, toTypedConstant(input), isTryCast));
 }
 
 namespace {
@@ -1198,7 +1226,7 @@ ExprPtr ExprResolver::resolveScalarTypes(
 
   if (const auto* cast =
           dynamic_cast<const velox::core::CastExpr*>(expr.get())) {
-    auto folded = tryFoldCast(cast->type(), inputs[0]);
+    auto folded = tryFoldCast(cast->type(), inputs[0], cast->isTryCast());
     if (folded != nullptr) {
       return folded;
     }
