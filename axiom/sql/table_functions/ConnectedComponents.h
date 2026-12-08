@@ -24,16 +24,20 @@ namespace axiom::sql {
 /// Registers a table function that labels each vertex of a graph with the
 /// smallest vertex of its weakly connected component:
 ///
-///   name(edges row(src bigint, dst bigint)) -> row(vertex bigint, label
-///   bigint)
+///   name(edges row(src bigint, dst bigint), hints map(varchar, varchar))
+///     -> row(vertex bigint, label bigint)
 ///
 /// Each endpoint of 'edges' is a vertex; an edge links its endpoints in either
 /// direction. An edge with a null endpoint is ignored. The function expands
 /// into a fixed-point loop whose state is keyed on the vertex. Each iteration
 /// gives each vertex the smaller of the smallest label its neighbors send and
-/// the label of its label (pointer jumping), and the jump join ships its keys
-/// (see JoinNode::kShipLeftKeys). The loop stops when no label changes, and
-/// fails after 100 iterations.
+/// the label of its label (pointer jumping). The loop stops when no label
+/// changes, and fails after 100 iterations.
+///
+/// Hints:
+/// - force_ship_keys: 'true' makes the jump join ship its keys (see
+///   JoinNode::kShipLeftKeys). 'false', the default, lets the optimizer choose
+///   how the join moves rows, key shipping included.
 ///
 /// The expansion calls scalar functions, whose names differ between dialects:
 /// registerPresto() uses Presto's, registerSpark() Spark's.
@@ -45,6 +49,9 @@ namespace axiom::sql {
 ///       registry, ConnectedComponents::kName);
 ///
 ///   SELECT * FROM TABLE(connected_components(TABLE(edges)))
+///
+///   SELECT * FROM TABLE(connected_components(
+///     TABLE(edges), hints => MAP(ARRAY['force_ship_keys'], ARRAY['true'])))
 class ConnectedComponents {
  public:
   /// The name to register the function under, unless the caller needs another.

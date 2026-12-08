@@ -87,6 +87,20 @@ A constant may have a default, which a call that omits it passes:
 The output type is a row of named fields. Its names are the columns' default
 names; a caller renames them as it renames any relation's columns.
 
+### Hints
+
+Hints say how a function runs, never what it returns: a choice that estimates
+cannot make, such as a join strategy. `withHints({"force_ship_keys"})` adds a
+`hints map(varchar, varchar)` parameter, empty by default, that accepts the
+listed names; `withHints()` accepts any name. A call passes them as a map:
+
+```sql
+SELECT * FROM TABLE(connected_components(
+  TABLE(edges), hints => MAP(ARRAY['force_ship_keys'], ARRAY['true'])))
+```
+
+A hint the signature does not accept, or a NULL value, fails the call.
+
 ### The expander
 
 The expander reads the bound arguments through TableFunctionArguments:
@@ -101,6 +115,9 @@ The expander reads the bound arguments through TableFunctionArguments:
   as a Values node.
 - `has(name)` tells which signature the call bound to, for a function with
   several.
+- `hint(name)` returns a hint's value, or nothing if the call does not pass
+  it; `hint(name, otherwise)` returns 'otherwise' instead. `boolHint(name,
+  otherwise)` reads a hint that is 'true' or 'false'.
 
 These builders resolve columns by name, whichever way the caller's plan
 resolves them. Use QCol(alias, name) for the column of an aliased
@@ -160,8 +177,8 @@ column, or that does not fold, fails the call.
 
 The Presto parser calls the functions of its ParserSession's registry. A
 `TABLE(t)` or `TABLE(query)` argument becomes a table argument. Any other
-argument is a constant expression, such as `2 + 3`. SHOW FUNCTIONS lists the registry's functions, with
-the type `table`, one row per signature.
+argument is a constant expression, such as `2 + 3`. SHOW FUNCTIONS lists the
+registry's functions, with the type `table`, one row per signature.
 
 A PySpark client calls the functions a Collagen server registers in
 CollagenMain::registerFunctions:
@@ -174,9 +191,11 @@ table_function(spark, "reachable", edges, source=1).show()
 ```
 
 A DataFrame argument becomes a table argument, and any other argument a
-constant, a Python value the client sends as a Spark literal. The client sends
-the call as the extension of a Spark Connect relation: a TableFunctionCall
-message ([table_function.proto](../spark_connect/table_function.proto)), which
+constant: a Column that reads no columns, such as
+`F.create_map(F.lit("force_ship_keys"), F.lit("true"))`, or a Python value,
+sent as a Spark literal. The client sends the call as the extension of a Spark
+Connect relation: a TableFunctionCall message
+([table_function.proto](../spark_connect/table_function.proto)), which
 SparkToAxiom translates into a TableFunctionCall for PlanBuilder.
 
 ## Not supported yet
@@ -188,5 +207,3 @@ SparkToAxiom translates into a TableFunctionCall for PlanBuilder.
   rows.
 - **DESCRIPTOR arguments**: a call with one fails with "Descriptor arguments
   are not supported".
-- **Constant expressions from PySpark**: the PySpark client takes Python
-  values only.

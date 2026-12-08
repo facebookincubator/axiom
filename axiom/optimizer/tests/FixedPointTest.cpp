@@ -558,8 +558,6 @@ TEST_F(FixedPointTest, connectedComponents) {
                   {"src", "dst"}, {}))
               .plan(matchVertexLabels("v_")
                         .hashJoinLeft(
-                            matchJumps(), {.keys = {{"v_label = j_vertex"}}})
-                        .hashJoinLeft(
                             matchTargets(
                                 matchVertexLabels("d_").hashJoinInner(
                                     matchSentMessages().distributedAggregation(
@@ -570,6 +568,8 @@ TEST_F(FixedPointTest, connectedComponents) {
                                     {"target"}, {"min(s_label) AS m_label"})
                                 .broadcast(),
                             {.keys = {{"v_vertex = target"}}})
+                        .hashJoinLeft(
+                            matchJumps(), {.keys = {{"v_label = j_vertex"}}})
                         .project(newLabel))
               .converge(matchConvergence(), {.maxIterations = 100}))
           .project({"vertex", "label"})

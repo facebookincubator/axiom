@@ -62,10 +62,9 @@ class TableFunctionTest(CollagenTest):
             (
                 TableFunctionCall(
                     name="sequence",
-                    arguments=[TableFunctionArgument(name="stop", literal=b"\xff")],
+                    arguments=[TableFunctionArgument(name="stop", expression=b"\xff")],
                 ),
-                "Constant argument must be a serialized "
-                "spark.connect.Expression.Literal: stop",
+                "Constant argument must be a serialized spark.connect.Expression: stop",
             ),
         ]:
             with self.subTest(error=error):

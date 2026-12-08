@@ -76,7 +76,11 @@ def _reachable(spark: SparkSession, edges: DataFrame, source: int) -> DataFrame:
     return spark.createDataFrame([(vertex,) for vertex in reached], "vertex bigint")
 
 
-def _connected_components(spark: SparkSession, edges: DataFrame) -> DataFrame:
+def _connected_components(
+    spark: SparkSession, edges: DataFrame, hints: Any = None
+) -> DataFrame:
+    # Hints change how the function runs, never its result.
+    del hints
     labels: dict[int, int] = {}
 
     def find(vertex: int) -> int:
@@ -175,6 +179,16 @@ def cases(
                     [(2, 2), (6, 5), (7, None), (None, 1)], "src bigint, dst bigint"
                 )
             ),
+        )
+    )
+
+    # A constant argument may be an expression: hints, as a map.
+    case(
+        call(
+            spark,
+            "connected_components",
+            edges,
+            hints=F.create_map(F.lit("force_ship_keys"), F.lit("true")),
         )
     )
 

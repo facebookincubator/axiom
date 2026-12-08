@@ -93,13 +93,21 @@ PlanBuilder messages(
 // (pointer jumping). A label that is its own label, a root, jumps nowhere, so
 // the jump reads only the other labels, and a vertex whose label is a root
 // keeps its label. The labels converge to one per component, so after the
-// first iterations a worker's vertices share few labels, and the jump ships
-// each of them once per worker; most of them are roots, which send nothing
-// back.
+// first iterations a worker's vertices share few labels: shipping each of them
+// once per worker moves few rows, and most of them are roots, which send
+// nothing back. 'forceShipKeys' makes the jump ship its keys; otherwise the
+// optimizer chooses, by cost.
 PlanBuilder step(
     const FunctionNames& names,
     const LabelReader& labels,
-    const PlanBuilder& messages) {
+    const PlanBuilder& messages,
+    bool forceShipKeys) {
+  std::vector<std::pair<std::string, std::string>> jumpHints;
+  if (forceShipKeys) {
+    jumpHints.emplace_back(
+        std::string(JoinNode::kDistribution),
+        std::string(JoinNode::kShipLeftKeys));
+  }
   return labels("v")
       .leftJoin(
           messages, Call(names.equal, QCol("v", "vertex"), QCol("m", "target")))
@@ -107,8 +115,7 @@ PlanBuilder step(
           labels("j").filter(
               Call(names.lessThan, QCol("j", "label"), QCol("j", "vertex"))),
           Call(names.equal, QCol("v", "label"), QCol("j", "vertex")),
-          {{std::string(JoinNode::kDistribution),
-            std::string(JoinNode::kShipLeftKeys)}})
+          std::move(jumpHints))
       .project(
           {QCol("v", "vertex").as("vertex"),
            Call(
@@ -122,6 +129,9 @@ PlanBuilder step(
            Col("label"),
            Call(names.lessThan, Col("label"), Col("previous")).as("changed")});
 }
+
+// The hint that says whether the jump join must ship its keys.
+constexpr std::string_view kForceShipKeys{"force_ship_keys"};
 
 // Expands the function: each vertex's label starts as the vertex, and
 // each iteration hooks and jumps until no label changes.
@@ -152,7 +162,11 @@ PlanBuilder expand(
   return anchor
       .iterateUntil(
           kLabels,
-          step(names, labels, messages(arguments, names, labels)),
+          step(
+              names,
+              labels,
+              messages(arguments, names, labels),
+              arguments.boolHint(kForceShipKeys, false)),
           convergence,
           /*maxIterations=*/100,
           /*failAtBound=*/true,
@@ -167,6 +181,7 @@ bool registerFunction(
   TableFunction function{
       .signatures = {TableFunctionSignature::Builder()
                          .table("edges", "row(src bigint, dst bigint)")
+                         .withHints({std::string(kForceShipKeys)})
                          .outputType("row(vertex bigint, label bigint)")
                          .build()},
       .expand =
