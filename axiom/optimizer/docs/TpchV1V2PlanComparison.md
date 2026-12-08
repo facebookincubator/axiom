@@ -16,7 +16,7 @@
 
 **Always compare against v1's *best* plan, not its default.** v1 falls back to a greedy heuristic at >=5 tables; that greedy plan can be much worse than the branch-and-bound plan v1 is capable of (q7: ~12x). Comparing v2 against v1-greedy flatters v2. So **disable the greedy fallback for every v1 run** (`SET SESSION optimizer.greedy_join_threshold = 2147483647;`) and treat that B&B plan as the bar. The `measure_baseline.py` script does this automatically; do it by hand for manual runs.
 
-Both optimizers are driven through the Axiom CLI against on-disk TPC-H Parquet:
+Both optimizers are driven through the Presto SQL CLI against on-disk TPC-H Parquet:
 
 ```bash
 # v1 — greedy fallback disabled so the reference is v1's branch-and-bound plan

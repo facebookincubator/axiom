@@ -45,7 +45,7 @@ Both pipelines bound the worst case by switching to greedy operator ordering
 
 ## Methodology
 
-Driven through the Axiom CLI against the TestConnector with injected stats
+Driven through the Presto SQL CLI against the TestConnector with injected stats
 (`t1..t20`, each 100k rows, column `a` NDV 100k). `Optimizing:` is the optimize
 phase from `--print_timing`; `@mode/opt`, devserver — small per-N differences are
 machine/build variance.
