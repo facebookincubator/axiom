@@ -462,10 +462,11 @@ class Emitter {
 
   // Returns 'probe', a StateHashJoinNode, shaped as 'join's output: applies the
   // join's filter and projects its source columns to its output names.
-  // 'columns' are the columns the filter can read: the probe's, then the
-  // table's. The table's keys are not in the probe's output, so a reference
-  // to one reads the probe key 'probeKeyOf' maps it to; only a filter that
-  // reads one needs 'columns' projected below it.
+  // 'columns' are the columns the filter and the output read: the probe's and
+  // the table's payload columns in 'probe's output, and the table's keys. The
+  // keys are not in that output, so a reference to one reads the probe key
+  // 'probeKeyOf' maps it to; only a filter that reads one needs 'columns'
+  // projected below it.
   velox::core::PlanNodePtr finishStateHashJoin(
       const InvariantHashJoin& join,
       velox::core::PlanNodePtr probe,
@@ -1497,6 +1498,64 @@ velox::core::PlanNodePtr Emitter::emitInvariantTable(
       nextId(), std::move(stateName), std::move(schema), /*delta=*/false);
 }
 
+namespace {
+
+// The output of the StateHashJoinNode that runs 'join', and the columns the
+// join's filter and output read. The output has the probe's columns, named as
+// in 'probeType', and the table's payload columns that they read. The columns
+// also include the table keys they read, which the output reads through the
+// probe keys 'probeKeyOf' maps them to. 'buildColumns' lists the table's keys
+// first.
+std::pair<velox::RowTypePtr, ColumnVector> stateHashJoinOutput(
+    const InvariantHashJoin& join,
+    const velox::RowType& probeType,
+    const ColumnVector& buildColumns,
+    const folly::F14FastMap<ColumnCP, ExprCP>& probeKeyOf) {
+  auto read = PlanObjectSet::columnsOf(join.filter());
+  for (ColumnCP column : join.sourceColumns()) {
+    read.add(column);
+  }
+  PlanObjectSet required;
+  read.forEach<Column>([&](ColumnCP column) {
+    const auto it = probeKeyOf.find(column);
+    if (it == probeKeyOf.end()) {
+      required.add(column);
+    } else {
+      required.unionColumns(it->second);
+    }
+  });
+
+  const auto& probeColumns = join.probe()->outputColumns();
+  VELOX_CHECK_EQ(
+      probeColumns.size(),
+      probeType.size(),
+      "The probe's plan must output the probe's columns");
+  std::vector<std::string> names;
+  std::vector<velox::TypePtr> types;
+  ColumnVector columns;
+  for (size_t i = 0; i < probeColumns.size(); ++i) {
+    if (required.contains(probeColumns[i])) {
+      names.push_back(probeType.nameOf(i));
+      types.push_back(probeType.childAt(i));
+      columns.push_back(probeColumns[i]);
+    }
+  }
+  for (ColumnCP column : buildColumns) {
+    if (probeKeyOf.contains(column)) {
+      if (read.contains(column)) {
+        columns.push_back(column);
+      }
+    } else if (required.contains(column)) {
+      names.push_back(column->outputName());
+      types.push_back(toTypePtr(column->value().type));
+      columns.push_back(column);
+    }
+  }
+  return {velox::ROW(std::move(names), std::move(types)), std::move(columns)};
+}
+
+} // namespace
+
 velox::core::PlanNodePtr Emitter::emitInvariantHashJoin(
     const InvariantHashJoin& join) {
   const auto& probeKeys = join.probeKeys();
@@ -1521,12 +1580,8 @@ velox::core::PlanNodePtr Emitter::emitInvariantHashJoin(
       buildKeys.size());
 
   auto probePlan = emit(join.probe());
-  auto names = probePlan->outputType()->names();
-  auto types = probePlan->outputType()->children();
-  for (size_t i = buildKeys.size(); i < buildColumns.size(); ++i) {
-    names.push_back(buildColumns[i]->outputName());
-    types.push_back(toTypePtr(buildColumns[i]->value().type));
-  }
+  const auto [outputType, columns] = stateHashJoinOutput(
+      join, *probePlan->outputType(), buildColumns, probeKeyOf);
   std::vector<std::string> probeKeyNames;
   for (const auto& key : toFieldAccessList(probeKeys, "Join key")) {
     probeKeyNames.push_back(key->name());
@@ -1535,11 +1590,9 @@ velox::core::PlanNodePtr Emitter::emitInvariantHashJoin(
       nextId(),
       std::move(stateName),
       std::move(probeKeyNames),
-      velox::ROW(std::move(names), std::move(types)),
+      outputType,
       std::move(probePlan));
 
-  ColumnVector columns = join.probe()->outputColumns();
-  columns.insert(columns.end(), buildColumns.begin(), buildColumns.end());
   return finishStateHashJoin(
       join, std::move(plan), columns, std::move(probeKeyOf));
 }

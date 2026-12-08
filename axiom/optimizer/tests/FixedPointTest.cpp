@@ -104,9 +104,7 @@ TEST_F(FixedPointTest, stepJoin) {
         matchFixedPoint(startFixedPoint("r")
                             .outputState(/*append=*/true, matchValues())
                             .hashTableState(matchScan(table))
-                            .plan(matchDelta("r", {"n"})
-                                      .stateHashJoin({"n"})
-                                      .project({"dst"})))
+                            .plan(matchDelta("r", {"n"}).stateHashJoin({"n"})))
             .build();
     for (const auto& join :
          {fmt::format("r JOIN {}", table), fmt::format("{} JOIN r", table)}) {
@@ -386,9 +384,8 @@ TEST_F(FixedPointTest, connectedComponents) {
     return matchDelta("labels", deltaColumns("n_"))
         .filter("n_changed")
         .stateHashJoin({"n_vertex"})
-        .aliases({std::nullopt, std::nullopt, std::nullopt, "dst"})
-        .filter("n_label < dst")
-        .project({"n_label", "dst"});
+        .aliases({std::nullopt, "dst"})
+        .filter("n_label < dst");
   };
 
   // The smallest label sent to each neighbor.
@@ -790,8 +787,7 @@ TEST_F(FixedPointTest, broadcastInputInPartitionedLoop) {
               .hashTableState(matchScan("s").broadcast())
               .plan(matchDelta("r", {"n", "c"})
                         .streamingAggregation({"n"}, {"max(c) AS m"})
-                        .stateHashJoin({"m"})
-                        .project({"n", "b"})))
+                        .stateHashJoin({"m"})))
           .gather()
           .build());
 
@@ -831,13 +827,12 @@ TEST_F(FixedPointTest, joinOfInputs) {
 
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
-      matchFixedPoint(
-          startFixedPoint("r")
-              .outputState(/*append=*/true, matchScan("t"))
-              .hashTableState(matchScan("e").hashJoinInner(
-                  matchScan("f"), {.keys = {{"dst = a"}}}))
-              .plan(matchDelta("r", {"n"}).stateHashJoin({"n"}).project({"b"}))
-              .convergeOnEmpty())
+      matchFixedPoint(startFixedPoint("r")
+                          .outputState(/*append=*/true, matchScan("t"))
+                          .hashTableState(matchScan("e").hashJoinInner(
+                              matchScan("f"), {.keys = {{"dst = a"}}}))
+                          .plan(matchDelta("r", {"n"}).stateHashJoin({"n"}))
+                          .convergeOnEmpty())
           .build());
 }
 
@@ -904,9 +899,7 @@ TEST_F(FixedPointTest, distributed) {
                  startFixedPoint("r")
                      .outputState(/*append=*/true, matchValues())
                      .hashTableState(matchScan("e").gatherIf(distributed))
-                     .plan(matchDelta("r", {"n"})
-                               .stateHashJoin({"n"})
-                               .project({"dst"})))
+                     .plan(matchDelta("r", {"n"}).stateHashJoin({"n"})))
           .build();
     };
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), makeMatcher(false));
@@ -925,9 +918,7 @@ TEST_F(FixedPointTest, distributed) {
                  startFixedPoint("r")
                      .outputState(/*append=*/true, matchScan("t"))
                      .hashTableState(matchScan("e").broadcastIf(distributed))
-                     .plan(matchDelta("r", {"n"})
-                               .stateHashJoin({"n"})
-                               .project({"dst"})))
+                     .plan(matchDelta("r", {"n"}).stateHashJoin({"n"})))
           .project({"a AS n"})
           .gatherIf(distributed)
           .build();
@@ -1026,9 +1017,7 @@ TEST_F(FixedPointTest, partitionedLoop) {
         matchFixedPoint(startFixedPoint("r")
                             .outputState(/*append=*/true, matchScan("t"))
                             .hashTableState(matchScan("e"))
-                            .plan(matchDelta("r", {"n"})
-                                      .stateHashJoin({"n"})
-                                      .project({"dst"}))
+                            .plan(matchDelta("r", {"n"}).stateHashJoin({"n"}))
                             .convergeOnEmpty())
             .project({"a AS n"})
             .build());
@@ -1040,7 +1029,6 @@ TEST_F(FixedPointTest, partitionedLoop) {
                 .hashTableState(matchScan("e").shuffle({"src"}))
                 .plan(matchDelta("r", {"n"})
                           .stateHashJoin({"n"})
-                          .project({"dst"})
                           .shuffle({"dst"}))
                 .convergeOnEmptyEverywhere())
             .project({"a AS n"})
@@ -1064,8 +1052,7 @@ TEST_F(FixedPointTest, partitionedLoop) {
                             .hashTableState(matchScan("e"))
                             .plan(matchDelta("r", {"n"})
                                       .project({"n + 1 AS k"})
-                                      .stateHashJoin({"k"})
-                                      .project({"dst"}))
+                                      .stateHashJoin({"k"}))
                             .convergeOnEmpty())
             .project({"a AS n"})
             .build());
@@ -1082,8 +1069,7 @@ TEST_F(FixedPointTest, partitionedLoop) {
                             .plan(matchDelta("r", {"n"})
                                       .project({"n + 1 AS k"})
                                       .shuffle({"k"})
-                                      .stateHashJoin({"k"})
-                                      .project({"dst"}))
+                                      .stateHashJoin({"k"}))
                             .convergeOnEmptyEverywhere())
             .project({"a AS n"})
             .gather()
@@ -1108,8 +1094,7 @@ TEST_F(FixedPointTest, partitionedLoop) {
                      .plan(matchDelta("r", {"n"})
                                .project()
                                .unnest()
-                               .stateHashJoin({"k"})
-                               .project({"dst"}))
+                               .stateHashJoin({"k"}))
                      .convergeOnEmpty())
           .project({"a AS n"})
           .gatherIf(distributed)
@@ -1425,15 +1410,13 @@ TEST_F(FixedPointTest, rowLocalConvergencePartitioned) {
 
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
-      matchFixedPoint(
-          startFixedPoint("r")
-              .outputState(/*append=*/false, matchScan("t"))
-              .hashTableState(matchScan("e"))
-              .plan(
-                  matchDelta("r", {"n"}).stateHashJoin({"n"}).project({"dst"}))
-              .converge(matchDelta("r", {"n"})
-                            .singleAggregation({}, {"max(n)"})
-                            .project()))
+      matchFixedPoint(startFixedPoint("r")
+                          .outputState(/*append=*/false, matchScan("t"))
+                          .hashTableState(matchScan("e"))
+                          .plan(matchDelta("r", {"n"}).stateHashJoin({"n"}))
+                          .converge(matchDelta("r", {"n"})
+                                        .singleAggregation({}, {"max(n)"})
+                                        .project()))
           .project({"a AS n"})
           .build());
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
@@ -1442,10 +1425,8 @@ TEST_F(FixedPointTest, rowLocalConvergencePartitioned) {
           startFixedPoint("r")
               .outputState(/*append=*/false, matchScan("t").shuffle({"a"}))
               .hashTableState(matchScan("e").shuffle({"src"}))
-              .plan(matchDelta("r", {"n"})
-                        .stateHashJoin({"n"})
-                        .project({"dst"})
-                        .shuffle({"dst"}))
+              .plan(
+                  matchDelta("r", {"n"}).stateHashJoin({"n"}).shuffle({"dst"}))
               .converge(matchDelta("r", {"n"})
                             .partialAggregation({}, {"max(n)"})
                             .gather()
@@ -1515,7 +1496,6 @@ TEST_F(FixedPointTest, shuffleOnBuildSide) {
                         .hashJoin(
                             matchDelta("r", {"source"})
                                 .stateHashJoin({"source"})
-                                .project({"dst"})
                                 .partialAggregation()
                                 .shuffle({"dst"})
                                 .localPartition()
@@ -1874,7 +1854,6 @@ TEST_F(FixedPointTest, pageRank) {
                                           .filter("out_degree > 0")
                                           .stateHashJoin({"vertex_id"})
                                           .project()
-                                          .project()
                                           .singleAggregation())
                         .nestedLoopJoin(ranks({"rank", "out_degree"})
                                             .project()
@@ -1912,7 +1891,6 @@ TEST_F(FixedPointTest, pageRank) {
                         .hashJoinLeft(ranks({"vertex_id", "rank", "out_degree"})
                                           .filter("out_degree > 0")
                                           .stateHashJoin({"vertex_id"})
-                                          .project()
                                           .project()
                                           .partialAggregation()
                                           .shuffle()
