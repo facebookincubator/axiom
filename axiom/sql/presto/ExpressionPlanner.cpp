@@ -875,11 +875,7 @@ lp::ExprApi ExpressionPlanner::unboundColumn(
     return lp::Col(name);
   }
   AXIOM_PRESTO_SEMANTIC_FAIL(
-      location,
-      std::string(name),
-      "Cannot resolve column: {} not in [{}]",
-      name,
-      scopeDescriber_ != nullptr ? scopeDescriber_() : "");
+      location, std::string(name), "Cannot resolve column: {}", name);
 }
 
 const ExpressionPlanner::BoundColumnSource*

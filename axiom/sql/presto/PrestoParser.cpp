@@ -2107,19 +2107,6 @@ class RelationPlanner : public AstVisitor {
           const NodeLocation& location) {
         return bindColumn(qualifier, name, location);
       },
-      [this]() {
-        if (const auto* mapping = builder_->outputMapping()) {
-          return mapping->toString();
-        }
-        // A JOIN ON condition binds against both sides.
-        std::vector<std::string> relations;
-        if (auto parent = bindingParent(builder_)) {
-          for (const auto& relation : parent->relations) {
-            relations.push_back(relation.names.toString());
-          }
-        }
-        return folly::join(", ", relations);
-      },
       [this](std::span<const std::string> parts) {
         return resolveRelationQualifier(parts);
       }};

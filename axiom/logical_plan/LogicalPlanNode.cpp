@@ -1414,20 +1414,20 @@ velox::RowTypePtr SetNode::makeOutputType(
   for (size_t i = 1; i < inputs.size(); ++i) {
     const auto& rowType = inputs[i]->outputType();
 
-    // The names are different, but types must be the same.
-    VELOX_USER_CHECK(
-        firstRowType->equivalent(*rowType),
-        "Output schemas of all inputs to a Set operation must match");
+    VELOX_USER_CHECK_EQ(
+        firstRowType->size(),
+        rowType->size(),
+        "Output schemas of all inputs to a Set operation must have same number of columns");
 
-    // Individual column types must match exactly.
+    // The names may differ, but column types must match exactly.
     for (uint32_t j = 0; j < firstRowType->size(); ++j) {
       VELOX_USER_CHECK(
           *firstRowType->childAt(j) == *rowType->childAt(j),
-          "Output schemas of all inputs to a Set operation must match: {} vs. {} at {}.{}",
-          firstRowType->childAt(j)->toSummaryString(),
-          rowType->childAt(j)->toSummaryString(),
-          j,
-          firstRowType->nameOf(j));
+          "Set operation inputs have incompatible column types: {} (column {}): {}, {}",
+          firstRowType->nameOf(j),
+          j + 1,
+          firstRowType->childAt(j)->toString(),
+          rowType->childAt(j)->toString());
     }
   }
 

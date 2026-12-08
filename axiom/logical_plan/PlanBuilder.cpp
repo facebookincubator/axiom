@@ -1923,11 +1923,11 @@ void PlanBuilder::coerceSetInputs(std::vector<LogicalPlanNodePtr>& nodes) {
           context_.coercer->leastCommonSuperType(currentType, nextType);
       VELOX_USER_CHECK_NOT_NULL(
           commonType,
-          "Output schemas of all inputs to a Set operation must match: {} vs. {} at {}.{}",
-          currentType->toSummaryString(),
-          nextType->toSummaryString(),
-          j,
-          firstRowType->nameOf(j));
+          "Set operation inputs have incompatible column types: {} (column {}): {}, {}",
+          firstRowType->nameOf(j),
+          j + 1,
+          currentType->toString(),
+          nextType->toString());
 
       targetTypes[j] = commonType;
     }

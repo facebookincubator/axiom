@@ -596,7 +596,7 @@ TEST_F(PlanBuilderTest, setOperationTypeCoercion) {
                     makeEmptyValues(context, {INTEGER()}),
                 })
             .build(),
-        "Output schemas of all inputs to a Set operation must match");
+        "Set operation inputs have incompatible column types: c0 (column 1): VARCHAR, INTEGER");
   }
 
   // Mismatched types fail when coercions are disabled.
@@ -611,7 +611,7 @@ TEST_F(PlanBuilderTest, setOperationTypeCoercion) {
                     makeEmptyValues(context, {BIGINT()}),
                 })
             .build(),
-        "Output schemas of all inputs to a Set operation must match");
+        "Set operation inputs have incompatible column types: c0 (column 1): INTEGER, BIGINT");
   }
 }
 
