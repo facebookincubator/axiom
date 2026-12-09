@@ -2153,10 +2153,18 @@ TEST_F(PrestoParserTest, duplicateAliases) {
         matcher);
   }
 
+  // A column list may repeat a name.
+  {
+    auto matcher = matchValues().project().unnest().output({"a", "x", "x"});
+    testSelect(
+        "SELECT * FROM (VALUES 1) t(a) "
+        "CROSS JOIN UNNEST(ARRAY[7, 8], ARRAY[9]) AS u(x, x)",
+        matcher);
+  }
+
   // Duplicate aliases with aggregates.
   {
-    auto matcher =
-        matchValues().project().aggregate().project().output({"x", "x"});
+    auto matcher = matchValues().project().aggregate().output({"x", "x"});
     testSelect(
         "SELECT sum(a) as x, sum(b) as x FROM (VALUES (1, 2)) AS t(a, b)",
         matcher);

@@ -430,6 +430,9 @@ TEST_F(PlanBuilderTest, duplicateAliasAllowed) {
     EXPECT_EQ(3, names.size());
     EXPECT_TRUE(names[0].name.starts_with("a"));
     EXPECT_TRUE(names[2].name.starts_with("a"));
+    EXPECT_THAT(
+        builder.build()->outputType()->names(),
+        testing::ElementsAre("a", "arr", "a"));
   }
 
   // Unnest: ordinality alias duplicates an unnest alias.
@@ -444,6 +447,9 @@ TEST_F(PlanBuilderTest, duplicateAliasAllowed) {
     EXPECT_TRUE(names[1].name.starts_with("x"));
     EXPECT_TRUE(names[2].name.starts_with("x"));
     EXPECT_NE(names[1].name, names[2].name);
+    EXPECT_THAT(
+        builder.build()->outputType()->names(),
+        testing::ElementsAre("a", "x", "x"));
   }
 
   // Aggregate: duplicate aliases get unique physical names.
@@ -458,6 +464,8 @@ TEST_F(PlanBuilderTest, duplicateAliasAllowed) {
     EXPECT_TRUE(names[0].name.starts_with("x"));
     EXPECT_TRUE(names[1].name.starts_with("x"));
     EXPECT_NE(names[0].name, names[1].name);
+    EXPECT_THAT(
+        builder.build()->outputType()->names(), testing::ElementsAre("x", "x"));
   }
 }
 
