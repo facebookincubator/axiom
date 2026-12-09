@@ -14,7 +14,12 @@
 
 add_library(axiom_logical_plan_matcher ExprMatcher.cpp LogicalPlanMatcher.cpp)
 
-target_link_libraries(axiom_logical_plan_matcher axiom_logical_plan GTest::gtest)
+target_link_libraries(
+  axiom_logical_plan_matcher
+  axiom_logical_plan
+  axiom_logical_plan_builder
+  GTest::gtest
+)
 
 if(AXIOM_BUILD_TESTING)
   add_executable(

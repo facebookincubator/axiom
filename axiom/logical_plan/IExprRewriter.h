@@ -17,6 +17,8 @@
 #pragma once
 
 #include <functional>
+#include <string>
+#include <unordered_map>
 
 #include "velox/parse/Expressions.h"
 
@@ -43,6 +45,14 @@ class IExprRewriter {
       const velox::core::ExprMap<velox::core::ExprPtr>& replacements,
       const std::function<void(const velox::core::FieldAccessExpr&)>&
           onUnreplacedField);
+
+  /// Returns 'expr' with every root column reference named in 'mapping'
+  /// renamed to the name it maps to. Inside a lambda body, the lambda's
+  /// arguments hide same-named entries of 'mapping'. Throws if a column would
+  /// be renamed to the name of an argument of an enclosing lambda.
+  static velox::core::ExprPtr renameColumns(
+      const velox::core::ExprPtr& expr,
+      const std::unordered_map<std::string, std::string>& mapping);
 };
 
 } // namespace facebook::axiom::logical_plan

@@ -16,6 +16,8 @@
 
 #include "axiom/logical_plan/IExprRewriter.h"
 
+#include <unordered_set>
+
 namespace facebook::axiom::logical_plan {
 
 using namespace facebook::velox;
@@ -102,7 +104,8 @@ core::ExprPtr IExprRewriter::rewriteInputs(
       std::move(newPartitionKeys),
       std::move(newOrderByKeys),
       std::move(newFrame),
-      window->isIgnoreNulls());
+      window->isIgnoreNulls(),
+      window->alias());
 }
 
 // static
@@ -125,6 +128,52 @@ core::ExprPtr IExprRewriter::replace(
   }
 
   return result;
+}
+
+namespace {
+
+// 'lambdaArguments' holds the arguments of the lambdas enclosing 'expr'.
+core::ExprPtr renameColumnsInScope(
+    const core::ExprPtr& expr,
+    const std::unordered_map<std::string, std::string>& mapping,
+    const std::unordered_set<std::string>& lambdaArguments) {
+  if (const auto* field = core::FieldAccessExpr::tryAsRootColumn(expr)) {
+    if (lambdaArguments.contains(field->name())) {
+      return expr;
+    }
+    auto it = mapping.find(field->name());
+    if (it == mapping.end()) {
+      return expr;
+    }
+    VELOX_CHECK(
+        !lambdaArguments.contains(it->second),
+        "Cannot rename a column to the name of a lambda argument: {} -> {}",
+        it->first,
+        it->second);
+    return std::make_shared<core::FieldAccessExpr>(it->second, field->alias());
+  }
+
+  if (const auto* lambda = expr->as<core::LambdaExpr>()) {
+    auto bodyArguments = lambdaArguments;
+    bodyArguments.insert(
+        lambda->arguments().begin(), lambda->arguments().end());
+    return IExprRewriter::rewriteInputs(expr, [&](const core::ExprPtr& body) {
+      return renameColumnsInScope(body, mapping, bodyArguments);
+    });
+  }
+
+  return IExprRewriter::rewriteInputs(expr, [&](const core::ExprPtr& input) {
+    return renameColumnsInScope(input, mapping, lambdaArguments);
+  });
+}
+
+} // namespace
+
+// static
+core::ExprPtr IExprRewriter::renameColumns(
+    const core::ExprPtr& expr,
+    const std::unordered_map<std::string, std::string>& mapping) {
+  return renameColumnsInScope(expr, mapping, {});
 }
 
 } // namespace facebook::axiom::logical_plan
