@@ -2183,9 +2183,6 @@ std::vector<SqlStatementPtr> PrestoParser::parseMultiple(
   results.reserve(statements.size());
 
   for (const auto& statement : statements) {
-    if (statement.empty()) {
-      continue;
-    }
     try {
       results.push_back(doParse(statement, enableTracing));
     } catch (const PrestoSqlError& e) {
@@ -2214,13 +2211,12 @@ std::vector<std::string_view> PrestoParser::splitStatements(
     return text;
   };
 
+  bool hasContent{false};
   auto emit = [&](size_t begin, size_t end) {
-    if (begin < end) {
-      auto statement = trim(sql.substr(begin, end - begin));
-      if (!statement.empty()) {
-        statements.push_back(statement);
-      }
+    if (hasContent) {
+      statements.push_back(trim(sql.substr(begin, end - begin)));
     }
+    hasContent = false;
   };
 
   // UTF-8 continuation bytes are >= 0x80 and cannot collide with the
@@ -2230,6 +2226,7 @@ std::vector<std::string_view> PrestoParser::splitStatements(
   while (i < sql.size()) {
     char byte = sql[i];
     if (byte == '\'' || byte == '"' || byte == '`') {
+      hasContent = true;
       // Quoted string or identifier (`'` string, `"` identifier, `` ` ``
       // BACKQUOTED_IDENTIFIER). Doubled quote (e.g. '') is an escape.
       const char quote{byte};
@@ -2252,10 +2249,14 @@ std::vector<std::string_view> PrestoParser::splitStatements(
         ++i;
       }
     } else if (byte == '/' && i + 1 < sql.size() && sql[i + 1] == '*') {
-      // Block comment (non-nested, per ANSI SQL).
+      // Block comment (non-nested, per ANSI SQL). An unterminated one is left
+      // for the parser to report.
       i += 2;
       while (i + 1 < sql.size() && !(sql[i] == '*' && sql[i + 1] == '/')) {
         ++i;
+      }
+      if (i + 1 >= sql.size()) {
+        hasContent = true;
       }
       i = std::min(i + 2, sql.size());
     } else if (byte == ';') {
@@ -2263,6 +2264,9 @@ std::vector<std::string_view> PrestoParser::splitStatements(
       statementStart = i + 1;
       ++i;
     } else {
+      if (!std::isspace(static_cast<unsigned char>(byte))) {
+        hasContent = true;
+      }
       ++i;
     }
   }
