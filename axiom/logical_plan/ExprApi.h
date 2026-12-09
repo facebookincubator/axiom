@@ -15,8 +15,10 @@
  */
 #pragma once
 
+#include <folly/container/F14Map.h>
 #include <optional>
 #include <string_view>
+#include "axiom/common/Enums.h"
 #include "axiom/logical_plan/Expr.h"
 #include "velox/parse/Expressions.h"
 #include "velox/parse/IExpr.h"
@@ -39,21 +41,18 @@
 /// - Col("a") * 10
 /// - Col("a") < 0
 ///
-/// Each operator becomes a call that uses the Presto SQL function name:
+/// Each operator, and isNull(), becomes a call of a StandardFunction. The
+/// resolver replaces it with the dialect's function, named in
+/// PlanBuilder::Context::standardFunctionNames:
 ///
-///   a + b    plus(a, b)
-///   a - b    minus(a, b)
-///   a * b    multiply(a, b)
-///   a / b    divide(a, b)
-///   a % b    mod(a, b)
-///   a < b    lt(a, b)
-///   a <= b   lte(a, b)
-///   a > b    gt(a, b)
-///   a >= b   gte(a, b)
-///   a == b   eq(a, b)
-///   a != b   neq(a, b)
-///   a && b   and(a, b)
-///   a || b   or(a, b)
+///   a + b    kPlus                a < b    kLessThan
+///   a - b    kMinus               a <= b   kLessThanOrEqual
+///   a * b    kMultiply            a > b    kGreaterThan
+///   a / b    kDivide              a >= b   kGreaterThanOrEqual
+///   a % b    kModulus             a && b   kAnd
+///   a == b   kEqual               a || b   kOr
+///   a != b   kNotEqual            a.isNull()   kIsNull
+///                                 a.isNotNull()  kNot(kIsNull)
 
 namespace facebook::axiom::logical_plan {
 
@@ -62,6 +61,34 @@ using LogicalPlanNodePtr = std::shared_ptr<const LogicalPlanNode>;
 
 struct SortKey;
 class WindowSpec;
+
+/// A function the ExprApi operators build calls of, which keeps expressions
+/// independent of the dialect until they are resolved. A dialect names each
+/// function it has. kAnd and kOr resolve to special forms, and a dialect may
+/// lack kNotEqual: see PlanBuilder::Context::standardFunctionNames.
+enum class StandardFunction {
+  kPlus,
+  kMinus,
+  kMultiply,
+  kDivide,
+  kModulus,
+  kEqual,
+  kNotEqual,
+  kLessThan,
+  kLessThanOrEqual,
+  kGreaterThan,
+  kGreaterThanOrEqual,
+  kAnd,
+  kOr,
+  kNot,
+  kIsNull,
+};
+
+AXIOM_DECLARE_ENUM_NAME(StandardFunction)
+
+/// A dialect's function names for StandardFunctions. See
+/// PlanBuilder::Context::standardFunctionNames.
+using StandardFunctionNames = folly::F14FastMap<StandardFunction, std::string>;
 
 } // namespace facebook::axiom::logical_plan
 namespace facebook::velox::core {
@@ -193,36 +220,64 @@ class SpecialFormAggCallExpr : public AggregateCallExpr {
   const bool allowFallback_;
 };
 
-} // namespace facebook::velox::core
-namespace facebook::axiom::logical_plan {
-namespace detail {
+/// Untyped call of a StandardFunction, built by the ExprApi operators.
+/// ExprResolver replaces it with a call of the dialect's function.
+///
+///   Col("a") < 0   ->  StandardCallExpr(kLessThan, {a, 0})
+///                  ->  a call of the dialect's less-than function
+class StandardCallExpr : public CallExpr {
+ public:
+  StandardCallExpr(
+      axiom::logical_plan::StandardFunction function,
+      std::vector<ExprPtr> inputs,
+      std::optional<std::string> alias = std::nullopt);
 
-velox::core::ExprPtr BinaryCall(
-    std::string name,
-    velox::core::ExprPtr left,
-    velox::core::ExprPtr right);
-
-} // namespace detail
-
-#define VELOX_MAKE_BINARY_CALLER(OutName, InName)                         \
-  inline velox::core::ExprPtr OutName(                                    \
-      velox::core::ExprPtr left, velox::core::ExprPtr right) {            \
-    return detail::BinaryCall(InName, std::move(left), std::move(right)); \
+  axiom::logical_plan::StandardFunction function() const {
+    return function_;
   }
 
-VELOX_MAKE_BINARY_CALLER(Plus, "plus")
-VELOX_MAKE_BINARY_CALLER(Minus, "minus")
-VELOX_MAKE_BINARY_CALLER(Multiply, "multiply")
-VELOX_MAKE_BINARY_CALLER(Divide, "divide")
-VELOX_MAKE_BINARY_CALLER(Modulus, "mod")
-VELOX_MAKE_BINARY_CALLER(Lt, "lt")
-VELOX_MAKE_BINARY_CALLER(Gt, "gt")
-VELOX_MAKE_BINARY_CALLER(Lte, "lte")
-VELOX_MAKE_BINARY_CALLER(Gte, "gte")
-VELOX_MAKE_BINARY_CALLER(Eq, "eq")
-VELOX_MAKE_BINARY_CALLER(NEq, "neq")
-VELOX_MAKE_BINARY_CALLER(And, "and")
-VELOX_MAKE_BINARY_CALLER(Or, "or")
+  /// The symbol the function is written with in SQL, e.g. "<" or "IS NULL".
+  std::string_view symbol() const;
+
+  std::string toString() const override;
+
+  ExprPtr replaceInputs(std::vector<ExprPtr> newInputs) const override;
+
+  ExprPtr withAlias(const std::string& alias) const override;
+
+  ExprPtr dropAlias() const override;
+
+  bool operator==(const IExpr& other) const override;
+
+ protected:
+  size_t localHash() const override;
+
+ private:
+  const axiom::logical_plan::StandardFunction function_;
+};
+
+} // namespace facebook::velox::core
+namespace facebook::axiom::logical_plan {
+#define VELOX_MAKE_BINARY_CALLER(OutName, InName)                 \
+  inline velox::core::ExprPtr OutName(                            \
+      velox::core::ExprPtr left, velox::core::ExprPtr right) {    \
+    return std::make_shared<const velox::core::StandardCallExpr>( \
+        InName, std::vector{std::move(left), std::move(right)});  \
+  }
+
+VELOX_MAKE_BINARY_CALLER(Plus, StandardFunction::kPlus)
+VELOX_MAKE_BINARY_CALLER(Minus, StandardFunction::kMinus)
+VELOX_MAKE_BINARY_CALLER(Multiply, StandardFunction::kMultiply)
+VELOX_MAKE_BINARY_CALLER(Divide, StandardFunction::kDivide)
+VELOX_MAKE_BINARY_CALLER(Modulus, StandardFunction::kModulus)
+VELOX_MAKE_BINARY_CALLER(Lt, StandardFunction::kLessThan)
+VELOX_MAKE_BINARY_CALLER(Gt, StandardFunction::kGreaterThan)
+VELOX_MAKE_BINARY_CALLER(Lte, StandardFunction::kLessThanOrEqual)
+VELOX_MAKE_BINARY_CALLER(Gte, StandardFunction::kGreaterThanOrEqual)
+VELOX_MAKE_BINARY_CALLER(Eq, StandardFunction::kEqual)
+VELOX_MAKE_BINARY_CALLER(NEq, StandardFunction::kNotEqual)
+VELOX_MAKE_BINARY_CALLER(And, StandardFunction::kAnd)
+VELOX_MAKE_BINARY_CALLER(Or, StandardFunction::kOr)
 
 #undef VELOX_MAKE_BINARY_CALLER
 

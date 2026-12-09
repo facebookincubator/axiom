@@ -36,15 +36,60 @@ class ExprApiTest : public testing::Test {
 };
 
 TEST_F(ExprApiTest, arithmetic) {
-  EXPECT_EQ(toString(Col("a") + 1), toString(DuckSql("a + 1")));
-  EXPECT_EQ(toString(Col("a") - Lit(10)), toString(DuckSql("a - 10")));
-  EXPECT_EQ(toString(Col("a") * Col("b")), toString(DuckSql("a * b")));
-  EXPECT_EQ(toString(Col("a") / 1.2), toString(DuckSql("a / 1.2")));
-
   EXPECT_EQ(
       toString(Call("mod", {Col("a"), Lit(3)})), toString(DuckSql("a % 3")));
   EXPECT_EQ(
       toString(Call("plus", Col("a"), Lit(10))), toString(DuckSql("a + 10")));
+}
+
+TEST_F(ExprApiTest, standardFunctions) {
+  const auto check = [](const ExprApi& expr,
+                        StandardFunction function,
+                        std::string_view expected) {
+    SCOPED_TRACE(expected);
+    const auto* call = expr.expr()->as<velox::core::StandardCallExpr>();
+    ASSERT_NE(call, nullptr);
+    EXPECT_EQ(call->function(), function);
+    EXPECT_EQ(call->toString(), expected);
+  };
+
+  check(Col("a") + 1, StandardFunction::kPlus, "(\"a\" + 1)");
+  check(Col("a") - 1, StandardFunction::kMinus, "(\"a\" - 1)");
+  check(Col("a") * 1, StandardFunction::kMultiply, "(\"a\" * 1)");
+  check(Col("a") / 1, StandardFunction::kDivide, "(\"a\" / 1)");
+  check(Col("a") % 1, StandardFunction::kModulus, "(\"a\" % 1)");
+  check(Col("a") == 1, StandardFunction::kEqual, "(\"a\" = 1)");
+  check(Col("a") != 1, StandardFunction::kNotEqual, "(\"a\" <> 1)");
+  check(Col("a") < 1, StandardFunction::kLessThan, "(\"a\" < 1)");
+  check(Col("a") <= 1, StandardFunction::kLessThanOrEqual, "(\"a\" <= 1)");
+  check(Col("a") > 1, StandardFunction::kGreaterThan, "(\"a\" > 1)");
+  check(Col("a") >= 1, StandardFunction::kGreaterThanOrEqual, "(\"a\" >= 1)");
+  check(Col("a") && Col("b"), StandardFunction::kAnd, "(\"a\" AND \"b\")");
+  check(Col("a") || Col("b"), StandardFunction::kOr, "(\"a\" OR \"b\")");
+  check(Col("a").isNull(), StandardFunction::kIsNull, "(\"a\" IS NULL)");
+  check(Col("a").isNotNull(), StandardFunction::kNot, "(NOT (\"a\" IS NULL))");
+}
+
+TEST_F(ExprApiTest, standardFunctionEquality) {
+  const auto lessThan = (Col("a") < Col("b")).expr();
+
+  EXPECT_EQ(*lessThan, *(Col("a") < Col("b")).expr());
+  EXPECT_EQ(lessThan->hash(), (Col("a") < Col("b")).expr()->hash());
+  EXPECT_FALSE(*lessThan == *(Col("a") > Col("b")).expr());
+  EXPECT_FALSE(*lessThan == *(Col("b") < Col("a")).expr());
+  EXPECT_FALSE(*lessThan == *lessThan->withAlias("c"));
+
+  // A plain call of a function named like the standard function is a
+  // different expression.
+  const auto plainCall = Call("less_than", Col("a"), Col("b")).expr();
+  EXPECT_FALSE(*lessThan == *plainCall);
+
+  const auto aliased = lessThan->withAlias("c");
+  EXPECT_EQ(aliased->alias(), "c");
+  EXPECT_EQ(*aliased->dropAlias(), *lessThan);
+  EXPECT_EQ(
+      *aliased->replaceInputs({Col("x").expr(), Col("y").expr()}),
+      *(Col("x") < Col("y")).expr()->withAlias("c"));
 }
 
 TEST_F(ExprApiTest, call) {
@@ -64,12 +109,15 @@ TEST_F(ExprApiTest, cast) {
 
 TEST_F(ExprApiTest, lambda) {
   EXPECT_EQ(
-      toString(Call("filter", Col("a"), Lambda({"x"}, Col("x") > 0))),
+      toString(Call(
+          "filter", Col("a"), Lambda({"x"}, Call("gt", Col("x"), Lit(0))))),
       toString(DuckSql("filter(a, x -> x > 0)")));
 
   EXPECT_EQ(
       toString(Call(
-          "transform_values", Col("m"), Lambda({"k", "v"}, Col("k") + 10))),
+          "transform_values",
+          Col("m"),
+          Lambda({"k", "v"}, Call("plus", Col("k"), Lit(10))))),
       toString(DuckSql("transform_values(m, (k, v) -> k + 10)")));
 }
 
@@ -82,7 +130,7 @@ TEST_F(ExprApiTest, subquery) {
           .aggregate({}, {"sum(a) as x"})
           .build());
 
-  EXPECT_EQ(toString(Col("a") < subquery), "lt(\"a\",<subquery>)");
+  EXPECT_EQ(toString(Col("a") < subquery), "(\"a\" < <subquery>)");
   EXPECT_EQ(subquery.name(), "x");
   EXPECT_EQ(subquery.as("y").name(), "y");
 }

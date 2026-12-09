@@ -211,9 +211,13 @@ class PlanBuilder {
     /// byColumnName().
     bool columnsById{false};
 
-    /// The name of the dialect's equality function, which joinUsing compares
-    /// USING columns with. Required for joinUsing.
-    std::string equalityFunction;
+    /// The dialect's names for StandardFunctions. The resolver replaces a
+    /// StandardCallExpr with a call of the named function. kAnd and kOr take
+    /// no name: they resolve to the AND and OR special forms. Without a name
+    /// for kNotEqual, a != b resolves to not(equal(a, b)). joinUsing compares
+    /// USING columns with kEqual. Nullptr when the dialect names none. Must
+    /// outlive the PlanBuilders that use the context.
+    const StandardFunctionNames* standardFunctionNames{nullptr};
 
     /// The dialect's fail function. See ExprResolver's 'failFunction'.
     std::string failFunction;
@@ -276,8 +280,9 @@ class PlanBuilder {
             context.coercer,
             context.hook,
             context.planNodeIdGenerator,
-            context.sqlFunctionResolver,
-            context.failFunction} {
+            context.failFunction,
+            context.standardFunctionNames,
+            context.sqlFunctionResolver} {
     VELOX_CHECK_NOT_NULL(context_.planNodeIdGenerator);
     VELOX_CHECK_NOT_NULL(context_.nameAllocator);
   }

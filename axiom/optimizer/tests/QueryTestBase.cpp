@@ -30,6 +30,7 @@
 #include "axiom/optimizer/v1/Plan.h"
 #include "axiom/optimizer/v1/VeloxHistory.h"
 #include "axiom/sql/presto/PrestoParser.h"
+#include "axiom/sql/presto/PrestoStandardFunctions.h"
 #include "velox/core/QueryCtx.h"
 #include "velox/dwio/common/tests/utils/DataFiles.h"
 #include "velox/exec/tests/utils/LocalExchangeSource.h"
@@ -156,6 +157,8 @@ logical_plan::PlanBuilder::Context QueryTestBase::makeContext(
   logical_plan::PlanBuilder::Context context{connectorId, kDefaultSchema};
   context.connectorContext = connector::makeTestContext("test");
   context.tableFunctions = tableFunctions_;
+  context.standardFunctionNames =
+      &::axiom::sql::presto::PrestoStandardFunctions::names();
   return context;
 }
 

@@ -25,20 +25,36 @@ namespace {
 
 constexpr auto kNoAlias = std::nullopt;
 
-} // namespace
-namespace detail {
-
-velox::core::ExprPtr BinaryCall(
-    std::string name,
-    velox::core::ExprPtr left,
-    velox::core::ExprPtr right) {
-  return std::make_shared<const velox::core::CallExpr>(
-      std::move(name),
-      std::vector{std::move(left), std::move(right)},
-      kNoAlias);
+const folly::F14FastMap<StandardFunction, std::string_view>&
+standardFunctionNames() {
+  static const folly::F14FastMap<StandardFunction, std::string_view> kNames = {
+      {StandardFunction::kPlus, "plus"},
+      {StandardFunction::kMinus, "minus"},
+      {StandardFunction::kMultiply, "multiply"},
+      {StandardFunction::kDivide, "divide"},
+      {StandardFunction::kModulus, "modulus"},
+      {StandardFunction::kEqual, "equal"},
+      {StandardFunction::kNotEqual, "not_equal"},
+      {StandardFunction::kLessThan, "less_than"},
+      {StandardFunction::kLessThanOrEqual, "less_than_or_equal"},
+      {StandardFunction::kGreaterThan, "greater_than"},
+      {StandardFunction::kGreaterThanOrEqual, "greater_than_or_equal"},
+      {StandardFunction::kAnd, "and"},
+      {StandardFunction::kOr, "or"},
+      {StandardFunction::kNot, "not"},
+      {StandardFunction::kIsNull, "is_null"},
+  };
+  return kNames;
 }
 
-} // namespace detail
+bool isUnary(StandardFunction function) {
+  return function == StandardFunction::kNot ||
+      function == StandardFunction::kIsNull;
+}
+
+} // namespace
+
+AXIOM_DEFINE_ENUM_NAME(StandardFunction, standardFunctionNames)
 
 ExprApi ExprApi::operator+(const velox::Variant& value) const {
   return Plus(expr_, Lit(value).expr());
@@ -93,11 +109,13 @@ ExprApi ExprApi::operator!=(const velox::Variant& value) const {
 }
 
 ExprApi ExprApi::isNull() const {
-  return Call("is_null", *this);
+  return ExprApi{std::make_shared<const velox::core::StandardCallExpr>(
+      StandardFunction::kIsNull, std::vector{expr_})};
 }
 
 ExprApi ExprApi::isNotNull() const {
-  return Call("not", isNull());
+  return ExprApi{std::make_shared<const velox::core::StandardCallExpr>(
+      StandardFunction::kNot, std::vector{isNull().expr()})};
 }
 
 ExprApi Col(std::string_view name) {
@@ -458,3 +476,98 @@ WindowSpec& WindowSpec::groups(
 }
 
 } // namespace facebook::axiom::logical_plan
+
+namespace facebook::velox::core {
+
+using axiom::logical_plan::StandardFunction;
+using axiom::logical_plan::StandardFunctionName;
+
+StandardCallExpr::StandardCallExpr(
+    StandardFunction function,
+    std::vector<ExprPtr> inputs,
+    std::optional<std::string> alias)
+    : CallExpr(
+          std::string(StandardFunctionName::toName(function)),
+          std::move(inputs),
+          std::move(alias)),
+      function_{function} {
+  VELOX_CHECK_EQ(
+      this->inputs().size(),
+      axiom::logical_plan::isUnary(function_) ? 1 : 2,
+      "Wrong number of inputs to {}",
+      StandardFunctionName::toName(function_));
+}
+
+std::string_view StandardCallExpr::symbol() const {
+  switch (function_) {
+    case StandardFunction::kPlus:
+      return "+";
+    case StandardFunction::kMinus:
+      return "-";
+    case StandardFunction::kMultiply:
+      return "*";
+    case StandardFunction::kDivide:
+      return "/";
+    case StandardFunction::kModulus:
+      return "%";
+    case StandardFunction::kEqual:
+      return "=";
+    case StandardFunction::kNotEqual:
+      return "<>";
+    case StandardFunction::kLessThan:
+      return "<";
+    case StandardFunction::kLessThanOrEqual:
+      return "<=";
+    case StandardFunction::kGreaterThan:
+      return ">";
+    case StandardFunction::kGreaterThanOrEqual:
+      return ">=";
+    case StandardFunction::kAnd:
+      return "AND";
+    case StandardFunction::kOr:
+      return "OR";
+    case StandardFunction::kNot:
+      return "NOT";
+    case StandardFunction::kIsNull:
+      return "IS NULL";
+  }
+  VELOX_UNREACHABLE();
+}
+
+std::string StandardCallExpr::toString() const {
+  std::string text;
+  if (function_ == StandardFunction::kIsNull) {
+    text = fmt::format("{} {}", inputAt(0)->toString(), symbol());
+  } else if (function_ == StandardFunction::kNot) {
+    text = fmt::format("{} {}", symbol(), inputAt(0)->toString());
+  } else {
+    text = fmt::format(
+        "{} {} {}", inputAt(0)->toString(), symbol(), inputAt(1)->toString());
+  }
+  return appendAliasIfExists(fmt::format("({})", text));
+}
+
+ExprPtr StandardCallExpr::replaceInputs(std::vector<ExprPtr> newInputs) const {
+  return std::make_shared<StandardCallExpr>(
+      function_, std::move(newInputs), alias());
+}
+
+ExprPtr StandardCallExpr::withAlias(const std::string& alias) const {
+  return std::make_shared<StandardCallExpr>(function_, inputs(), alias);
+}
+
+ExprPtr StandardCallExpr::dropAlias() const {
+  return std::make_shared<StandardCallExpr>(function_, inputs(), std::nullopt);
+}
+
+bool StandardCallExpr::operator==(const IExpr& other) const {
+  const auto* otherCall = other.as<StandardCallExpr>();
+  return otherCall != nullptr && function_ == otherCall->function_ &&
+      compareAliasAndInputs(other);
+}
+
+size_t StandardCallExpr::localHash() const {
+  return std::hash<int>{}(static_cast<int>(function_));
+}
+
+} // namespace facebook::velox::core

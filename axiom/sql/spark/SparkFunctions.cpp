@@ -25,27 +25,31 @@ namespace {
 
 namespace lp = facebook::axiom::logical_plan;
 
-constexpr std::string_view kEquality{"equalto"};
+// Returns Spark's name for 'function'.
+const std::string& standardName(lp::StandardFunction function) {
+  return SparkFunctions::standardFunctionNames().at(function);
+}
 
 // Returns the Velox name of a Spark operator or function whose Velox name
 // differs. Other names pass through: Velox registers them under their Spark
 // names.
 std::string toFunctionName(std::string_view name) {
+  using lp::StandardFunction;
   static const folly::F14FastMap<std::string_view, std::string_view>
       kOperators = {
-          {"+", "add"},
-          {"-", "subtract"},
-          {"*", "multiply"},
-          {"/", "divide"},
-          {"%", "remainder"},
+          {"+", standardName(StandardFunction::kPlus)},
+          {"-", standardName(StandardFunction::kMinus)},
+          {"*", standardName(StandardFunction::kMultiply)},
+          {"/", standardName(StandardFunction::kDivide)},
+          {"%", standardName(StandardFunction::kModulus)},
           {"negative", "unaryminus"},
-          {"=", kEquality},
-          {"==", kEquality},
+          {"=", standardName(StandardFunction::kEqual)},
+          {"==", standardName(StandardFunction::kEqual)},
           {"<=>", "equalnullsafe"},
-          {">", "greaterthan"},
-          {"<", "lessthan"},
-          {">=", "greaterthanorequal"},
-          {"<=", "lessthanorequal"},
+          {">", standardName(StandardFunction::kGreaterThan)},
+          {"<", standardName(StandardFunction::kLessThan)},
+          {">=", standardName(StandardFunction::kGreaterThanOrEqual)},
+          {"<=", standardName(StandardFunction::kLessThanOrEqual)},
           {"&", "bitwise_and"},
           {"|", "bitwise_or"},
           {"^", "bitwise_xor"},
@@ -76,7 +80,8 @@ lp::ExprApi SparkFunctions::call(
   }
 
   if (name == "!=" || name == "<>") {
-    return lp::Call("not", lp::Call(std::string{kEquality}, args));
+    VELOX_USER_CHECK_EQ(args.size(), 2, "{} requires 2 arguments", name);
+    return args[0] != args[1];
   }
 
   // struct names each field after its argument's name or alias, or col<N> for
@@ -91,10 +96,6 @@ lp::ExprApi SparkFunctions::call(
   }
 
   return lp::Call(toFunctionName(name), args);
-}
-
-std::string_view SparkFunctions::equality() {
-  return kEquality;
 }
 
 } // namespace axiom::sql::spark

@@ -27,6 +27,19 @@
 namespace facebook::axiom::logical_plan {
 namespace {
 
+// Returns a resolver with no constant folding, rewrite hook, subqueries, fail
+// function, standard function names or SQL-invoked functions.
+ExprResolver makeResolver(const velox::TypeCoercer* coercer) {
+  return ExprResolver(
+      /*constantEvaluator=*/nullptr,
+      coercer,
+      /*hook=*/nullptr,
+      /*planNodeIdGenerator=*/nullptr,
+      /*failFunction=*/"",
+      /*standardFunctionNames=*/nullptr,
+      /*sqlFunctionResolver=*/nullptr);
+}
+
 class ExprSerdeTest : public testing::Test {
  protected:
   static void SetUpTestSuite() {
@@ -60,7 +73,7 @@ class ExprSerdeTest : public testing::Test {
 
   // Resolves an ExprApi expression to an Expr using a schema for column types.
   ExprPtr resolve(const ExprApi& expr, velox::RowTypePtr schema) {
-    ExprResolver resolver(/*constantEvaluator=*/nullptr, /*coercer=*/nullptr);
+    auto resolver = makeResolver(/*coercer=*/nullptr);
     return resolver.resolveScalarTypes(
         expr.expr(),
         [&schema](const std::optional<std::string>&, const std::string& name)
@@ -74,7 +87,7 @@ class ExprSerdeTest : public testing::Test {
   // types.
   ExprPtr resolveWindow(const ExprApi& expr, velox::RowTypePtr schema) {
     VELOX_CHECK(expr.expr()->is(velox::core::IExpr::Kind::kWindow));
-    ExprResolver resolver(/*constantEvaluator=*/nullptr, /*coercer=*/nullptr);
+    auto resolver = makeResolver(/*coercer=*/nullptr);
     return resolver.resolveWindowTypes(
         *expr.expr()->as<velox::core::WindowCallExpr>(),
         [&schema](const std::optional<std::string>&, const std::string& name)

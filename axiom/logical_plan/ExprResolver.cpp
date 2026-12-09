@@ -1165,6 +1165,54 @@ ExprPtr ExprResolver::resolveSqlFunction(
   return body;
 }
 
+const std::string* ExprResolver::findStandardFunctionName(
+    StandardFunction function) const {
+  if (standardFunctionNames_ == nullptr) {
+    return nullptr;
+  }
+  auto it = standardFunctionNames_->find(function);
+  return it == standardFunctionNames_->end() ? nullptr : &it->second;
+}
+
+const std::string& ExprResolver::standardFunctionName(
+    StandardFunction function) const {
+  const auto* name = findStandardFunctionName(function);
+  VELOX_CHECK_NOT_NULL(
+      name,
+      "Dialect has no name for standard function: {}",
+      StandardFunctionName::toName(function));
+  return *name;
+}
+
+velox::core::ExprPtr ExprResolver::toDialectCall(
+    const velox::core::StandardCallExpr& call) const {
+  std::string name;
+  switch (call.function()) {
+    case StandardFunction::kAnd:
+      name = velox::expression::kAnd;
+      break;
+    case StandardFunction::kOr:
+      name = velox::expression::kOr;
+      break;
+    case StandardFunction::kNotEqual:
+      if (findStandardFunctionName(StandardFunction::kNotEqual) == nullptr) {
+        return std::make_shared<velox::core::CallExpr>(
+            standardFunctionName(StandardFunction::kNot),
+            std::vector<velox::core::ExprPtr>{
+                std::make_shared<velox::core::CallExpr>(
+                    standardFunctionName(StandardFunction::kEqual),
+                    call.inputs(),
+                    std::nullopt)},
+            call.alias());
+      }
+      [[fallthrough]];
+    default:
+      name = standardFunctionName(call.function());
+  }
+  return std::make_shared<velox::core::CallExpr>(
+      std::move(name), call.inputs(), call.alias());
+}
+
 ExprPtr ExprResolver::resolveScalarTypes(
     const velox::core::ExprPtr& expr,
     const InputNameResolver& inputNameResolver) const {
@@ -1174,6 +1222,10 @@ ExprPtr ExprResolver::resolveScalarTypes(
     VELOX_USER_FAIL(
         "Aggregate function is not allowed here: {}",
         expr->as<velox::core::AggregateCallExpr>()->name());
+  }
+
+  if (const auto* standardCall = expr->as<velox::core::StandardCallExpr>()) {
+    return resolveScalarTypes(toDialectCall(*standardCall), inputNameResolver);
   }
 
   if (const auto* fieldAccess =

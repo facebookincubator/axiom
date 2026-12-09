@@ -29,11 +29,7 @@ using namespace facebook::axiom::logical_plan;
 struct FunctionNames {
   std::string arrayConstructor;
   std::string countIf;
-  std::string equal;
-  std::string isNull;
   std::string least;
-  std::string lessThan;
-  std::string logicalNot;
   std::string min;
 };
 
@@ -42,15 +38,10 @@ using LabelReader = std::function<PlanBuilder(std::string_view alias)>;
 
 // The edges with both endpoints set. A vertex is the loop's key, which must not
 // be null, so an edge with a null endpoint is ignored.
-PlanBuilder edges(
-    const TableFunctionArguments& arguments,
-    const FunctionNames& names) {
-  const auto isNotNull = [&](std::string_view column) {
-    return Call(names.logicalNot, Call(names.isNull, Col(column)));
-  };
+PlanBuilder edges(const TableFunctionArguments& arguments) {
   return arguments.table("edges")
-      .filter(isNotNull("src"))
-      .filter(isNotNull("dst"));
+      .filter(Col("src").isNotNull())
+      .filter(Col("dst").isNotNull());
 }
 
 // The smallest label each vertex receives: a changed vertex sends its label to
@@ -63,23 +54,21 @@ PlanBuilder messages(
       .filter(QCol("n", "changed"))
       .innerJoin(
           // Each edge in both directions, once.
-          edges(arguments, names)
-              .unionAll(
-                  edges(arguments, names)
-                      .project({Col("dst").as("src"), Col("src").as("dst")}))
+          edges(arguments)
+              .unionAll(edges(arguments).project(
+                  {Col("dst").as("src"), Col("src").as("dst")}))
               .distinct()
               .as("e"),
-          Call(names.equal, QCol("n", "vertex"), QCol("e", "src")))
-      .filter(Call(names.lessThan, QCol("n", "label"), QCol("e", "dst")))
+          QCol("n", "vertex") == QCol("e", "src"))
+      .filter(QCol("n", "label") < QCol("e", "dst"))
       // Only the smallest label sent to a neighbor can lower its label or its
       // label's label, so each neighbor gets one message.
       .aggregate(
           {QCol("e", "dst").as("dst")},
           {Call(names.min, QCol("n", "label")).as("label")})
       .as("s")
-      .innerJoin(
-          labels("d"), Call(names.equal, QCol("s", "dst"), QCol("d", "vertex")))
-      .filter(Call(names.lessThan, QCol("s", "label"), QCol("d", "label")))
+      .innerJoin(labels("d"), QCol("s", "dst") == QCol("d", "vertex"))
+      .filter(QCol("s", "label") < QCol("d", "label"))
       .unnest(
           {Call(names.arrayConstructor, QCol("s", "dst"), QCol("d", "label"))
                .unnestAs("target")})
@@ -109,12 +98,10 @@ PlanBuilder step(
         std::string(JoinNode::kShipLeftKeys));
   }
   return labels("v")
+      .leftJoin(messages, QCol("v", "vertex") == QCol("m", "target"))
       .leftJoin(
-          messages, Call(names.equal, QCol("v", "vertex"), QCol("m", "target")))
-      .leftJoin(
-          labels("j").filter(
-              Call(names.lessThan, QCol("j", "label"), QCol("j", "vertex"))),
-          Call(names.equal, QCol("v", "label"), QCol("j", "vertex")),
+          labels("j").filter(QCol("j", "label") < QCol("j", "vertex")),
+          QCol("v", "label") == QCol("j", "vertex"),
           std::move(jumpHints))
       .project(
           {QCol("v", "vertex").as("vertex"),
@@ -127,7 +114,7 @@ PlanBuilder step(
       .project(
           {Col("vertex"),
            Col("label"),
-           Call(names.lessThan, Col("label"), Col("previous")).as("changed")});
+           (Col("label") < Col("previous")).as("changed")});
 }
 
 // The hint that says whether the jump join must ship its keys.
@@ -139,9 +126,9 @@ PlanBuilder expand(
     const TableFunctionArguments& arguments,
     const FunctionNames& names) {
   auto anchor =
-      edges(arguments, names)
+      edges(arguments)
           .project({Col("src").as("vertex")})
-          .unionAll(edges(arguments, names).project({Col("dst").as("vertex")}))
+          .unionAll(edges(arguments).project({Col("dst").as("vertex")}))
           .distinct()
           .project(
               {Col("vertex"),
@@ -157,7 +144,7 @@ PlanBuilder expand(
       labels("c")
           .aggregate(
               {}, {Call(names.countIf, Col("changed")).as("num_changed")})
-          .project({Call(names.equal, Col("num_changed"), Lit(int64_t{0}))});
+          .project({Col("num_changed") == int64_t{0}});
 
   return anchor
       .iterateUntil(
@@ -205,11 +192,7 @@ bool ConnectedComponents::registerPresto(
       {
           .arrayConstructor = "array_constructor",
           .countIf = "count_if",
-          .equal = "eq",
-          .isNull = "is_null",
           .least = "least",
-          .lessThan = "lt",
-          .logicalNot = "not",
           .min = "min",
       });
 }
@@ -224,11 +207,7 @@ bool ConnectedComponents::registerSpark(
       {
           .arrayConstructor = "array",
           .countIf = "count_if",
-          .equal = "equalto",
-          .isNull = "isnull",
           .least = "least",
-          .lessThan = "lessthan",
-          .logicalNot = "not",
           .min = "min",
       });
 }

@@ -27,6 +27,19 @@ using namespace facebook::velox;
 namespace facebook::axiom::logical_plan {
 namespace {
 
+// Returns a resolver with no constant folding, rewrite hook, subqueries, fail
+// function, standard function names or SQL-invoked functions.
+ExprResolver makeResolver(const velox::TypeCoercer* coercer) {
+  return ExprResolver(
+      /*constantEvaluator=*/nullptr,
+      coercer,
+      /*hook=*/nullptr,
+      /*planNodeIdGenerator=*/nullptr,
+      /*failFunction=*/"",
+      /*standardFunctionNames=*/nullptr,
+      /*sqlFunctionResolver=*/nullptr);
+}
+
 class ExprEqualityTest : public testing::Test {
  protected:
   static void SetUpTestSuite() {
@@ -48,8 +61,8 @@ class ExprEqualityTest : public testing::Test {
   }
 
   ExprPtr resolve(const ExprApi& expr, const RowTypePtr& schema) {
-    return ExprResolver(nullptr, nullptr)
-        .resolveScalarTypes(expr.expr(), inputResolver(schema));
+    return makeResolver(nullptr).resolveScalarTypes(
+        expr.expr(), inputResolver(schema));
   }
 
   RowTypePtr schema_ =
@@ -133,9 +146,8 @@ TEST_F(ExprEqualityTest, aggregate) {
                               const velox::core::ExprPtr& filter,
                               std::vector<SortKey> ordering,
                               bool distinct) {
-    return ExprResolver(nullptr, nullptr)
-        .resolveAggregateTypes(
-            expr.expr(), inputResolver(schema_), filter, ordering, distinct);
+    return makeResolver(nullptr).resolveAggregateTypes(
+        expr.expr(), inputResolver(schema_), filter, ordering, distinct);
   };
 
   auto sum = resolveAggregate(
@@ -217,10 +229,9 @@ TEST_F(ExprEqualityTest, window) {
 
   auto resolveWindow = [this](const ExprApi& expr) {
     VELOX_CHECK(expr.expr()->is(velox::core::IExpr::Kind::kWindow));
-    return ExprResolver(nullptr, nullptr)
-        .resolveWindowTypes(
-            *expr.expr()->as<velox::core::WindowCallExpr>(),
-            inputResolver(schema_));
+    return makeResolver(nullptr).resolveWindowTypes(
+        *expr.expr()->as<velox::core::WindowCallExpr>(),
+        inputResolver(schema_));
   };
 
   auto spec = WindowSpec()

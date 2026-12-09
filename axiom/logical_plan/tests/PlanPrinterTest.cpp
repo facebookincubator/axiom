@@ -24,6 +24,7 @@
 #include "axiom/logical_plan/GraphBuilder.h"
 #include "axiom/logical_plan/GraphMatchBuilder.h"
 #include "axiom/logical_plan/PlanBuilder.h"
+#include "axiom/sql/presto/PrestoStandardFunctions.h"
 
 using namespace facebook::velox;
 
@@ -961,6 +962,8 @@ TEST_F(PlanPrinterTest, subquery) {
   };
 
   auto context = PlanBuilder::Context();
+  context.standardFunctionNames =
+      &::axiom::sql::presto::PrestoStandardFunctions::names();
 
   // Subquery in a project.
   PlanBuilder::Scope scope;
@@ -1026,6 +1029,8 @@ TEST_F(PlanPrinterTest, subquery) {
 
   // Subquery in a filter.
   context = PlanBuilder::Context();
+  context.standardFunctionNames =
+      &::axiom::sql::presto::PrestoStandardFunctions::names();
   plan =
       PlanBuilder(context)
           .values(ROW({"a"}, {INTEGER()}), data)

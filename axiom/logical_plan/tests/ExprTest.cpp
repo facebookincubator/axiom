@@ -27,6 +27,19 @@ using namespace facebook::velox;
 namespace facebook::axiom::logical_plan {
 namespace {
 
+// Returns a resolver with no constant folding, rewrite hook, subqueries, fail
+// function, standard function names or SQL-invoked functions.
+ExprResolver makeResolver(const velox::TypeCoercer* coercer) {
+  return ExprResolver(
+      /*constantEvaluator=*/nullptr,
+      coercer,
+      /*hook=*/nullptr,
+      /*planNodeIdGenerator=*/nullptr,
+      /*failFunction=*/"",
+      /*standardFunctionNames=*/nullptr,
+      /*sqlFunctionResolver=*/nullptr);
+}
+
 class ExprTest : public testing::Test {
  protected:
   static void SetUpTestSuite() {
@@ -49,9 +62,8 @@ class ExprTest : public testing::Test {
   }
 
   void testLooksConstant(const ExprApi& expr, bool expected) {
-    auto resolved =
-        ExprResolver(nullptr, nullptr)
-            .resolveScalarTypes(expr.expr(), inputResolver(schema_));
+    auto resolved = makeResolver(nullptr).resolveScalarTypes(
+        expr.expr(), inputResolver(schema_));
     EXPECT_EQ(resolved->looksConstant(), expected);
   }
 
@@ -60,12 +72,12 @@ class ExprTest : public testing::Test {
   }
 
   ExprPtr resolveScalar(const std::string& sql, const RowTypePtr& schema) {
-    return ExprResolver(nullptr, &velox::TypeCoercer::defaults())
+    return makeResolver(&velox::TypeCoercer::defaults())
         .resolveScalarTypes(DuckSql(sql).expr(), inputResolver(schema));
   }
 
   AggregateExprPtr resolveAggregate(const std::string& sql) {
-    return ExprResolver(nullptr, &velox::TypeCoercer::defaults())
+    return makeResolver(&velox::TypeCoercer::defaults())
         .resolveAggregateTypes(
             DuckSql(sql).expr(), inputResolver(schema_), nullptr, {}, false);
   }
@@ -142,8 +154,8 @@ TEST_F(ExprTest, pythonCall) {
 TEST_F(ExprTest, conjunctInputTypes) {
   auto schema = ROW({"p", "a"}, {BOOLEAN(), BIGINT()});
   auto resolve = [&](const ExprApi& expr, const velox::TypeCoercer* coercer) {
-    return ExprResolver(nullptr, coercer)
-        .resolveScalarTypes(expr.expr(), inputResolver(schema));
+    return makeResolver(coercer).resolveScalarTypes(
+        expr.expr(), inputResolver(schema));
   };
 
   auto nullLiteral = Lit(Variant{}, UNKNOWN());
@@ -174,7 +186,7 @@ TEST_F(ExprTest, conjunctInputTypes) {
 TEST_F(ExprTest, inArray) {
   auto schema = ROW({"a", "d"}, {BIGINT(), DOUBLE()});
   auto resolve = [&](const ExprApi& expr) {
-    return ExprResolver(nullptr, &velox::TypeCoercer::defaults())
+    return makeResolver(&velox::TypeCoercer::defaults())
         .resolveScalarTypes(expr.expr(), inputResolver(schema));
   };
 
@@ -218,16 +230,14 @@ TEST_F(ExprTest, inArray) {
 TEST_F(ExprTest, aggregateExprDistinctOrderBy) {
   auto makeAggregate =
       [this](const ExprApi& expr, const std::vector<SortKey>& ordering = {}) {
-        return ExprResolver(nullptr, nullptr)
-            .resolveAggregateTypes(
-                expr.expr(), inputResolver(schema_), nullptr, ordering, false);
+        return makeResolver(nullptr).resolveAggregateTypes(
+            expr.expr(), inputResolver(schema_), nullptr, ordering, false);
       };
 
   auto makeDistinctAggregate =
       [this](const ExprApi& expr, const std::vector<SortKey>& ordering = {}) {
-        return ExprResolver(nullptr, nullptr)
-            .resolveAggregateTypes(
-                expr.expr(), inputResolver(schema_), nullptr, ordering, true);
+        return makeResolver(nullptr).resolveAggregateTypes(
+            expr.expr(), inputResolver(schema_), nullptr, ordering, true);
       };
 
   // DISTINCT without ORDER BY is valid.
@@ -276,9 +286,8 @@ TEST_F(ExprTest, aggregateExprDistinctOrderBy) {
 
 TEST_F(ExprTest, aggregateWithLambda) {
   auto makeAggregate = [this](const ExprApi& expr) {
-    return ExprResolver(nullptr, nullptr)
-        .resolveAggregateTypes(
-            expr.expr(), inputResolver(schema_), nullptr, {}, false);
+    return makeResolver(nullptr).resolveAggregateTypes(
+        expr.expr(), inputResolver(schema_), nullptr, {}, false);
   };
 
   // reduce_agg(x, 0, (s, x) -> s + x, (s1, s2) -> s1 + s2).
@@ -304,9 +313,8 @@ TEST_F(ExprTest, reduceAggOverNull) {
 
 TEST_F(ExprTest, aggregateWithLambdaEquality) {
   auto makeAggregate = [this](const ExprApi& expr) {
-    return ExprResolver(nullptr, nullptr)
-        .resolveAggregateTypes(
-            expr.expr(), inputResolver(schema_), nullptr, {}, false);
+    return makeResolver(nullptr).resolveAggregateTypes(
+        expr.expr(), inputResolver(schema_), nullptr, {}, false);
   };
 
   auto reduceAgg = makeAggregate(Call(
@@ -340,7 +348,7 @@ TEST_F(ExprTest, aggregateWithLambdaCoercion) {
   auto schema = ROW({"a", "b"}, {BIGINT(), SMALLINT()});
 
   auto makeAggregate = [&](const ExprApi& expr) {
-    return ExprResolver(nullptr, &velox::TypeCoercer::defaults())
+    return makeResolver(&velox::TypeCoercer::defaults())
         .resolveAggregateTypes(
             expr.expr(), inputResolver(schema), nullptr, {}, false);
   };
@@ -366,9 +374,8 @@ TEST_F(ExprTest, aggregateWithLambdaCoercion) {
 
 TEST_F(ExprTest, aggregateWithLambdaUnknownFunction) {
   auto makeAggregate = [this](const ExprApi& expr) {
-    return ExprResolver(nullptr, nullptr)
-        .resolveAggregateTypes(
-            expr.expr(), inputResolver(schema_), nullptr, {}, false);
+    return makeResolver(nullptr).resolveAggregateTypes(
+        expr.expr(), inputResolver(schema_), nullptr, {}, false);
   };
 
   VELOX_ASSERT_THROW(
@@ -448,10 +455,8 @@ TEST_F(ExprTest, windowFrameValidation) {
   using BoundType = velox::core::WindowCallExpr::BoundType;
 
   auto resolveWindow = [this](const ExprApi& expr, const RowTypePtr& schema) {
-    return ExprResolver(nullptr, nullptr)
-        .resolveWindowTypes(
-            *expr.expr()->as<velox::core::WindowCallExpr>(),
-            inputResolver(schema));
+    return makeResolver(nullptr).resolveWindowTypes(
+        *expr.expr()->as<velox::core::WindowCallExpr>(), inputResolver(schema));
   };
 
   // Non-offset bound (CURRENT ROW) must have a null bound value.
