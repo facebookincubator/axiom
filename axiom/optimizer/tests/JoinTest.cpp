@@ -2662,25 +2662,6 @@ TEST_P(JoinTest, singleRowBuild) {
   }
 
   {
-    SCOPED_TRACE(
-        "non-deterministic condition between two single-row components");
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(
-            "SELECT s.c, q.m, l.a "
-            "FROM (SELECT count(*) AS c FROM t) s "
-            "CROSS JOIN u l "
-            "JOIN ("
-            "  (SELECT max(b) AS m FROM t) q "
-            "  CROSS JOIN v r"
-            ") ON l.a = r.a AND s.c < rand(q.m)"),
-        pair()
-            .nestedLoopJoin(count(), JoinType::kInner, "")
-            .nestedLoopJoin(max(), JoinType::kInner, "c < rand(m)")
-            .project({"c", "m", "ua"})
-            .build());
-  }
-
-  {
     SCOPED_TRACE("two single-row inputs, one of unknown size");
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(
@@ -2759,28 +2740,6 @@ TEST_P(JoinTest, singleRowBuild) {
   }
 
   {
-    SCOPED_TRACE("non-deterministic condition on a single row");
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(
-            "SELECT count(*) "
-            "FROM (SELECT max(b) AS m FROM t) s "
-            "CROSS JOIN d "
-            "CROSS JOIN t x "
-            "JOIN t y ON x.a = y.a AND y.b > rand(s.m)"),
-        matchScan("t")
-            .aliases({"ya", "yb"})
-            .hashJoinInner(
-                matchScan("t").aliases({"xa"}), {.keys = {{"ya = xa"}}})
-            .nestedLoopJoin(matchScan("d"), JoinType::kInner, "")
-            .nestedLoopJoin(
-                matchScan("t").singleAggregation({}, {"max(b) as m"}),
-                JoinType::kInner,
-                "yb > rand(m)")
-            .singleAggregation({}, {"count(*)"})
-            .build());
-  }
-
-  {
     SCOPED_TRACE("multi-row components keep the size order");
     AXIOM_ASSERT_PLAN_V2(
         toSingleNodePlan(
@@ -2821,6 +2780,40 @@ TEST_P(JoinTest, singleRowBuild) {
                 "")
             .build());
   }
+}
+
+// A non-deterministic join condition runs on the rows of the join it is written
+// on, so that join keeps its place and its inputs.
+TEST_P(JoinTest, nonDeterministicJoinCondition) {
+  using core::JoinType;
+  addTableWithStats("t", {"a", "b"}, 1'000);
+  addTableWithStats("u", {"a"}, 1, {{"a", 1}});
+  addTableWithStats("v", {"a"}, 1, {{"a", 1}});
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT s.c, q.m, l.a "
+          "FROM (SELECT count(*) AS c FROM t) s "
+          "CROSS JOIN u l "
+          "JOIN ("
+          "  (SELECT max(b) AS m FROM t) q "
+          "  CROSS JOIN v r"
+          ") ON l.a = r.a AND s.c < rand(q.m)"),
+      matchScan("u")
+          .aliases({"ua"})
+          .nestedLoopJoin(
+              matchScan("t").singleAggregation({}, {"count(*) as c"}),
+              JoinType::kInner,
+              "")
+          .hashJoinInner(
+              matchScan("v").aliases({"va"}).nestedLoopJoin(
+                  matchScan("t").aliases({"tb"}).singleAggregation(
+                      {}, {"max(tb) as m"}),
+                  JoinType::kInner,
+                  ""),
+              {.keys = {{"ua = va"}}, .filter = "c < rand(m)"})
+          .project({"c", "m", "ua"})
+          .build());
 }
 
 TEST_P(JoinTest, unusedSingleRowAggregateCrossJoin) {

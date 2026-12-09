@@ -1238,22 +1238,9 @@ NodeCP JoinTreeEmitter::emitComponents(
   }
   std::ranges::sort(order, bySize);
 
-  // Folding the single-row components first, or joining their row early, can
-  // place a conjunct at a fold with fewer rows. A non-deterministic conjunct
-  // would then run fewer times. So while one is pending, the single-row
-  // components fold last, one at a time, in size order.
-  const bool nonDeterministic = std::ranges::any_of(
-      readyConjuncts(graph, fullCover, state.fired), [&](size_t i) {
-        return graph.filterConjuncts()[i].expr->containsNonDeterministic();
-      });
   std::optional<Subtree> singleRow;
-  if (nonDeterministic) {
-    std::ranges::sort(singleRows, bySize);
-    appendAll(order, singleRows);
-  } else {
-    for (size_t i : singleRows) {
-      fold(singleRow, component(i));
-    }
+  for (size_t i : singleRows) {
+    fold(singleRow, component(i));
   }
 
   // The one row joins as soon as a conjunct connects it to the rows so far. A
