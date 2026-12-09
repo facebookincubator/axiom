@@ -29,9 +29,9 @@ namespace facebook::axiom::optimizer {
 
 namespace {
 
-// Returns the exact statistics of 'values', all of type 'type': their distinct
-// count, bounds, null and true fractions, and the statistics of their children.
-Value literalStatistics(
+// Returns the exact statistics of 'values', all of type 'type', except their
+// children: their distinct count, bounds, and null and true fractions.
+Value literalSummary(
     TypeCP type,
     const std::vector<const velox::Variant*>& values) {
   Value result(type);
@@ -47,6 +47,7 @@ Value literalStatistics(
   }
   result.nullable = nonNull.size() < values.size();
   if (nonNull.empty()) {
+    result.cardinality = 0;
     return result;
   }
 
@@ -75,13 +76,23 @@ Value literalStatistics(
         nonNull.size();
   }
 
+  return result;
+}
+
+// Returns the exact statistics of the children of 'values', all of type
+// 'type': an array's elements, a map's keys and values, a row's fields. Returns
+// nullptr for a type without children.
+const Value* const* literalChildren(
+    TypeCP type,
+    const std::vector<const velox::Variant*>& values) {
   if (!type->isArray() && !type->isMap() && !type->isRow()) {
-    return result;
+    return nullptr;
   }
-  // The values of each child: an array's elements, a map's keys and values, a
-  // row's fields.
   std::vector<std::vector<const velox::Variant*>> childValues(type->size());
-  for (const auto* value : nonNull) {
+  for (const auto* value : values) {
+    if (value->isNull()) {
+      continue;
+    }
     if (type->isArray()) {
       for (const auto& element : value->array()) {
         childValues[0].push_back(&element);
@@ -100,11 +111,11 @@ Value literalStatistics(
   std::vector<Value> children;
   children.reserve(type->size());
   for (size_t i = 0; i < type->size(); ++i) {
-    children.push_back(
-        literalStatistics(type->childAt(i).get(), childValues[i]));
+    const TypeCP childType = type->childAt(i).get();
+    children.push_back(literalSummary(childType, childValues[i]));
+    children.back().children = literalChildren(childType, childValues[i]);
   }
-  result.children = Value::makeChildren(type, children);
-  return result;
+  return Value::makeChildren(type, children);
 }
 
 // Returns the statistics of 'subfield' of 'value' (see
@@ -155,8 +166,7 @@ Value argument(const Call& call, uint32_t index, Value estimate) {
   const ExprCP arg = call.argAt(index);
   if (result.children == nullptr && arg->is(PlanType::kLiteralExpr)) {
     result.children =
-        literalStatistics(result.type, {&arg->as<Literal>()->literal()})
-            .children;
+        literalChildren(result.type, {&arg->as<Literal>()->literal()});
   }
   return result;
 }
@@ -236,6 +246,8 @@ struct DrawnValues {
 std::vector<DrawnValues>
 drawnValues(const Call& call, TypeCP resultType, const auto& argumentEstimate) {
   std::vector<DrawnValues> result;
+  // The arguments each entry of 'result' draws whole.
+  std::vector<PlanObjectSet> wholeArgs;
   for (const auto& drawn : drawnFrom(call)) {
     VELOX_CHECK_LT(drawn.arg, call.args().size(), "{}", call.name());
     VELOX_CHECK(
@@ -249,6 +261,15 @@ drawnValues(const Call& call, TypeCP resultType, const auto& argumentEstimate) {
     if (it == result.end()) {
       it = result.insert(
           result.end(), {drawn.resultSubfield, std::vector<Value>{}});
+      wholeArgs.emplace_back();
+    }
+    // An argument drawn whole more than once adds no values.
+    if (drawn.argSubfield == 0) {
+      PlanObjectSet& seen = wholeArgs[it - result.begin()];
+      if (seen.contains(call.argAt(drawn.arg))) {
+        continue;
+      }
+      seen.add(call.argAt(drawn.arg));
     }
     const Value source = argument(call, drawn.arg, argumentEstimate(drawn.arg));
     const Value* value = valueAt(source, drawn.argSubfield);
@@ -303,6 +324,66 @@ Value narrowDrawnFrom(
   return result;
 }
 
+// Returns 'result', the estimate of 'call', with the nullability and the null
+// and true fractions of a conditional: `__if`, `__switch`, `__case` or
+// `__coalesce`. A conditional other than `__coalesce` is null where the result
+// it returns is null, or where no WHEN matches and it has no ELSE. How often it
+// returns each result is unknown, so it keeps a fraction they all share (see
+// UnionConstraints::combine). `__coalesce` is null only where every argument
+// is: its null fraction is 0 if an argument's is, and otherwise the product of
+// theirs, assuming distinct arguments are independent.
+Value withConditionalNulls(
+    const Call& call,
+    const std::vector<Value>& args,
+    Value result) {
+  using logical_plan::SpecialForm;
+  const auto form = SpecialFormCallNames::tryFromCallName(call.name());
+  if (!form.has_value() ||
+      (*form != SpecialForm::kIf && *form != SpecialForm::kSwitch &&
+       *form != SpecialForm::kCase && *form != SpecialForm::kCoalesce)) {
+    return result;
+  }
+
+  // The estimate of each distinct argument the result is drawn from.
+  std::vector<const Value*> results;
+  PlanObjectSet seen;
+  for (const auto& drawn : specialFormDrawnFrom(*form, args.size())) {
+    if (!seen.contains(call.argAt(drawn.arg))) {
+      seen.add(call.argAt(drawn.arg));
+      results.push_back(&args[drawn.arg]);
+    }
+  }
+
+  if (*form == SpecialForm::kCoalesce) {
+    result.nullable = std::ranges::all_of(
+        results, [](const Value* value) { return value->nullable; });
+    result.nullFraction = 1.0f;
+    for (const Value* value : results) {
+      if (value->nullFraction == 0.0f) {
+        result.nullFraction = 0.0f;
+        break;
+      }
+      result.nullFraction = mul(result.nullFraction, value->nullFraction);
+    }
+    return result;
+  }
+
+  // WHEN and THEN pairs, after the subject of CASE, then an optional ELSE.
+  const size_t firstWhen{*form == SpecialForm::kCase ? 1UL : 0UL};
+  std::optional<Value> nullValue;
+  if ((args.size() - firstWhen) % 2 == 0) {
+    const velox::Variant null = velox::Variant::null(result.type->kind());
+    nullValue = literalSummary(result.type, {&null});
+    results.push_back(&*nullValue);
+  }
+  const std::vector<std::optional<float>> unknownCounts(results.size());
+  const Value combined = UnionConstraints::combine(results, unknownCounts);
+  result.nullable = combined.nullable;
+  result.nullFraction = combined.nullFraction;
+  result.trueFraction = combined.trueFraction;
+  return result;
+}
+
 } // namespace
 
 Value ExprEstimator::estimate(ExprCP expr, bool update) {
@@ -315,7 +396,11 @@ Value ExprEstimator::estimate(ExprCP expr, bool update) {
   }
 
   Value result = expr->value();
-  if (expr->is(PlanType::kFieldExpr)) {
+  if (expr->is(PlanType::kLiteralExpr)) {
+    // A literal's children are derived when a rule reads them (see
+    // 'argument').
+    result = literalSummary(result.type, {&expr->as<Literal>()->literal()});
+  } else if (expr->is(PlanType::kFieldExpr)) {
     const auto* field = expr->as<Field>();
     const Value base = estimate(field->base(), update);
     result = base.field(
@@ -371,8 +456,10 @@ Value ExprEstimator::estimateCall(const Call& call, bool update) {
     return result;
   }
 
-  return narrowDrawnFrom(
-      call, std::move(result), [&](uint32_t i) { return args[i]; });
+  return withConditionalNulls(
+      call, args, narrowDrawnFrom(call, std::move(result), [&](uint32_t i) {
+        return args[i];
+      }));
 }
 
 Value ExprEstimator::estimateAggregate(

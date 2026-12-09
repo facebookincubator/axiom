@@ -27,16 +27,25 @@ struct UnionConstraints {
   /// Returns the statistics of a union's output column from the matching column
   /// of each input. 'inputs[i]' is that column's statistics in input i and
   /// 'cardinalities[i]' is input i's row count; both are non-empty and of
-  /// equal size.
-  ///   - min / max: the widest bounds. An all-null input adds no bound; an
-  ///     input with an unknown bound leaves that bound unknown.
-  ///   - null and true fractions: averages weighted by row count.
+  /// equal size. An all-null input has no values: it adds only to the null
+  /// fraction and nullability.
+  ///   - null and true fractions and average size: averages weighted by row
+  ///     count. With an unknown row count, the inputs' common value if they
+  ///     agree, and unknown otherwise.
+  ///   - nullable: if any input is.
+  ///   - min / max: the widest bounds. An input with an unknown bound leaves
+  ///     that bound unknown.
   ///   - NDV: the inputs' non-null distinct values, assuming uniform density
   ///     within each input's integer range and independence across inputs. Each
   ///     input is matched against the covered ranges it overlaps, and the
   ///     values expected in both are counted once; disjoint inputs sum in any
   ///     order. An input without an integer range counts as disjoint from the
-  ///     rest, and an all-null input adds nothing.
+  ///     rest.
+  ///   - children of an array, map or row: each combined in the same way from
+  ///     the inputs' matching child, unknown if any input's is. A row has one
+  ///     of each field per row, so its fields are weighted by row count. The
+  ///     number of elements of an array or map is unknown, so its children are
+  ///     combined as if the row counts were.
   static Value combine(
       std::span<const Value* const> inputs,
       std::span<const std::optional<float>> cardinalities);

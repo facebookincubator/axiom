@@ -26,8 +26,8 @@ namespace facebook::axiom::optimizer {
 
 namespace {
 // The widest of the inputs' 'field' bounds, where 'widens(candidate, bound)'
-// is true when 'candidate' lies outside 'bound'. An all-null input adds no
-// bound; any other input with an unknown bound leaves the result unknown.
+// is true when 'candidate' lies outside 'bound'. An input with an unknown bound
+// leaves the result unknown.
 template <typename Widens>
 VariantCP widestBound(
     std::span<const Value* const> inputs,
@@ -35,9 +35,6 @@ VariantCP widestBound(
     Widens widens) {
   VariantCP result = nullptr;
   for (const Value* input : inputs) {
-    if (input->nullFraction == 1.0f) {
-      continue;
-    }
     VariantCP candidate = input->*field;
     if (candidate == nullptr) {
       return nullptr;
@@ -67,15 +64,10 @@ std::optional<float> unionNdv(
     std::span<const Value* const> inputs) {
   std::vector<CoveredRange> covered;
   float rangeless = 0;
-  bool contributed = false;
   for (const Value* input : inputs) {
-    if (input->nullFraction == 1.0f) {
-      continue;
-    }
     if (!input->cardinality.has_value()) {
       return std::nullopt;
     }
-    contributed = true;
     const float ndv = *input->cardinality;
     if (!rangeCardinality(type, input->min, input->max).has_value()) {
       rangeless += ndv;
@@ -105,14 +97,73 @@ std::optional<float> unionNdv(
     rest.push_back(merged);
     covered = std::move(rest);
   }
-  if (!contributed) {
-    return inputs[0]->cardinality;
-  }
   float total = rangeless;
   for (const CoveredRange& range : covered) {
     total += range.ndv;
   }
   return total;
+}
+
+// Returns the statistics of each child of 'type' across 'inputs' (see
+// `UnionConstraints::combine`), or nullptr if 'type' has no children or there
+// are no inputs.
+const Value* const* combineChildren(
+    TypeCP type,
+    std::span<const Value* const> inputs,
+    std::span<const std::optional<float>> cardinalities) {
+  const uint32_t numChildren = type->size();
+  if (numChildren == 0 || inputs.empty()) {
+    return nullptr;
+  }
+  const std::vector<std::optional<float>> unknownCounts(inputs.size());
+  const std::span<const std::optional<float>> weights =
+      type->isRow() ? cardinalities : unknownCounts;
+
+  std::vector<Value> combined;
+  combined.reserve(numChildren);
+  std::vector<const Value*> children(numChildren, nullptr);
+  std::vector<const Value*> inputChildren(inputs.size());
+  for (uint32_t i = 0; i < numChildren; ++i) {
+    bool known = true;
+    for (size_t j = 0; j < inputs.size() && known; ++j) {
+      inputChildren[j] = inputs[j]->child(i);
+      known = inputChildren[j] != nullptr;
+    }
+    if (known) {
+      combined.push_back(UnionConstraints::combine(inputChildren, weights));
+      children[i] = &combined.back();
+    }
+  }
+  return Value::makeChildren(type, children);
+}
+
+// Returns the average of 'field' over 'inputs' weighted by 'cardinalities'.
+// With an unknown weight, returns the inputs' common value if they all have the
+// same one, and unknown otherwise. Unknown if any input's value is.
+std::optional<float> weightedAverage(
+    std::span<const Value* const> inputs,
+    std::optional<float> Value::* field,
+    std::span<const std::optional<float>> cardinalities) {
+  std::optional<float> totalRows{0.0f};
+  std::optional<float> weighted{0.0f};
+  for (size_t i = 0; i < inputs.size(); ++i) {
+    const std::optional<float>& value = inputs[i]->*field;
+    if (!value.has_value()) {
+      return std::nullopt;
+    }
+    totalRows = add(totalRows, cardinalities[i]);
+    weighted = add(weighted, mul(value, cardinalities[i]));
+  }
+  if (totalRows.has_value()) {
+    return divide(weighted, totalRows);
+  }
+  const std::optional<float>& first = inputs[0]->*field;
+  for (const Value* input : inputs) {
+    if (input->*field != first) {
+      return std::nullopt;
+    }
+  }
+  return first;
 }
 
 } // namespace
@@ -125,29 +176,34 @@ Value UnionConstraints::combine(
 
   Value combined = *inputs[0];
 
-  combined.min = widestBound(inputs, &Value::min, std::less<>());
+  combined.nullable = std::ranges::any_of(
+      inputs, [](const Value* input) { return input->nullable; });
+  combined.nullFraction =
+      weightedAverage(inputs, &Value::nullFraction, cardinalities);
+  combined.trueFraction =
+      weightedAverage(inputs, &Value::trueFraction, cardinalities);
+  combined.avgSizeInBytes =
+      weightedAverage(inputs, &Value::avgSizeInBytes, cardinalities);
+
+  // An all-null input has no values, so it adds nothing to the rest.
+  std::vector<const Value*> withValues;
+  std::vector<std::optional<float>> withValuesCounts;
+  for (size_t i = 0; i < inputs.size(); ++i) {
+    if (inputs[i]->nullFraction != 1.0f) {
+      withValues.push_back(inputs[i]);
+      withValuesCounts.push_back(cardinalities[i]);
+    }
+  }
+  combined.min = widestBound(withValues, &Value::min, std::less<>());
   // std::greater needs operator>, which Variant lacks, so the max swaps the
   // arguments of operator<.
-  combined.max = widestBound(
-      inputs, &Value::max, [](const auto& a, const auto& b) { return b < a; });
-
-  std::optional<float> totalRows = cardinalities[0];
-  std::optional<float> weightedNullFraction =
-      mul(combined.nullFraction, totalRows);
-  std::optional<float> weightedTrueFraction =
-      mul(combined.trueFraction, totalRows);
-  for (size_t i = 1; i < inputs.size(); ++i) {
-    totalRows = add(totalRows, cardinalities[i]);
-    weightedNullFraction = add(
-        weightedNullFraction, mul(inputs[i]->nullFraction, cardinalities[i]));
-    weightedTrueFraction = add(
-        weightedTrueFraction, mul(inputs[i]->trueFraction, cardinalities[i]));
-    combined.nullable = combined.nullable || inputs[i]->nullable;
-  }
-  combined.nullFraction = divide(weightedNullFraction, totalRows);
-  combined.trueFraction = divide(weightedTrueFraction, totalRows);
-
-  combined.cardinality = unionNdv(combined.type, inputs);
+  combined.max =
+      widestBound(withValues, &Value::max, [](const auto& a, const auto& b) {
+        return b < a;
+      });
+  combined.cardinality = unionNdv(combined.type, withValues);
+  combined.children =
+      combineChildren(combined.type, withValues, withValuesCounts);
   return combined;
 }
 
