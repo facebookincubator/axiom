@@ -116,6 +116,31 @@ SELECT t.k,
         FROM (SELECT b.x FROM b WHERE b.k = t.k ORDER BY b.x LIMIT 1) s)
 FROM (VALUES (1), (3)) AS t(k)
 ----
+-- A filter above a correlated top-N applies to the rows the LIMIT keeps. The
+-- subquery reads NULL when the first row fails the filter, even though a later
+-- row passes it.
+WITH b(k, x) AS (VALUES (1, 1), (1, 5), (2, 7))
+SELECT t.k,
+       (SELECT s.x
+        FROM (SELECT b.x FROM b WHERE b.k = t.k ORDER BY b.x LIMIT 1) s
+        WHERE s.x > 3)
+FROM (VALUES (1), (2), (3)) AS t(k)
+----
+-- The same holds for a LIMIT above one row: the aggregate reads the kept rows
+-- that pass the filter.
+WITH b(k, x, o) AS (VALUES (1, 10, 3), (1, 20, 1), (1, 40, 2))
+SELECT t.k,
+       (SELECT sum(s.x)
+        FROM (SELECT b.x FROM b WHERE b.k = t.k ORDER BY b.o LIMIT 2) s
+        WHERE s.x < 30)
+FROM (VALUES (1), (3)) AS t(k)
+----
+-- A subquery correlated by an inequality and ordered by a column it does not
+-- select reads the first row of that order.
+WITH b(k, x, o) AS (VALUES (1, 10, 3), (1, 20, 1), (1, 40, 2))
+SELECT t.k, (SELECT b.x FROM b WHERE b.k >= t.k ORDER BY b.o LIMIT 1)
+FROM (VALUES (1), (3)) AS t(k)
+----
 -- A NULL correlation key matches no row, so the subquery reads NULL.
 WITH b(k, x, o) AS (VALUES (1, 'p', 2))
 SELECT t.k, (SELECT b.x FROM b WHERE b.k = t.k ORDER BY b.o LIMIT 1)
