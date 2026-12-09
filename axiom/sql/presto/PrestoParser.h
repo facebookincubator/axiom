@@ -59,11 +59,25 @@ class PrestoParser {
       std::string_view sql,
       bool enableTracing = false);
 
-  /// Splits SQL text into individual statements by semicolon delimiters. A
-  /// piece of only whitespace and comments is not a statement.
-  /// @param sql SQL text containing one or more statements.
-  /// @return Vector of string_views into 'sql' for individual SQL statements.
-  static std::vector<std::string_view> splitStatements(std::string_view sql);
+  /// SQL text split into statements at the semicolons that end them. A ';'
+  /// inside a quote or a comment ends nothing, and a piece of only whitespace
+  /// and comments is not a statement. Each statement is a trimmed view into
+  /// the text.
+  struct Statements {
+    /// The statements that end with ';', without it.
+    std::vector<std::string_view> terminated;
+
+    /// The text after the last ';' when it is more than whitespace and
+    /// comments: a statement still missing its ';', possibly ending inside a
+    /// quote or a block comment. Empty when there is none.
+    std::string_view unterminated;
+
+    /// The terminated statements followed by the unterminated one, if any.
+    std::vector<std::string_view> all() const;
+  };
+
+  /// Splits SQL text into statements.
+  static Statements splitStatements(std::string_view sql);
 
  private:
   SqlStatementPtr doParse(std::string_view sql, bool enableTracing);

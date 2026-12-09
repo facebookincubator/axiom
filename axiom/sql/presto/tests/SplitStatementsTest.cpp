@@ -185,6 +185,42 @@ TEST_F(SplitStatementsTest, malformedInput) {
       "near '/': mismatched input '/'");
 }
 
+TEST_F(SplitStatementsTest, unterminated) {
+  auto statements =
+      PrestoParser::splitStatements("select 1; select 2; -- note");
+  EXPECT_THAT(
+      statements.terminated, testing::ElementsAre("select 1", "select 2"));
+  EXPECT_EQ(statements.unterminated, "");
+
+  statements = PrestoParser::splitStatements("select 1; select 2");
+  EXPECT_THAT(statements.terminated, testing::ElementsAre("select 1"));
+  EXPECT_EQ(statements.unterminated, "select 2");
+
+  // A ';' inside a comment or an unclosed quote ends nothing.
+  for (const auto* sql : {
+           "select 1 -- a;",
+           "select 1 /* a; */",
+           "select 'a;",
+       }) {
+    SCOPED_TRACE(sql);
+    statements = PrestoParser::splitStatements(sql);
+    EXPECT_THAT(statements.terminated, testing::IsEmpty());
+    EXPECT_EQ(statements.unterminated, sql);
+  }
+
+  // An unclosed block comment is left for the parser to report.
+  statements = PrestoParser::splitStatements("select 1; /* open");
+  EXPECT_THAT(statements.terminated, testing::ElementsAre("select 1"));
+  EXPECT_EQ(statements.unterminated, "/* open");
+
+  // Comment markers inside quotes are not comments.
+  statements = PrestoParser::splitStatements("select 'a--b'; select 'c/*d';");
+  EXPECT_THAT(
+      statements.terminated,
+      testing::ElementsAre("select 'a--b'", "select 'c/*d'"));
+  EXPECT_EQ(statements.unterminated, "");
+}
+
 TEST_F(SplitStatementsTest, mixedStatements) {
   auto parser = makeParser();
 

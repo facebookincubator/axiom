@@ -1041,7 +1041,7 @@ logical_plan::LogicalPlanNodePtr PrestoSqlQueryRunner::toLogicalPlan(
 
 std::vector<std::string_view> PrestoSqlQueryRunner::splitStatements(
     std::string_view sql) {
-  return presto::PrestoParser::splitStatements(sql);
+  return presto::PrestoParser::splitStatements(sql).all();
 }
 
 std::vector<presto::SqlStatementPtr> PrestoSqlQueryRunner::parseMultiple(

@@ -18,8 +18,8 @@
 #include <fmt/format.h>
 #include <algorithm>
 #include <cerrno>
-#include <sstream>
 #include "axiom/cli/linenoise/linenoise.h"
+#include "axiom/sql/presto/PrestoParser.h"
 #include "folly/ScopeGuard.h"
 
 namespace axiom::cli {
@@ -35,51 +35,13 @@ std::string collapseWhitespace(std::string str) {
       str.end());
   return str;
 }
-
-// Update block comment state by scanning for /* and */ in the line.
-// Returns true if the end of the line is inside a block comment.
-bool updateBlockCommentState(const std::string& line, bool inBlockComment) {
-  for (size_t i = 0; i < line.size(); ++i) {
-    if (inBlockComment) {
-      if (line[i] == '*' && i + 1 < line.size() && line[i + 1] == '/') {
-        inBlockComment = false;
-        ++i;
-      }
-    } else {
-      if (line[i] == '/' && i + 1 < line.size() && line[i + 1] == '*') {
-        inBlockComment = true;
-        ++i;
-      } else if (line[i] == '-' && i + 1 < line.size() && line[i + 1] == '-') {
-        // Rest of line is a single-line comment.
-        break;
-      }
-    }
-  }
-  return inBlockComment;
-}
-
-// Returns true if the trailing semicolon (at position semicolonPos) is inside
-// a single-line comment (-- ...) or a block comment that was opened on this
-// line and not yet closed.
-bool isSemicolonInLineComment(
-    const std::string& line,
-    int64_t startPos,
-    int64_t semicolonPos) {
-  for (int64_t i = startPos; i < semicolonPos; ++i) {
-    if (line[i] == '-' && i + 1 < semicolonPos && line[i + 1] == '-') {
-      return true;
-    }
-  }
-  return false;
-}
 } // namespace
 
 std::string readCommand(const std::string& prompt, bool& atEnd) {
-  std::stringstream command;
+  std::string command;
   atEnd = false;
 
   bool stripLeadingSpaces = true;
-  bool inBlockComment = false;
 
   for (;;) {
     errno = 0;
@@ -90,10 +52,8 @@ std::string readCommand(const std::string& prompt, bool& atEnd) {
       // and EOF set ENOENT). Map Ctrl+C to "discard the partial command and
       // re-prompt" (like readline/psql); Ctrl+D and EOF end input.
       if (errno == EAGAIN) {
-        command.str("");
         command.clear();
         stripLeadingSpaces = true;
-        inBlockComment = false;
         continue;
       }
       break;
@@ -132,33 +92,25 @@ std::string readCommand(const std::string& prompt, bool& atEnd) {
       return result;
     }
 
-    bool lineEndInComment = updateBlockCommentState(line, inBlockComment);
-
-    // Only check for terminal ';' if not inside a block comment.
-    if (!lineEndInComment) {
-      // Allow spaces after ';'.
-      for (int64_t i = line.size() - 1; i >= startPos; --i) {
-        if (std::isspace(line[i])) {
-          continue;
-        }
-
-        if (line[i] == ';' && !isSemicolonInLineComment(line, startPos, i)) {
-          command << line.substr(startPos, i - startPos);
-          auto history = collapseWhitespace(command.str());
-          linenoiseHistoryAdd(fmt::format("{};", history).c_str());
-          return command.str();
-        }
-
-        break;
-      }
-    }
-
-    inBlockComment = lineEndInComment;
     stripLeadingSpaces = false;
-    command << line.substr(startPos) << std::endl;
+    command += line.substr(startPos);
+    command += '\n';
+
+    const auto statements = sql::presto::PrestoParser::splitStatements(command);
+    if (statements.unterminated.empty()) {
+      if (statements.terminated.empty()) {
+        return "";
+      }
+      const std::string_view last = statements.terminated.back();
+      auto result =
+          command.substr(0, last.data() + last.size() - command.data());
+      linenoiseHistoryAdd(
+          fmt::format("{};", collapseWhitespace(result)).c_str());
+      return result;
+    }
   }
   atEnd = true;
-  return command.str();
+  return command;
 }
 
 } // namespace axiom::cli
