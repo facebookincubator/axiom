@@ -48,7 +48,8 @@ class JoinFanout {
   /// output:
   ///   - inner: matched.
   ///   - left / right: matched, and at least one row per left / right row.
-  ///   - full: both sides minus the matched overlap.
+  ///   - full: the left join's rows plus the right join's, minus the matched
+  ///     rows both include.
   ///   - left/right semi filter: left / right rows that matched.
   ///   - left/right semi project: every left / right row (a mark is added).
   ///   - anti: left rows with no match.

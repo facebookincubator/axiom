@@ -75,7 +75,19 @@ std::optional<float> shapeByJoinType(
     case velox::core::JoinType::kRight:
       return maxOf(matched, rightCardinality);
     case velox::core::JoinType::kFull:
-      return subtract(add(leftCardinality, rightCardinality), matched);
+      // The matched rows are output by both the left and the right join.
+      return subtract(
+          add(shapeByJoinType(
+                  velox::core::JoinType::kLeft,
+                  leftCardinality,
+                  rightCardinality,
+                  matched),
+              shapeByJoinType(
+                  velox::core::JoinType::kRight,
+                  leftCardinality,
+                  rightCardinality,
+                  matched)),
+          matched);
     case velox::core::JoinType::kLeftSemiFilter:
       return minOf(leftCardinality, matched);
     case velox::core::JoinType::kRightSemiFilter:

@@ -641,6 +641,15 @@ TEST_F(EstimateProviderTest, join) {
         EXPECT_EQ(b.nullFraction, 0.5f);
       });
 
+  // A full join of the same inputs emits the same 100'000 rows: every row
+  // matches.
+  EXPECT_EQ(
+      estimateRows(
+          "SELECT t.a, v.k FROM t FULL JOIN (SELECT a AS k FROM t) v "
+          "ON t.a = v.k")
+          .first,
+      100'000);
+
   // The NDVs of 'u' are unknown.
   verifyEstimate(
       "SELECT t.a, u.d FROM t JOIN u ON t.a = u.c",
