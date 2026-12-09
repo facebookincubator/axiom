@@ -111,6 +111,14 @@ LEFT JOIN (
   JOIN (VALUES (1), (2), (3)) v(z) ON y = z AND random() < 0.5
 ) ON a = y
 ----
+-- A LEFT JOIN to one constant row with a non-deterministic condition matches or
+-- null-extends the whole row: its two columns are never NULL apart.
+-- count 0
+SELECT a
+FROM t
+LEFT JOIN (VALUES (1, 2)) u(x, y) ON random() < 0.5
+WHERE (x IS NULL) <> (y IS NULL)
+----
 -- A simple CASE evaluates its operand once per row: random(3) is 0, 1 or 2, so
 -- a CASE that lists all three values never returns NULL.
 -- count 0

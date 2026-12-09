@@ -640,18 +640,10 @@ ExprCP NodeSimplifier::JoinSimplifier::restoreCountingKeyColumn(
     return nodes_.restoreColumnPositions(
         input, ExprVector{original}, ExprVector{replacement})[0];
   }
-  auto* column = optimizer::make<Column>(
-      queryCtx()->newName("counting_key"),
-      /*relation=*/nullptr,
-      replacement->value(),
-      /*alias=*/nullptr);
-  ExprVector expressions = toExprs(input->outputColumns());
-  expressions.push_back(replacement);
-  ColumnVector outputs = input->outputColumns();
-  outputs.push_back(column);
-  input = builder_.make<Project>(
-      {input, std::move(expressions), std::move(outputs)});
-  return column;
+  auto [node, columns] = PrecomputeProjections::materializeKeys(
+      input, {replacement}, builder_, simplifier_);
+  input = node;
+  return columns[0];
 }
 
 void NodeSimplifier::JoinSimplifier::retainCountingKeyColumns(
@@ -769,6 +761,15 @@ NodeSimplifier::JoinSimplifier::eliminateSingleConstantOuterInput() {
   if (!hasConstantOutput) {
     return std::nullopt;
   }
+  // Each constant output reads the condition, which must have one value per
+  // row: a non-deterministic one becomes a column computed once.
+  NodeCP input = preserved.node;
+  if (matched->containsNonDeterministic()) {
+    auto [node, columns] = PrecomputeProjections::materializeKeys(
+        input, {matched}, builder_, simplifier_);
+    input = node;
+    matched = columns[0];
+  }
   ExprVector expressions;
   expressions.reserve(boundarySources_.size());
   for (size_t i = 0; i < boundarySources_.size(); ++i) {
@@ -782,7 +783,7 @@ NodeSimplifier::JoinSimplifier::eliminateSingleConstantOuterInput() {
   }
   return SimplifiedNode{
       PrecomputeProjections::makeProject(
-          preserved.node,
+          input,
           std::move(expressions),
           key_.outputColumns,
           builder_,
