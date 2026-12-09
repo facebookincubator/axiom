@@ -962,8 +962,9 @@ TEST_P(JoinTest, filterBetweenJoins) {
   }
 
   // Under a full outer join the predicate reads a side the join null-extends,
-  // so it stays above the join while 'picks' moves across it. 'picks' joins on
-  // the left to keep the full outer join from collapsing to an inner one.
+  // so it stays above the join, and the left join with 'picks' stays above it.
+  // 'picks' joins on the left to keep the full outer join from collapsing to an
+  // inner one.
   {
     auto query =
         "SELECT count(*) FROM events FULL OUTER JOIN tags ON events.k = tags.bk "
@@ -971,15 +972,12 @@ TEST_P(JoinTest, filterBetweenJoins) {
         "WHERE tags.b IS NULL OR tags.b > 5";
     SCOPED_TRACE(query);
 
-    auto matcher =
-        matchScan("picks")
-            .hashJoinRight(
-                matchScan("events")
-                    .hashJoin(matchScan("tags"), core::JoinType::kFull)
-                    .filter("b IS NULL OR b > 5"),
-                {.keys = {{"tx = x"}}})
-            .singleAggregation({}, {"count(*)"})
-            .build();
+    auto matcher = matchScan("events")
+                       .hashJoin(matchScan("tags"), core::JoinType::kFull)
+                       .filter("b IS NULL OR b > 5")
+                       .hashJoinLeft(matchScan("picks"), {.keys = {{"x = tx"}}})
+                       .singleAggregation({}, {"count(*)"})
+                       .build();
 
     AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(query), matcher);
   }
