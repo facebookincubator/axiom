@@ -344,12 +344,54 @@ TEST_F(ExprMatcherTest, windowWithOrderBy) {
       actual, parseWindowExpr("row_number() OVER (ORDER BY a ASC NULLS LAST)"));
 }
 
+// A lambda parameter reference matches a reference to the parameter in the same
+// position of the corresponding lambda, whatever the parameters are named.
 TEST_F(ExprMatcherTest, lambda) {
-  auto signature = ROW({"x", "y"}, {BIGINT(), BIGINT()});
-  auto body =
-      call(BIGINT(), "plus", {field(BIGINT(), "x"), field(BIGINT(), "y")});
-  auto actual = std::make_shared<LambdaExpr>(signature, body);
-  ExprMatcher::match(actual, parseExpr("(x, y) -> x + y"));
+  const auto lambda = [](std::vector<std::string> names, ExprPtr body) {
+    return std::make_shared<LambdaExpr>(
+        ROW(std::move(names), BIGINT()), std::move(body));
+  };
+  // transform(a, 'function').
+  const auto transform = [](ExprPtr function) {
+    return call(
+        ARRAY(BIGINT()),
+        "transform",
+        {field(ARRAY(BIGINT()), "a"), std::move(function)});
+  };
+  const auto plus = [](ExprPtr left, ExprPtr right) {
+    return call(BIGINT(), "plus", {std::move(left), std::move(right)});
+  };
+
+  ExprMatcher::match(
+      lambda({"x", "y"}, plus(field(BIGINT(), "x"), field(BIGINT(), "y"))),
+      parseExpr("(x, y) -> x + y"));
+
+  ExprMatcher::match(
+      lambda({"p", "q"}, plus(field(BIGINT(), "p"), field(BIGINT(), "q"))),
+      parseExpr("(x, y) -> x + y"));
+
+  // An outer parameter read inside a nested lambda.
+  ExprMatcher::match(
+      lambda({"p"}, transform(lambda({"q"}, field(BIGINT(), "p")))),
+      parseExpr("x -> transform(a, y -> x)"));
+
+  // A nested parameter that hides an outer one of the same name.
+  ExprMatcher::match(
+      lambda({"p"}, transform(lambda({"p"}, field(BIGINT(), "p")))),
+      parseExpr("x -> transform(a, y -> y)"));
+
+  // The inner parameter does not match the outer one.
+  EXPECT_NONFATAL_FAILURE(
+      ExprMatcher::match(
+          lambda({"p"}, transform(lambda({"q"}, field(BIGINT(), "q")))),
+          parseExpr("x -> transform(a, y -> x)")),
+      "Expected a reference to the same lambda parameter.");
+
+  // A column does not match a parameter of the same name.
+  EXPECT_NONFATAL_FAILURE(
+      ExprMatcher::match(
+          lambda({"p"}, field(BIGINT(), "x")), parseExpr("x -> x")),
+      "Expected a reference to the same lambda parameter.");
 }
 
 TEST_F(ExprMatcherTest, wildcardMatchesInputRef) {

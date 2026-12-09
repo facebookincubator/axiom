@@ -42,7 +42,10 @@ class ExprMatcher {
   static constexpr std::string_view kSubqueryWildcard = "any_subquery";
 
   /// Returns true if the trees match. On mismatch, sets gtest failures
-  /// with SCOPED_TRACE context showing the path through the tree.
+  /// with SCOPED_TRACE context showing the path through the tree. A lambda
+  /// parameter reference matches a reference to the parameter in the same
+  /// position of the corresponding lambda, so expected strings may name
+  /// lambda parameters freely.
   static bool match(
       const ExprPtr& actual,
       const velox::core::ExprPtr& expected);
