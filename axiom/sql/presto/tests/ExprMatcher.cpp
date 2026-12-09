@@ -18,6 +18,7 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include "axiom/logical_plan/ExprApi.h"
+#include "axiom/sql/presto/PrestoStandardFunctions.h"
 #include "velox/parse/Expressions.h"
 
 namespace facebook::axiom::logical_plan::test {
@@ -57,6 +58,25 @@ void matchChildren(
   }
 }
 
+// Returns the Presto name of the function 'call' calls. An ExprApi operator
+// builds a StandardCallExpr, named for its standard function. AND and OR keep
+// that name, which is the name of their special form.
+std::string_view prestoName(const velox::core::CallExpr& call) {
+  const auto* standardCall = call.as<velox::core::StandardCallExpr>();
+  if (standardCall == nullptr ||
+      standardCall->function() == StandardFunction::kAnd ||
+      standardCall->function() == StandardFunction::kOr) {
+    return call.name();
+  }
+  const auto& names = ::axiom::sql::presto::PrestoStandardFunctions::names();
+  auto it = names.find(standardCall->function());
+  VELOX_CHECK(
+      it != names.end(),
+      "Presto has no name for standard function: {}",
+      call.name());
+  return it->second;
+}
+
 // Matches a call named 'name' with the inputs of 'actual' against an
 // expected call.
 bool matchCall(
@@ -68,7 +88,8 @@ bool matchCall(
   AXIOM_RETURN_FALSE_IF_FAILURE
 
   const auto* expectedCall = expected->as<velox::core::CallExpr>();
-  EXPECT_EQ(name, expectedCall->name());
+  const auto expectedName = prestoName(*expectedCall);
+  EXPECT_EQ(name, expectedName);
   AXIOM_RETURN_FALSE_IF_FAILURE
 
   matchChildren(actual.inputs(), expectedCall->inputs());

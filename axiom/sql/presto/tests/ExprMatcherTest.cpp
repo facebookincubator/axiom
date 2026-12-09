@@ -181,7 +181,7 @@ TEST_F(ExprMatcherTest, functionNameMismatch) {
       ExprMatcher::match(actual, parseExpr("a + b")),
       R"(  name
     Which is: "minus"
-  expectedCall->name()
+  expectedName
     Which is: "plus")");
 }
 

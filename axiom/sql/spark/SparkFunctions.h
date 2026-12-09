@@ -37,9 +37,6 @@ class SparkFunctions {
       std::string_view name,
       std::vector<facebook::axiom::logical_plan::ExprApi> args);
 
-  /// Returns the Velox function Spark's equality operator, ==, calls.
-  static std::string_view equality();
-
   /// Same as above, with the arguments listed: call("+", a, b).
   template <typename... T>
   static facebook::axiom::logical_plan::ExprApi call(
@@ -49,6 +46,27 @@ class SparkFunctions {
         name,
         std::vector<facebook::axiom::logical_plan::ExprApi>{
             std::forward<T>(args)...});
+  }
+
+  /// Returns Spark's name for each StandardFunction it has.
+  static const facebook::axiom::logical_plan::StandardFunctionNames&
+  standardFunctionNames() {
+    using facebook::axiom::logical_plan::StandardFunction;
+    static const facebook::axiom::logical_plan::StandardFunctionNames kNames{
+        {StandardFunction::kPlus, "add"},
+        {StandardFunction::kMinus, "subtract"},
+        {StandardFunction::kMultiply, "multiply"},
+        {StandardFunction::kDivide, "divide"},
+        {StandardFunction::kModulus, "remainder"},
+        {StandardFunction::kEqual, "equalto"},
+        {StandardFunction::kLessThan, "lessthan"},
+        {StandardFunction::kLessThanOrEqual, "lessthanorequal"},
+        {StandardFunction::kGreaterThan, "greaterthan"},
+        {StandardFunction::kGreaterThanOrEqual, "greaterthanorequal"},
+        {StandardFunction::kNot, "not"},
+        {StandardFunction::kIsNull, "isnull"},
+    };
+    return kNames;
   }
 };
 
