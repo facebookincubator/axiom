@@ -17,7 +17,6 @@
 #include "axiom/optimizer/JoinTreeEmitter.h"
 
 #include <algorithm>
-#include <numeric>
 #include <optional>
 
 #include "axiom/optimizer/AppendAll.h"
@@ -94,22 +93,48 @@ ColumnVector joinOutputColumns(
   return columns;
 }
 
-// Returns each not-yet-placed conjunct whose required relations are
-// a subset of `cover`. Marks the returned conjuncts in `fired`.
+// Returns the index of each not-yet-placed conjunct whose required relations
+// are a subset of `cover`.
+std::vector<size_t> readyConjuncts(
+    const JoinHypergraph& graph,
+    const RelationSet& cover,
+    const std::vector<bool>& fired) {
+  std::vector<size_t> ready;
+  const auto& conjuncts = graph.filterConjuncts();
+  for (size_t i = 0; i < conjuncts.size(); ++i) {
+    if (!fired[i] && conjuncts[i].relations.isSubset(cover)) {
+      ready.push_back(i);
+    }
+  }
+  return ready;
+}
+
+// True when a pending conjunct is ready over the union of `lhs` and `rhs` and
+// over neither alone, so joining the two places it.
+bool connects(
+    const JoinHypergraph& graph,
+    const RelationSet& lhs,
+    const RelationSet& rhs,
+    const std::vector<bool>& fired) {
+  RelationSet both = lhs;
+  both.unionSet(rhs);
+  const auto lhsReady = readyConjuncts(graph, lhs, fired);
+  const auto rhsReady = readyConjuncts(graph, rhs, fired);
+  return std::ranges::any_of(readyConjuncts(graph, both, fired), [&](size_t i) {
+    return std::ranges::find(lhsReady, i) == lhsReady.end() &&
+        std::ranges::find(rhsReady, i) == rhsReady.end();
+  });
+}
+
+// Returns the conjuncts ready at `cover` and marks them in `fired`.
 ExprVector takeReadyConjuncts(
     const JoinHypergraph& graph,
     RelationSet cover,
     std::vector<bool>& fired) {
   ExprVector ready;
-  const auto& conjuncts = graph.filterConjuncts();
-  for (size_t i = 0; i < conjuncts.size(); ++i) {
-    if (fired[i]) {
-      continue;
-    }
-    if (conjuncts[i].relations.isSubset(cover)) {
-      ready.push_back(conjuncts[i].expr);
-      fired[i] = true;
-    }
+  for (size_t i : readyConjuncts(graph, cover, fired)) {
+    ready.push_back(graph.filterConjuncts()[i].expr);
+    fired[i] = true;
   }
   return ready;
 }
@@ -1110,14 +1135,88 @@ NodeCP JoinTreeEmitter::emitComponents(
     emitted.push_back(emitOp(root, state));
   }
 
-  // Largest component drives as the bottom-left probe; the rest join as
-  // builds in ascending cardinality.
-  std::vector<size_t> order(componentRoots.size());
-  std::iota(order.begin(), order.end(), 0);
-  std::sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs) {
-    // Descending by cardinality. A known cardinality sorts before an unknown
-    // one (an unknown is never the larger); ties — including two unknowns —
-    // break deterministically on the component index.
+  // A target collapsed to a representative within a component must be
+  // re-materialized by name; the final fold then emits representatives and a
+  // Project restores the target names. With no such collapse the final fold
+  // emits `rootOutputColumns` directly and no Project is needed.
+  RelationSet fullCover;
+  for (MemoOpCP root : componentRoots) {
+    fullCover.unionSet(root->cover());
+  }
+  const auto rootReps = graph.coverColumnReps(fullCover);
+  const bool collapsed = hasCollapsedTarget(rootReps, rootOutputColumns);
+
+  // A subtree of the fold and the relations it covers.
+  struct Subtree {
+    NodeCP node;
+    RelationSet cover;
+  };
+
+  // Joins `build` to `probe` as a cross product. Its condition is the conjuncts
+  // the joined cover makes ready.
+  const auto crossJoin = [&](const Subtree& probe, Subtree build) {
+    // A cross product is keyless: replicate the build so the probe keeps its
+    // partitioning and a single-task (Values / global-aggregate) or scan build
+    // is isolated in its own fragment instead of co-locating with a parallel
+    // probe.
+    if (numWorkers > 1) {
+      const Partitioning replicated = Partitioning::globalReplicatedTo(
+          probe.node->physicalProperties().globalPartition);
+      if (!build.node->physicalProperties().globalPartition.sameClassAs(
+              replicated)) {
+        build.node = builder.make<Exchange>(
+            {build.node,
+             replicated,
+             Exchange::placementAfter(
+                 build.node, replicated, oneDriverPerTask)});
+      }
+    }
+    RelationSet cover = probe.cover;
+    cover.unionSet(build.cover);
+    ColumnVector columns = (cover == fullCover && !collapsed)
+        ? ColumnVector{rootOutputColumns}
+        : coverNarrowedColumns(state.graph, cover, probe.node, build.node);
+    PlanObjectSet inputColumns =
+        PlanObjectSet::fromObjects(probe.node->outputColumns());
+    inputColumns.unionObjects(build.node->outputColumns());
+    ColumnVector sourceColumns;
+    sourceColumns.reserve(columns.size());
+    for (ColumnCP output : columns) {
+      VELOX_CHECK(
+          inputColumns.contains(output),
+          "Cross join output is not emitted by either input: {}",
+          output->toString());
+      sourceColumns.push_back(output);
+    }
+    const auto substitution = collapsedColumns(graph.coverColumnReps(cover));
+    NodeCP node = crossJoinFactory(
+        {probe.node,
+         build.node,
+         velox::core::JoinType::kInner,
+         /*leftKeys=*/ExprVector{},
+         /*rightKeys=*/ExprVector{},
+         rewrite(
+             takeReadyConjuncts(state.graph, cover, state.fired),
+             substitution,
+             state),
+         /*nullAware=*/false,
+         /*nullAsValue=*/false,
+         std::move(columns),
+         std::move(sourceColumns)});
+    return Subtree{node, cover};
+  };
+
+  // Joins `part` to `folded` as its build, or starts `folded` with it.
+  const auto fold = [&](std::optional<Subtree>& folded, const Subtree& part) {
+    folded = folded.has_value() ? crossJoin(*folded, part) : part;
+  };
+  const auto component = [&](size_t i) {
+    return Subtree{emitted[i], componentRoots[i]->cover()};
+  };
+  // Descending by cardinality. A known cardinality sorts before an unknown one
+  // (an unknown is never the larger); ties — including two unknowns — break
+  // deterministically on the component index.
+  const auto bySize = [&](size_t lhs, size_t rhs) {
     const std::optional<float> lhsCard = componentRoots[lhs]->cost.cardinality;
     const std::optional<float> rhsCard = componentRoots[rhs]->cost.cardinality;
     if (lessThan(rhsCard, lhsCard)) {
@@ -1130,79 +1229,56 @@ NodeCP JoinTreeEmitter::emitComponents(
       return lhsCard.has_value();
     }
     return lhs < rhs;
-  });
+  };
 
-  // A target collapsed to a representative within a component must be
-  // re-materialized by name; the final fold then emits representatives and a
-  // Project restores the target names. With no such collapse the final fold
-  // emits `rootOutputColumns` directly and no Project is needed.
-  RelationSet fullCover;
-  for (MemoOpCP root : componentRoots) {
-    fullCover.unionSet(root->cover());
+  std::vector<size_t> order;
+  std::vector<size_t> singleRows;
+  for (size_t i = 0; i < componentRoots.size(); ++i) {
+    (emitted[i]->atMostOneRow() ? singleRows : order).push_back(i);
   }
-  const auto rootReps = graph.coverColumnReps(fullCover);
-  const bool collapsed = hasCollapsedTarget(rootReps, rootOutputColumns);
+  std::ranges::sort(order, bySize);
 
-  NodeCP result = emitted[order[0]];
-  RelationSet cover{componentRoots[order[0]]->cover()};
-  for (size_t i = 1; i < order.size(); ++i) {
-    NodeCP build = emitted[order[i]];
-    // A cross product is keyless: replicate the build so the probe keeps its
-    // partitioning and a single-task (Values / global-aggregate) or scan build
-    // is isolated in its own fragment instead of co-locating with a parallel
-    // probe.
-    if (numWorkers > 1) {
-      const Partitioning replicated = Partitioning::globalReplicatedTo(
-          result->physicalProperties().globalPartition);
-      if (!build->physicalProperties().globalPartition.sameClassAs(
-              replicated)) {
-        build = builder.make<Exchange>(
-            {build,
-             replicated,
-             Exchange::placementAfter(build, replicated, oneDriverPerTask)});
-      }
+  // Folding the single-row components first, or joining their row early, can
+  // place a conjunct at a fold with fewer rows. A non-deterministic conjunct
+  // would then run fewer times. So while one is pending, the single-row
+  // components fold last, one at a time, in size order.
+  const bool nonDeterministic = std::ranges::any_of(
+      readyConjuncts(graph, fullCover, state.fired), [&](size_t i) {
+        return graph.filterConjuncts()[i].expr->containsNonDeterministic();
+      });
+  std::optional<Subtree> singleRow;
+  if (nonDeterministic) {
+    std::ranges::sort(singleRows, bySize);
+    appendAll(order, singleRows);
+  } else {
+    for (size_t i : singleRows) {
+      fold(singleRow, component(i));
     }
-    cover.unionSet(componentRoots[order[i]]->cover());
-    const bool isLast = (i + 1 == order.size());
-    ColumnVector columns = (isLast && !collapsed)
-        ? ColumnVector{rootOutputColumns}
-        : coverNarrowedColumns(state.graph, cover, result, build);
-    PlanObjectSet inputColumns =
-        PlanObjectSet::fromObjects(result->outputColumns());
-    inputColumns.unionObjects(build->outputColumns());
-    ColumnVector sourceColumns;
-    sourceColumns.reserve(columns.size());
-    for (ColumnCP output : columns) {
-      VELOX_CHECK(
-          inputColumns.contains(output),
-          "Cross join output is not emitted by either input: {}",
-          output->toString());
-      sourceColumns.push_back(output);
-    }
-    const auto substitution = collapsedColumns(graph.coverColumnReps(cover));
-    result = crossJoinFactory(
-        {result,
-         build,
-         velox::core::JoinType::kInner,
-         /*leftKeys=*/ExprVector{},
-         /*rightKeys=*/ExprVector{},
-         rewrite(
-             takeReadyConjuncts(state.graph, cover, state.fired),
-             substitution,
-             state),
-         /*nullAware=*/false,
-         /*nullAsValue=*/false,
-         std::move(columns),
-         std::move(sourceColumns)});
   }
 
+  // The one row joins as soon as a conjunct connects it to the rows so far. A
+  // conjunct applied earlier shrinks the input of every later cross product.
+  std::optional<Subtree> result;
+  for (size_t i : order) {
+    fold(result, component(i));
+    if (singleRow.has_value() &&
+        connects(graph, result->cover, singleRow->cover, state.fired)) {
+      fold(result, *singleRow);
+      singleRow.reset();
+    }
+  }
+  if (singleRow.has_value()) {
+    fold(result, *singleRow);
+  }
+
+  NodeCP node = result->node;
   if (collapsed) {
-    result = restoreTargets(result, rootReps, rootOutputColumns, state);
+    node = restoreTargets(node, rootReps, rootOutputColumns, state);
   }
 
-  checkRootOutput(result, rootOutputColumns);
+  checkRootOutput(node, rootOutputColumns);
   checkAllConjunctsPlaced(state);
-  return result;
+  return node;
 }
 
 } // namespace facebook::axiom::optimizer

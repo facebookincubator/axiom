@@ -66,14 +66,21 @@ class JoinTreeEmitter {
   /// Emits a cross-product combine of independently planned connected
   /// components. Each component subtree is emitted, then the components
   /// are folded left-deep into keyless inner `Join` nodes (Velox lowers
-  /// these to NestedLoopJoin): the largest component (by estimated
-  /// cardinality) drives as the bottom-left probe, the rest join as
-  /// builds in ascending cardinality. Cross-component filter conjuncts
-  /// are placed at the lowest fold whose cover satisfies them. The root
-  /// carries `rootOutputColumns`. Requires at least two components.
-  /// `numWorkers > 1` broadcasts each cross-product build so a single-task
-  /// (Values / global-aggregate) or scan component is not co-located with
-  /// another component in one fragment.
+  /// these to NestedLoopJoin), each joining the result so far as its
+  /// build. The fold order is a fixed heuristic:
+  /// - The components that may have more than one row fold in descending
+  ///   estimated cardinality.
+  /// - The components of at most one row first fold into one row, in the
+  ///   order of `componentRoots`. That row joins as soon as a pending
+  ///   cross-component filter conjunct connects it to the rows so far, and
+  ///   last otherwise.
+  /// - When a pending conjunct is non-deterministic, the components of at
+  ///   most one row instead fold last, one at a time, in descending
+  ///   estimated cardinality.
+  /// Each conjunct is placed at the lowest fold whose cover satisfies it.
+  /// The root carries `rootOutputColumns`. Requires at least two components.
+  /// With `numWorkers > 1`, each cross-product build is replicated to the tasks
+  /// of its probe, unless it already is.
   /// `joinFactory` constructs the joins within each component and
   /// `crossJoinFactory` the joins that combine components.
   static NodeCP emitComponents(
