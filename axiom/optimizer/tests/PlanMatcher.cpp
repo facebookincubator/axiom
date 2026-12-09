@@ -17,6 +17,7 @@
 #include "axiom/optimizer/tests/PlanMatcher.h"
 #include <gtest/gtest.h>
 #include <unordered_set>
+#include "axiom/logical_plan/IExprRewriter.h"
 #include "axiom/optimizer/MultiFragmentPlan.h"
 #include "axiom/optimizer/tests/ExprMatcher.h"
 #include "velox/connectors/hive/TableHandle.h"
@@ -24,7 +25,6 @@
 #include "velox/duckdb/conversion/DuckParser.h"
 #include "velox/exec/HashPartitionFunction.h"
 #include "velox/exec/tests/utils/QueryAssertions.h"
-#include "velox/parse/ExprRewriter.h"
 #include "velox/parse/Expressions.h"
 #include "velox/parse/ExpressionsParser.h"
 
@@ -694,7 +694,8 @@ class FilterMatcher : public PlanMatcherImpl<FilterNode> {
     if (predicate_.has_value()) {
       auto expected = parseExpr(predicate_.value());
       if (!symbols.empty()) {
-        expected = ExprMatcher::rewriteInputNames(expected, symbols);
+        expected = axiom::logical_plan::IExprRewriter::renameColumns(
+            expected, symbols);
       }
       ExprMatcher::match(plan.filter(), expected->dropAlias());
     }
@@ -745,7 +746,8 @@ class ProjectMatcher : public PlanMatcherImpl<ProjectNode> {
         }
 
         if (!symbols.empty()) {
-          expected = ExprMatcher::rewriteInputNames(expected, symbols);
+          expected = axiom::logical_plan::IExprRewriter::renameColumns(
+              expected, symbols);
         }
 
         ExprMatcher::match(plan.projections()[i], expected->dropAlias());
@@ -837,7 +839,8 @@ class UnnestMatcher : public PlanMatcherImpl<UnnestNode> {
       for (auto i = 0; i < replicateExprs_->size(); ++i) {
         auto expected = parseExpr((*replicateExprs_)[i]);
         if (!symbols.empty()) {
-          expected = ExprMatcher::rewriteInputNames(expected, symbols);
+          expected = axiom::logical_plan::IExprRewriter::renameColumns(
+              expected, symbols);
         }
 
         EXPECT_EQ(
@@ -868,7 +871,8 @@ class UnnestMatcher : public PlanMatcherImpl<UnnestNode> {
         column += variable->type()->isMap() ? 2 : 1;
 
         if (!symbols.empty()) {
-          expected = ExprMatcher::rewriteInputNames(expected, symbols);
+          expected = axiom::logical_plan::IExprRewriter::renameColumns(
+              expected, symbols);
         }
 
         EXPECT_EQ(variable->toString(), expected->dropAlias()->toString());
@@ -961,7 +965,8 @@ void verifySortingKeys(
         parse::DuckSqlExpressionsParser().parseOrderByExpr(ordering[i]);
     auto expectedExpr = expected.expr;
     if (!symbols.empty()) {
-      expectedExpr = ExprMatcher::rewriteInputNames(expectedExpr, symbols);
+      expectedExpr = axiom::logical_plan::IExprRewriter::renameColumns(
+          expectedExpr, symbols);
     }
     EXPECT_EQ(sortingKeys[i]->toString(), expectedExpr->toString());
     EXPECT_EQ(sortingOrders[i].isAscending(), expected.ascending);
@@ -1081,7 +1086,8 @@ void matchAggregates(
 
   for (auto i = 0; i < expectedAggregates.size(); ++i) {
     auto aggregateExpr = duckdb::parseAggregateExpr(expectedAggregates[i], {});
-    auto expected = ExprMatcher::rewriteInputNames(aggregateExpr, newSymbols);
+    auto expected = axiom::logical_plan::IExprRewriter::renameColumns(
+        aggregateExpr, newSymbols);
     if (expected->alias()) {
       newSymbols[expected->alias().value()] = names[i];
     }
@@ -1106,7 +1112,8 @@ void matchAggregates(
 
     if (expectedMask) {
       if (!symbols.empty()) {
-        expectedMask = ExprMatcher::rewriteInputNames(expectedMask, symbols);
+        expectedMask = axiom::logical_plan::IExprRewriter::renameColumns(
+            expectedMask, symbols);
       }
       EXPECT_EQ(mask->toString(), expectedMask->toString())
           << "Mask mismatch for aggregate " << i;
@@ -1124,7 +1131,8 @@ void matchAggregates(
     for (auto j = 0; j < expectedOrderBy.size(); ++j) {
       auto expectedKey = expectedOrderBy[j].expr;
       if (!symbols.empty()) {
-        expectedKey = ExprMatcher::rewriteInputNames(expectedKey, symbols);
+        expectedKey = axiom::logical_plan::IExprRewriter::renameColumns(
+            expectedKey, symbols);
       }
 
       EXPECT_EQ(sortingKeys[j]->toString(), expectedKey->toString())
@@ -1207,7 +1215,8 @@ class AggregationMatcher : public PlanMatcherImpl<AggregationNode> {
       for (auto i = 0; i < groupingKeys_.size(); ++i) {
         auto expected = parseExpr(groupingKeys_[i]);
         if (!symbols.empty()) {
-          expected = ExprMatcher::rewriteInputNames(expected, symbols);
+          expected = axiom::logical_plan::IExprRewriter::renameColumns(
+              expected, symbols);
         }
         EXPECT_EQ(plan.groupingKeys()[i]->toString(), expected->toString());
       }
@@ -1384,7 +1393,8 @@ class HashJoinMatcher : public PlanMatcherImpl<HashJoinNode> {
 
         auto expected = parseExpr(filter_.value());
         if (!symbols.empty()) {
-          expected = ExprMatcher::rewriteInputNames(expected, symbols);
+          expected = axiom::logical_plan::IExprRewriter::renameColumns(
+              expected, symbols);
         }
         ExprMatcher::match(plan.filter(), expected->dropAlias());
       }
@@ -1531,7 +1541,8 @@ class IndexLookupJoinMatcher : public PlanMatcherImpl<IndexLookupJoinNode> {
 
         auto expected = parseExpr(*filter_);
         if (!symbols.empty()) {
-          expected = ExprMatcher::rewriteInputNames(expected, symbols);
+          expected = axiom::logical_plan::IExprRewriter::renameColumns(
+              expected, symbols);
         }
         ExprMatcher::match(plan.filter(), expected->dropAlias());
       }
@@ -1581,7 +1592,8 @@ class NestedLoopJoinMatcher : public PlanMatcherImpl<NestedLoopJoinNode> {
 
         auto expected = parseExpr(joinCondition_.value());
         if (!symbols.empty()) {
-          expected = ExprMatcher::rewriteInputNames(expected, symbols);
+          expected = axiom::logical_plan::IExprRewriter::renameColumns(
+              expected, symbols);
         }
         ExprMatcher::match(plan.joinCondition(), expected->dropAlias());
       }
@@ -1967,7 +1979,8 @@ class EnforceDistinctMatcher : public PlanMatcherImpl<EnforceDistinctNode> {
       for (auto i = 0; i < distinctKeys_.size(); ++i) {
         auto expected = parseExpr(distinctKeys_[i]);
         if (!symbols.empty()) {
-          expected = ExprMatcher::rewriteInputNames(expected, symbols);
+          expected = axiom::logical_plan::IExprRewriter::renameColumns(
+              expected, symbols);
         }
         EXPECT_EQ(plan.distinctKeys()[i]->toString(), expected->toString());
       }
@@ -2032,7 +2045,8 @@ class InferenceMatcher : public PlanMatcherImpl<core::RPCNode> {
     }
 
     if (!symbols.empty()) {
-      expected = ExprMatcher::rewriteInputNames(expected, symbols);
+      expected =
+          axiom::logical_plan::IExprRewriter::renameColumns(expected, symbols);
     }
 
     ExprMatcher::match(plan.call(), expected->dropAlias());
@@ -2109,7 +2123,8 @@ class PythonCallMatcher : public PlanMatcherImpl<core::PythonCallNode> {
         newSymbols[expected->alias().value()] = plan.names()[i];
       }
       if (!symbols.empty()) {
-        expected = ExprMatcher::rewriteInputNames(expected, symbols);
+        expected = axiom::logical_plan::IExprRewriter::renameColumns(
+            expected, symbols);
       }
       ExprMatcher::match(
           withFunctionNames(plan.calls()[i], plan), expected->dropAlias());
@@ -2188,7 +2203,8 @@ class WindowMatcher : public PlanMatcherImpl<WindowNode> {
     for (auto i = 0; i < expected->partitionKeys().size(); ++i) {
       auto expectedKey = expected->partitionKeys()[i];
       if (!symbols.empty()) {
-        expectedKey = ExprMatcher::rewriteInputNames(expectedKey, symbols);
+        expectedKey = axiom::logical_plan::IExprRewriter::renameColumns(
+            expectedKey, symbols);
       }
       EXPECT_EQ(plan.partitionKeys()[i]->toString(), expectedKey->toString())
           << "Partition key mismatch at index " << i;
@@ -2206,7 +2222,8 @@ class WindowMatcher : public PlanMatcherImpl<WindowNode> {
     for (auto i = 0; i < expected->orderByKeys().size(); ++i) {
       auto expectedKey = expected->orderByKeys()[i].expr;
       if (!symbols.empty()) {
-        expectedKey = ExprMatcher::rewriteInputNames(expectedKey, symbols);
+        expectedKey = axiom::logical_plan::IExprRewriter::renameColumns(
+            expectedKey, symbols);
       }
       EXPECT_EQ(plan.sortingKeys()[i]->toString(), expectedKey->toString())
           << "Order by key mismatch at index " << i;
@@ -2240,7 +2257,8 @@ class WindowMatcher : public PlanMatcherImpl<WindowNode> {
       }
 
       if (!symbols.empty()) {
-        expectedCall = ExprMatcher::rewriteInputNames(expectedCall, symbols);
+        expectedCall = axiom::logical_plan::IExprRewriter::renameColumns(
+            expectedCall, symbols);
       }
 
       // Compare just the function call (name + args), not the window spec.
@@ -2288,8 +2306,8 @@ class WindowMatcher : public PlanMatcherImpl<WindowNode> {
 
       auto expectedStartValue = expected.startValue;
       if (!symbols.empty()) {
-        expectedStartValue =
-            ExprMatcher::rewriteInputNames(expectedStartValue, symbols);
+        expectedStartValue = axiom::logical_plan::IExprRewriter::renameColumns(
+            expectedStartValue, symbols);
       }
       EXPECT_EQ(actual.startValue->toString(), expectedStartValue->toString())
           << "Frame start value mismatch at index " << index;
@@ -2307,8 +2325,8 @@ class WindowMatcher : public PlanMatcherImpl<WindowNode> {
 
       auto expectedEndValue = expected.endValue;
       if (!symbols.empty()) {
-        expectedEndValue =
-            ExprMatcher::rewriteInputNames(expectedEndValue, symbols);
+        expectedEndValue = axiom::logical_plan::IExprRewriter::renameColumns(
+            expectedEndValue, symbols);
       }
       EXPECT_EQ(actual.endValue->toString(), expectedEndValue->toString())
           << "Frame end value mismatch at index " << index;
@@ -2661,7 +2679,8 @@ class GroupIdMatcher : public PlanMatcherImpl<GroupIdNode> {
       for (auto i = 0; i < aggregationInputs_->size(); ++i) {
         auto expected = parseExpr((*aggregationInputs_)[i]);
         if (!symbols.empty()) {
-          expected = ExprMatcher::rewriteInputNames(expected, symbols);
+          expected = axiom::logical_plan::IExprRewriter::renameColumns(
+              expected, symbols);
         }
         EXPECT_EQ(
             plan.aggregationInputs()[i]->toString(), expected->toString());

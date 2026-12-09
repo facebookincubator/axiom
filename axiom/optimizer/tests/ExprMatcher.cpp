@@ -19,8 +19,8 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <numeric>
+#include "axiom/logical_plan/IExprRewriter.h"
 #include "velox/core/Expressions.h"
-#include "velox/parse/ExprRewriter.h"
 #include "velox/parse/Expressions.h"
 
 namespace facebook::velox::core {
@@ -392,7 +392,8 @@ bool matchImpl(const TypedExprPtr& actual, const ExprPtr& expected) {
 
     matchImpl(
         lambda->body(),
-        ExprMatcher::rewriteInputNames(expectedLambda->body(), parameters));
+        axiom::logical_plan::IExprRewriter::renameColumns(
+            expectedLambda->body(), parameters));
     return !hasFailure();
   }
 
@@ -418,32 +419,6 @@ bool matchImpl(const TypedExprPtr& actual, const ExprPtr& expected) {
 #undef AXIOM_RETURN_FALSE_IF_FAILURE
 
 } // namespace
-
-core::ExprPtr ExprMatcher::rewriteInputNames(
-    const core::ExprPtr& expr,
-    const std::unordered_map<std::string, std::string>& mapping) {
-  return core::ExprRewriter::rewrite(
-      expr, [&](const core::ExprPtr& e) -> core::ExprPtr {
-        if (e->is(IExpr::Kind::kLambda)) {
-          const auto* lambda = e->as<LambdaExpr>();
-          auto bodyMapping = mapping;
-          for (const auto& argument : lambda->arguments()) {
-            bodyMapping.erase(argument);
-          }
-          return std::make_shared<LambdaExpr>(
-              lambda->arguments(),
-              rewriteInputNames(lambda->body(), bodyMapping));
-        }
-        if (const auto* field = core::FieldAccessExpr::tryAsRootColumn(e)) {
-          auto it = mapping.find(field->name());
-          if (it != mapping.end()) {
-            return std::make_shared<core::FieldAccessExpr>(
-                it->second, field->alias());
-          }
-        }
-        return e;
-      });
-}
 
 bool ExprMatcher::match(const TypedExprPtr& actual, const ExprPtr& expected) {
   return matchImpl(actual, expected);

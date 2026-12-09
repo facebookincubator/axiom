@@ -18,8 +18,8 @@
 #include <gtest/gtest.h>
 #include <set>
 #include <unordered_set>
+#include "axiom/logical_plan/IExprRewriter.h"
 #include "axiom/sql/presto/tests/ExprMatcher.h"
-#include "velox/parse/ExprRewriter.h"
 #include "velox/parse/Expressions.h"
 #include "velox/parse/ExpressionsParser.h"
 
@@ -91,25 +91,6 @@ velox::core::ExprPtr applyDefaultWindowFrame(const velox::core::ExprPtr& expr) {
       window->orderByKeys(),
       frame,
       window->isIgnoreNulls());
-}
-
-// Rewrites field access names in an IExpr tree using the given mapping.
-// Used for symbol rewriting: replaces alias names with actual column names.
-velox::core::ExprPtr rewriteInputNames(
-    const velox::core::ExprPtr& expr,
-    const std::unordered_map<std::string, std::string>& mapping) {
-  return velox::core::ExprRewriter::rewrite(
-      expr, [&](const velox::core::ExprPtr& e) -> velox::core::ExprPtr {
-        if (const auto* field =
-                velox::core::FieldAccessExpr::tryAsRootColumn(e)) {
-          auto it = mapping.find(field->name());
-          if (it != mapping.end()) {
-            return std::make_shared<velox::core::FieldAccessExpr>(
-                it->second, field->alias());
-          }
-        }
-        return e;
-      });
 }
 
 template <typename T = LogicalPlanNode>
@@ -272,7 +253,7 @@ class FilterMatcher : public LogicalPlanMatcherImpl<FilterNode> {
     auto expected = parser.parseScalarOrWindowExpr(expression_);
 
     if (!symbols.empty()) {
-      expected = rewriteInputNames(expected, symbols);
+      expected = IExprRewriter::renameColumns(expected, symbols);
     }
 
     ExprMatcher::match(plan.predicate(), expected->dropAlias());
@@ -464,7 +445,7 @@ class ProjectMatcher : public LogicalPlanMatcherImpl<ProjectNode> {
       }
 
       if (!symbols.empty()) {
-        expectedExpr = rewriteInputNames(expectedExpr, symbols);
+        expectedExpr = IExprRewriter::renameColumns(expectedExpr, symbols);
       }
 
       SCOPED_TRACE("project expression at index " + std::to_string(i));
@@ -511,7 +492,7 @@ class AggregateMatcher : public LogicalPlanMatcherImpl<AggregateNode> {
         newSymbols[expected->alias().value()] = plan.outputType()->nameOf(i);
       }
       if (!symbols.empty()) {
-        expected = rewriteInputNames(expected, symbols);
+        expected = IExprRewriter::renameColumns(expected, symbols);
       }
 
       SCOPED_TRACE("grouping key at index " + std::to_string(i));
@@ -533,7 +514,7 @@ class AggregateMatcher : public LogicalPlanMatcherImpl<AggregateNode> {
       }
 
       if (!symbols.empty()) {
-        parsed = rewriteInputNames(parsed, symbols);
+        parsed = IExprRewriter::renameColumns(parsed, symbols);
       }
 
       const auto& actual = plan.aggregateAt(i);
@@ -671,7 +652,7 @@ class SortMatcher : public LogicalPlanMatcherImpl<SortNode> {
       auto expectedExpr = expected.expr;
 
       if (!symbols.empty()) {
-        expectedExpr = rewriteInputNames(expectedExpr, symbols);
+        expectedExpr = IExprRewriter::renameColumns(expectedExpr, symbols);
       }
 
       SCOPED_TRACE("ordering at index " + std::to_string(i));
