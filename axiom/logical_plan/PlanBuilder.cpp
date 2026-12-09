@@ -596,34 +596,27 @@ class NameTracker {
     addQualified(name, id);
   }
 
-  // Adds mappings from both unqualified 'name' and qualified 'alias.name' to
-  // 'id'. Skips duplicates if allowDuplicates is set.
-  void add(
+  // Adds mappings from unqualified 'name', and from 'relationAlias.name' when
+  // 'relationAlias' is set, to 'id'. If the name is a duplicate, skips the
+  // unqualified mapping but stores a user name so the OutputNode can map the
+  // ID back to the name. If the ID differs from the name (e.g. due to
+  // deduplication), also stores a user name.
+  void addNamed(
       const std::string& name,
       const std::string& id,
-      const std::optional<std::string>& alias) {
+      const std::optional<std::string>& relationAlias) {
     if (isDuplicate(name)) {
-      if (alias.has_value()) {
+      if (relationAlias.has_value()) {
         addQualified(
-            NameMappings::QualifiedName{.alias = alias, .name = name}, id);
+            NameMappings::QualifiedName{.alias = relationAlias, .name = name},
+            id);
       }
+      mappings_.addUserName(id, name);
       return;
     }
-    addWithAlias(name, id, alias);
-  }
-
-  // Adds a mapping from 'alias' to 'id'. If the alias is a duplicate, skips
-  // the mapping but stores a user name so the OutputNode can map the ID back
-  // to the original alias. If the ID differs from the alias (e.g. due to
-  // deduplication), also stores a user name.
-  void addNamed(const std::string& alias, const std::string& id) {
-    if (isDuplicate(alias)) {
-      mappings_.addUserName(id, alias);
-    } else {
-      add(alias, id);
-      if (id != alias) {
-        mappings_.addUserName(id, alias);
-      }
+    addWithAlias(name, id, relationAlias);
+    if (id != name) {
+      mappings_.addUserName(id, name);
     }
   }
 
@@ -799,7 +792,8 @@ void PlanBuilder::resolveProjections(
     } else if (alias.has_value()) {
       outputNames.push_back(newName(alias.value()));
 
-      nameTracker.addNamed(alias.value(), outputNames.back());
+      nameTracker.addNamed(
+          alias.value(), outputNames.back(), /*relationAlias=*/std::nullopt);
 
       if (!renames) {
         // The alias restates one of the input's names for the column, so the
@@ -1137,7 +1131,8 @@ void PlanBuilder::resolveAggregates(
     const auto& alias = aggregate.name();
     if (alias.has_value() && !alias->empty()) {
       outputNames.push_back(newName(*alias));
-      tracker.add(*alias, outputNames.back());
+      tracker.addNamed(
+          *alias, outputNames.back(), /*relationAlias=*/std::nullopt);
     } else {
       if (alias.has_value()) {
         VELOX_USER_CHECK(
@@ -1352,7 +1347,7 @@ PlanBuilder& PlanBuilder::unnest(
       return output;
     }
     auto output = newName(*name);
-    tracker.add(*name, output, alias);
+    tracker.addNamed(*name, output, alias);
     return output;
   };
 
