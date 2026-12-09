@@ -19,6 +19,7 @@
 #include <gmock/gmock.h>
 #include "axiom/common/SchemaTableName.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
+#include "axiom/connectors/tests/TestConnector.h"
 #include "axiom/sql/presto/VectorIndexCodecTrainer.h"
 #include "axiom/sql/presto/tests/PrestoParserTestBase.h"
 #include "velox/common/base/tests/GTestUtils.h"
@@ -30,7 +31,25 @@ namespace lp = facebook::axiom::logical_plan;
 
 namespace {
 
-class DdlParserTest : public PrestoParserTestBase {};
+class DdlParserTest : public PrestoParserTestBase {
+ protected:
+  // A catalog other than the default, for names that spell out their catalog.
+  static constexpr const char* kOtherConnectorId = "cat";
+
+  void SetUp() override {
+    PrestoParserTestBase::SetUp();
+    facebook::axiom::connector::ConnectorMetadataRegistry::global().insert(
+        kOtherConnectorId,
+        std::make_shared<facebook::axiom::connector::TestConnectorMetadata>(
+            nullptr));
+  }
+
+  void TearDown() override {
+    facebook::axiom::connector::ConnectorMetadataRegistry::global().erase(
+        kOtherConnectorId);
+    PrestoParserTestBase::TearDown();
+  }
+};
 
 TEST_F(DdlParserTest, insertIntoTable) {
   {
@@ -951,7 +970,7 @@ TEST_F(DdlParserTest, addColumn) {
     const auto* add = statement->as<AddColumnStatement>();
     ASSERT_EQ("myschema", add->tableName().schema);
     ASSERT_EQ("t", add->tableName().table);
-    ASSERT_EQ("cat", add->connectorId());
+    ASSERT_EQ(kOtherConnectorId, add->connectorId());
   }
 }
 
