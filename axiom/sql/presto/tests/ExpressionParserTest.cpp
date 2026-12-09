@@ -1466,26 +1466,35 @@ TEST_F(ExpressionParserTest, lambda) {
       parseExpr("reduce(array[1,2,3], 0, (x, fooBar) -> x + fooBar, s -> s)"));
 }
 
-// A lambda parameter named like a column shadows the bare name, while a
-// qualified reference in the body still reads the column.
+// A lambda parameter shadows a column or a table alias of the same name inside
+// the lambda body.
 TEST_F(ExpressionParserTest, lambdaShadowing) {
-  testNationExpr(
-      "transform(array[n_nationkey], n_regionkey -> n_regionkey + nation.n_regionkey)",
-      "transform(array_constructor(n_nationkey), "
-      "n_regionkey_1 -> plus(n_regionkey_1, n_regionkey))");
-}
+  // The bare name reads the parameter; a qualified reference still reads the
+  // column.
+  testSelect(
+      "SELECT transform(array[n_nationkey], "
+      "  n_regionkey -> n_regionkey + nation.n_regionkey) AS t "
+      "FROM nation",
+      matchScan()
+          .project({"transform(array_constructor(n_nationkey), "
+                    "x -> x + n_regionkey) AS t"})
+          .output({"t"}));
 
-// A lambda parameter named like an outer table alias shadows the alias
-// inside the lambda body: 'x.a' resolves to the field 'a' of the lambda
-// parameter 'x' (a ROW), not to the outer table's column 'a'.
-TEST_F(ExpressionParserTest, lambdaParameterShadowsTableAlias) {
+  // 'x.a' reads the field 'a' of the parameter 'x' (a ROW), not the column 'a'
+  // of the table aliased 'x'.
   connector_->addTable(
       "t",
-      ROW({"a", "b"}, {ARRAY(BIGINT()), ARRAY(ROW("a", ARRAY(BIGINT())))}));
+      ROW({
+          {"a", ARRAY(BIGINT())},
+          {"b", ARRAY(ROW("a", ARRAY(BIGINT())))},
+      }));
 
   testSelect(
       "SELECT FILTER(x.b, x -> x.a IS NOT NULL) FROM t x GROUP BY x.b",
-      matchScan().aggregate().project().output());
+      matchScan()
+          .aggregate({"b"}, {})
+          .project({"filter(b, y -> y.a IS NOT NULL)"})
+          .output());
 }
 
 // The left operand and every row in an IN list are coerced to one common row
@@ -1498,7 +1507,8 @@ TEST_F(ExpressionParserTest, rowInListCoercion) {
 
   const auto expectedType = ROW({BIGINT(), INTEGER()});
   for (const auto& input : expr->inputs()) {
-    EXPECT_EQ(*input->type(), *expectedType) << input->toString();
+    SCOPED_TRACE(input->toString());
+    VELOX_EXPECT_EQ_TYPES(input->type(), expectedType);
   }
 
   VELOX_ASSERT_THROW(
@@ -1508,7 +1518,7 @@ TEST_F(ExpressionParserTest, rowInListCoercion) {
 
 // Presto allows BIGINT -> REAL coercion: real / bigint returns REAL.
 TEST_F(ExpressionParserTest, bigintToRealCoercion) {
-  EXPECT_EQ(*REAL(), *parseExpr("real '1' / bigint '2'")->type());
+  VELOX_EXPECT_EQ_TYPES(parseExpr("real '1' / bigint '2'")->type(), REAL());
 }
 
 // Integer operands preserve DECIMAL arithmetic through their DECIMAL coercion
