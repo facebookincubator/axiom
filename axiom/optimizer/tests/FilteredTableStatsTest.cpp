@@ -409,13 +409,12 @@ TEST_F(FilteredTableStatsTest, joinKeyWithZeroDistinctValues) {
     hiveMetadata().dropTableIfExists("u");
   };
 
-  // TODO: Improve estimate for all-NULL join keys. The correct result is 25
-  // (left join preserves all left-side rows, no matches on NULLs), but NDV is
-  // clamped from 0 to 1, producing fanout = 25 and cardinality = 625.
+  // A NULL key matches nothing, so the left join keeps each of the 25 left rows
+  // once.
   EXPECT_NEAR(
       estimatedCardinality(
           "SELECT u1.a + u2.b FROM u AS u1 LEFT JOIN u AS u2 ON u1.b = u2.b"),
-      625,
+      25,
       kCardinalityTolerance);
 }
 

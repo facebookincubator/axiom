@@ -232,11 +232,62 @@ std::optional<float> maxRowsOfJoin(
   return pairs;
 }
 
-// Adds to 'constraints', which hold 'join's source columns, the constraints of
-// each output column that differs from its source. A null-extended output
-// holds its source's values and NULLs: the same NDV and range, and an unknown
-// null fraction.
-void addOutputConstraints(const Join& join, ConstraintMap& constraints) {
+// The share of 'join's 'cardinality' output rows on which the join null-extends
+// the columns of each side: the rows of the other side that match nothing.
+// Unknown when the join has a filter, which the key NDVs do not account for,
+// when a cardinality or key NDV is unknown, or for a side the join does not
+// null-extend.
+struct NullExtendedShares {
+  std::optional<float> left;
+  std::optional<float> right;
+};
+
+NullExtendedShares nullExtendedShares(
+    const Join& join,
+    std::optional<float> leftCardinality,
+    std::optional<float> rightCardinality,
+    std::optional<float> cardinality,
+    const ConstraintMap& constraints) {
+  using velox::core::JoinType;
+  const JoinType joinType = join.joinType();
+  if (joinType != JoinType::kLeft && joinType != JoinType::kRight &&
+      joinType != JoinType::kFull) {
+    return {};
+  }
+  if (!join.filter().empty() || !cardinality.has_value()) {
+    return {};
+  }
+  const auto matched = JoinFanout::matchedFractions(
+      leftCardinality,
+      rightCardinality,
+      join.leftKeys(),
+      join.rightKeys(),
+      join.nullAsValue(),
+      constraints);
+  if (!matched.has_value()) {
+    return {};
+  }
+  const auto unmatchedShare = [&](float rows, float matchedFraction) {
+    return std::min(1.0f, rows * (1 - matchedFraction) / *cardinality);
+  };
+  NullExtendedShares shares;
+  if (joinType != JoinType::kLeft) {
+    shares.left = unmatchedShare(*rightCardinality, matched->right);
+  }
+  if (joinType != JoinType::kRight) {
+    shares.right = unmatchedShare(*leftCardinality, matched->left);
+  }
+  return shares;
+}
+
+// Adds to 'constraints' the constraints of each of 'join's output columns that
+// differs from its source. A null-extended output holds its source's values and
+// NULLs: the same NDV and range, and NULLs on the share 'shares' gives of the
+// rows besides its own.
+void addOutputConstraints(
+    const Join& join,
+    const NullExtendedShares& shares,
+    ConstraintMap& constraints) {
   const Join::Sides preserved = Join::preservedSides(join.joinType());
   const auto leftColumns =
       PlanObjectSet::fromObjects(join.left()->outputColumns());
@@ -246,16 +297,19 @@ void addOutputConstraints(const Join& join, ConstraintMap& constraints) {
     if (output == source) {
       continue;
     }
-    const auto it = constraints.find(source);
-    if (it == constraints.end()) {
-      continue;
+    Value outputValue = value(constraints, source);
+    const bool fromLeft = leftColumns.contains(source);
+    if (!(fromLeft ? preserved.left : preserved.right)) {
+      const std::optional<float> share = fromLeft ? shares.left : shares.right;
+      outputValue.nullable = true;
+      if (share.has_value() && outputValue.nullFraction.has_value()) {
+        outputValue.nullFraction =
+            *share + (1 - *share) * *outputValue.nullFraction;
+      } else {
+        outputValue.nullFraction = std::nullopt;
+      }
     }
-    Value value = it->second;
-    if (!(leftColumns.contains(source) ? preserved.left : preserved.right)) {
-      value.nullable = true;
-      value.nullFraction = std::nullopt;
-    }
-    constraints.insert_or_assign(output, std::move(value));
+    constraints.insert_or_assign(output, std::move(outputValue));
   }
 }
 
@@ -571,6 +625,7 @@ Estimate EstimateProvider::compute(NodeCP node) {
                 right.cardinality,
                 join->leftKeys(),
                 join->rightKeys(),
+                join->nullAsValue(),
                 result.constraints);
         result.cardinality = maxOf(
             1.0f,
@@ -587,12 +642,18 @@ Estimate EstimateProvider::compute(NodeCP node) {
           emittedOnce,
           left.maxCardinality,
           right.maxCardinality);
+      const NullExtendedShares shares = nullExtendedShares(
+          *join,
+          left.cardinality,
+          right.cardinality,
+          result.cardinality,
+          result.constraints);
       JoinConstraints::refineInnerKeys(
           join->joinType(),
           join->leftKeys(),
           join->rightKeys(),
           result.constraints);
-      addOutputConstraints(*join, result.constraints);
+      addOutputConstraints(*join, shares, result.constraints);
       return result;
     }
 
@@ -612,6 +673,7 @@ Estimate EstimateProvider::compute(NodeCP node) {
           right.cardinality,
           search->leftKeys(),
           search->rightKeys(),
+          /*nullKeysMatch=*/false,
           result.constraints);
       const float k = static_cast<float>(search->k());
       const std::optional<float> maxPairs =

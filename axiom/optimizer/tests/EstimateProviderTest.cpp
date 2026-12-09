@@ -274,6 +274,16 @@ TEST_F(EstimateProviderTest, filter) {
         EXPECT_EQ(a.nullFraction, 0);
       });
 
+  // Half of the rows have a null 'b'; the other half keep its 10 values.
+  verifyEstimate(
+      "SELECT b FROM t WHERE b IS NOT NULL",
+      5'000,
+      [&](NodeCP root, const Estimate& estimate) {
+        const Value& b = column(root, estimate, "b");
+        EXPECT_EQ(b.cardinality, 10);
+        EXPECT_EQ(b.nullFraction, 0);
+      });
+
   // The selectivity is unknown without the NDV of 'c'.
   verifyEstimate(
       "SELECT c FROM u WHERE c = 5",
@@ -641,6 +651,12 @@ TEST_F(EstimateProviderTest, join) {
         EXPECT_EQ(b.nullFraction, 0.5f);
       });
 
+  // A row whose 'b' is null matches nothing: 5'000 * 5'000 / 10 = 2'500'000
+  // rows.
+  EXPECT_EQ(
+      estimateRows("SELECT t1.b FROM t t1 JOIN t t2 ON t1.b = t2.b").first,
+      2'500'000);
+
   // A full join of the same inputs emits the same 100'000 rows: every row
   // matches.
   EXPECT_EQ(
@@ -687,7 +703,8 @@ TEST_F(EstimateProviderTest, join) {
       });
 
   // A null-extended column keeps the NDV and range its input narrowed it to:
-  // 10 values from 0 to 9, not the 1'000 of 'a' in the table.
+  // 10 values from 0 to 9, not the 1'000 of 'a' in the table. It is null on the
+  // 9'900 rows of 't' whose 'a' is none of those 10 values.
   verifyEstimate(
       "SELECT t.a, w.x "
       "FROM t LEFT JOIN (SELECT a AS x FROM t WHERE a < 10) w ON t.a = w.x",
@@ -698,7 +715,7 @@ TEST_F(EstimateProviderTest, join) {
         const Value& x = value(estimate.constraints, root->outputColumns()[1]);
         EXPECT_EQ(x.cardinality, 10);
         AXIOM_ASSERT_RANGE(x, 0, 9);
-        EXPECT_EQ(x.nullFraction, std::nullopt);
+        EXPECT_THAT(x.nullFraction, testing::Optional(testing::FloatEq(0.99f)));
       });
   verifyEstimate(
       "SELECT w.x, t.a "
@@ -710,7 +727,42 @@ TEST_F(EstimateProviderTest, join) {
         const Value& x = value(estimate.constraints, root->outputColumns()[0]);
         EXPECT_EQ(x.cardinality, 10);
         AXIOM_ASSERT_RANGE(x, 0, 9);
-        EXPECT_EQ(x.nullFraction, std::nullopt);
+        EXPECT_THAT(x.nullFraction, testing::Optional(testing::FloatEq(0.99f)));
+      });
+
+  // The rows that match nothing are the rows a null test on the null-extended
+  // side keeps.
+  EXPECT_EQ(
+      estimateRows(
+          "SELECT t.a "
+          "FROM t LEFT JOIN (SELECT a AS x FROM t WHERE a < 10) w ON t.a = w.x "
+          "WHERE w.x IS NULL")
+          .first,
+      9'900);
+
+  // A row of 't' whose 'b' is null matches nothing: half of the rows.
+  EXPECT_EQ(
+      estimateRows(
+          "SELECT t.b "
+          "FROM t LEFT JOIN (SELECT a AS x FROM t WHERE a < 10) w ON t.b = w.x "
+          "WHERE w.x IS NULL")
+          .first,
+      5'000);
+
+  // A full join null-extends each side on the rows of the other that match
+  // nothing. Every value of 'x' is a value of 'a', so 'a' is never null.
+  verifyEstimate(
+      "SELECT t.a, w.x "
+      "FROM t FULL JOIN (SELECT a AS x FROM t WHERE a < 10) w ON t.a = w.x",
+      10'000,
+      [&](NodeCP root, const Estimate& estimate) {
+        ASSERT_EQ(2, root->outputColumns().size());
+
+        const Value& a = value(estimate.constraints, root->outputColumns()[0]);
+        EXPECT_EQ(a.nullFraction, 0);
+
+        const Value& x = value(estimate.constraints, root->outputColumns()[1]);
+        EXPECT_THAT(x.nullFraction, testing::Optional(testing::FloatEq(0.99f)));
       });
 
   // The right side has one row per join key, so each row of 't' appears once,

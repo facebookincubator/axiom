@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <utility>
 
 #include "axiom/optimizer/EstimateMath.h"
 #include "axiom/optimizer/Filters.h"
@@ -25,40 +26,123 @@
 
 namespace facebook::axiom::optimizer {
 
+namespace {
+
+// The rows of each side of the equi-join `leftKeys == rightKeys` that can
+// match, and their joint key NDVs.
+struct MatchableKeys {
+  // The fraction of each side's rows that can match (see
+  // `JoinFanout::matchableFraction`).
+  float leftFraction{1};
+  float rightFraction{1};
+  // The product of each side's key NDVs, capped at its rows that can match. A
+  // zero-NDV key means an empty side, so both are zero.
+  float leftNdv{0};
+  float rightNdv{0};
+};
+
+// Nullopt when a cardinality or key NDV is unknown before any zero-NDV key.
+std::optional<MatchableKeys> matchableKeys(
+    std::optional<float> leftCardinality,
+    std::optional<float> rightCardinality,
+    const ExprVector& leftKeys,
+    const ExprVector& rightKeys,
+    bool nullKeysMatch,
+    const ConstraintMap& constraints) {
+  if (!leftCardinality.has_value() || !rightCardinality.has_value()) {
+    return std::nullopt;
+  }
+  float jointNdvLeft{1};
+  float jointNdvRight{1};
+  for (size_t i = 0; i < leftKeys.size(); ++i) {
+    const auto leftNdv = value(constraints, leftKeys[i]).cardinality;
+    const auto rightNdv = value(constraints, rightKeys[i]).cardinality;
+    if (!leftNdv.has_value() || !rightNdv.has_value()) {
+      return std::nullopt;
+    }
+    if (*leftNdv == 0 || *rightNdv == 0) {
+      return MatchableKeys{};
+    }
+    jointNdvLeft *= *leftNdv;
+    jointNdvRight *= *rightNdv;
+  }
+  MatchableKeys result{
+      .leftFraction =
+          JoinFanout::matchableFraction(leftKeys, nullKeysMatch, constraints),
+      .rightFraction =
+          JoinFanout::matchableFraction(rightKeys, nullKeysMatch, constraints),
+  };
+  result.leftNdv =
+      std::min(jointNdvLeft, *leftCardinality * result.leftFraction);
+  result.rightNdv =
+      std::min(jointNdvRight, *rightCardinality * result.rightFraction);
+  return result;
+}
+
+} // namespace
+
+float JoinFanout::matchableFraction(
+    const ExprVector& keys,
+    bool nullKeysMatch,
+    const ConstraintMap& constraints) {
+  float fraction{1};
+  if (nullKeysMatch) {
+    return fraction;
+  }
+  for (ExprCP key : keys) {
+    fraction *= 1 - value(constraints, key).nullFraction.value_or(0);
+  }
+  return fraction;
+}
+
 std::optional<float> JoinFanout::estimateJoinCardinality(
     std::optional<float> leftCardinality,
     std::optional<float> rightCardinality,
     const ExprVector& leftKeys,
     const ExprVector& rightKeys,
+    bool nullKeysMatch,
     const ConstraintMap& constraints) {
-  const auto ndv = [&](ExprCP key) {
-    return value(constraints, key).cardinality;
-  };
-
-  if (!leftCardinality.has_value() || !rightCardinality.has_value()) {
+  const auto keys = matchableKeys(
+      leftCardinality,
+      rightCardinality,
+      leftKeys,
+      rightKeys,
+      nullKeysMatch,
+      constraints);
+  if (!keys.has_value()) {
     return std::nullopt;
   }
-
-  float jointNdvLeft{1};
-  float jointNdvRight{1};
-  for (size_t i = 0; i < leftKeys.size(); ++i) {
-    const auto leftNdv = ndv(leftKeys[i]);
-    const auto rightNdv = ndv(rightKeys[i]);
-    // An unknown join-key NDV makes the cardinality unknown.
-    if (!leftNdv.has_value() || !rightNdv.has_value()) {
-      return std::nullopt;
-    }
-    // A zero-NDV key means an empty side, hence an empty join.
-    if (*leftNdv == 0 || *rightNdv == 0) {
-      return 0;
-    }
-    jointNdvLeft *= *leftNdv;
-    jointNdvRight *= *rightNdv;
+  if (keys->leftNdv == 0 || keys->rightNdv == 0) {
+    return 0;
   }
-  jointNdvLeft = std::min(jointNdvLeft, *leftCardinality);
-  jointNdvRight = std::min(jointNdvRight, *rightCardinality);
-  return *leftCardinality * *rightCardinality /
-      std::max(jointNdvLeft, jointNdvRight);
+  return *leftCardinality * keys->leftFraction * *rightCardinality *
+      keys->rightFraction / std::max(keys->leftNdv, keys->rightNdv);
+}
+
+std::optional<JoinFanout::MatchedFractions> JoinFanout::matchedFractions(
+    std::optional<float> leftCardinality,
+    std::optional<float> rightCardinality,
+    const ExprVector& leftKeys,
+    const ExprVector& rightKeys,
+    bool nullKeysMatch,
+    const ConstraintMap& constraints) {
+  const auto keys = matchableKeys(
+      leftCardinality,
+      rightCardinality,
+      leftKeys,
+      rightKeys,
+      nullKeysMatch,
+      constraints);
+  if (!keys.has_value()) {
+    return std::nullopt;
+  }
+  const auto fraction = [](float matchable, float ownNdv, float otherNdv) {
+    return ownNdv == 0 ? 0.0f : matchable * std::min(1.0f, otherNdv / ownNdv);
+  };
+  return MatchedFractions{
+      .left = fraction(keys->leftFraction, keys->leftNdv, keys->rightNdv),
+      .right = fraction(keys->rightFraction, keys->rightNdv, keys->leftNdv),
+  };
 }
 
 namespace {
