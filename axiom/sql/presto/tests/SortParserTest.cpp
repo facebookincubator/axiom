@@ -680,6 +680,35 @@ TEST_F(SortParserTest, union) {
         "ORDER BY 1",
         matcher);
   }
+
+  // A set operation's output belongs to no relation. 't.k' is field 'k' of the
+  // output column 't'. A leg's relation alias does not resolve, and a name the
+  // first leg repeats is ambiguous.
+  connector_->addTable("t", ROW({"k", "v"}, INTEGER()));
+  connector_->addTable("u", ROW("y", INTEGER()));
+  testSelect(
+      "SELECT ROW(v AS k) AS t, k FROM t "
+      "UNION ALL SELECT ROW(y AS k), y FROM u "
+      "ORDER BY t.k",
+      matchScan()
+          .project({"row_constructor(v) AS t", "k"})
+          .unionAll(matchScan().project({"row_constructor(y)", "y"}).build())
+          .sort({"t.k"})
+          .output({"t", "k"}));
+
+  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+      parseSql(
+          "SELECT n_name FROM nation n "
+          "UNION ALL SELECT r_name FROM region "
+          "ORDER BY n.n_name"),
+      "Cannot resolve column: n");
+
+  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+      parseSql(
+          "SELECT x.v, y.v FROM t x JOIN t y ON x.k = y.k "
+          "UNION ALL SELECT k, v FROM t "
+          "ORDER BY v"),
+      "Column is ambiguous: v");
 }
 
 } // namespace
