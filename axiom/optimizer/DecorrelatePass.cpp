@@ -604,14 +604,29 @@ class Decorrelator : public NodeRewriter<> {
     if (!order.has_value()) {
       return std::nullopt;
     }
-
-    ColumnCP rowNumberColumn = makeIdColumn("__limit_rn");
-    NodeCP windowed = addRowNumberWindow(
+    return keepFirstRows(
         order->body,
         partitionKeys,
-        rowNumberColumn,
         std::move(order->orderKeys),
-        std::move(order->orderTypes));
+        std::move(order->orderTypes),
+        count);
+  }
+
+  // Keeps the first 'count' rows of each partition of 'input', in the order
+  // 'orderKeys' sets, or as the rows arrive when it is empty.
+  NodeCP keepFirstRows(
+      NodeCP input,
+      ExprVector partitionKeys,
+      ExprVector orderKeys,
+      OrderTypeVector orderTypes,
+      int64_t count) {
+    ColumnCP rowNumberColumn = makeIdColumn("__limit_rn");
+    NodeCP windowed = addRowNumberWindow(
+        input,
+        std::move(partitionKeys),
+        rowNumberColumn,
+        std::move(orderKeys),
+        std::move(orderTypes));
 
     const Literal* countLiteral =
         builder().makeLiteral(velox::Variant(count), toType(velox::BIGINT()));
@@ -770,11 +785,11 @@ class Decorrelator : public NodeRewriter<> {
         node, back.node, back.includeMarker, std::move(visibleColumns));
   }
 
-  // kLeft+count>=1: per-outer LIMIT via Window+Filter. Tags input with
-  // a per-outer `rn`, decorrelates `Apply(taggedInput, body, kLeft)`,
-  // then keeps the first `count` body rows per `rn`. When the outer
-  // Apply has enforceSingleRow=true, EnforceDistinct on `rn` asserts
-  // <=1 row per outer.
+  // kLeft+count>=1: per-outer LIMIT via Window+Filter. Tags each outer row
+  // with an id, decorrelates `Apply(taggedInput, body, kLeft)`, then keeps
+  // the first `count` body rows per id. A filter above the LIMIT applies to
+  // those rows. When the outer Apply has enforceSingleRow=true,
+  // EnforceDistinct on the id asserts <=1 row per outer.
   //
   // If `body` is a Sort, its ORDER BY is lifted into the row_number
   // window's OVER clause so the per-outer LIMIT picks the
@@ -785,9 +800,8 @@ class Decorrelator : public NodeRewriter<> {
       LimitCP limitBody,
       int64_t count,
       ExprVector accumulatedFilter) {
-    ColumnCP rowNumberPartition = makeIdColumn();
-    NodeCP taggedInput =
-        builder().make<AssignUniqueId>({input, rowNumberPartition});
+    ColumnCP outerRowId = makeIdColumn();
+    NodeCP taggedInput = tagOuterRows(input, outerRowId);
 
     // Translating `SELECT x ... ORDER BY y` materializes y for the Sort and
     // prunes it above, so the Sort sits under Projects that only drop columns.
@@ -806,64 +820,51 @@ class Decorrelator : public NodeRewriter<> {
     // belong to the body.
     NodeCP newBody =
         order->orderKeys.empty() ? limitBody->input() : order->body;
-    ExprVector windowOrderKeys = std::move(order->orderKeys);
-    OrderTypeVector windowOrderTypes = std::move(order->orderTypes);
+
     ColumnCP innerIncludeMarker = makeIncludeColumn();
-
-    ApplyColumns innerColumns = applyColumns(
+    NodeCP innerApply = makeLeftLeg(
         taggedInput,
         newBody,
-        velox::core::JoinType::kLeft,
-        /*markColumn=*/nullptr,
-        innerIncludeMarker);
-
-    ColumnVector innerCorrelations =
-        recomputeCorrelations(newBody, taggedInput->outputColumns());
-
-    NodeCP innerApply = builder().make<Apply>({
-        taggedInput,
-        newBody,
-        std::move(innerCorrelations),
-        velox::core::JoinType::kLeft,
-        std::move(accumulatedFilter),
+        /*filter=*/{},
         /*enforceSingleRow=*/false,
-        /*markColumn=*/nullptr,
-        /*inLhs=*/nullptr,
-        /*inBodyKey=*/nullptr,
-        innerIncludeMarker,
-        innerColumns.outputs,
-        innerColumns.sources,
-    });
-    NodeCP decorrelatedInner = rewrite(innerApply);
+        innerIncludeMarker);
+    ApplyCP leg = innerApply->as<Apply>();
+    ExprVector legOutputs;
+    appendAll(legOutputs, leg->outputColumns());
+    const auto toLegOutputs = [&](const ExprVector& exprs) {
+      return exprFactory_.substitute(exprs, leg->sourceColumns(), legOutputs);
+    };
 
-    ColumnCP rowNumberColumn = makeIdColumn("__limit_rn");
-    NodeCP windowed = addRowNumberWindow(
-        decorrelatedInner,
-        ExprVector{rowNumberPartition},
-        rowNumberColumn,
-        std::move(windowOrderKeys),
-        std::move(windowOrderTypes));
+    NodeCP ranked = keepFirstRows(
+        rewrite(innerApply),
+        ExprVector{outerRowId},
+        toLegOutputs(order->orderKeys),
+        std::move(order->orderTypes),
+        count);
 
-    const Literal* countLiteral =
-        builder().makeLiteral(velox::Variant(count), toType(velox::BIGINT()));
-    NodeCP filtered = builder().make<Filter>({
-        windowed,
-        ExprVector{
-            exprFactory_.makeLessThanOrEqual(rowNumberColumn, countLiteral)},
-    });
+    ExprVector visibleColumns;
+    appendAll(visibleColumns, node->sourceColumns());
+    visibleColumns = toLegOutputs(visibleColumns);
+
+    // The filter sits above the LIMIT, so it reads only the rows the ranking
+    // kept. An outer whose kept rows all fail it keeps one NULL-padded row.
+    if (!accumulatedFilter.empty()) {
+      return collapsePadRows(
+          node,
+          input,
+          ranked,
+          outerRowId,
+          exprFactory_.makeAnd(
+              innerIncludeMarker,
+              exprFactory_.andAll(toLegOutputs(accumulatedFilter))),
+          std::move(visibleColumns));
+    }
 
     // Trivially holds for count=1; for count>=2 the EnforceDistinct
     // fires when an outer has >1 matches.
     NodeCP enforced = node->enforceSingleRow()
-        ? enforceScalarSingleRow(filtered, rowNumberPartition)
-        : filtered;
-
-    // Outer Apply's includeMarker is sourced from the inner Apply's
-    // includeMarker so per-outer LIMIT preserves the real-vs-pad signal.
-    ExprVector visibleColumns;
-    appendAll(visibleColumns, node->sourceColumns());
-    visibleColumns = exprFactory_.substitute(
-        visibleColumns, innerColumns.sources, innerColumns.outputExpressions);
+        ? enforceScalarSingleRow(ranked, outerRowId)
+        : ranked;
     return projectApplyOutput(
         node, enforced, innerIncludeMarker, std::move(visibleColumns));
   }
