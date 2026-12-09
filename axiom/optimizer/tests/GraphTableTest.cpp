@@ -67,6 +67,12 @@ class GraphTableTest : public test::QueryTestBase {
     return matchScan("person").aliases(aliases);
   }
 
+  // Matches the walks of no hops, one per person: its name, the vertex the walk
+  // is at, and the hop count.
+  static velox::core::PlanMatcherBuilder matchWalkStarts() {
+    return matchPerson().project({"name", "id AS vertex", "0 AS hops"});
+  }
+
   // Adds the tables of kPeopleGraph next to TPC-H: 1'000 people, each knowing
   // ten others.
   void configureTestConnector() override {
@@ -121,7 +127,7 @@ TEST_F(GraphTableTest, repetition) {
       matchFixedPoint(
           startFixedPoint("walk")
               .outputState(
-                  /*append=*/true, matchPerson().project({"name", "id", "0"}))
+                  /*append=*/true, matchWalkStarts())
               .hashTableState(matchScan("knows"))
               .plan(matchDelta("walk", {"name", "vertex", "hops"})
                         .filter("hops < 2")
@@ -190,7 +196,8 @@ TEST_F(GraphTableTest, shortestPath) {
                startFixedPoint("walk")
                    .outputState(
                        /*append=*/true,
-                       matchPerson().project({"id", "name", "id", "0"}))
+                       matchPerson().project(
+                           {"id", "name", "id AS vertex", "0 AS hops"}))
                    .hashTableState(matchScan("knows"))
                    .plan(std::move(step))
                    .convergeOnEmpty({.maxIterations = 1'000}))
@@ -224,7 +231,7 @@ TEST_F(GraphTableTest, shortestPath) {
                 .outputState(
                     /*append=*/true,
                     matchPerson()
-                        .project({"id", "name", "id AS vertex", "0"})
+                        .project({"id", "name", "id AS vertex", "0 AS hops"})
                         .shuffle({"vertex"}))
                 .hashTableState(matchScan("knows").shuffle({"src"}))
                 .plan(
@@ -322,7 +329,12 @@ TEST_F(GraphTableTest, acyclicRepetition) {
           startFixedPoint("walk")
               .outputState(
                   /*append=*/true,
-                  matchPerson().project({"name", "id", "id", "array[]", "0"}))
+                  matchPerson().project(
+                      {"name",
+                       "id AS vertex",
+                       "id AS start",
+                       "array[] AS visited",
+                       "0 AS hops"}))
               .hashTableState(matchScan("knows").filter("not(eq(src, dst))"))
               .plan(matchDelta(
                         "walk", {"name", "vertex", "start", "visited", "hops"})
@@ -366,35 +378,45 @@ TEST_F(GraphTableTest, acyclicRepetition) {
                           {.keys = {{"src = a_id"}}})
                       .hashJoinInner(
                           matchPerson({"b_id"}), {.keys = {{"dst = b_id"}}})
-                      .project({"src", "a_name", "dst", "dst", "array[]", "0"}))
+                      .project(
+                          {"src",
+                           "a_name",
+                           "dst AS vertex",
+                           "dst AS start",
+                           "array[] AS visited",
+                           "0 AS hops"}))
               .hashTableState(matchScan("knows")
                                   .aliases({"k_src", "k_dst"})
                                   .filter("not(eq(k_src, k_dst))"))
-              .plan(
-                  matchDelta(
-                      "walk",
-                      {"a_id", "a_name", "vertex", "start", "visited", "hops"})
-                      .filter("eq(hops, 0) OR not(eq(a_id, vertex))")
-                      .stateHashJoin({"vertex"})
-                      .aliases(
-                          {"a_id",
-                           "a_name",
-                           "vertex",
-                           "start",
-                           "visited",
-                           "hops",
-                           "k_dst"})
-                      .filter(
-                          "not(axiom_array_contains(visited, k_dst)) "
-                          "AND not(eq(k_dst, start))")
-                      .project(
-                          {"a_id",
-                           "a_name",
-                           "k_dst",
-                           "start",
-                           "if(hops >= 1, "
-                           "axiom_array_append(visited, vertex), visited)",
-                           "axiom_bigint_add(hops, 1)"}))
+              .plan(matchDelta(
+                        "walk",
+                        {"src AS a_id",
+                         "a_name",
+                         "vertex",
+                         "start",
+                         "visited",
+                         "hops"})
+                        .filter("eq(hops, 0) OR not(eq(a_id, vertex))")
+                        .stateHashJoin({"vertex"})
+                        .aliases(
+                            {"a_id",
+                             "a_name",
+                             "vertex",
+                             "start",
+                             "visited",
+                             "hops",
+                             "k_dst"})
+                        .filter(
+                            "not(axiom_array_contains(visited, k_dst)) "
+                            "AND not(eq(k_dst, start))")
+                        .project(
+                            {"a_id",
+                             "a_name",
+                             "k_dst",
+                             "start",
+                             "if(hops >= 1, "
+                             "axiom_array_append(visited, vertex), visited)",
+                             "axiom_bigint_add(hops, 1)"}))
               .convergeOnEmpty({.maxIterations = 1'000}))
           .aliases({"a_id", "a_name", "vertex", "start", "visited", "hops"})
           .filter("hops >= 1")
@@ -427,12 +449,23 @@ TEST_F(GraphTableTest, trailExcluded) {
                           {.keys = {{"src = a_id"}}})
                       .hashJoinInner(
                           matchPerson({"b_id"}), {.keys = {{"dst = b_id"}}})
-                      .project({"a_name", "src", "dst", "dst", "array[]", "0"}))
+                      .project(
+                          {"a_name",
+                           "src",
+                           "dst",
+                           "dst AS vertex",
+                           "array[] AS visited",
+                           "0 AS hops"}))
               .hashTableState(matchScan("knows"))
               .plan(
                   matchDelta(
                       "walk",
-                      {"a_name", "e_src", "e_dst", "vertex", "visited", "hops"})
+                      {"a_name",
+                       "src AS e_src",
+                       "dst AS e_dst",
+                       "vertex",
+                       "visited",
+                       "hops"})
                       .stateHashJoin({"vertex"})
                       .aliases(
                           {"a_name",
@@ -520,7 +553,12 @@ TEST_F(GraphTableTest, acyclicShortestPath) {
               .outputState(
                   /*append=*/true,
                   matchPerson().project(
-                      {"id", "name", "id", "id", "array[]", "0"}))
+                      {"id",
+                       "name",
+                       "id AS vertex",
+                       "id AS start",
+                       "array[] AS visited",
+                       "0 AS hops"}))
               .hashTableState(matchScan("knows").filter("not(eq(src, dst))"))
               .plan(std::move(step))
               .convergeOnEmpty({.maxIterations = 1'000}))
@@ -546,22 +584,20 @@ TEST_F(GraphTableTest, partitionedRepetition) {
       "MATCH (a IS Person) -[IS Knows]->{1,2} (b IS Person) "
       "COLUMNS (a.name AS a, b.name AS b)");
   auto matcher =
-      matchFixedPoint(startFixedPoint("walk")
-                          .outputState(
-                              /*append=*/true,
-                              matchPerson()
-                                  .project({"name", "id AS vertex", "0"})
-                                  .shuffle({"vertex"}))
-                          .hashTableState(matchScan("knows").shuffle({"src"}))
-                          .plan(matchDelta("walk", {"name", "vertex", "hops"})
-                                    .filter("hops < 2")
-                                    .stateHashJoin({"vertex"})
-                                    .project(
-                                        {"name",
-                                         "dst AS reached",
-                                         "axiom_bigint_add(hops, 1)"})
-                                    .shuffle({"reached"}))
-                          .convergeOnEmptyEverywhere({.maxIterations = 3}))
+      matchFixedPoint(
+          startFixedPoint("walk")
+              .outputState(
+                  /*append=*/true, matchWalkStarts().shuffle({"vertex"}))
+              .hashTableState(matchScan("knows").shuffle({"src"}))
+              .plan(matchDelta("walk", {"name", "vertex", "hops"})
+                        .filter("hops < 2")
+                        .stateHashJoin({"vertex"})
+                        .project(
+                            {"name",
+                             "dst AS reached",
+                             "axiom_bigint_add(hops, 1)"})
+                        .shuffle({"reached"}))
+              .convergeOnEmptyEverywhere({.maxIterations = 3}))
           .aliases({"name", "vertex", "hops"})
           .filter("hops >= 1")
           .hashJoinInner(
@@ -588,7 +624,7 @@ TEST_F(GraphTableTest, repeatedSubpath) {
       matchFixedPoint(
           startFixedPoint("walk")
               .outputState(
-                  /*append=*/true, matchPerson().project({"name", "id", "0"}))
+                  /*append=*/true, matchWalkStarts())
               .hashTableState(
                   matchScan("knows")
                       .filter("src < dst")
@@ -675,7 +711,7 @@ TEST_F(GraphTableTest, repetitionFromEnd) {
                   /*append=*/true,
                   matchPerson({"id", "name"})
                       .filter("name = 'Dave'")
-                      .project({"id", "[]", "0"}))
+                      .project({"id AS vertex", "[] AS sources", "0 AS hops"}))
               .hashTableState(matchScan("knows").project({"dst", "src"}))
               .plan(matchDelta("walk", {"vertex", "sources", "hops"})
                         .filter("hops < 2")

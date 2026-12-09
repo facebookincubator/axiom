@@ -41,6 +41,11 @@ namespace {
     return;                                    \
   }
 
+#define AXIOM_TEST_RETURN_FALSE_IF_FAILURE     \
+  if (::testing::Test::HasNonfatalFailure()) { \
+    return false;                              \
+  }
+
 #define AXIOM_TEST_RETURN                      \
   if (::testing::Test::HasNonfatalFailure()) { \
     return MatchResult::failure();             \
@@ -146,6 +151,34 @@ class PlanMatcherImpl : public PlanMatcher {
 
   const std::vector<std::shared_ptr<PlanMatcher>> sourceMatchers_;
 };
+
+// Returns the plan name 'symbols' maps 'name' to, or 'name' when unmapped.
+std::string resolveSymbol(
+    const std::string& name,
+    const std::unordered_map<std::string, std::string>& symbols) {
+  const auto it = symbols.find(name);
+  return it != symbols.end() ? it->second : name;
+}
+
+// The symbol key under which a fixed point binds 'alias', an alias its
+// initial-state matcher gives an output column, to the state column at the
+// same position. Only reads of the state resolve state columns through these
+// keys, so the aliases do not leak into other matchers.
+std::string stateColumnKey(const std::string& alias) {
+  return "$state_column." + alias;
+}
+
+// Parses a state column a read takes, `"label"` or `"label AS l"`, into the
+// column's name and the alias of the output column, which is the column's name
+// when not given.
+std::pair<std::string, std::string> parseStateColumn(
+    const std::string& column) {
+  const auto parsed = parse::DuckSqlExpressionsParser().parseExpr(column);
+  const auto* field = core::FieldAccessExpr::tryAsRootColumn(parsed);
+  VELOX_USER_CHECK_NOT_NULL(
+      field, "State column must be a plain column reference: {}", column);
+  return {field->name(), field->alias().value_or(field->name())};
+}
 
 // Parses `"a = b"` into a pair of column names `(a, b)`. Requires
 // both sides to be plain column references.
@@ -319,23 +352,40 @@ class ValuesMatcher : public PlanMatcherImpl<ValuesNode> {
 
 class StateSourceMatcher : public PlanMatcherImpl<StateSourceNode> {
  public:
-  StateSourceMatcher(std::string stateName, bool delta)
+  // 'stateColumns' are the state columns the read takes, each a state column
+  // name or an alias the enclosing FixedPointMatch binds to one, or nullopt to
+  // accept any. 'aliases' are the aliases of the output columns, aligned with
+  // 'stateColumns'.
+  StateSourceMatcher(
+      std::string stateName,
+      bool delta,
+      std::optional<std::vector<std::string>> stateColumns,
+      std::vector<std::string> aliases)
       : PlanMatcherImpl<StateSourceNode>{},
         stateName_{std::move(stateName)},
-        delta_{delta} {}
+        delta_{delta},
+        stateColumns_{std::move(stateColumns)},
+        aliases_{std::move(aliases)} {}
 
-  // The enclosing FixedPointMatch binds the state alias in 'symbols', which
-  // reach a leaf only here: matchDetails sees the symbols of the node's
-  // sources.
+  // The enclosing FixedPointMatch binds the state alias and the aliases of the
+  // state's columns in 'symbols', which reach a leaf only here: matchDetails
+  // sees the symbols of the node's sources.
   MatchResult match(
       const PlanNodePtr& plan,
       const std::unordered_map<std::string, std::string>& symbols,
       const DistributedMatchContext* context) const override {
     if (const auto* source = plan->as<StateSourceNode>()) {
       SCOPED_TRACE(source->toString(true, false));
-      const auto it = symbols.find(stateName_);
-      EXPECT_EQ(
-          source->stateName(), it == symbols.end() ? stateName_ : it->second);
+      EXPECT_EQ(source->stateName(), resolveSymbol(stateName_, symbols));
+      if (stateColumns_.has_value()) {
+        std::vector<std::string> expected;
+        expected.reserve(stateColumns_->size());
+        for (const auto& column : *stateColumns_) {
+          const auto it = symbols.find(stateColumnKey(column));
+          expected.push_back(it == symbols.end() ? column : it->second);
+        }
+        EXPECT_EQ(source->stateColumns(), expected);
+      }
       AXIOM_TEST_RETURN_IF_FAILURE
     }
     return PlanMatcherImpl<StateSourceNode>::match(plan, symbols, context);
@@ -348,12 +398,18 @@ class StateSourceMatcher : public PlanMatcherImpl<StateSourceNode> {
     SCOPED_TRACE(plan.toString(true, false));
     EXPECT_EQ(plan.delta(), delta_);
     AXIOM_TEST_RETURN_IF_FAILURE
-    return MatchResult::success(symbols);
+    auto newSymbols = symbols;
+    for (size_t i = 0; i < aliases_.size(); ++i) {
+      newSymbols[aliases_[i]] = plan.outputType()->nameOf(i);
+    }
+    return MatchResult::success(std::move(newSymbols));
   }
 
  private:
   const std::string stateName_;
   const bool delta_;
+  const std::optional<std::vector<std::string>> stateColumns_;
+  const std::vector<std::string> aliases_;
 };
 
 class StateHashJoinMatcher : public PlanMatcherImpl<StateHashJoinNode> {
@@ -371,10 +427,7 @@ class StateHashJoinMatcher : public PlanMatcherImpl<StateHashJoinNode> {
     EXPECT_EQ(plan.probeKeys().size(), probeKeys_.size());
     AXIOM_TEST_RETURN_IF_FAILURE
     for (size_t i = 0; i < probeKeys_.size(); ++i) {
-      const auto it = symbols.find(probeKeys_[i]);
-      EXPECT_EQ(
-          plan.probeKeys()[i],
-          it == symbols.end() ? probeKeys_[i] : it->second);
+      EXPECT_EQ(plan.probeKeys()[i], resolveSymbol(probeKeys_[i], symbols));
     }
     AXIOM_TEST_RETURN_IF_FAILURE
     return MatchResult::success(symbols);
@@ -405,30 +458,10 @@ class FixedPointMatcher : public PlanMatcherImpl<FixedPointNode> {
     const auto& fixedPoint = *plan->as<FixedPointNode>();
     SCOPED_TRACE(fixedPoint.toString(true, false));
     const auto stateSymbols = stateSymbolsOf(fixedPoint, symbols);
-
-    const auto& states = match_->states();
-    const auto& hashTableStates = match_->hashTableStates();
-    const auto& vectorStates = match_->vectorStates();
-    if (!states.empty() || !hashTableStates.empty() || !vectorStates.empty()) {
-      EXPECT_EQ(
-          fixedPoint.stateDeclarations().size(),
-          states.size() + hashTableStates.size() + vectorStates.size());
-      AXIOM_TEST_RETURN_IF_FAILURE
-    }
-    for (const auto& state : states) {
-      if (!matchState(fixedPoint, state, stateSymbols, context)) {
-        return MatchResult::failure();
-      }
-    }
-    if (!matchHashTableStates(fixedPoint, stateSymbols, context)) {
+    auto loopSymbols = stateSymbols;
+    if (!matchDeclarations(fixedPoint, stateSymbols, context, loopSymbols) ||
+        !matchLoop(fixedPoint, loopSymbols)) {
       return MatchResult::failure();
-    }
-    for (const auto& [alias, initialPlan] : vectorStates) {
-      const auto* declaration = findState(fixedPoint, stateSymbols.at(alias));
-      if (!initialPlan->match(declaration->initialPlan(), stateSymbols, context)
-               .match) {
-        return MatchResult::failure();
-      }
     }
     return result;
   }
@@ -460,67 +493,6 @@ class FixedPointMatcher : public PlanMatcherImpl<FixedPointNode> {
     if (!match_.has_value()) {
       return MatchResult::success(symbols);
     }
-    const auto stateSymbols = stateSymbolsOf(plan, symbols);
-
-    // The body's stages match from the root, each shuffle reading the stage
-    // its Exchange names.
-    if (match_->body() != nullptr) {
-      if (!matchStages(plan.body(), *match_->body(), stateSymbols)) {
-        return MatchResult::failure();
-      }
-    }
-
-    if (match_->stopWhenDeltaEmpty()) {
-      EXPECT_TRUE(plan.convergenceConfig().stopWhenDeltaEmpty);
-      EXPECT_FALSE(plan.convergenceConfig().plan.has_value());
-    }
-
-    if (match_->stopWhenEmptyEverywhere()) {
-      const auto& convergence = plan.convergenceConfig();
-      EXPECT_FALSE(convergence.stopWhenDeltaEmpty);
-      EXPECT_TRUE(convergence.verdictOnWorkerZero());
-      AXIOM_TEST_RETURN_IF_FAILURE
-      const auto countRows =
-          PlanMatcherBuilder()
-              .stateSource(match_->outputStateEntry(), /*delta=*/true)
-              .partialAggregation()
-              .gather()
-              .finalAggregation()
-              .project()
-              .build();
-      if (!matchStages(*convergence.plan, *countRows, stateSymbols)) {
-        return MatchResult::failure();
-      }
-    }
-
-    if (match_->convergence() != nullptr) {
-      const auto& convergence = plan.convergenceConfig();
-      EXPECT_FALSE(convergence.stopWhenDeltaEmpty);
-      EXPECT_TRUE(convergence.plan.has_value());
-      AXIOM_TEST_RETURN_IF_FAILURE
-      if (!matchStages(
-              *convergence.plan, *match_->convergence(), stateSymbols)) {
-        return MatchResult::failure();
-      }
-    }
-
-    if (match_->workerZeroVerdict() != nullptr) {
-      const auto& convergence = plan.convergenceConfig();
-      EXPECT_FALSE(convergence.stopWhenDeltaEmpty);
-      EXPECT_TRUE(convergence.verdictOnWorkerZero());
-      AXIOM_TEST_RETURN_IF_FAILURE
-      EXPECT_EQ(convergence.plan->stages().size(), 1);
-      AXIOM_TEST_RETURN_IF_FAILURE
-      if (!match_->workerZeroVerdict()
-               ->match(
-                   convergence.plan->root().plan,
-                   stateSymbols,
-                   /*context=*/nullptr)
-               .match) {
-        return MatchResult::failure();
-      }
-    }
-
     if (match_->outputOnWorkerZero()) {
       EXPECT_TRUE(plan.outputOnWorkerZero());
     }
@@ -537,6 +509,119 @@ class FixedPointMatcher : public PlanMatcherImpl<FixedPointNode> {
   }
 
  private:
+  // Matches the state declarations and their initial plans. Adds to
+  // 'loopSymbols' the aliases outputState()'s initial-plan matcher gives the
+  // state's columns.
+  bool matchDeclarations(
+      const FixedPointNode& plan,
+      const std::unordered_map<std::string, std::string>& stateSymbols,
+      const DistributedMatchContext* context,
+      std::unordered_map<std::string, std::string>& loopSymbols) const {
+    const auto numExpected = match_->states().size() +
+        match_->hashTableStates().size() + match_->vectorStates().size();
+    if (numExpected > 0) {
+      EXPECT_EQ(plan.stateDeclarations().size(), numExpected);
+      AXIOM_TEST_RETURN_FALSE_IF_FAILURE
+    }
+    for (const auto& state : match_->states()) {
+      if (!matchState(plan, state, stateSymbols, context, loopSymbols)) {
+        return false;
+      }
+    }
+    if (!matchHashTableStates(plan, stateSymbols, context)) {
+      return false;
+    }
+    for (const auto& [alias, initialPlan] : match_->vectorStates()) {
+      const auto* declaration =
+          expectState(plan, stateSymbols.at(alias), alias);
+      AXIOM_TEST_RETURN_FALSE_IF_FAILURE
+      if (!initialPlan->match(declaration->initialPlan(), stateSymbols, context)
+               .match) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Matches the body and the convergence plans of 'plan', which read the state
+  // through 'symbols'.
+  bool matchLoop(
+      const FixedPointNode& plan,
+      const std::unordered_map<std::string, std::string>& symbols) const {
+    // The body's stages match from the root, each shuffle reading the stage
+    // its Exchange names.
+    if (match_->body() != nullptr &&
+        !matchStages(plan.body(), *match_->body(), symbols)) {
+      return false;
+    }
+    const auto& convergence = plan.convergenceConfig();
+    if (match_->stopWhenDeltaEmpty()) {
+      EXPECT_TRUE(convergence.stopWhenDeltaEmpty);
+      EXPECT_FALSE(convergence.plan.has_value());
+      AXIOM_TEST_RETURN_FALSE_IF_FAILURE
+    }
+    if (match_->stopWhenEmptyEverywhere() &&
+        !matchCountRowsEverywhere(convergence, symbols)) {
+      return false;
+    }
+    if (match_->convergence() != nullptr &&
+        !matchConvergencePlan(convergence, symbols)) {
+      return false;
+    }
+    if (match_->workerZeroVerdict() != nullptr &&
+        !matchWorkerZeroVerdict(convergence, symbols)) {
+      return false;
+    }
+    return true;
+  }
+
+  // Expects worker 0 to decide the verdict, from a convergence plan.
+  static void expectVerdictOnWorkerZero(const ConvergenceConfig& convergence) {
+    EXPECT_FALSE(convergence.stopWhenDeltaEmpty);
+    EXPECT_TRUE(convergence.verdictOnWorkerZero());
+  }
+
+  // Matches a convergence that counts the delta's rows on every worker and
+  // adds up the counts on worker 0.
+  bool matchCountRowsEverywhere(
+      const ConvergenceConfig& convergence,
+      const std::unordered_map<std::string, std::string>& symbols) const {
+    expectVerdictOnWorkerZero(convergence);
+    AXIOM_TEST_RETURN_FALSE_IF_FAILURE
+    const auto countRows =
+        PlanMatcherBuilder()
+            .stateSource(match_->outputStateEntry(), /*delta=*/true)
+            .partialAggregation()
+            .gather()
+            .finalAggregation()
+            .project()
+            .build();
+    return matchStages(*convergence.plan, *countRows, symbols);
+  }
+
+  // Matches the convergence plan against converge()'s matcher.
+  bool matchConvergencePlan(
+      const ConvergenceConfig& convergence,
+      const std::unordered_map<std::string, std::string>& symbols) const {
+    EXPECT_FALSE(convergence.stopWhenDeltaEmpty);
+    EXPECT_TRUE(convergence.plan.has_value());
+    AXIOM_TEST_RETURN_FALSE_IF_FAILURE
+    return matchStages(*convergence.plan, *match_->convergence(), symbols);
+  }
+
+  // Matches a convergence that worker 0 decides alone, in one stage.
+  bool matchWorkerZeroVerdict(
+      const ConvergenceConfig& convergence,
+      const std::unordered_map<std::string, std::string>& symbols) const {
+    expectVerdictOnWorkerZero(convergence);
+    AXIOM_TEST_RETURN_FALSE_IF_FAILURE
+    EXPECT_EQ(convergence.plan->stages().size(), 1);
+    AXIOM_TEST_RETURN_FALSE_IF_FAILURE
+    return match_->workerZeroVerdict()
+        ->match(convergence.plan->root().plan, symbols, /*context=*/nullptr)
+        .match;
+  }
+
   // Matches 'stages' against 'matcher' from the root stage. Each shuffle() or
   // broadcast() in 'matcher' reads the stage the Exchange it reaches names as
   // its producer, as for a query's stages, so a stage that reads several
@@ -557,9 +642,7 @@ class FixedPointMatcher : public PlanMatcherImpl<FixedPointNode> {
     SCOPED_TRACE(description);
     EXPECT_EQ(stages.stages().size(), matcher.shuffleBoundaryCount() + 1)
         << "Expected one stage per shuffle boundary, plus the root";
-    if (::testing::Test::HasNonfatalFailure()) {
-      return false;
-    }
+    AXIOM_TEST_RETURN_FALSE_IF_FAILURE
     std::unordered_map<int32_t, int32_t> stageIdToIndex;
     for (int32_t i = 0; i < stages.stages().size(); ++i) {
       stageIdToIndex[stages.stages()[i].id] = i;
@@ -588,58 +671,71 @@ class FixedPointMatcher : public PlanMatcherImpl<FixedPointNode> {
     return stateSymbols;
   }
 
-  static const StateDeclaration* findState(
+  // The declaration named 'name', or nullptr after a failed expectation that
+  // names 'alias', the name the matcher uses.
+  static const StateDeclaration* FOLLY_NULLABLE expectState(
       const FixedPointNode& plan,
-      const std::string& name) {
+      const std::string& name,
+      const std::string& alias) {
     for (const auto& declaration : plan.stateDeclarations()) {
       if (declaration->name() == name) {
         return declaration.get();
       }
     }
-    VELOX_FAIL("No state declaration named {}", name);
+    ADD_FAILURE() << "No state declaration named " << alias;
+    return nullptr;
   }
 
+  // Matches the vector state 'expected' and its initial plan, and binds state
+  // column aliases in 'columnSymbols' (see bindStateColumns).
   bool matchState(
       const FixedPointNode& plan,
       const FixedPointMatch::State& expected,
       const std::unordered_map<std::string, std::string>& symbols,
-      const DistributedMatchContext* context) const {
-    const auto alias = symbols.find(expected.name);
-    const auto& name = alias == symbols.end() ? expected.name : alias->second;
-    const StateDeclaration* declaration = nullptr;
-    for (const auto& candidate : plan.stateDeclarations()) {
-      if (candidate->name() == name) {
-        declaration = candidate.get();
-        break;
-      }
-    }
-    EXPECT_NE(declaration, nullptr)
-        << "No state declaration named " << expected.name;
-    if (declaration == nullptr) {
-      return false;
-    }
-
+      const DistributedMatchContext* context,
+      std::unordered_map<std::string, std::string>& columnSymbols) const {
+    const auto* declaration =
+        expectState(plan, resolveSymbol(expected.name, symbols), expected.name);
+    AXIOM_TEST_RETURN_FALSE_IF_FAILURE
     const auto* vector = declaration->as<VectorStateDeclaration>();
     EXPECT_NE(vector, nullptr) << expected.name << " is not a vector state";
-    if (vector == nullptr) {
-      return false;
-    }
+    AXIOM_TEST_RETURN_FALSE_IF_FAILURE
     EXPECT_EQ(vector->append(), expected.append);
-    if (::testing::Test::HasFailure()) {
+    AXIOM_TEST_RETURN_FALSE_IF_FAILURE
+    if (expected.initialPlan == nullptr) {
+      return true;
+    }
+    EXPECT_NE(vector->initialPlan(), nullptr)
+        << expected.name << " has no initial plan";
+    AXIOM_TEST_RETURN_FALSE_IF_FAILURE
+    const auto result =
+        expected.initialPlan->match(vector->initialPlan(), symbols, context);
+    if (!result.match) {
       return false;
     }
-
-    if (expected.initialPlan != nullptr) {
-      EXPECT_NE(declaration->initialPlan(), nullptr)
-          << expected.name << " has no initial plan";
-      if (declaration->initialPlan() == nullptr) {
-        return false;
-      }
-      return expected.initialPlan
-          ->match(declaration->initialPlan(), symbols, context)
-          .match;
-    }
+    bindStateColumns(*vector, symbols, result.symbols, columnSymbols);
     return true;
+  }
+
+  // Binds the aliases the initial plan's matcher introduced to state columns.
+  // 'initialSymbols' are the symbols after matching the initial plan of
+  // 'state', and 'symbols' those before. Each alias in 'initialSymbols' but not
+  // in 'symbols' that names an output column of the initial plan binds, under
+  // stateColumnKey(), to the state column at that column's position.
+  static void bindStateColumns(
+      const VectorStateDeclaration& state,
+      const std::unordered_map<std::string, std::string>& symbols,
+      const std::unordered_map<std::string, std::string>& initialSymbols,
+      std::unordered_map<std::string, std::string>& columnSymbols) {
+    const auto& initialType = *state.initialPlan()->outputType();
+    for (const auto& [alias, column] : initialSymbols) {
+      if (symbols.contains(alias)) {
+        continue;
+      }
+      if (const auto channel = initialType.getChildIdxIfExists(column)) {
+        columnSymbols[stateColumnKey(alias)] = state.schema()->nameOf(*channel);
+      }
+    }
   }
 
   // Matches the HashTableStateDeclarations, in declaration order, against the
@@ -1437,14 +1533,6 @@ class HashJoinMatcher : public PlanMatcherImpl<HashJoinNode> {
   const std::optional<std::string> filter_;
   const std::optional<std::vector<std::string>> outputColumnNames_;
 };
-
-// Returns the plan name 'symbols' maps 'name' to, or 'name' when unmapped.
-std::string resolveSymbol(
-    const std::string& name,
-    const std::unordered_map<std::string, std::string>& symbols) {
-  const auto it = symbols.find(name);
-  return it != symbols.end() ? it->second : name;
-}
 
 // Expects each of 'keys', an equality "left = right" of two columns, to pair
 // 'leftKeys' with 'rightKeys' at its position.
@@ -2798,7 +2886,27 @@ PlanMatcherBuilder& PlanMatcherBuilder::stateSource(
     const std::string& stateName,
     bool delta) {
   VELOX_USER_CHECK_NULL(matcher_);
-  matcher_ = std::make_shared<StateSourceMatcher>(stateName, delta);
+  matcher_ = std::make_shared<StateSourceMatcher>(
+      stateName, delta, std::nullopt, std::vector<std::string>{});
+  return *this;
+}
+
+PlanMatcherBuilder& PlanMatcherBuilder::stateSource(
+    const std::string& stateName,
+    bool delta,
+    const std::vector<std::string>& columns) {
+  VELOX_USER_CHECK_NULL(matcher_);
+  std::vector<std::string> stateColumns;
+  std::vector<std::string> aliases;
+  stateColumns.reserve(columns.size());
+  aliases.reserve(columns.size());
+  for (const auto& column : columns) {
+    auto [stateColumn, alias] = parseStateColumn(column);
+    stateColumns.push_back(std::move(stateColumn));
+    aliases.push_back(std::move(alias));
+  }
+  matcher_ = std::make_shared<StateSourceMatcher>(
+      stateName, delta, std::move(stateColumns), std::move(aliases));
   return *this;
 }
 

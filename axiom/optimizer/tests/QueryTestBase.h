@@ -439,13 +439,13 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
   }
 
   /// Matches a read of the rows the previous iteration added to state
-  /// 'stateName', with 'columns' as aliases for its columns.
+  /// 'stateName', taking the state columns 'columns' names. See
+  /// PlanMatcherBuilder::stateSource.
   static velox::core::PlanMatcherBuilder matchDelta(
       const std::string& stateName,
-      const std::vector<std::optional<std::string>>& columns) {
-    return velox::core::PlanMatcherBuilder()
-        .stateSource(stateName, /*delta=*/true)
-        .aliases(columns);
+      const std::vector<std::string>& columns) {
+    return velox::core::PlanMatcherBuilder().stateSource(
+        stateName, /*delta=*/true, columns);
   }
 
   static velox::core::PlanMatcherBuilder matchValues(

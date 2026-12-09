@@ -34,6 +34,12 @@ class FixedPointTest : public test::QueryTestBase {
         ROW(name, BIGINT()), std::vector<Variant>{Variant::row({value})});
   }
 
+  // Matches the loop's seed: a scan of 't', whose column 'a' is the state's
+  // column. Reads of the state refer to it as 'n'.
+  static core::PlanMatcherBuilder matchSeed() {
+    return matchScan("t").aliases({"n"});
+  }
+
   lp::PlanBuilder::Context context_;
 };
 
@@ -248,10 +254,10 @@ TEST_F(FixedPointTest, kMeansUpdate) {
   const auto centroidsDelta = [&](const std::string& prefix) {
     return matchDelta(
         "centroids",
-        {prefix + "day",
-         prefix + "partition",
-         prefix + "cluster",
-         prefix + "x"});
+        {"day AS " + prefix + "day",
+         "partition AS " + prefix + "partition",
+         "cluster AS " + prefix + "cluster",
+         "x AS " + prefix + "x"});
   };
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
       planVelox(logicalPlan).plan,
@@ -335,22 +341,18 @@ TEST_F(FixedPointTest, connectedComponents) {
             "SELECT * FROM TABLE(connected_components(TABLE({})))", table));
   };
 
-  // The columns of a read of the labels, named with 'prefix'.
-  const auto deltaColumns = [](std::string_view prefix) {
-    return std::vector<std::optional<std::string>>{
-        fmt::format("{}vertex", prefix),
-        fmt::format("{}label", prefix),
-        fmt::format("{}changed", prefix)};
-  };
+  // Each vertex starts as its own label, changed. Reads of the labels refer to
+  // the state's columns as 's_vertex', 's_label' and 's_changed'.
+  const std::vector<std::string> initialLabels{
+      "vertex AS s_vertex", "vertex AS s_label", "true AS s_changed"};
 
   // A read of the labels, named with 'prefix', that presents only the vertices
   // and their labels.
-  // TODO: Drop the Project once StateSourceNode can output a subset of the
-  // state's columns.
   const auto matchVertexLabels = [&](std::string_view prefix) {
-    return matchDelta("labels", deltaColumns(prefix))
-        .project(
-            {fmt::format("{}vertex", prefix), fmt::format("{}label", prefix)});
+    return matchDelta(
+        "labels",
+        {fmt::format("s_vertex AS {}vertex", prefix),
+         fmt::format("s_label AS {}label", prefix)});
   };
 
   // The edges of 'table' with both endpoints set, with 'columns' as aliases
@@ -381,7 +383,11 @@ TEST_F(FixedPointTest, connectedComponents) {
   // The labels of the changed vertices, sent to their neighbors that are
   // larger.
   const auto matchSentMessages = [&] {
-    return matchDelta("labels", deltaColumns("n_"))
+    return matchDelta(
+               "labels",
+               {"s_vertex AS n_vertex",
+                "s_label AS n_label",
+                "s_changed AS n_changed"})
         .filter("n_changed")
         .stateHashJoin({"n_vertex"})
         .aliases({std::nullopt, "dst"})
@@ -410,8 +416,7 @@ TEST_F(FixedPointTest, connectedComponents) {
       "v_label > least(coalesce(j_label, v_label), coalesce(m_label, v_label))"};
 
   const auto matchConvergence = [&] {
-    return matchDelta("labels", deltaColumns("c_"))
-        .project({"c_changed"})
+    return matchDelta("labels", {"s_changed AS c_changed"})
         .singleAggregation({}, {"count_if(c_changed) AS n"})
         .project({"n = 0"});
   };
@@ -426,8 +431,7 @@ TEST_F(FixedPointTest, connectedComponents) {
                   /*append=*/false,
                   matchAnchor("large_e")
                       .singleAggregation({"vertex"}, {})
-                      .project(
-                          {"vertex", "vertex AS label", "true AS changed"}))
+                      .project(initialLabels))
               .hashTableState(
                   matchEdges("large_e").singleAggregation({"src", "dst"}, {}))
               .plan(matchVertexLabels("v_")
@@ -458,8 +462,7 @@ TEST_F(FixedPointTest, connectedComponents) {
                   /*append=*/false,
                   matchAnchor("small_e")
                       .singleAggregation({"vertex"}, {})
-                      .project(
-                          {"vertex", "vertex AS label", "true AS changed"}))
+                      .project(initialLabels))
               .hashTableState(
                   matchEdges("small_e").singleAggregation({"src", "dst"}, {}))
               .plan(matchVertexLabels("v_")
@@ -505,8 +508,7 @@ TEST_F(FixedPointTest, connectedComponents) {
                   /*append=*/false,
                   matchAnchor("large_e")
                       .distributedAggregation({"vertex"}, {})
-                      .project(
-                          {"vertex", "vertex AS label", "true AS changed"}))
+                      .project(initialLabels))
               // TODO: Deduplicate the edges after the shuffle on 'src', which
               // already keeps each (src, dst) on one worker, and drop the
               // shuffle on (src, dst).
@@ -529,8 +531,7 @@ TEST_F(FixedPointTest, connectedComponents) {
                             {.keys = {{"v_vertex = target"}}})
                         .project(newLabel))
               .converge(
-                  matchDelta("labels", deltaColumns("c_"))
-                      .project({"c_changed"})
+                  matchDelta("labels", {"s_changed AS c_changed"})
                       .partialAggregation(
                           {}, {"count_if(c_changed) AS partial_n"})
                       .gather()
@@ -552,7 +553,7 @@ TEST_F(FixedPointTest, connectedComponents) {
                   /*append=*/false,
                   matchAnchor("small_e")
                       .distributedAggregation({"vertex"}, {})
-                      .project({"vertex", "vertex AS label", "true AS changed"})
+                      .project(initialLabels)
                       .broadcast())
               .hashTableState(matchEdges("small_e").distributedAggregation(
                   {"src", "dst"}, {}))
@@ -624,15 +625,15 @@ TEST_F(FixedPointTest, shipLeftKeys) {
             startFixedPoint("r")
                 .outputState(
                     /*append=*/false, matchScan("t").shuffle({"n"}))
-                .plan(matchDelta("r", {"x_n", "x_c"})
+                .plan(matchDelta("r", {"n AS x_n", "c AS x_c"})
                           .hashJoinLeft(
-                              matchDelta("r", {"q_n", "q_c"})
+                              matchDelta("r", {"n AS q_n", "c AS q_c"})
                                   .localPartition({"q_c"})
                                   .singleAggregation(
                                       {"q_c"}, {"arbitrary(q_n) AS ret"})
                                   .shuffle({"q_c"})
                                   .hashJoinInner(
-                                      matchDelta("r", {"y_n", "y_c"}),
+                                      matchDelta("r", {"n AS y_n", "c AS y_c"}),
                                       {.keys = {{"q_c = y_n"}}})
                                   .shuffle({"ret"})
                                   .project({"y_n", "y_c"}),
@@ -713,7 +714,7 @@ TEST_F(FixedPointTest, invariantInputDrivers) {
               .plan(
                   core::PlanMatcherBuilder()
                       .stateSource("limit", /*delta=*/false)
-                      .nestedLoopJoinInner(matchDelta("r", {"n"}).projectNone())
+                      .nestedLoopJoinInner(matchDelta("r", {}))
                       .localAggregation({}, {"count(*)"}))
               .convergeOnEmpty({.maxIterations = 3, .failAtBound = false}))
           .build());
@@ -732,7 +733,7 @@ TEST_F(FixedPointTest, invariantInputDrivers) {
               .plan(
                   core::PlanMatcherBuilder()
                       .stateSource("limit", /*delta=*/false)
-                      .nestedLoopJoinInner(matchDelta("r", {"n"}).projectNone())
+                      .nestedLoopJoinInner(matchDelta("r", {}))
                       .partialAggregation({}, {"count(*) AS partial"})
                       .gather()
                       .localGather()
@@ -916,7 +917,7 @@ TEST_F(FixedPointTest, distributed) {
     auto makeMatcher = [](bool distributed) {
       return matchFixedPoint(
                  startFixedPoint("r")
-                     .outputState(/*append=*/true, matchScan("t"))
+                     .outputState(/*append=*/true, matchSeed())
                      .hashTableState(matchScan("e").broadcastIf(distributed))
                      .plan(matchDelta("r", {"n"}).stateHashJoin({"n"})))
           .project({"a AS n"})
@@ -942,7 +943,7 @@ TEST_F(FixedPointTest, distributed) {
       return matchFixedPoint(
                  startFixedPoint("r")
                      .outputState(
-                         /*append=*/true, matchScan("t").gatherIf(distributed))
+                         /*append=*/true, matchSeed().gatherIf(distributed))
                      .plan(matchDelta("r", {"n"})
                                .filter("n < 10")
                                .singleAggregationIf(
@@ -981,7 +982,7 @@ TEST_F(FixedPointTest, partitionedLoop) {
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchFixedPoint(startFixedPoint("r")
-                            .outputState(/*append=*/true, matchScan("t"))
+                            .outputState(/*append=*/true, matchSeed())
                             .plan(matchDelta("r", {"n"})
                                       .filter("n < 10")
                                       .singleAggregation({"n"}, {})
@@ -993,7 +994,7 @@ TEST_F(FixedPointTest, partitionedLoop) {
     auto matcher =
         matchFixedPoint(startFixedPoint("r")
                             .outputState(
-                                /*append=*/true, matchScan("t").shuffle({"a"}))
+                                /*append=*/true, matchSeed().shuffle({"n"}))
                             .plan(matchDelta("r", {"n"})
                                       .filter("n < 10")
                                       .localAggregation({"n"}, {})
@@ -1015,7 +1016,7 @@ TEST_F(FixedPointTest, partitionedLoop) {
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchFixedPoint(startFixedPoint("r")
-                            .outputState(/*append=*/true, matchScan("t"))
+                            .outputState(/*append=*/true, matchSeed())
                             .hashTableState(matchScan("e"))
                             .plan(matchDelta("r", {"n"}).stateHashJoin({"n"}))
                             .convergeOnEmpty())
@@ -1025,7 +1026,7 @@ TEST_F(FixedPointTest, partitionedLoop) {
     auto matcher =
         matchFixedPoint(
             startFixedPoint("r")
-                .outputState(/*append=*/true, matchScan("t").shuffle({"a"}))
+                .outputState(/*append=*/true, matchSeed().shuffle({"n"}))
                 .hashTableState(matchScan("e").shuffle({"src"}))
                 .plan(matchDelta("r", {"n"})
                           .stateHashJoin({"n"})
@@ -1048,7 +1049,7 @@ TEST_F(FixedPointTest, partitionedLoop) {
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchFixedPoint(startFixedPoint("r")
-                            .outputState(/*append=*/true, matchScan("t"))
+                            .outputState(/*append=*/true, matchSeed())
                             .hashTableState(matchScan("e"))
                             .plan(matchDelta("r", {"n"})
                                       .project({"n + 1 AS k"})
@@ -1064,7 +1065,7 @@ TEST_F(FixedPointTest, partitionedLoop) {
                                 matchScan("t")
                                     .project({"a", "a + 1 AS k"})
                                     .shuffle({"k"})
-                                    .project({"a"}))
+                                    .project({"a AS n"}))
                             .hashTableState(matchScan("e").shuffle({"src"}))
                             .plan(matchDelta("r", {"n"})
                                       .project({"n + 1 AS k"})
@@ -1089,7 +1090,7 @@ TEST_F(FixedPointTest, partitionedLoop) {
     auto makeMatcher = [](bool distributed) {
       return matchFixedPoint(
                  startFixedPoint("r")
-                     .outputState(/*append=*/true, matchScan("t"))
+                     .outputState(/*append=*/true, matchSeed())
                      .hashTableState(matchScan("e").broadcastIf(distributed))
                      .plan(matchDelta("r", {"n"})
                                .project()
@@ -1122,7 +1123,7 @@ TEST_F(FixedPointTest, partitionedLoop) {
       return matchFixedPoint(
                  startFixedPoint("r")
                      .outputState(
-                         /*append=*/true, matchScan("t").gatherIf(distributed))
+                         /*append=*/true, matchSeed().gatherIf(distributed))
                      .plan(matchDelta("r", {"n"})
                                .singleAggregationIf(!distributed, {"n"}, {})
                                .localAggregationIf(distributed, {"n"}, {})
@@ -1260,7 +1261,7 @@ TEST_F(FixedPointTest, convergenceOnOneTask) {
     return matchFixedPoint(
                startFixedPoint("r")
                    .outputState(
-                       /*append=*/false, matchScan("t").gatherIf(distributed))
+                       /*append=*/false, matchSeed().gatherIf(distributed))
                    .plan(matchDelta("r", {"n"}).project({"n + 1"}))
                    .converge(matchDelta("r", {"n"})
                                  .singleAggregation({}, {"max(n)"})
@@ -1411,7 +1412,7 @@ TEST_F(FixedPointTest, rowLocalConvergencePartitioned) {
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchFixedPoint(startFixedPoint("r")
-                          .outputState(/*append=*/false, matchScan("t"))
+                          .outputState(/*append=*/false, matchSeed())
                           .hashTableState(matchScan("e"))
                           .plan(matchDelta("r", {"n"}).stateHashJoin({"n"}))
                           .converge(matchDelta("r", {"n"})
@@ -1423,7 +1424,7 @@ TEST_F(FixedPointTest, rowLocalConvergencePartitioned) {
       planVelox(logicalPlan).plan,
       matchFixedPoint(
           startFixedPoint("r")
-              .outputState(/*append=*/false, matchScan("t").shuffle({"a"}))
+              .outputState(/*append=*/false, matchSeed().shuffle({"n"}))
               .hashTableState(matchScan("e").shuffle({"src"}))
               .plan(
                   matchDelta("r", {"n"}).stateHashJoin({"n"}).shuffle({"dst"}))
@@ -1482,7 +1483,7 @@ TEST_F(FixedPointTest, shuffleOnBuildSide) {
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchFixedPoint(startFixedPoint("r")
-                          .outputState(/*append=*/false, matchScan("t"))
+                          .outputState(/*append=*/false, matchSeed())
                           .hashTableState(matchScan("e")))
           .project({"a AS n"})
           .build());
@@ -1490,11 +1491,11 @@ TEST_F(FixedPointTest, shuffleOnBuildSide) {
       planVelox(logicalPlan).plan,
       matchFixedPoint(
           startFixedPoint("r")
-              .outputState(/*append=*/false, matchScan("t").shuffle({"a"}))
+              .outputState(/*append=*/false, matchSeed().shuffle({"n"}))
               .hashTableState(matchScan("e").shuffle({"src"}))
               .plan(matchDelta("r", {"n"})
                         .hashJoin(
-                            matchDelta("r", {"source"})
+                            matchDelta("r", {"n AS source"})
                                 .stateHashJoin({"source"})
                                 .partialAggregation()
                                 .shuffle({"dst"})
@@ -1565,16 +1566,17 @@ TEST_F(FixedPointTest, outerJoinInAnchor) {
       "  SELECT coalesce(n, 1) FROM t WHERE n IS NULL) "
       "SELECT t.n FROM t JOIN u ON t.n = u.n");
 
-  auto matcher = matchFixedPoint(startFixedPoint("t")
-                                     .outputState(
-                                         /*append=*/true, matchValues())
-                                     .plan(matchDelta("t", {"n"})
-                                               .filter("n IS NULL")
-                                               .project({"coalesce(n, 1)"})))
-                     .aliases({"n"})
-                     .hashJoinInner(matchScan("u"))
-                     .project({"n"})
-                     .build();
+  auto matcher =
+      matchFixedPoint(startFixedPoint("t")
+                          .outputState(
+                              /*append=*/true, matchValues().aliases({"n"}))
+                          .plan(matchDelta("t", {"n"})
+                                    .filter("n IS NULL")
+                                    .project({"coalesce(n, 1)"})))
+          .aliases({"n"})
+          .hashJoinInner(matchScan("u"))
+          .project({"n"})
+          .build();
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
 }
 
@@ -1649,7 +1651,8 @@ TEST_F(FixedPointTest, siblingRecursions) {
                                           /*append=*/true, matchValues())
                                       .plan(matchDelta("r1", {"a"})
                                                 .filter("a < 3")
-                                                .project({"a + 1"}))))
+                                                .project({"a + 1"})))
+                      .aliases({"b"}))
               .plan(
                   matchDelta("r2", {"b"}).filter("b < 30").project({"b + 10"})))
           .project({"a as b"})
@@ -1835,33 +1838,28 @@ TEST_F(FixedPointTest, pageRank) {
   };
   auto logicalPlan = pageRank("edges");
 
-  // A read of the ranks that presents 'columns'.
-  // TODO: Drop the Project once StateSourceNode can output a subset of the
-  // state's columns.
-  auto ranks = [&](const std::vector<std::string>& columns) {
-    return matchDelta(
-               kRanks, {"vertex_id", "rank", "out_degree", "squared_error"})
-        .project(columns);
-  };
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchFixedPoint(
           startFixedPoint(kRanks)
               .outputState(/*append=*/false, matchScan("vertices").project())
               .hashTableState(matchScan("edges"))
-              .plan(ranks({"vertex_id", "rank", "out_degree"})
-                        .hashJoinLeft(ranks({"vertex_id", "rank", "out_degree"})
-                                          .filter("out_degree > 0")
-                                          .stateHashJoin({"vertex_id"})
+              .plan(
+                  matchDelta(kRanks, {"vertex_id", "rank", "out_degree"})
+                      .hashJoinLeft(
+                          matchDelta(
+                              kRanks, {"vertex_id", "rank", "out_degree"})
+                              .filter("out_degree > 0")
+                              .stateHashJoin({"vertex_id"})
+                              .project()
+                              .singleAggregation())
+                      .nestedLoopJoin(matchDelta(kRanks, {"rank", "out_degree"})
                                           .project()
-                                          .singleAggregation())
-                        .nestedLoopJoin(ranks({"rank", "out_degree"})
-                                            .project()
-                                            .singleAggregation()
-                                            .project({"dangling / 4.0"}))
-                        .project())
+                                          .singleAggregation()
+                                          .project({"dangling / 4.0"}))
+                      .project())
               .converge(
-                  ranks({"squared_error"})
+                  matchDelta(kRanks, {"squared_error"})
                       .singleAggregation({}, {"sum(squared_error)"})
                       .project(),
                   {.maxIterations = 100, .failAtBound = false}))
@@ -1887,25 +1885,28 @@ TEST_F(FixedPointTest, pageRank) {
               .outputState(
                   /*append=*/false, matchScan("vertices").project().broadcast())
               .hashTableState(matchScan("large_edges"))
-              .plan(ranks({"vertex_id", "rank", "out_degree"})
-                        .hashJoinLeft(ranks({"vertex_id", "rank", "out_degree"})
-                                          .filter("out_degree > 0")
-                                          .stateHashJoin({"vertex_id"})
+              .plan(
+                  matchDelta(kRanks, {"vertex_id", "rank", "out_degree"})
+                      .hashJoinLeft(
+                          matchDelta(
+                              kRanks, {"vertex_id", "rank", "out_degree"})
+                              .filter("out_degree > 0")
+                              .stateHashJoin({"vertex_id"})
+                              .project()
+                              .partialAggregation()
+                              .shuffle()
+                              .localPartition()
+                              .finalAggregation()
+                              .broadcast())
+                      .nestedLoopJoin(matchDelta(kRanks, {"rank", "out_degree"})
                                           .project()
                                           .partialAggregation()
-                                          .shuffle()
-                                          .localPartition()
+                                          .localGather()
                                           .finalAggregation()
-                                          .broadcast())
-                        .nestedLoopJoin(ranks({"rank", "out_degree"})
-                                            .project()
-                                            .partialAggregation()
-                                            .localGather()
-                                            .finalAggregation()
-                                            .project({"dangling / 4.0"}))
-                        .project())
+                                          .project({"dangling / 4.0"}))
+                      .project())
               .convergeOnWorkerZero(
-                  ranks({"squared_error"})
+                  matchDelta(kRanks, {"squared_error"})
                       .singleAggregation({}, {"sum(squared_error)"})
                       .project(),
                   {.maxIterations = 100, .failAtBound = false})
@@ -2028,32 +2029,27 @@ TEST_F(FixedPointTest, kMeans) {
               /*keyColumns=*/{"cluster"})
           .build();
 
-  // A read of the centroids that presents 'columns'.
-  // TODO: Drop the Project once StateSourceNode can output a subset of the
-  // state's columns.
-  auto centroids = [&](const std::vector<std::string>& columns) {
-    return matchDelta(kCentroids, {"cluster", "coords", "converged"})
-        .project(columns);
-  };
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchFixedPoint(
           startFixedPoint(kCentroids)
               .outputState(/*append=*/false, matchScan("seeds").project())
               .vectorState("points", matchScan("points"))
-              .plan(centroids({"cluster", "coords"})
-                        .hashJoinLeft(
-                            core::PlanMatcherBuilder()
-                                .stateSource("points", /*delta=*/false)
-                                .nestedLoopJoin(centroids({"cluster", "coords"})
-                                                    .project()
-                                                    .singleAggregation())
-                                .project()
-                                .singleAggregation()
-                                .project())
-                        .project())
+              .plan(
+                  matchDelta(kCentroids, {"cluster", "coords"})
+                      .hashJoinLeft(
+                          core::PlanMatcherBuilder()
+                              .stateSource("points", /*delta=*/false)
+                              .nestedLoopJoin(
+                                  matchDelta(kCentroids, {"cluster", "coords"})
+                                      .project()
+                                      .singleAggregation())
+                              .project()
+                              .singleAggregation()
+                              .project())
+                      .project())
               .converge(
-                  centroids({"converged"})
+                  matchDelta(kCentroids, {"converged"})
                       .filter("NOT converged")
                       .finalLimit(0, 1)
                       .enforceSingleRow()
@@ -2081,25 +2077,26 @@ TEST_F(FixedPointTest, kMeans) {
                 .outputState(
                     /*append=*/false, matchScan("seeds").project().broadcast())
                 .vectorState("points", matchScan("points"))
-                .plan(
-                    centroids({"cluster", "coords"})
-                        .hashJoinLeft(
-                            core::PlanMatcherBuilder()
-                                .stateSource("points", /*delta=*/false)
-                                .nestedLoopJoin(centroids({"cluster", "coords"})
-                                                    .project()
-                                                    .localGather()
-                                                    .singleAggregation())
-                                .project()
-                                .partialAggregation()
-                                .shuffle()
-                                .localPartition()
-                                .finalAggregation()
-                                .project()
-                                .broadcast())
-                        .project())
+                .plan(matchDelta(kCentroids, {"cluster", "coords"})
+                          .hashJoinLeft(
+                              core::PlanMatcherBuilder()
+                                  .stateSource("points", /*delta=*/false)
+                                  .nestedLoopJoin(
+                                      matchDelta(
+                                          kCentroids, {"cluster", "coords"})
+                                          .project()
+                                          .localGather()
+                                          .singleAggregation())
+                                  .project()
+                                  .partialAggregation()
+                                  .shuffle()
+                                  .localPartition()
+                                  .finalAggregation()
+                                  .project()
+                                  .broadcast())
+                          .project())
                 .convergeOnWorkerZero(
-                    centroids({"converged"})
+                    matchDelta(kCentroids, {"converged"})
                         .filter("NOT converged")
                         .finalLimit(0, 1)
                         .enforceSingleRow()
