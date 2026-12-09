@@ -2134,6 +2134,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
         right.cardinality,
         join.leftKeys,
         join.rightKeys,
+        join.nullAsValue,
         constraints);
     return {
         .left =

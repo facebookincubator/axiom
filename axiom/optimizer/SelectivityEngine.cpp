@@ -190,12 +190,11 @@ std::optional<Selectivity> commonFilterSelectivity(
     }
 
     case FilterKind::kIsNull:
-      refined.nullFraction = 1.0;
+      refined = detail::refineNullTest(value, /*isNull=*/true);
       return Selectivity{nullFraction, 0.0};
 
     case FilterKind::kIsNotNull:
-      refined.nullFraction = 0;
-      refined.nullable = false;
+      refined = detail::refineNullTest(value, /*isNull=*/false);
       return Selectivity{1.0 - nullFraction, 0.0};
 
     case FilterKind::kBigintRange: {

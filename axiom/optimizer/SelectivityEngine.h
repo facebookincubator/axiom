@@ -138,6 +138,10 @@ class SelectivityEngine {
 
   std::optional<Selectivity> callSelectivity(Expr expr, bool updateConstraints);
 
+  // When 'expr' is `x IS NULL`, records 'x' of the rows a filter keeps: all
+  // NULL if the filter is 'expr', and with no NULLs if it is NOT 'expr'.
+  void refineNullTest(Expr expr, bool negated);
+
   // True when evaluating 'expr' always fails the query: a call to `fail`, or a
   // call that always evaluates an argument that always fails.
   bool alwaysFails(Expr expr) const;
@@ -695,6 +699,15 @@ inline std::optional<Selectivity> inListSelectivity(
   return Selectivity{trueFraction, nullFraction};
 }
 
+// Refined column Value on the rows where it is NULL, if 'isNull', or on the
+// rows where it is not. Shared by both paths.
+inline Value refineNullTest(const Value& value, bool isNull) {
+  Value result = value;
+  result.nullFraction = isNull ? 1.0f : 0.0f;
+  result.nullable = isNull;
+  return result;
+}
+
 // Refined column Value after intersecting its range with [lower, upper] and
 // setting the distinct count to 'cardinality'. Rows passing the filter have no
 // nulls. Shared by both paths.
@@ -863,6 +876,19 @@ std::optional<Selectivity> SelectivityEngine<Policy>::columnSelectivity(
 }
 
 template <SelectivityPolicy Policy>
+void SelectivityEngine<Policy>::refineNullTest(Expr expr, bool negated) {
+  if constexpr (Policy::kUpdatesConstraints) {
+    if (!policy_.isCall(expr) ||
+        policy_.name(expr) != queryCtx()->functionNames().isNull) {
+      return;
+    }
+    const Expr& arg = policy_.args(expr)[0];
+    policy_.refine(
+        arg, detail::refineNullTest(policy_.valueOf(arg), /*isNull=*/!negated));
+  }
+}
+
+template <SelectivityPolicy Policy>
 std::optional<Selectivity> SelectivityEngine<Policy>::callSelectivity(
     Expr expr,
     bool updateConstraints) {
@@ -876,6 +902,9 @@ std::optional<Selectivity> SelectivityEngine<Policy>::callSelectivity(
     auto innerSel = exprSelectivity(args[0], false);
     if (!innerSel.has_value()) {
       return std::nullopt;
+    }
+    if (updateConstraints) {
+      refineNullTest(args[0], /*negated=*/true);
     }
     return Selectivity{innerSel->falseFraction(), innerSel->nullFraction};
   }
@@ -912,7 +941,12 @@ std::optional<Selectivity> SelectivityEngine<Policy>::callSelectivity(
   // ISNULL: trueFraction = argument's nullFraction, nullFraction = 0.
   if (funcName == fn.isNull) {
     VELOX_CHECK_EQ(args.size(), 1, "isnull must have exactly 1 argument");
-    return Selectivity{policy_.valueOf(args[0]).nullFraction.value_or(0), 0.0};
+    const Selectivity selectivity{
+        policy_.valueOf(args[0]).nullFraction.value_or(0), 0.0};
+    if (updateConstraints) {
+      refineNullTest(expr, /*negated=*/false);
+    }
+    return selectivity;
   }
 
   if (funcName == SpecialFormCallNames::kIn) {

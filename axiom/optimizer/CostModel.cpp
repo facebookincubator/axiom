@@ -69,17 +69,18 @@ std::optional<float> sideRowCount(
 }
 
 // Selectivity of an inner equi-edge relative to the cross product of its
-// operands: 1 / max(jointNdvLeft, jointNdvRight), where each side's joint key
-// NDV is the product of its per-key NDVs capped at the side's row count (a side
-// cannot have more distinct key tuples than rows — the cap keeps a correlated
-// composite key from being over-counted). The cap is the leaf relations' row
-// count, a fixed per-relation value, so a cover's cardinality — the product of
-// its operands' cardinalities and its internal edges' selectivities — stays
-// independent of the order the edges are applied. Key NDVs come from
-// `constraints` (the cover's refined per-column Values — post-filter, or the
-// derived NDV of an aggregate output) with the column's base `value()` as
-// fallback. An unknown key NDV makes it unknown; a zero-NDV key makes it 0
-// (empty join).
+// operands: leftMatchable * rightMatchable / max(jointNdvLeft, jointNdvRight).
+// Each side's matchable fraction is `JoinFanout::matchableFraction`, and its
+// joint key NDV is the product of its per-key NDVs capped at the side's rows
+// that can match (a side cannot have more distinct key tuples than rows — the
+// cap keeps a correlated composite key from being over-counted). The cap is
+// taken from the leaf relations' row count, a fixed per-relation value, so a
+// cover's cardinality — the product of its operands' cardinalities and its
+// internal edges' selectivities — stays independent of the order the edges are
+// applied. Key NDVs and null fractions come from `constraints` (the cover's
+// refined per-column Values — post-filter, or the derived NDV of an aggregate
+// output) with the column's base `value()` as fallback. An unknown key NDV
+// makes it unknown; a zero-NDV key makes it 0 (empty join).
 //
 // `JoinFanout::estimateJoinCardinality` answers the same question for a join
 // that is already built, from one joint NDV over all keys capped by the operand
@@ -107,13 +108,20 @@ std::optional<float> innerEdgeSelectivity(
     jointNdvLeft *= *leftNdv;
     jointNdvRight *= *rightNdv;
   }
+  const float leftMatchable =
+      JoinFanout::matchableFraction(leftKeys, edge.nullAsValue(), constraints);
+  const float rightMatchable =
+      JoinFanout::matchableFraction(rightKeys, edge.nullAsValue(), constraints);
   if (const auto leftRows = sideRowCount(edge.leftEndpoints(), graph)) {
-    jointNdvLeft = std::min(jointNdvLeft, *leftRows);
+    jointNdvLeft = std::min(jointNdvLeft, *leftRows * leftMatchable);
   }
   if (const auto rightRows = sideRowCount(edge.rightEndpoints(), graph)) {
-    jointNdvRight = std::min(jointNdvRight, *rightRows);
+    jointNdvRight = std::min(jointNdvRight, *rightRows * rightMatchable);
   }
-  return 1.0f / std::max(jointNdvLeft, jointNdvRight);
+  if (jointNdvLeft == 0 || jointNdvRight == 0) {
+    return 0.0f;
+  }
+  return leftMatchable * rightMatchable / std::max(jointNdvLeft, jointNdvRight);
 }
 
 // Applies the selectivities of filter edges that the emitter puts in a
