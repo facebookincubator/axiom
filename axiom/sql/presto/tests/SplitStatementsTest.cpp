@@ -64,6 +64,18 @@ TEST_F(SplitStatementsTest, withComments) {
 
   ASSERT_TRUE(statements[0]->isSelect());
   ASSERT_TRUE(statements[1]->isSelect());
+
+  // A comment after the last statement is not a statement.
+  for (const auto* sql : {
+           "select 1;\n-- trailing comment\n",
+           "select 1; -- trailing comment",
+           "select 1; /* trailing comment */",
+       }) {
+    SCOPED_TRACE(sql);
+    statements = parser.parseMultiple(sql);
+    ASSERT_EQ(1, statements.size());
+    ASSERT_TRUE(statements[0]->isSelect());
+  }
 }
 
 TEST_F(SplitStatementsTest, withMultiByteUtf8Char) {
@@ -146,13 +158,15 @@ TEST_F(SplitStatementsTest, withDoubleQuotes) {
 }
 
 TEST_F(SplitStatementsTest, emptyAndWhitespaceOnly) {
-  // Empty input and whitespace/separator-only input produce no statements.
+  // Empty input and input of only whitespace, separators and comments produce
+  // no statements.
   auto parser = makeParser();
 
   ASSERT_EQ(0, parser.parseMultiple("").size());
   ASSERT_EQ(0, parser.parseMultiple("   \n\t  ").size());
   ASSERT_EQ(0, parser.parseMultiple(";;;").size());
   ASSERT_EQ(0, parser.parseMultiple(" ; ; ; ").size());
+  ASSERT_EQ(0, parser.parseMultiple("-- a comment\n/* another */").size());
 }
 
 TEST_F(SplitStatementsTest, malformedInput) {
