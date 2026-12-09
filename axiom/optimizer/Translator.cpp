@@ -2996,7 +2996,8 @@ Translated Translator::translateJoin(
     split = JoinCondition::splitEquiKeys(
         std::move(conjuncts),
         PlanObjectSet::fromObjects(left.node->outputColumns()),
-        PlanObjectSet::fromObjects(right.node->outputColumns()));
+        PlanObjectSet::fromObjects(right.node->outputColumns()),
+        /*notDistinctFromKeys=*/true);
   }
 
   rebindScope(merged, boundarySources, boundaryOutputs);
@@ -3016,7 +3017,7 @@ Translated Translator::translateJoin(
        std::move(split.rightKeys),
        std::move(split.residual),
        /*nullAware=*/false,
-       /*nullAsValue=*/false,
+       split.nullAsValue,
        std::move(outputColumns),
        std::move(sourceColumns),
        join.shipsLeftKeys() ? Join::KeyShipping::kLeft
@@ -3051,7 +3052,8 @@ std::pair<ExprVector, ExprVector> Translator::translateVectorSearchCondition(
       ExprFactory::flattenAnd(
           translateExpr(condition, merged, /*liftTarget=*/nullptr)),
       probeColumns,
-      buildColumns);
+      buildColumns,
+      /*notDistinctFromKeys=*/false);
   // A conjunct of build columns narrows the rows a probe row can match. One
   // of probe columns narrows the probe rows of an inner search; a left
   // search outputs the other probe rows too.
@@ -3402,7 +3404,8 @@ ColumnCP Translator::tryJoinIntoPendingLifts(
   auto split = JoinCondition::splitEquiKeys(
       filter->predicates(),
       pendingLiftColumns,
-      PlanObjectSet::fromObjects(child->outputColumns()));
+      PlanObjectSet::fromObjects(child->outputColumns()),
+      /*notDistinctFromKeys=*/false);
   ColumnVector sourceColumns = target.pendingLifts->outputColumns();
   appendUnique(sourceColumns, child->outputColumns());
   ColumnVector outputColumns = target.pendingLifts->outputColumns();

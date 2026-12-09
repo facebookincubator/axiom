@@ -3267,8 +3267,8 @@ std::optional<Join::HashPartitionKeys> Join::hashPartitionKeys(
   if (rightFilter.empty()) {
     return joinKeys;
   }
-  JoinCondition::Split split =
-      JoinCondition::splitEquiKeys(rightFilter, leftColumns, rightColumns);
+  JoinCondition::Split split = JoinCondition::splitEquiKeys(
+      rightFilter, leftColumns, rightColumns, /*notDistinctFromKeys=*/false);
   if (split.leftKeys.empty()) {
     return std::nullopt;
   }

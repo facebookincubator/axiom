@@ -33,8 +33,9 @@ namespace facebook::axiom::optimizer {
 ///
 ///   - Inner equi-join. `filter` is empty; non-equi conjuncts live in
 ///     `JoinHypergraph::filterConjuncts` so DPhyp can place them at
-///     the lowest eligible join. `nullAware` and `nullAsValue` are
-///     unused.
+///     the lowest eligible join. `nullAware` is unused. `nullAsValue` makes
+///     NULL keys match each other, as for `IS NOT DISTINCT FROM`; such an edge
+///     is not `isPlainInner()`, so its keys do not equate columns.
 ///   - Non-inner equi-join (outer, semi, or anti). `filter` carries conjuncts
 ///     bound to this edge because moving them can change null-padding or
 ///     existence semantics. `nullAware` and `nullAsValue` carry Velox null
@@ -111,9 +112,8 @@ class JoinEdge {
         "Inner-join edges must have empty filter; conjuncts live in the hypergraph's filter pool: {}",
         velox::core::JoinTypeName::toName(joinType_));
     VELOX_CHECK(
-        (!nullAware_ && !nullAsValue_) ||
-            joinType_ != velox::core::JoinType::kInner,
-        "Inner-join edges must not carry nullAware or nullAsValue: {}",
+        !nullAware_ || joinType_ != velox::core::JoinType::kInner,
+        "Inner-join edges must not be null-aware: {}",
         velox::core::JoinTypeName::toName(joinType_));
     VELOX_CHECK(
         keyShippingEndpoints_.empty() ||
@@ -172,6 +172,14 @@ class JoinEdge {
   /// True iff this is an unnest edge.
   bool isUnnest() const {
     return isUnnest_;
+  }
+
+  /// True for an inner join edge whose keys are equalities: not an unnest,
+  /// and NULL keys do not match each other. Such edges between the same inputs
+  /// apply as one join over all their keys, and their keys equate columns.
+  bool isPlainInner() const {
+    return !isUnnest() && joinType() == velox::core::JoinType::kInner &&
+        !nullAsValue();
   }
 
   velox::core::JoinType joinType() const {

@@ -374,7 +374,7 @@ void addTransitiveInnerEdges(
   // Record written coverage per equality class. An edge for another class on
   // the same relation pair does not cover this class.
   for (const auto& edge : graph.edges()) {
-    if (edge.joinType() != velox::core::JoinType::kInner) {
+    if (!edge.isPlainInner()) {
       continue;
     }
     for (size_t keyIndex = 0; keyIndex < edge.leftKeys().size(); ++keyIndex) {
@@ -676,8 +676,12 @@ struct EdgeBuilder {
           expressionRelations(join->leftKeys()[i], columnToLeaf)};
       const RelationSet rightKeyRelations{
           expressionRelations(join->rightKeys()[i], columnToLeaf)};
-      keysByEndpoint[{leftKeyRelations.bits(), rightKeyRelations.bits()}]
-          .push_back(i);
+      // A join on which NULL keys match applies all its keys together.
+      keysByEndpoint
+          [join->nullAsValue()
+               ? std::pair<uint64_t, uint64_t>{}
+               : std::pair{leftKeyRelations.bits(), rightKeyRelations.bits()}]
+              .push_back(i);
     }
 
     for (const auto& [endpoint, keyIndices] : keysByEndpoint) {
@@ -714,7 +718,7 @@ struct EdgeBuilder {
               ExprVector{},
               join->joinType(),
               /*nullAware=*/false,
-              /*nullAsValue=*/false,
+              join->nullAsValue(),
               /*markColumn=*/nullptr,
               /*outputColumns=*/{},
               /*sourceColumns=*/{},

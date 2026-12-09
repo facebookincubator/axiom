@@ -1486,8 +1486,9 @@ using UnionAllCP = const UnionAll*;
 ///     filter-only join.
 ///
 /// `nullAware` (semi / anti only) enables NULL-aware semantics for
-/// `IN` / `NOT IN`. `nullAsValue` (set ops INTERSECT / EXCEPT) treats
-/// `NULL == NULL` as true on equi-keys. Mutually exclusive.
+/// `IN` / `NOT IN`. `nullAsValue` (INTERSECT / EXCEPT, `IS NOT DISTINCT FROM`)
+/// treats `NULL == NULL` as true on every equi-key of the join; a key compared
+/// with `=` alongside such keys is a filter. Mutually exclusive.
 class Join : public Node {
  public:
   /// The input, if any, that stays in place while its distinct keys go to the
@@ -1518,7 +1519,7 @@ class Join : public Node {
     ExprVector filter;
     /// NULL-aware semantics for IN / NOT IN (semi / anti only).
     bool nullAware{false};
-    /// Treats NULL == NULL as true on equi-keys (INTERSECT / EXCEPT).
+    /// Treats NULL == NULL as true on every equi-key.
     bool nullAsValue{false};
     /// Output schema, pruned to what consumers need. Preserved inputs normally
     /// keep their column identities; null-extended inputs use fresh columns.

@@ -169,6 +169,10 @@ struct HashJoinDetails {
   /// When set, asserts plan.isNullAware() matches.
   std::optional<bool> nullAware;
 
+  /// When set, asserts plan.isNullAsValue() matches: whether NULL keys match
+  /// each other.
+  std::optional<bool> nullAsValue;
+
   /// When set, asserts the join's equi-keys. Each entry is a single
   /// equality expression written as "<left> = <right>" (DuckDB SQL
   /// syntax). The LHS of each `=` matches `plan.leftKeys()[i]`; the

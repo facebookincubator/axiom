@@ -80,6 +80,10 @@ class ExprFactory {
   /// expression.
   static std::optional<std::pair<ExprCP, ExprCP>> equality(ExprCP expr);
 
+  /// Returns the two sides of `NOT (a IS DISTINCT FROM b)`, or nullopt for any
+  /// other expression.
+  static std::optional<std::pair<ExprCP, ExprCP>> notDistinctFrom(ExprCP expr);
+
   /// Returns the non-literal and literal sides of a canonical equality, or
   /// nullopt for any other expression.
   static std::optional<std::pair<ExprCP, ExprCP>> literalEquality(ExprCP expr);
