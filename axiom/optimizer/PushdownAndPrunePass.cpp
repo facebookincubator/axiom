@@ -1487,9 +1487,10 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       const Join* node,
       const PreparedJoin& prepared,
       JoinPredicatePlacement::Routed& routed) {
+    // An index lookup does not match NULL keys.
     if ((prepared.joinType != velox::core::JoinType::kInner &&
          prepared.joinType != velox::core::JoinType::kLeft) ||
-        routed.leftKeys.empty()) {
+        routed.leftKeys.empty() || routed.nullAsValue) {
       return std::nullopt;
     }
 
@@ -1863,6 +1864,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
         std::move(rightPending),
         builder());
     context.pending.clear();
+    const bool nullAsValue = routed.nullAsValue;
     auto pruned = pruneJoin(node, context, prepared, routed);
     if (NodeCP lookup = tryRewriteIndexLookupJoin(
             node, context, prepared, routed, pruned)) {
@@ -1879,7 +1881,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
             std::move(rewritten.rightKeys),
             std::move(rewritten.filter),
             nullAware,
-            node->nullAsValue(),
+            nullAsValue,
             std::move(pruned.outputColumns),
             std::move(pruned.sourceColumns),
             node->keyShipping()},

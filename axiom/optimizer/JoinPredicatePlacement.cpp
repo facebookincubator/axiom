@@ -221,6 +221,7 @@ JoinPredicatePlacement::Routed JoinPredicatePlacement::route(
       .rightInputPredicates = std::move(rightInputPredicates),
       .leftKeys = join->leftKeys(),
       .rightKeys = join->rightKeys(),
+      .nullAsValue = join->nullAsValue(),
   };
   ExprVector joinCandidates;
   for (ExprCP conjunct : pending) {
@@ -284,16 +285,22 @@ JoinPredicatePlacement::Routed JoinPredicatePlacement::route(
     }
   }
 
-  if (!joinCandidates.empty()) {
-    JoinCondition::Split split =
-        JoinCondition::splitEquiKeys(joinCandidates, leftColumns, rightColumns);
+  if (result.nullAsValue) {
+    appendAll(result.joinPredicates, joinCandidates);
+  } else if (!joinCandidates.empty()) {
+    JoinCondition::Split split = JoinCondition::splitEquiKeys(
+        joinCandidates,
+        leftColumns,
+        rightColumns,
+        /*notDistinctFromKeys=*/result.leftKeys.empty());
     appendAll(result.leftKeys, split.leftKeys);
     appendAll(result.rightKeys, split.rightKeys);
     appendAll(result.joinPredicates, split.residual);
+    result.nullAsValue |= split.nullAsValue;
   }
 
   // A counting join counts its matches per key.
-  if (!Join::nullKeysMatch(nullAware, join->nullAsValue()) &&
+  if (!Join::nullKeysMatch(nullAware, result.nullAsValue) &&
       !velox::core::isCountingJoin(joinType)) {
     placeKeyEqualities(joinType, result, builder);
   }

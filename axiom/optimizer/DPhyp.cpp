@@ -25,6 +25,7 @@
 #include <folly/small_vector.h>
 
 #include "axiom/connectors/ConnectorMetadata.h"
+#include "axiom/optimizer/AppendAll.h"
 #include "axiom/optimizer/Builder.h"
 #include "axiom/optimizer/CostModel.h"
 #include "axiom/optimizer/EstimateMath.h"
@@ -557,41 +558,36 @@ class Enumerator {
       return;
     }
 
-    // At most one crossing edge can be other than a plain inner edge. An
-    // Unnest expands the rows and an outer join null-pads them; either way the
-    // remaining edges can only constrain what it produced, so they filter its
-    // output rather than joining its condition — which would null-pad the rows
-    // they reject instead of dropping them, and is what applying an inner join
-    // above means. Two such edges have no single well-defined step and fall
-    // through to the check below.
-    std::optional<size_t> specialPosition;
+    // Positions in `crossing->joinEdges` of the edges other than plain inner,
+    // and the indices of the plain inner edges.
+    std::vector<size_t> specialPositions;
+    std::vector<size_t> plainEdges;
     for (size_t i = 0; i < crossing->joinEdges.size(); ++i) {
-      const auto& edge = graph_.edges()[crossing->joinEdges[i].index];
-      if (!edge.isUnnest() &&
-          edge.joinType() == velox::core::JoinType::kInner) {
-        continue;
+      const size_t edgeIndex = crossing->joinEdges[i].index;
+      if (graph_.edges()[edgeIndex].isPlainInner()) {
+        plainEdges.push_back(edgeIndex);
+      } else {
+        specialPositions.push_back(i);
       }
-      if (specialPosition.has_value()) {
-        specialPosition.reset();
-        break;
-      }
-      specialPosition = i;
     }
 
-    if (specialPosition.has_value()) {
-      const size_t specialEdge = crossing->joinEdges[*specialPosition].index;
-      filterEdges.reserve(filterEdges.size() + crossing->joinEdges.size() - 1);
-      for (size_t i = 0; i < crossing->joinEdges.size(); ++i) {
-        if (i != *specialPosition) {
-          filterEdges.push_back(crossing->joinEdges[i].index);
-        }
-      }
+    // One crossing edge other than a plain inner edge. An Unnest expands the
+    // rows and an outer join null-pads them; either way the remaining edges can
+    // only constrain what it produced, so they filter its output rather than
+    // joining its condition — which would null-pad the rows they reject instead
+    // of dropping them, and is what applying an inner join above means. An
+    // inner edge on which NULL keys match cannot share its keys with edges on
+    // which they do not, so those filter its output too.
+    if (specialPositions.size() == 1) {
+      const size_t specialPosition = specialPositions.front();
+      const size_t specialEdge = crossing->joinEdges[specialPosition].index;
+      appendAll(filterEdges, plainEdges);
       if (!canApplyFilterEdges(specialEdge)) {
         return;
       }
       applyCrossingEdge(
           specialEdge,
-          crossing->joinEdges[*specialPosition].leftToRight,
+          crossing->joinEdges[specialPosition].leftToRight,
           subgraph,
           complement,
           combined,
@@ -600,32 +596,35 @@ class Enumerator {
       return;
     }
 
-    // Several inner edges cross: apply them as one inner join over all their
-    // keys. Reaching here with an Unnest or a non-inner edge means two or more
-    // of them cross, which has no single well-defined step; fail rather than
-    // drop a predicate.
-    for (const auto& crossingEdge : crossing->joinEdges) {
-      const size_t edgeIndex = crossingEdge.index;
+    // Several inner edges cross: apply them as one inner join over the keys of
+    // one kind. The keys of the edges on which NULL keys match are the join's
+    // when any cross, and the plain inner edges filter its output; otherwise
+    // the plain inner edges' keys are. Two or more Unnest or outer edges have
+    // no single well-defined step; fail rather than drop a predicate.
+    std::vector<size_t> edgeIndices;
+    edgeIndices.reserve(specialPositions.size());
+    for (size_t position : specialPositions) {
+      const size_t edgeIndex = crossing->joinEdges[position].index;
       const auto& edge = graph_.edges()[edgeIndex];
       VELOX_CHECK(
-          edge.joinType() == velox::core::JoinType::kInner && !edge.isUnnest(),
-          "Two or more edges crossing one join partition are not plain inner joins: {}, unnest: {}",
+          !edge.isUnnest() && edge.joinType() == velox::core::JoinType::kInner,
+          "Two or more edges crossing one join partition must be inner joins: {}, unnest: {}",
           edge.joinTypeName(),
           edge.isUnnest());
+      edgeIndices.push_back(edgeIndex);
     }
+    if (edgeIndices.empty()) {
+      edgeIndices =
+          graph_.canonicalKeyEdges(std::move(plainEdges), subgraph, complement);
+    } else {
+      appendAll(filterEdges, plainEdges);
+    }
+
     MemoOpCP leftPlan = cheapestPlan(subgraph);
     MemoOpCP rightPlan = cheapestPlan(complement);
     if (leftPlan == nullptr || rightPlan == nullptr) {
       return;
     }
-
-    std::vector<size_t> edgeIndices;
-    edgeIndices.reserve(crossing->joinEdges.size());
-    for (const auto& crossingEdge : crossing->joinEdges) {
-      edgeIndices.push_back(crossingEdge.index);
-    }
-    edgeIndices =
-        graph_.canonicalKeyEdges(std::move(edgeIndices), subgraph, complement);
     const size_t primary{edgeIndices.front()};
     std::vector<size_t> keyEdges{edgeIndices.begin() + 1, edgeIndices.end()};
     considerOrientations(

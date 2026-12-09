@@ -16,52 +16,79 @@
 
 #include "axiom/optimizer/JoinCondition.h"
 
-#include "axiom/optimizer/FunctionRegistry.h"
+#include "axiom/optimizer/ExprFactory.h"
 
 namespace facebook::axiom::optimizer {
+
+namespace {
+
+// Returns 'lhs' and 'rhs' in (left, right) order when each reads only one
+// input and the two read different inputs, or nullopt otherwise.
+std::optional<std::pair<ExprCP, ExprCP>> pairInputs(
+    ExprCP lhs,
+    ExprCP rhs,
+    const PlanObjectSet& leftColumns,
+    const PlanObjectSet& rightColumns) {
+  const auto& lhsColumns = lhs->columns();
+  const auto& rhsColumns = rhs->columns();
+  if (lhsColumns.empty() || rhsColumns.empty()) {
+    return std::nullopt;
+  }
+  if (lhsColumns.isSubset(leftColumns) && rhsColumns.isSubset(rightColumns)) {
+    return std::pair{lhs, rhs};
+  }
+  if (lhsColumns.isSubset(rightColumns) && rhsColumns.isSubset(leftColumns)) {
+    return std::pair{rhs, lhs};
+  }
+  return std::nullopt;
+}
+
+} // namespace
 
 JoinCondition::Split JoinCondition::splitEquiKeys(
     const ExprVector& conjuncts,
     const PlanObjectSet& leftColumns,
-    const PlanObjectSet& rightColumns) {
+    const PlanObjectSet& rightColumns,
+    bool notDistinctFromKeys) {
   Split result;
-  const Name equalityName = toName(queryCtx()->functionRegistry().equality());
+  std::vector<std::pair<ExprCP, std::pair<ExprCP, ExprCP>>> notDistinctFrom;
   for (ExprCP conjunct : conjuncts) {
-    if (!conjunct->is(PlanType::kCallExpr)) {
-      result.residual.push_back(conjunct);
-      continue;
-    }
-    const auto* call = conjunct->as<Call>();
-    if (call->name() != equalityName || call->args().size() != 2) {
-      result.residual.push_back(conjunct);
-      continue;
-    }
     // A key is evaluated once per row of its own input and reused for every
-    // pair that row takes part in, so a nondeterministic equality stays a
+    // pair that row takes part in, so a nondeterministic conjunct stays a
     // condition, which is evaluated per pair.
     if (conjunct->containsNonDeterministic()) {
       result.residual.push_back(conjunct);
       continue;
     }
-    ExprCP lhs = call->args()[0];
-    ExprCP rhs = call->args()[1];
-    const auto& lhsCols = lhs->columns();
-    const auto& rhsCols = rhs->columns();
-    if (lhsCols.empty() || rhsCols.empty()) {
-      result.residual.push_back(conjunct);
-      continue;
-    }
-    if (lhsCols.isSubset(leftColumns) && rhsCols.isSubset(rightColumns)) {
-      result.leftKeys.push_back(lhs);
-      result.rightKeys.push_back(rhs);
-      continue;
-    }
-    if (lhsCols.isSubset(rightColumns) && rhsCols.isSubset(leftColumns)) {
-      result.leftKeys.push_back(rhs);
-      result.rightKeys.push_back(lhs);
-      continue;
+    if (const auto sides = ExprFactory::equality(conjunct)) {
+      if (const auto keys = pairInputs(
+              sides->first, sides->second, leftColumns, rightColumns)) {
+        result.leftKeys.push_back(keys->first);
+        result.rightKeys.push_back(keys->second);
+        continue;
+      }
+    } else if (notDistinctFromKeys) {
+      if (const auto sides = ExprFactory::notDistinctFrom(conjunct)) {
+        if (const auto keys = pairInputs(
+                sides->first, sides->second, leftColumns, rightColumns)) {
+          notDistinctFrom.emplace_back(conjunct, *keys);
+          continue;
+        }
+      }
     }
     result.residual.push_back(conjunct);
+  }
+
+  if (result.leftKeys.empty() && !notDistinctFrom.empty()) {
+    for (const auto& [conjunct, keys] : notDistinctFrom) {
+      result.leftKeys.push_back(keys.first);
+      result.rightKeys.push_back(keys.second);
+    }
+    result.nullAsValue = true;
+  } else {
+    for (const auto& [conjunct, keys] : notDistinctFrom) {
+      result.residual.push_back(conjunct);
+    }
   }
   return result;
 }

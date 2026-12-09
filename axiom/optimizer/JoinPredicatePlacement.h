@@ -54,6 +54,8 @@ class JoinPredicatePlacement {
     ExprVector joinPredicates;
     /// Predicates evaluated after the join produces its output.
     ExprVector aboveJoinPredicates;
+    /// Whether NULL keys match each other.
+    bool nullAsValue{false};
   };
 
   /// Safe propagation directions and whether every output row matched.
