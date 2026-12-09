@@ -899,9 +899,10 @@ bool isLambdaParam(
   return std::find(scope.rbegin(), scope.rend(), name) != scope.rend();
 }
 
-// Adds the names of the root column references in 'expr' to 'names', and
-// those 'isBound' accepts to 'boundNames'.
-void collectColumnNames(
+// Adds the names of the root column references in 'expr' and of the parameters
+// of the lambdas in it to 'names', and the references 'isBound' accepts to
+// 'boundNames'.
+void collectNames(
     const core::ExprPtr& expr,
     const std::function<bool(const core::IExpr*)>& isBound,
     folly::F14FastSet<std::string>& names,
@@ -914,11 +915,12 @@ void collectColumnNames(
     return;
   }
   if (const auto* lambda = dynamic_cast<const core::LambdaExpr*>(expr.get())) {
-    collectColumnNames(lambda->body(), isBound, names, boundNames);
+    names.insert(lambda->arguments().begin(), lambda->arguments().end());
+    collectNames(lambda->body(), isBound, names, boundNames);
     return;
   }
   for (const auto& input : expr->inputs()) {
-    collectColumnNames(input, isBound, names, boundNames);
+    collectNames(input, isBound, names, boundNames);
   }
 }
 
@@ -958,14 +960,14 @@ core::ExprPtr renameParam(
 
 // Renames each lambda parameter in 'names' that has the ID of a column 'body'
 // binds, so the parameter does not shadow the column. A new name avoids every
-// name 'body' reads.
+// name 'body' reads or declares as a lambda parameter.
 void renameShadowingParams(
     std::vector<std::string>& names,
     core::ExprPtr& body,
     const std::function<bool(const core::IExpr*)>& isBound) {
-  folly::F14FastSet<std::string> columnNames;
+  folly::F14FastSet<std::string> usedNames;
   folly::F14FastSet<std::string> boundNames;
-  collectColumnNames(body, isBound, columnNames, boundNames);
+  collectNames(body, isBound, usedNames, boundNames);
   for (auto& name : names) {
     if (!boundNames.contains(name)) {
       continue;
@@ -973,7 +975,7 @@ void renameShadowingParams(
     std::string fresh;
     for (size_t i = 1;; ++i) {
       fresh = fmt::format("{}_{}", name, i);
-      if (!columnNames.contains(fresh) &&
+      if (!usedNames.contains(fresh) &&
           std::find(names.begin(), names.end(), fresh) == names.end()) {
         break;
       }

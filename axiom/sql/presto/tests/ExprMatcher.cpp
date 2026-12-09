@@ -15,8 +15,10 @@
  */
 
 #include "axiom/sql/presto/tests/ExprMatcher.h"
+#include <folly/ScopeGuard.h>
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <optional>
 #include "axiom/logical_plan/ExprApi.h"
 #include "axiom/sql/presto/PrestoStandardFunctions.h"
 #include "velox/parse/Expressions.h"
@@ -40,6 +42,40 @@ bool isWildcard(const velox::core::ExprPtr& expr, std::string_view name) {
   }
   const auto* call = expr->as<velox::core::CallExpr>();
   return call->name() == name && call->inputs().empty();
+}
+
+// The parameters of a lambda being matched, on each side.
+struct LambdaScope {
+  const std::vector<std::string>& actual;
+  const std::vector<std::string>& expected;
+};
+
+// The lambdas enclosing the expressions being matched, innermost last.
+thread_local std::vector<LambdaScope> gLambdaScopes;
+
+// Where a lambda parameter is declared: how many lambdas out from the
+// innermost, and its position among that lambda's parameters.
+struct ParameterBinding {
+  size_t depth;
+  size_t position;
+
+  bool operator==(const ParameterBinding&) const = default;
+};
+
+// Returns the binding of 'name' among the 'actual' or 'expected' parameters
+// of the enclosing lambdas, or nullopt when no enclosing lambda declares it.
+std::optional<ParameterBinding> findParameter(
+    std::string_view name,
+    bool actual) {
+  for (size_t depth = 0; depth < gLambdaScopes.size(); ++depth) {
+    const auto& scope = gLambdaScopes[gLambdaScopes.size() - 1 - depth];
+    const auto& names = actual ? scope.actual : scope.expected;
+    const auto it = std::find(names.begin(), names.end(), name);
+    if (it != names.end()) {
+      return ParameterBinding{depth, static_cast<size_t>(it - names.begin())};
+    }
+  }
+  return std::nullopt;
 }
 
 // Forward declaration for mutual recursion.
@@ -482,7 +518,18 @@ bool matchImpl(const ExprPtr& actual, const velox::core::ExprPtr& expected) {
       EXPECT_TRUE(field->isRootColumn()) << "Expected root column.";
       AXIOM_RETURN_FALSE_IF_FAILURE
 
-      EXPECT_EQ(inputRef->name(), field->name());
+      // A lambda parameter matches the parameter in the same position of the
+      // corresponding lambda, whatever the two are named.
+      const auto actualParameter =
+          findParameter(inputRef->name(), /*actual=*/true);
+      const auto expectedParameter =
+          findParameter(field->name(), /*actual=*/false);
+      if (actualParameter.has_value() || expectedParameter.has_value()) {
+        EXPECT_TRUE(actualParameter == expectedParameter)
+            << "Expected a reference to the same lambda parameter.";
+      } else {
+        EXPECT_EQ(inputRef->name(), field->name());
+      }
       return !::testing::Test::HasNonfatalFailure();
     }
 
@@ -577,12 +624,10 @@ bool matchImpl(const ExprPtr& actual, const velox::core::ExprPtr& expected) {
       EXPECT_EQ(actualNames.size(), expectedNames.size());
       AXIOM_RETURN_FALSE_IF_FAILURE
 
-      for (size_t i = 0; i < actualNames.size(); ++i) {
-        EXPECT_EQ(actualNames[i], expectedNames[i])
-            << "Lambda parameter mismatch at index " << i << ".";
-        AXIOM_RETURN_FALSE_IF_FAILURE
-      }
-
+      gLambdaScopes.push_back({actualNames, expectedNames});
+      SCOPE_EXIT {
+        gLambdaScopes.pop_back();
+      };
       matchImpl(lambda->body(), expectedLambda->body());
       return !::testing::Test::HasNonfatalFailure();
     }

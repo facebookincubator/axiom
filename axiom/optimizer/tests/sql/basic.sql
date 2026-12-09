@@ -89,6 +89,18 @@ SELECT element_at(filter(ARRAY[1, 2, 3], x -> x > 5), 1)
 -- error: Array subscript index out of bounds
 SELECT filter(ARRAY[1, 2, 3], x -> x > 5)[1]
 ----
+-- A lambda parameter named like a column hides the bare name; the qualified
+-- name still reads the column.
+-- duckdb: SELECT [11]
+SELECT transform(ARRAY[10], x -> x + t.x)
+FROM (VALUES 1) t(x)
+----
+-- An outer lambda parameter named like a column stays visible inside a nested
+-- lambda.
+-- duckdb: SELECT [[11]]
+SELECT transform(ARRAY[10], x -> transform(ARRAY[100], x_1 -> x + t.x))
+FROM (VALUES 1) t(x)
+----
 -- Subscript on MAP with DOUBLE key.
 -- duckdb: SELECT 'hello'
 SELECT MAP(ARRAY[CAST(1.0 AS DOUBLE)], ARRAY['hello'])[1.0]
