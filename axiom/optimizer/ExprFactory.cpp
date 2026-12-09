@@ -131,6 +131,20 @@ std::optional<std::pair<ExprCP, ExprCP>> ExprFactory::equality(ExprCP expr) {
   return std::pair{call->args()[0], call->args()[1]};
 }
 
+std::optional<std::pair<ExprCP, ExprCP>> ExprFactory::notDistinctFrom(
+    ExprCP expr) {
+  const auto& names = queryCtx()->functionNames();
+  if (!isCallExpr(expr, names.negation)) {
+    return std::nullopt;
+  }
+  ExprCP negated = expr->as<Call>()->args()[0];
+  if (!isCallExpr(negated, names.distinctFrom)) {
+    return std::nullopt;
+  }
+  const auto* call = negated->as<Call>();
+  return std::pair{call->args()[0], call->args()[1]};
+}
+
 std::optional<std::pair<ExprCP, ExprCP>> ExprFactory::literalEquality(
     ExprCP expr) {
   const auto sides = equality(expr);

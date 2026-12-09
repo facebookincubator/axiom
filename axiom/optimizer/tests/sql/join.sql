@@ -754,6 +754,80 @@ FROM (VALUES 1, 2) t(a)
 LEFT JOIN (VALUES 1) u(x) ON a = x
 WHERE cardinality(array_sort(ARRAY[1, 2], e -> u.x)) = 2
 ----
+-- IS NOT DISTINCT FROM matches NULL keys with each other.
+SELECT a, x
+FROM (VALUES (1), (2), (NULL)) t(a)
+JOIN (VALUES (1), (NULL), (3)) u(x) ON a IS NOT DISTINCT FROM x
+----
+-- The same condition in WHERE.
+SELECT a, x
+FROM (VALUES (1), (2), (NULL)) t(a), (VALUES (1), (NULL), (3)) u(x)
+WHERE a IS NOT DISTINCT FROM x
+----
+-- A LEFT JOIN on IS NOT DISTINCT FROM keeps the rows whose key matches nothing.
+SELECT a, x
+FROM (VALUES (1), (2), (NULL)) t(a)
+LEFT JOIN (VALUES (1), (NULL)) u(x) ON a IS NOT DISTINCT FROM x
+----
+-- A NULL inside a key matches a NULL in the same position.
+-- duckdb: VALUES (1)
+SELECT n
+FROM (VALUES (ARRAY[1, NULL], 1), (ARRAY[3], 2)) t(a, n)
+JOIN (VALUES ARRAY[1, NULL]) u(a) ON t.a IS NOT DISTINCT FROM u.a
+----
+-- With an equality and IS NOT DISTINCT FROM on different keys, a NULL matches
+-- a NULL on the IS NOT DISTINCT FROM key only.
+SELECT a, b, x, y
+FROM (VALUES (1, 1), (1, NULL), (NULL, 1), (NULL, NULL)) t(a, b)
+JOIN (VALUES (1, 1), (1, NULL), (NULL, 1), (NULL, NULL)) u(x, y)
+  ON a = x AND b IS NOT DISTINCT FROM y
+----
+-- The same with the equality in WHERE.
+SELECT a, b, x, y
+FROM (VALUES (1, 1), (1, NULL), (NULL, 1), (NULL, NULL)) t(a, b)
+JOIN (VALUES (1, 1), (1, NULL), (NULL, 1), (NULL, NULL)) u(x, y)
+  ON b IS NOT DISTINCT FROM y
+WHERE a = x
+----
+-- An equality in WHERE on the IS NOT DISTINCT FROM keys drops the NULL keys.
+SELECT a, x
+FROM (VALUES (1), (2), (NULL)) t(a)
+JOIN (VALUES (1), (NULL), (3)) u(x) ON a IS NOT DISTINCT FROM x
+WHERE a = x
+----
+-- RIGHT and FULL JOIN on IS NOT DISTINCT FROM keep the rows whose key matches
+-- nothing.
+SELECT a, x
+FROM (VALUES (1), (NULL)) t(a)
+RIGHT JOIN (VALUES (1), (NULL), (3)) u(x) ON a IS NOT DISTINCT FROM x
+----
+SELECT a, x
+FROM (VALUES (1), (2), (NULL)) t(a)
+FULL JOIN (VALUES (1), (NULL), (3)) u(x) ON a IS NOT DISTINCT FROM x
+----
+-- IS NOT DISTINCT FROM keys that read different relations on one side.
+SELECT a, b, x, y
+FROM (VALUES (1), (NULL)) t(a)
+CROSS JOIN (VALUES (2), (NULL)) v(b)
+JOIN (VALUES (1, 2), (NULL, NULL), (1, NULL)) u(x, y)
+  ON a IS NOT DISTINCT FROM x AND b IS NOT DISTINCT FROM y
+----
+-- Two IS NOT DISTINCT FROM keys do not make an equality between the other
+-- sides hold: the equality drops the all-NULL row.
+SELECT a, b, c
+FROM (VALUES (1), (NULL)) t(a)
+JOIN (VALUES (1), (NULL)) u(b) ON a IS NOT DISTINCT FROM b
+JOIN (VALUES (1), (NULL)) v(c) ON a IS NOT DISTINCT FROM c
+WHERE b = c
+----
+-- IS NOT DISTINCT FROM joins from t to two relations that w also joins to each
+-- other.
+SELECT t.a, t.b, w.c
+FROM (VALUES (1, 1), (NULL, NULL)) t(a, b)
+JOIN (VALUES (1, 1), (NULL, 2)) u(a, c) ON t.a IS NOT DISTINCT FROM u.a
+JOIN (VALUES (1, 1), (NULL, 2)) v(b, c) ON t.b IS NOT DISTINCT FROM v.b
+JOIN (VALUES (1, 1), (2, 2)) w(c, d) ON u.c = w.c AND v.c = w.d
+----
 -- An inner join on a column of a LEFT JOIN's null-padded side drops the padded
 -- rows. A window between the two joins still sees them: count(*) counts all 15
 -- rows, and each partition of l.a holds 5.
