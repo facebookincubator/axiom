@@ -1903,7 +1903,9 @@ PlanBuilder& PlanBuilder::setOperation(
 namespace {
 
 // Maps the first branch's names to the set operation's actual output ids, which
-// may differ from 'firstBranchIds' where a column was coerced.
+// may differ from 'firstBranchIds' where a column was coerced. The output
+// belongs to no relation, so it keeps the column names and drops the relation
+// aliases.
 std::shared_ptr<NameMappings> remapSetOutputMapping(
     const std::vector<std::string>& firstBranchIds,
     const std::vector<std::string>& outputIds,
@@ -1924,6 +1926,8 @@ std::shared_ptr<NameMappings> remapSetOutputMapping(
       mapping->markHidden(newId);
     }
   }
+  mapping->copyAmbiguousNames(firstBranchMapping);
+  mapping->clearAliases();
   return mapping;
 }
 

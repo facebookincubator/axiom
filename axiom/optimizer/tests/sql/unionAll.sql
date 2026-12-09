@@ -39,6 +39,17 @@ FROM (
   SELECT ROW(b AS f, a AS g, c AS h) FROM t WHERE a = 2
 )
 ----
+-- ORDER BY a field of an output row column named like a leg's table alias.
+-- duckdb: VALUES (100)
+SELECT x
+FROM (
+  SELECT ROW(10 - x AS x) AS t, x FROM (VALUES 1, 2, 3) t(x)
+  UNION ALL
+  SELECT ROW(0 AS x), 100
+  ORDER BY t.x
+  LIMIT 1
+)
+----
 -- A field beside the whole row, which a comparison reads.
 -- duckdb: SELECT p, p = 1 AND q = 10 AND r = 1.5 FROM (SELECT a AS p, b AS q, c AS r FROM t WHERE a = 1 UNION ALL SELECT b, a, c FROM t WHERE a = 2)
 SELECT x[1], x = ROW(1, 10, 1.5)
