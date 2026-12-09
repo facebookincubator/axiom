@@ -632,6 +632,12 @@ class Lambda : public Expr {
     }
 
     columns_.unionSet(columns);
+
+    // A lambda is a value whatever the columns it captures hold, so a NULL
+    // capture does not make the call that takes the lambda NULL.
+    if (!columns_.empty()) {
+      functions_ = functions_ | FunctionSet::kNonDefaultNullBehavior;
+    }
   }
 
   const ColumnVector& args() const {
@@ -653,7 +659,7 @@ class Lambda : public Expr {
  private:
   ColumnVector args_;
   ExprCP body_;
-  const FunctionSet functions_;
+  FunctionSet functions_;
 };
 
 /// Represens a set of transitively equal columns.

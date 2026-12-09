@@ -735,6 +735,15 @@ FROM (VALUES (1, 10), (2, 20)) t(a, b)
 FULL JOIN (VALUES (1, 1), (3, 3)) u(x, y) ON a = x
 WHERE coalesce(y, 1) > 0
 ----
+-- A column that only a lambda reads does not reject nulls: the call that takes
+-- the lambda returns a value whatever the column holds. The LEFT JOIN keeps its
+-- unmatched row.
+-- duckdb: VALUES (1, 1), (2, NULL)
+SELECT t.a, u.x
+FROM (VALUES 1, 2) t(a)
+LEFT JOIN (VALUES 1) u(x) ON a = x
+WHERE cardinality(array_sort(ARRAY[1, 2], e -> u.x)) = 2
+----
 -- An inner join on a column of a LEFT JOIN's null-padded side drops the padded
 -- rows. A window between the two joins still sees them: count(*) counts all 15
 -- rows, and each partition of l.a holds 5.
