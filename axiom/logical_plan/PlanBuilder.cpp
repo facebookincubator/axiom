@@ -1653,7 +1653,12 @@ PlanBuilder& PlanBuilder::joinUsing(
   // Find internal IDs for each USING column from both sides before merge.
   std::vector<UsingColumn> usingColumns;
   usingColumns.reserve(columns.size());
+  folly::F14FastSet<std::string_view> uniqueColumns;
   for (const auto& column : columns) {
+    VELOX_USER_CHECK(
+        uniqueColumns.emplace(column).second,
+        "Column appears multiple times in USING clause: {}",
+        column);
     auto leftId = outputMapping_->lookup(column);
     VELOX_USER_CHECK(
         leftId.has_value(),

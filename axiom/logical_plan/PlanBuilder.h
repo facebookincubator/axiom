@@ -310,6 +310,12 @@ class PlanBuilder {
       const velox::RowTypePtr& rowType,
       std::vector<velox::Variant> rows);
 
+  /// Adds a leaf Values node producing no rows. Must be the first node in the
+  /// plan.
+  PlanBuilder& emptyValues(const velox::RowTypePtr& rowType) {
+    return values(rowType, std::vector<velox::Variant>{});
+  }
+
   /// @overload Takes pre-built RowVectors.
   PlanBuilder& values(const std::vector<velox::RowVectorPtr>& values);
 
@@ -708,7 +714,8 @@ class PlanBuilder {
   /// Joins using named columns (SQL JOIN USING semantics). Produces a single
   /// copy of each USING column in the output followed by non-USING columns from
   /// both sides in their original order. For FULL OUTER joins, USING columns
-  /// are coalesced.
+  /// are coalesced. 'columns' must be non-empty, must not repeat a name, and
+  /// each name must be an output of both inputs.
   PlanBuilder& joinUsing(
       const PlanBuilder& right,
       const std::vector<std::string>& columns,

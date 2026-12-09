@@ -258,8 +258,8 @@ TEST_F(LogicalPlanNodeSerdeTest, lateralJoinNodeCross) {
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, vectorSearchNode) {
-  auto build = PlanBuilder().values(
-      ROW({{"d", VARCHAR()}, {"e", ARRAY(REAL())}}), std::vector<Variant>{});
+  auto build =
+      PlanBuilder().emptyValues(ROW({{"d", VARCHAR()}, {"e", ARRAY(REAL())}}));
 
   for (const auto joinType : {JoinType::kInner, JoinType::kLeft}) {
     for (const auto& hints :
@@ -268,23 +268,20 @@ TEST_F(LogicalPlanNodeSerdeTest, vectorSearchNode) {
       SCOPED_TRACE(
           fmt::format(
               "{}, {} hints", JoinTypeName::toName(joinType), hints.size()));
-      auto plan = PlanBuilder()
-                      .values(
-                          ROW(
-                              {{"a", BIGINT()},
-                               {"b", ARRAY(REAL())},
-                               {"c", VARCHAR()}}),
-                          std::vector<Variant>{})
-                      .vectorSearch(
-                          build,
-                          "c = d",
-                          joinType,
-                          {.probeEmbedding = "b",
-                           .buildEmbedding = "e",
-                           .k = 3,
-                           .scoreName = "score",
-                           .hints = hints})
-                      .build();
+      auto plan =
+          PlanBuilder()
+              .emptyValues(ROW(
+                  {{"a", BIGINT()}, {"b", ARRAY(REAL())}, {"c", VARCHAR()}}))
+              .vectorSearch(
+                  build,
+                  "c = d",
+                  joinType,
+                  {.probeEmbedding = "b",
+                   .buildEmbedding = "e",
+                   .k = 3,
+                   .scoreName = "score",
+                   .hints = hints})
+              .build();
       testRoundTrip(plan);
     }
   }
@@ -292,7 +289,7 @@ TEST_F(LogicalPlanNodeSerdeTest, vectorSearchNode) {
   // A search without a condition or a score.
   testRoundTrip(
       PlanBuilder()
-          .values(ROW("b", ARRAY(REAL())), std::vector<Variant>{})
+          .emptyValues(ROW("b", ARRAY(REAL())))
           .vectorSearch(
               build,
               /*condition=*/"",
@@ -423,8 +420,7 @@ TEST_F(LogicalPlanNodeSerdeTest, graphMatchNode) {
           .edge("B", {})
           .backedBy(
               "u",
-              PlanBuilder(context_).values(
-                  ROW({"s", "d"}, BIGINT()), std::vector<Variant>{}),
+              PlanBuilder(context_).emptyValues(ROW({"s", "d"}, BIGINT())),
               {"s", "d"},
               GraphBuilder::Endpoint{.table = "test_table", .columns = {"s"}},
               GraphBuilder::Endpoint{.table = "test_table", .columns = {"d"}},

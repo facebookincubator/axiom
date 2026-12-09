@@ -312,13 +312,11 @@ TEST_F(LogicalPlanNodeEqualityTest, vectorSearch) {
                        const std::string& condition = "c = d",
                        JoinType joinType = JoinType::kInner) {
     return PlanBuilder()
-        .values(
-            ROW({{"a", BIGINT()}, {"b", ARRAY(REAL())}, {"c", VARCHAR()}}),
-            std::vector<Variant>{})
+        .emptyValues(
+            ROW({{"a", BIGINT()}, {"b", ARRAY(REAL())}, {"c", VARCHAR()}}))
         .vectorSearch(
-            PlanBuilder().values(
-                ROW({{"d", VARCHAR()}, {"e", ARRAY(REAL())}}),
-                std::vector<Variant>{}),
+            PlanBuilder().emptyValues(
+                ROW({{"d", VARCHAR()}, {"e", ARRAY(REAL())}})),
             condition,
             joinType,
             search)
@@ -405,7 +403,7 @@ TEST_F(LogicalPlanNodeEqualityTest, set) {
 TEST_F(LogicalPlanNodeEqualityTest, unnest) {
   auto makeUnnest = [] {
     return PlanBuilder()
-        .values(ROW("arr", ARRAY(BIGINT())), std::vector<Variant>{})
+        .emptyValues(ROW("arr", ARRAY(BIGINT())))
         .unnest({Col("arr").unnestAs("elem")}, Ordinality().as("ord"))
         .planNode();
   };
@@ -413,17 +411,16 @@ TEST_F(LogicalPlanNodeEqualityTest, unnest) {
   EXPECT_EQ(*makeUnnest(), *makeUnnest());
 
   // Different ordinality.
-  auto unnestNoOrd =
-      PlanBuilder()
-          .values(ROW("arr", ARRAY(BIGINT())), std::vector<Variant>{})
-          .unnest({Col("arr").unnestAs("elem")})
-          .planNode();
+  auto unnestNoOrd = PlanBuilder()
+                         .emptyValues(ROW("arr", ARRAY(BIGINT())))
+                         .unnest({Col("arr").unnestAs("elem")})
+                         .planNode();
   EXPECT_NE(*makeUnnest(), *unnestNoOrd);
 
   // Different unnested names.
   auto unnestDifferentNames =
       PlanBuilder()
-          .values(ROW("arr", ARRAY(BIGINT())), std::vector<Variant>{})
+          .emptyValues(ROW("arr", ARRAY(BIGINT())))
           .unnest({Col("arr").unnestAs("val")}, Ordinality().as("ord"))
           .planNode();
   EXPECT_NE(*makeUnnest(), *unnestDifferentNames);

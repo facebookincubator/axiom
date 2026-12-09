@@ -1513,8 +1513,7 @@ TEST_F(FixedPointTest, shuffleOnBuildSide) {
 
 // With an empty anchor, the loop still runs its step, which can produce rows.
 TEST_F(FixedPointTest, emptyAnchor) {
-  auto anchor = lp::PlanBuilder(context_).values(
-      ROW("n", BIGINT()), std::vector<Variant>{});
+  auto anchor = lp::PlanBuilder(context_).emptyValues(ROW("n", BIGINT()));
   auto state = [&] {
     return lp::PlanBuilder(context_).fixedPointState("counter", anchor);
   };

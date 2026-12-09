@@ -101,8 +101,7 @@ class PlanBuilderTest : public testing::Test {
     for (size_t i = 0; i < types.size(); ++i) {
       names.push_back(fmt::format("c{}", i));
     }
-    return PlanBuilder(context).values(
-        ROW(std::move(names), types), ValuesNode::Variants{});
+    return PlanBuilder(context).emptyValues(ROW(std::move(names), types));
   }
 };
 
@@ -296,7 +295,7 @@ TEST_F(PlanBuilderTest, ambiguousOutputNamesFullOverlap) {
 
   auto buildValues = [&](const std::string& alias) {
     return PlanBuilder(context, /*allowAmbiguousOutputNames=*/true)
-        .values(ROW({"a", "b"}, BIGINT()), ValuesNode::Variants{})
+        .emptyValues(ROW({"a", "b"}, BIGINT()))
         .as(alias);
   };
 
@@ -323,7 +322,7 @@ TEST_F(PlanBuilderTest, ambiguousOutputNamesPartialOverlap) {
 
   auto buildValues = [&](const std::string& alias) {
     return PlanBuilder(context, /*allowAmbiguousOutputNames=*/true)
-        .values(ROW({"a", "b"}, BIGINT()), ValuesNode::Variants{})
+        .emptyValues(ROW({"a", "b"}, BIGINT()))
         .as(alias);
   };
 
@@ -361,10 +360,9 @@ TEST_F(PlanBuilderTest, duplicateAliasAllowed) {
 
   // Project: duplicate aliases get unique access names.
   {
-    auto builder =
-        makeBuilder()
-            .values(ROW({"a", "b"}, BIGINT()), ValuesNode::Variants{})
-            .with({"a as x", "b as x"});
+    auto builder = makeBuilder()
+                       .emptyValues(ROW({"a", "b"}, BIGINT()))
+                       .with({"a as x", "b as x"});
 
     auto names = builder.findOrAssignOutputNames();
     EXPECT_EQ(4, names.size());
@@ -389,11 +387,10 @@ TEST_F(PlanBuilderTest, duplicateAliasAllowed) {
 
   // The duplicate is a column passed through rather than another projection.
   {
-    auto builder =
-        makeBuilder()
-            .values(ROW({"a", "b"}, BIGINT()), ValuesNode::Variants{})
-            .as("u")
-            .with({"u.a as a"});
+    auto builder = makeBuilder()
+                       .emptyValues(ROW({"a", "b"}, BIGINT()))
+                       .as("u")
+                       .with({"u.a as a"});
 
     auto names = builder.findOrAssignOutputNames();
     EXPECT_EQ(3, names.size());
@@ -409,10 +406,9 @@ TEST_F(PlanBuilderTest, duplicateAliasAllowed) {
 
   // Assigning access names does not make a duplicate alias resolvable.
   {
-    auto builder =
-        makeBuilder()
-            .values(ROW({"a", "b"}, BIGINT()), ValuesNode::Variants{})
-            .with({"a as x", "b as x"});
+    auto builder = makeBuilder()
+                       .emptyValues(ROW({"a", "b"}, BIGINT()))
+                       .with({"a as x", "b as x"});
 
     builder.findOrAssignOutputNames();
     VELOX_ASSERT_THROW(builder.project({"x"}), "Cannot resolve");
@@ -420,11 +416,10 @@ TEST_F(PlanBuilderTest, duplicateAliasAllowed) {
 
   // Unnest: duplicate names allowed.
   {
-    auto builder = makeBuilder()
-                       .values(
-                           ROW({"a", "arr"}, {BIGINT(), ARRAY(BIGINT())}),
-                           ValuesNode::Variants{})
-                       .unnest({Col("arr").unnestAs("a")});
+    auto builder =
+        makeBuilder()
+            .emptyValues(ROW({"a", "arr"}, {BIGINT(), ARRAY(BIGINT())}))
+            .unnest({Col("arr").unnestAs("a")});
 
     auto names = builder.findOrAssignOutputNames();
     EXPECT_EQ(3, names.size());
@@ -437,10 +432,9 @@ TEST_F(PlanBuilderTest, duplicateAliasAllowed) {
 
   // Unnest: ordinality alias duplicates an unnest alias.
   {
-    auto builder =
-        makeBuilder()
-            .values(ROW({"a"}, ARRAY(BIGINT())), ValuesNode::Variants{})
-            .unnest({Col("a").unnestAs("x")}, Ordinality().as("x"));
+    auto builder = makeBuilder()
+                       .emptyValues(ROW({"a"}, ARRAY(BIGINT())))
+                       .unnest({Col("a").unnestAs("x")}, Ordinality().as("x"));
 
     auto names = builder.findOrAssignOutputNames();
     EXPECT_EQ(3, names.size());
@@ -454,10 +448,9 @@ TEST_F(PlanBuilderTest, duplicateAliasAllowed) {
 
   // Aggregate: duplicate aliases get unique physical names.
   {
-    auto builder =
-        makeBuilder()
-            .values(ROW({"a", "b"}, BIGINT()), ValuesNode::Variants{})
-            .aggregate({}, {"sum(a) as x", "sum(b) as x"});
+    auto builder = makeBuilder()
+                       .emptyValues(ROW({"a", "b"}, BIGINT()))
+                       .aggregate({}, {"sum(a) as x", "sum(b) as x"});
 
     auto names = builder.findOrAssignOutputNames();
     EXPECT_EQ(2, names.size());
@@ -474,7 +467,7 @@ TEST_F(PlanBuilderTest, emptyAliasAllowed) {
 
   auto makeValues = [&context](const RowTypePtr& rowType) {
     return PlanBuilder(context, /*allowAmbiguousOutputNames=*/true)
-        .values(rowType, ValuesNode::Variants{});
+        .emptyValues(rowType);
   };
 
   auto assertOutputNames = [](PlanBuilder builder,
@@ -504,7 +497,7 @@ TEST_F(PlanBuilderTest, emptyAliasAllowed) {
 
 TEST_F(PlanBuilderTest, qualifiedNameAfterAggregate) {
   auto builder = PlanBuilder()
-                     .values(ROW({"ds", "v"}, BIGINT()), ValuesNode::Variants{})
+                     .emptyValues(ROW({"ds", "v"}, BIGINT()))
                      .as("e")
                      .aggregate({"ds"}, {"sum(v) as total"});
 
@@ -521,7 +514,7 @@ TEST_F(PlanBuilderTest, duplicateAliasThrows) {
   // Duplicate aliases throw by default in project/aggregate operations.
   VELOX_ASSERT_THROW(
       PlanBuilder()
-          .values(ROW({"a", "b"}, BIGINT()), ValuesNode::Variants{})
+          .emptyValues(ROW({"a", "b"}, BIGINT()))
           .with({"a as x", "b as x"}),
       "Duplicate name: x");
 }
@@ -535,8 +528,7 @@ TEST_F(PlanBuilderTest, unnestOrdinality) {
   };
 
   auto makeValues = [] {
-    return PlanBuilder().values(
-        ROW("a", ARRAY(BIGINT())), ValuesNode::Variants{});
+    return PlanBuilder().emptyValues(ROW("a", ARRAY(BIGINT())));
   };
 
   // Without alias.
@@ -554,9 +546,8 @@ TEST_F(PlanBuilderTest, unnestOrdinality) {
 // UNNEST(...) AS u(c1, c2, ...) does.
 TEST_F(PlanBuilderTest, unnestColumnList) {
   auto makeValues = [] {
-    return PlanBuilder().values(
-        ROW({"a", "m"}, {ARRAY(BIGINT()), MAP(BIGINT(), BIGINT())}),
-        ValuesNode::Variants{});
+    return PlanBuilder().emptyValues(
+        ROW({"a", "m"}, {ARRAY(BIGINT()), MAP(BIGINT(), BIGINT())}));
   };
   auto outputNames = [](PlanBuilder builder) {
     return builder.build()->outputType()->names();
@@ -708,13 +699,11 @@ TEST_F(PlanBuilderTest, vectorSearchErrors) {
                        JoinType joinType = JoinType::kInner) {
     PlanBuilder::Context context;
     PlanBuilder(context)
-        .values(
-            ROW({{"a", BIGINT()}, {"b", ARRAY(REAL())}, {"c", VARCHAR()}}),
-            std::vector<Variant>{})
+        .emptyValues(
+            ROW({{"a", BIGINT()}, {"b", ARRAY(REAL())}, {"c", VARCHAR()}}))
         .vectorSearch(
-            PlanBuilder(context).values(
-                ROW({{"d", VARCHAR()}, {"e", ARRAY(REAL())}}),
-                std::vector<Variant>{}),
+            PlanBuilder(context).emptyValues(
+                ROW({{"d", VARCHAR()}, {"e", ARRAY(REAL())}})),
             condition,
             joinType,
             search);
@@ -821,8 +810,8 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
     if (enableCoercions) {
       context.coercer = &velox::TypeCoercer::defaults();
     }
-    auto left = PlanBuilder(context).values(leftType, ValuesNode::Variants{});
-    auto right = PlanBuilder(context).values(rightType, ValuesNode::Variants{});
+    auto left = PlanBuilder(context).emptyValues(leftType);
+    auto right = PlanBuilder(context).emptyValues(rightType);
     return std::make_pair(std::move(left), std::move(right));
   };
 
@@ -964,6 +953,24 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
         matchValues().join(matchValues().build()).project().project().build();
     AXIOM_ASSERT_LOGICAL_PLAN(plan, matcher);
   }
+}
+
+TEST_F(PlanBuilderTest, joinUsingInvalidColumns) {
+  auto left = PlanBuilder(context_).emptyValues(ROW({"a", "b"}, BIGINT()));
+  auto right = PlanBuilder(context_).emptyValues(ROW({"a", "c"}, BIGINT()));
+
+  VELOX_ASSERT_USER_THROW(
+      left.joinUsing(right, {}, JoinType::kInner),
+      "USING columns cannot be empty");
+  VELOX_ASSERT_USER_THROW(
+      left.joinUsing(right, {"c"}, JoinType::kInner),
+      "USING column not found on the left side of the join: c");
+  VELOX_ASSERT_USER_THROW(
+      left.joinUsing(right, {"b"}, JoinType::kInner),
+      "USING column not found on the right side of the join: b");
+  VELOX_ASSERT_USER_THROW(
+      left.joinUsing(right, {"a", "a"}, JoinType::kInner),
+      "Column appears multiple times in USING clause: a");
 }
 
 TEST_F(PlanBuilderTest, groupingSetsEmptyAggregatesAndKeys) {

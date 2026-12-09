@@ -326,8 +326,7 @@ TEST_F(TableFunctionTest, hints) {
         arguments.hint("a").value_or("none"),
         arguments.hint("b", "unset"),
         arguments.boolHint("c", false)};
-    return arguments.newPlan().values(
-        ROW("a", VARCHAR()), std::vector<Variant>{});
+    return arguments.newPlan().emptyValues(ROW("a", VARCHAR()));
   };
   const auto output = "row(a varchar)";
 
