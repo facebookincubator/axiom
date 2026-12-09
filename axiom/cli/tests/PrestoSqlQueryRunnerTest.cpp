@@ -600,9 +600,7 @@ TEST_F(PrestoSqlQueryRunnerTest, coRunErrorSurfacesFromGenerator) {
 TEST_F(PrestoSqlQueryRunnerTest, currentUser) {
   // CURRENT_USER returns the user passed to the PrestoSqlQueryRunner
   // constructor.
-  test::assertEqualVectors(
-      fetchSingleRow("SELECT CURRENT_USER"),
-      makeRowVector({makeFlatVector<std::string>({"test_user"})}));
+  EXPECT_EQ(fetchSingleValue<std::string>("SELECT CURRENT_USER"), "test_user");
 }
 
 TEST_F(PrestoSqlQueryRunnerTest, runRejectsMultipleStatements) {
@@ -808,9 +806,10 @@ TEST_F(PrestoSqlQueryRunnerTest, currentTimestamp) {
   PrestoSqlQueryRunner::RunOptions options;
   options.sessionStartTimeMs = facebook::velox::getCurrentTimeMs();
 
-  auto row = fetchSingleRow("SELECT current_timestamp", options);
-  auto packed = row->childAt(0)->as<SimpleVector<int64_t>>()->valueAt(0);
-  EXPECT_EQ(unpackMillisUtc(packed), options.sessionStartTimeMs);
+  EXPECT_EQ(
+      unpackMillisUtc(
+          fetchSingleValue<int64_t>("SELECT current_timestamp", options)),
+      options.sessionStartTimeMs);
 }
 
 // AT TIME ZONE returns TIMESTAMP, and zoned values render in the session time
@@ -1633,6 +1632,14 @@ TEST_F(PrestoSqlQueryRunnerTest, sessionProperties) {
   ASSERT_TRUE(result.message.has_value());
   EXPECT_EQ(*result.message, "Session 'optimizer.sample_joins' reset");
   assertSessionProperty("optimizer.sample_joins", "false", "false");
+
+  // RESET restores the runner's time zone, which later queries use.
+  const auto timezone =
+      fetchSingleValue<std::string>("SELECT current_timezone()");
+  run("SET SESSION execution.session_timezone = 'Asia/Tokyo'");
+  run("RESET SESSION execution.session_timezone");
+  EXPECT_EQ(
+      fetchSingleValue<std::string>("SELECT current_timezone()"), timezone);
 
   // Invalid value.
   VELOX_ASSERT_THROW(

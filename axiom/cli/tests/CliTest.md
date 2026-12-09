@@ -366,7 +366,7 @@ Session 'execution.session_timezone' set to 'UTC'
 *-+-*-+-*-+-* (glob)
 Name*| Value*| Default*| Type*| Description (glob)
 *-+-*-+-*-+-* (glob)
-execution.adjust_timestamp_to_session_timezone*| true*| false*| BOOLEAN*| * (glob)
+execution.adjust_timestamp_to_session_timezone*| true*| true*| BOOLEAN*| * (glob)
 execution.session_timezone*| UTC*|*| STRING*| * (glob)
 (2 rows in 1 batches)
 
