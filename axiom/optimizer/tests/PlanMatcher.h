@@ -218,6 +218,9 @@ class FixedPointMatch {
 
   /// Matches the VectorStateDeclaration the fixed point outputs — the entry
   /// named at construction — with the given append mode, and its initial plan.
+  /// Reads of the state in the body and convergence plans can name a state
+  /// column by the alias 'initialPlan' gives the initial plan's column at the
+  /// same position.
   FixedPointMatch& outputState(bool append, PlanMatcherBuilder initialPlan);
 
   /// Matches the next HashTableStateDeclaration, in declaration order, by its
@@ -226,7 +229,8 @@ class FixedPointMatch {
 
   /// Matches the next VectorStateDeclaration other than the output state, in
   /// declaration order, by its initial plan, and binds 'alias' to its name for
-  /// stateSource() in the body plans.
+  /// stateSource() in the body plans. Reads of this state name its columns by
+  /// their names in the plan.
   FixedPointMatch& vectorState(
       std::string alias,
       PlanMatcherBuilder initialPlan);
@@ -409,6 +413,16 @@ class PlanMatcherBuilder {
   /// selects which read: true is the rows the previous iteration produced,
   /// false the entry's full accumulation.
   PlanMatcherBuilder& stateSource(const std::string& stateName, bool delta);
+
+  /// Same as above, also matching the state columns the read takes, in output
+  /// order. Each of 'columns' names one, as "label", or as "label AS l" to
+  /// give the output column alias 'l'. A state column is named by its name in
+  /// the plan or by an alias the enclosing FixedPointMatch's initial-state
+  /// matcher gives the column at its position.
+  PlanMatcherBuilder& stateSource(
+      const std::string& stateName,
+      bool delta,
+      const std::vector<std::string>& columns);
 
   /// Matches a StateHashJoinNode probing a fixed point's hash table state on
   /// the columns 'probeKeys'. Supports symbol rewriting from child matchers.

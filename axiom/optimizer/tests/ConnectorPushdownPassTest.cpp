@@ -419,19 +419,19 @@ TEST_F(ConnectorPushdownPassTest, recursiveAnchor) {
     return std::vector<PushdownRoot>{{fixedPoint->anchor(), replacement}};
   });
 
-  auto matcher =
-      matchFixedPoint(
-          startFixedPoint("counter")
-              .outputState(
-                  /*append=*/true,
-                  matchScan("virt_seed").aliases({"value"}).project({"value"}))
-              .plan(matchDelta("counter", {"n"})
-                        .filter("n > 0")
-                        .project({"n - 1"}))
-              .convergeOnEmpty())
-          .aliases({"n"})
-          .project({"n"})
-          .build();
+  auto matcher = matchFixedPoint(startFixedPoint("counter")
+                                     .outputState(
+                                         /*append=*/true,
+                                         matchScan("virt_seed")
+                                             .aliases({"value"})
+                                             .project({"value AS n"}))
+                                     .plan(matchDelta("counter", {"n"})
+                                               .filter("n > 0")
+                                               .project({"n - 1"}))
+                                     .convergeOnEmpty())
+                     .aliases({"n"})
+                     .project({"n"})
+                     .build();
   AXIOM_ASSERT_PLAN(toSingleNodePlan(recursivePlan()), matcher);
 }
 

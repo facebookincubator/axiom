@@ -1484,7 +1484,11 @@ velox::core::PlanNodePtr Emitter::emitInvariantTable(
       std::make_shared<velox::core::VectorStateDeclaration>(
           stateName, schema, std::move(plan), /*append=*/false));
   return std::make_shared<velox::core::StateSourceNode>(
-      nextId(), std::move(stateName), std::move(schema), /*delta=*/false);
+      nextId(),
+      std::move(stateName),
+      namesOf(read.outputColumns()),
+      /*delta=*/false,
+      std::move(schema));
 }
 
 namespace {
@@ -3046,37 +3050,12 @@ velox::core::PlanNodePtr Emitter::emitFixedPoint(const FixedPoint& fixedPoint) {
 
 velox::core::PlanNodePtr Emitter::emitWorkingTable(
     const WorkingTable& workingTable) {
-  // A StateSourceNode outputs every state column. A state column the read does
-  // not present keeps its own name, and a Project drops it.
-  // TODO: Output only the presented columns once StateSourceNode can.
-  const auto& outputColumns = workingTable.outputColumns();
-  ColumnVector sourceColumns;
-  sourceColumns.reserve(workingTable.stateColumns().size());
-  for (ColumnCP stateColumn : workingTable.stateColumns()) {
-    const auto it =
-        std::ranges::find(workingTable.presentedColumns(), stateColumn);
-    sourceColumns.push_back(
-        it == workingTable.presentedColumns().end()
-            ? stateColumn
-            : outputColumns[it - workingTable.presentedColumns().begin()]);
-  }
-  const bool delta =
-      workingTable.readMode() == WorkingTableReadMode::kLatestDelta;
-  auto source = std::make_shared<velox::core::StateSourceNode>(
+  return std::make_shared<velox::core::StateSourceNode>(
       nextId(),
       std::string{workingTable.name()},
-      ExprEmitter::toRowType(sourceColumns),
-      delta);
-  if (sourceColumns == outputColumns) {
-    return source;
-  }
-  std::vector<std::string> outputNames;
-  outputNames.reserve(outputColumns.size());
-  for (ColumnCP column : outputColumns) {
-    outputNames.push_back(column->outputName());
-  }
-  return emitProjectOver(
-      std::move(source), toExprs(outputColumns), outputNames);
+      namesOf(workingTable.presentedColumns()),
+      workingTable.readMode() == WorkingTableReadMode::kLatestDelta,
+      ExprEmitter::toRowType(workingTable.outputColumns()));
 }
 
 namespace {
