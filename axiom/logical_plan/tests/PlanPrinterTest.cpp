@@ -168,10 +168,7 @@ TEST_F(PlanPrinterTest, values) {
           testing::Eq("")));
 
   // Empty variant vector - zero rows:
-  plan =
-      PlanBuilder()
-          .values(ROW({"a", "b"}, {BIGINT(), REAL()}), std::vector<Variant>{})
-          .build();
+  plan = PlanBuilder().emptyValues(ROW({"a", "b"}, {BIGINT(), REAL()})).build();
   lines = toLines(plan);
 
   EXPECT_THAT(
@@ -1289,13 +1286,11 @@ TEST_F(PlanPrinterTest, vectorSearch) {
   PlanBuilder::Context context;
   auto plan =
       PlanBuilder(context)
-          .values(
-              ROW({{"a", BIGINT()}, {"b", ARRAY(REAL())}, {"c", VARCHAR()}}),
-              std::vector<Variant>{})
+          .emptyValues(
+              ROW({{"a", BIGINT()}, {"b", ARRAY(REAL())}, {"c", VARCHAR()}}))
           .vectorSearch(
-              PlanBuilder(context).values(
-                  ROW({{"d", VARCHAR()}, {"e", ARRAY(REAL())}}),
-                  std::vector<Variant>{}),
+              PlanBuilder(context).emptyValues(
+                  ROW({{"d", VARCHAR()}, {"e", ARRAY(REAL())}})),
               "c = d",
               JoinType::kLeft,
               {.probeEmbedding = "b",
