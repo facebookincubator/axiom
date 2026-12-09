@@ -3051,7 +3051,8 @@ class Decorrelator : public NodeRewriter<> {
     JoinCondition::Split split = JoinCondition::splitEquiKeys(
         inputCorrelation,
         PlanObjectSet::fromObjects(inputColumns),
-        PlanObjectSet::fromObjects(cleanInput->outputColumns()));
+        PlanObjectSet::fromObjects(cleanInput->outputColumns()),
+        /*notDistinctFromKeys=*/false);
     if (!split.residual.empty()) {
       return std::nullopt;
     }
@@ -3179,7 +3180,8 @@ class Decorrelator : public NodeRewriter<> {
     JoinCondition::Split split = JoinCondition::splitEquiKeys(
         correlation,
         PlanObjectSet::fromObjects(inputColumns),
-        PlanObjectSet::fromObjects(base->outputColumns()));
+        PlanObjectSet::fromObjects(base->outputColumns()),
+        /*notDistinctFromKeys=*/false);
     if (!split.residual.empty()) {
       return std::nullopt;
     }
@@ -3414,7 +3416,8 @@ class Decorrelator : public NodeRewriter<> {
       JoinCondition::Split split = JoinCondition::splitEquiKeys(
           filter,
           PlanObjectSet::fromObjects(input->outputColumns()),
-          PlanObjectSet::fromObjects(markedBody->outputColumns()));
+          PlanObjectSet::fromObjects(markedBody->outputColumns()),
+          /*notDistinctFromKeys=*/false);
       ColumnVector joinSources = apply->sourceColumns();
       joinSources.back() = includeMarkerSource;
       return builder().make<Join>({
@@ -3461,7 +3464,8 @@ class Decorrelator : public NodeRewriter<> {
     JoinCondition::Split split = JoinCondition::splitEquiKeys(
         filter,
         PlanObjectSet::fromObjects(taggedInput->outputColumns()),
-        PlanObjectSet::fromObjects(markedBody->outputColumns()));
+        PlanObjectSet::fromObjects(markedBody->outputColumns()),
+        /*notDistinctFromKeys=*/false);
     NodeCP join = builder().make<Join>({
         taggedInput,
         markedBody,
@@ -3508,7 +3512,8 @@ class Decorrelator : public NodeRewriter<> {
     JoinCondition::Split split = JoinCondition::splitEquiKeys(
         filter,
         PlanObjectSet::fromObjects(input->outputColumns()),
-        PlanObjectSet::fromObjects(body->outputColumns()));
+        PlanObjectSet::fromObjects(body->outputColumns()),
+        /*notDistinctFromKeys=*/false);
     return builder().make<Join>({
         input,
         body,
@@ -4128,7 +4133,8 @@ class Decorrelator : public NodeRewriter<> {
     JoinCondition::Split split = JoinCondition::splitEquiKeys(
         filter,
         PlanObjectSet::fromObjects(input->outputColumns()),
-        PlanObjectSet::fromObjects(body->outputColumns()));
+        PlanObjectSet::fromObjects(body->outputColumns()),
+        /*notDistinctFromKeys=*/false);
     // Null-aware semantics apply only to the IN equality. Keep
     // correlation equi-conditions in the residual so they execute
     // under standard `=`.

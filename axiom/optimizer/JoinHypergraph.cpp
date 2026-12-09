@@ -80,8 +80,7 @@ std::optional<JoinHypergraph::CrossingEdges> JoinHypergraph::crossingEdges(
         edge.rightEligibility().isSubset(left);
     if (forward || reverse) {
       result.joinEdges.push_back({edgeIndex, forward});
-    } else if (
-        !edge.isUnnest() && edge.joinType() == velox::core::JoinType::kInner) {
+    } else if (edge.isPlainInner()) {
       result.filterEdges.push_back(edgeIndex);
     } else {
       return std::nullopt;
@@ -241,23 +240,24 @@ class EquivalenceClosure {
   folly::F14FastMap<T, T> parents_;
 };
 
-// Whether a join of `joinType` proves its equi-key columns hold equal values
-// on every row it emits, so downstream may substitute either for the other.
+// Whether `edge` proves its equi-key columns hold equal values on every row it
+// emits, so downstream may substitute either for the other.
 //
 // Only a join that emits matched rows alone proves it, since an unmatched or
-// null-padded row has unequal keys. Emitting one side is enough: the equal
-// column it does not emit is recovered by renaming above it.
-bool provesKeyEquality(velox::core::JoinType joinType) {
+// null-padded row has unequal keys, and only when NULL keys do not match. An
+// Unnest has no keys to prove. Emitting one side is enough: the equal column it
+// does not emit is recovered by renaming above it.
+bool provesKeyEquality(const JoinEdge& edge) {
   using velox::core::JoinType;
-  return joinType == JoinType::kInner ||
-      joinType == JoinType::kCountingLeftSemiFilter;
+  return !edge.isUnnest() && !edge.nullAsValue() &&
+      (edge.joinType() == JoinType::kInner ||
+       edge.joinType() == JoinType::kCountingLeftSemiFilter);
 }
 
 // Calls `visit` with the operands of each equality that holds on every row of
 // a subplan over `relations`: each of `equalities` whose relations it
-// contains, and the keys of each edge inside it whose join emits matched rows
-// only (an unmatched or null-padded row has unequal keys). With
-// `appliedEdges`, only those edges count.
+// contains, and the keys of each edge inside it that `provesKeyEquality`.
+// With `appliedEdges`, only those edges count.
 template <typename Visit>
 void forEachEquality(
     const std::vector<Equality>& equalities,
@@ -272,7 +272,7 @@ void forEachEquality(
   }
   for (size_t index = 0; index < edges.size(); ++index) {
     const JoinEdge& edge = edges[index];
-    if (edge.isUnnest() || !provesKeyEquality(edge.joinType()) ||
+    if (!provesKeyEquality(edge) ||
         !edge.totalEligibility().isSubset(relations) ||
         (appliedEdges != nullptr && !appliedEdges->contains(index))) {
       continue;
@@ -306,9 +306,10 @@ std::vector<size_t> JoinHypergraph::canonicalKeyEdges(
   for (size_t edgeIndex : edgeIndices) {
     const JoinEdge& edge = edges_[edgeIndex];
     VELOX_CHECK(
-        edge.joinType() == velox::core::JoinType::kInner && !edge.isUnnest(),
-        "Canonical key edge is not a plain inner join: {}",
-        edge.joinTypeName());
+        edge.isPlainInner(),
+        "Canonical key edge is not a plain inner join: {}, nullAsValue: {}",
+        edge.joinTypeName(),
+        edge.nullAsValue());
     bool redundant{!edge.leftKeys().empty()};
     for (size_t i = 0; i < edge.leftKeys().size(); ++i) {
       if (closure.find(edge.leftKeys()[i]) !=
@@ -344,7 +345,7 @@ folly::F14FastMap<ColumnCP, ColumnCP> JoinHypergraph::keyClasses() const {
     }
   };
   for (const auto& edge : edges_) {
-    if (edge.isUnnest() || edge.joinType() != velox::core::JoinType::kInner) {
+    if (!edge.isPlainInner()) {
       continue;
     }
     for (size_t i = 0; i < edge.leftKeys().size(); ++i) {
@@ -541,9 +542,10 @@ void JoinHypergraph::checkEdgesEnforced(
 
   for (size_t index = 0; index < edges_.size(); ++index) {
     const JoinEdge& edge = edges_[index];
-    if (edge.isUnnest() || !provesKeyEquality(edge.joinType())) {
-      // An Unnest produces the rows it expands, and an unmatched or
-      // null-padded row has unequal keys, so nothing stands in for these.
+    if (!provesKeyEquality(edge)) {
+      // An Unnest produces the rows it expands, an unmatched or null-padded
+      // row has unequal keys, and an equality drops the NULL keys that match,
+      // so nothing stands in for these.
       VELOX_CHECK(
           appliedEdges.contains(index),
           "Plan does not apply a join edge: {} {}",

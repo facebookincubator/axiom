@@ -177,6 +177,41 @@ TEST_P(JoinTest, expressionJoinKey) {
   AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(query), matcher);
 }
 
+// IS NOT DISTINCT FROM between the inputs, in ON or in WHERE, keys a hash join
+// on which NULL keys match. Next to an equality, the equality is the key and
+// IS NOT DISTINCT FROM is the join's filter.
+TEST_P(JoinTest, notDistinctFromKey) {
+  addTableWithStats("t", {"t_k", "t_x"}, 10'000);
+  addTableWithStats("u", {"u_k", "u_x"}, 200);
+
+  for (const auto* query : {
+           "SELECT count(*) FROM t JOIN u ON t_k IS NOT DISTINCT FROM u_k",
+           "SELECT count(*) FROM t, u WHERE t_k IS NOT DISTINCT FROM u_k",
+       }) {
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(query),
+        matchScan("t")
+            .hashJoinInner(
+                matchScan("u"), {.nullAsValue = true, .keys = {{"t_k = u_k"}}})
+            .singleAggregation({}, {"count(*)"})
+            .build());
+  }
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT count(*) FROM t "
+          "JOIN u ON t_k = u_k AND t_x IS NOT DISTINCT FROM u_x"),
+      matchScan("t")
+          .hashJoinInner(
+              matchScan("u"),
+              {.nullAsValue = false,
+               .keys = {{"t_k = u_k"}},
+               .filter = "not(distinct_from(t_x, u_x))"})
+          .singleAggregation({}, {"count(*)"})
+          .build());
+}
+
 // Semi and anti joins emit only requested columns from the preserved input.
 TEST_P(JoinTest, semiAntiJoinOutput) {
   addTableWithStats("t", {"t_k", "value"}, 10'000);
