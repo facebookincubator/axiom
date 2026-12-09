@@ -875,6 +875,7 @@ class RelationPlanner : public AstVisitor {
                          const std::function<void()>& translate) {
       auto relationsGuard = scopedRelations();
       auto builderGuard = scopedBuilder(newBuilder());
+      auto namesGuard = scopedResetLastNames();
       processTable(table.location(), *table.table());
       translate();
       return *builder_;

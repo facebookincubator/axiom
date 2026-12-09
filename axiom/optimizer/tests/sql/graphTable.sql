@@ -62,6 +62,15 @@ SELECT * FROM GRAPH_TABLE (g
   MATCH (b IS Person) <-[IS Knows]- (a IS Person)
   COLUMNS (a.name AS a, b.name AS b))
 ----
+-- Predicates may call lambdas, which read their own parameters as well as the
+-- patterns' properties: people with an ID above 1 that is 2 or 3.
+-- duckdb: VALUES ('Bob'), ('Carol')
+WITH ${graph}
+SELECT * FROM GRAPH_TABLE (g
+  MATCH (a IS Person WHERE any_match(ARRAY[a.id], v -> v > 1))
+  WHERE any_match(ARRAY[2, 3], v -> v = a.id)
+  COLUMNS (a.name AS a))
+----
 -- Whom people other than Alice have known since after 2010, among people
 -- with a larger ID: a vertex predicate, an edge predicate, and a condition
 -- across elements.
