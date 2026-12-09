@@ -34,6 +34,9 @@ class JoinCondition {
     ExprVector leftKeys;
     ExprVector rightKeys;
     ExprVector residual;
+    /// True when the keys come from `NOT (a IS DISTINCT FROM b)` conjuncts, so
+    /// NULL keys match each other.
+    bool nullAsValue{false};
   };
 
   /// Walks `conjuncts` (typically the flattened AND-conjuncts of a join
@@ -43,10 +46,16 @@ class JoinCondition {
   /// `(leftKey, rightKey)` pair. Anything not matching that pattern stays in
   /// `residual`, as does a nondeterministic equality: a key is evaluated once
   /// per row of its own input, a condition once per candidate pair.
+  ///
+  /// With 'notDistinctFromKeys', a `NOT (lhs IS DISTINCT FROM rhs)` conjunct
+  /// that pairs the inputs the same way is a key too, with 'nullAsValue' set.
+  /// `nullAsValue` applies to every key of a join, so such conjuncts are keys
+  /// only when no equality is; otherwise they stay in `residual`.
   static Split splitEquiKeys(
       const ExprVector& conjuncts,
       const PlanObjectSet& leftColumns,
-      const PlanObjectSet& rightColumns);
+      const PlanObjectSet& rightColumns,
+      bool notDistinctFromKeys);
 };
 
 } // namespace facebook::axiom::optimizer

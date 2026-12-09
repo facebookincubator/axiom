@@ -1346,6 +1346,7 @@ class HashJoinMatcher : public PlanMatcherImpl<HashJoinNode> {
       : PlanMatcherImpl<HashJoinNode>({left, right}),
         joinType_{joinType},
         nullAware_{details.nullAware},
+        nullAsValue_{details.nullAsValue},
         keys_{details.keys},
         filter_{details.filter},
         outputColumnNames_{details.outputColumnNames} {}
@@ -1364,6 +1365,9 @@ class HashJoinMatcher : public PlanMatcherImpl<HashJoinNode> {
 
     if (nullAware_.has_value()) {
       EXPECT_EQ(plan.isNullAware(), nullAware_.value());
+    }
+    if (nullAsValue_.has_value()) {
+      EXPECT_EQ(plan.isNullAsValue(), nullAsValue_.value());
     }
 
     AXIOM_TEST_RETURN_IF_FAILURE
@@ -1433,6 +1437,7 @@ class HashJoinMatcher : public PlanMatcherImpl<HashJoinNode> {
  private:
   const std::optional<JoinType> joinType_;
   const std::optional<bool> nullAware_;
+  const std::optional<bool> nullAsValue_;
   const std::optional<std::vector<std::string>> keys_;
   const std::optional<std::string> filter_;
   const std::optional<std::vector<std::string>> outputColumnNames_;
