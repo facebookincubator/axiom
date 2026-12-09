@@ -34,6 +34,16 @@ SELECT t1.a FROM t t1 LEFT JOIN t t2 ON t1.a = t2.a AND 1 = 2 WHERE t2.b IS NULL
 -- count 0
 SELECT t1.a FROM t t1 LEFT JOIN t t2 ON t1.a = t2.a AND 1 = 2 WHERE t2.b > 5
 ----
+-- A join condition that reads no columns stays on the join it is written on.
+-- The condition fails when evaluated, and no row reaches it: the inner join's
+-- keys never match. The LEFT JOIN keeps every row of its preserved side.
+SELECT count(*)
+FROM t_huge h JOIN t ON h.k = t.a
+LEFT JOIN (
+  t u
+  JOIN t v ON u.a = v.a + 10 AND 1 / 0 = 1
+) ON t.a = u.a
+----
 -- A filter between two joins, kept out of both inputs by the outer join's
 -- null padding, still lets the joins be reordered. Only a = 3 finds a match
 -- above 140, so the surviving rows are the null-padded ones: pushing the

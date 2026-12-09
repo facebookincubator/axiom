@@ -139,8 +139,17 @@ void JoinHypergraph::checkConsistency() const {
   });
 }
 
+// static
+bool JoinHypergraph::canPlace(ExprCP conjunct) {
+  return !conjunct->columns().empty() && !conjunct->containsNonDeterministic();
+}
+
 void JoinHypergraph::addFilterConjunct(FilterConjunct conjunct) {
   VELOX_CHECK_NOT_NULL(conjunct.expr);
+  VELOX_CHECK(
+      canPlace(conjunct.expr),
+      "Filter conjunct must read a column and be deterministic: {}",
+      conjunct.expr->toString());
   VELOX_CHECK(
       conjunct.relations.isSubset(relationIds_),
       "Filter conjunct references unknown relations");

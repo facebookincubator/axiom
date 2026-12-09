@@ -639,11 +639,11 @@ TEST_P(PlanTest, filterToJoinEdge) {
     auto matcher =
         matchHiveScan("nation", {})
             .aliases({"n_regionkey"})
-            .project({"n_regionkey", "n_regionkey + 1 as nk"})
+            .project({"n_regionkey + 1 as nk", "n_regionkey"})
             .hashJoinInner(
                 matchHiveScan("region", {})
                     .aliases({"r_regionkey"})
-                    .project({"r_regionkey", "r_regionkey + 1 as rk"}),
+                    .project({"r_regionkey + 1 as rk", "r_regionkey"}),
                 {.keys = {{"nk = rk"}},
                  .filter =
                      "rand() < cast(n_regionkey + r_regionkey as double) + 4.0",

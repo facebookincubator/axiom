@@ -38,6 +38,7 @@
 #include "axiom/optimizer/HypergraphBuilder.h"
 #include "axiom/optimizer/JoinCluster.h"
 #include "axiom/optimizer/JoinFanout.h"
+#include "axiom/optimizer/JoinHypergraph.h"
 #include "axiom/optimizer/JoinInputRewriter.h"
 #include "axiom/optimizer/JoinPartitioning.h"
 #include "axiom/optimizer/JoinTreeEmitter.h"
@@ -69,13 +70,30 @@ void checkCountingSemiJoinExchangeable(const Join* join) {
       join->right()->toString());
 }
 
+bool isDeterministic(const ExprVector& exprs) {
+  return std::ranges::none_of(
+      exprs, [](ExprCP expr) { return expr->containsNonDeterministic(); });
+}
+
+bool canPlaceAll(const ExprVector& conjuncts) {
+  return std::ranges::all_of(conjuncts, JoinHypergraph::canPlace);
+}
+
 // Reorder limit: inner / LEFT / RIGHT / FULL equi-joins,
 // plus filtering semijoin (kLeftSemiFilter), antijoin (kAnti),
 // mark-preserving semijoin (kLeftSemiProject), and counting semijoin
-// (kCountingLeftSemiFilter).
+// (kCountingLeftSemiFilter). A non-deterministic filter must run on the rows
+// of the join it is written on, so it keeps the join out. So does an inner
+// join filter that the graph cannot place, since it becomes graph conjuncts.
 bool isClusterable(const Join* join) {
   using velox::core::JoinType;
   if (join->leftKeys().empty()) {
+    return false;
+  }
+  if (!isDeterministic(join->filter())) {
+    return false;
+  }
+  if (join->isInner() && !canPlaceAll(join->filter())) {
     return false;
   }
   const auto kind = join->joinType();
@@ -354,11 +372,6 @@ DistinctExpansion expandDistinct(
   return {currentInput, std::move(newAggregates)};
 }
 
-bool isDeterministic(const ExprVector& exprs) {
-  return std::ranges::none_of(
-      exprs, [](ExprCP expr) { return expr->containsNonDeterministic(); });
-}
-
 // Walks a cluster's subtree, taking each node into the cluster or ending the
 // branch with it as a leaf. `preserved` is false once the walk has entered an
 // input a join above does not preserve, where a node that decides which rows
@@ -438,12 +451,12 @@ class ClusterCollector {
 
   bool collectFilter(FilterCP filter, bool preserved, bool unnestMovable) {
     // A Filter emits its input's columns, so descending through it leaves the
-    // relations unchanged. Three things keep it a leaf: a non-deterministic
-    // predicate must run where it was written; a Filter inside an input the
+    // relations unchanged. Three things keep it a leaf: a predicate the graph
+    // cannot place must run where it was written; a Filter inside an input the
     // join above does not preserve decides which rows that join sees, so it
     // cannot move above the join; a Filter separating no joins is already
     // where pushdown put it.
-    if (!isDeterministic(filter->predicates()) || !preserved ||
+    if (!canPlaceAll(filter->predicates()) || !preserved ||
         !separatesJoins(filter->input(), dissolveCrossJoins_, opaqueJoins_)) {
       return false;
     }
@@ -534,15 +547,11 @@ folly::F14FastSet<const Join*> markProducers(
 }
 
 // True when the cluster takes in 'predicates', those of the Filter directly
-// above its root. Each must be deterministic and read a column: the joins place
-// a conjunct by the relations it reads. None may read the mark of a semi
-// project in the cluster, which would make that join opaque, or a column of an
-// Unnest the cluster places above its joins.
+// above its root. The graph must be able to place each. None may read the mark
+// of a semi project in the cluster, which would make that join opaque, or a
+// column of an Unnest the cluster places above its joins.
 bool absorbs(const JoinCluster& cluster, const ExprVector& predicates) {
-  if (!isDeterministic(predicates) ||
-      std::ranges::any_of(predicates, [](ExprCP predicate) {
-        return predicate->columns().empty();
-      })) {
+  if (!canPlaceAll(predicates)) {
     return false;
   }
   const PlanObjectSet columns = PlanObjectSet::columnsOf(predicates);

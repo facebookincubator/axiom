@@ -151,8 +151,15 @@ class JoinHypergraph {
   /// does not hold on the padded rows.
   void checkEdgesEnforced(const folly::F14FastSet<size_t>& appliedEdges) const;
 
-  /// Appends a filter conjunct. `conjunct.relations` must be
-  /// a subset of the relations already in `relations()`.
+  /// True when the conjunct reads a column and is deterministic. The emitter
+  /// applies a conjunct at the first join that covers the relations whose
+  /// columns it reads, which gives the result of applying it where it was
+  /// written only for such a conjunct.
+  static bool canPlace(ExprCP conjunct);
+
+  /// Appends a filter conjunct. `conjunct.expr` must satisfy canPlace(), and
+  /// `conjunct.relations` must be a subset of the relations already in
+  /// `relations()`.
   void addFilterConjunct(FilterConjunct conjunct);
 
   const std::vector<FilterConjunct>& filterConjuncts() const {

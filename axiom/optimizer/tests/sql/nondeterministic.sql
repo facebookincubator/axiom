@@ -100,6 +100,17 @@ SELECT s[1] AS x, s[1] AS y FROM (SELECT sequence(1, 5) AS s FROM t)
 -- self-join count, which makes the query comparable despite `random()`.
 SELECT count(*) FROM t t1 JOIN t t2 ON t1.a = t2.a WHERE t1.a > -1 * random()
 ----
+-- A non-deterministic join condition that reads no columns filters only the
+-- join it is written on. The inner join is the null-supplying side of a LEFT
+-- JOIN whose keys match each preserved row at most once, so the LEFT JOIN
+-- returns each of the 15 rows of t exactly once.
+SELECT count(*)
+FROM t JOIN (VALUES (1), (2), (3)) w(x) ON a = x
+LEFT JOIN (
+  (VALUES (1), (2), (3)) u(y)
+  JOIN (VALUES (1), (2), (3)) v(z) ON y = z AND random() < 0.5
+) ON a = y
+----
 -- A simple CASE evaluates its operand once per row: random(3) is 0, 1 or 2, so
 -- a CASE that lists all three values never returns NULL.
 -- count 0
