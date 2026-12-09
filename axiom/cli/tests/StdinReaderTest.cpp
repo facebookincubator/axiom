@@ -135,7 +135,30 @@ TEST_F(StdinReaderTest, multiLineBlockComment) {
 
 TEST_F(StdinReaderTest, lineComment) {
   // Semicolon inside a line comment should not split.
-  testSingleCommand("SELECT 1 -- comment;\n;\n", "SELECT 1 -- comment;\n");
+  testSingleCommand("SELECT 1 -- comment;\n;\n", "SELECT 1 -- comment;");
+}
+
+TEST_F(StdinReaderTest, commentMarkersInQuotes) {
+  // A comment marker inside a string or an identifier does not hide the ';'.
+  testMultiCommand(
+      "SELECT 'a--b' AS s;\nSELECT 2;\n", {"SELECT 'a--b' AS s", "SELECT 2"});
+  testMultiCommand(
+      "SELECT 'c/*d' AS s;\nSELECT 3;\n", {"SELECT 'c/*d' AS s", "SELECT 3"});
+  testMultiCommand(
+      "SELECT 1 AS \"x--y\";\nSELECT 4;\n",
+      {"SELECT 1 AS \"x--y\"", "SELECT 4"});
+}
+
+TEST_F(StdinReaderTest, emptyStatement) {
+  // A ';' with nothing before it but comments ends an empty command.
+  auto initialSize = getHistory().size();
+  testMultiCommand(";\nSELECT 1;\n", {"", "SELECT 1"});
+  testMultiCommand("/* x */;\nSELECT 2;\n", {"", "SELECT 2"});
+
+  auto history = getHistory();
+  ASSERT_EQ(history.size(), initialSize + 2);
+  EXPECT_EQ(history[history.size() - 2], "SELECT 1;");
+  EXPECT_EQ(history[history.size() - 1], "SELECT 2;");
 }
 
 TEST_F(StdinReaderTest, history) {

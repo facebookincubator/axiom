@@ -2178,7 +2178,7 @@ computeOffset(std::string_view sql, size_t statementOffset, size_t errorLine) {
 std::vector<SqlStatementPtr> PrestoParser::parseMultiple(
     std::string_view sql,
     bool enableTracing) {
-  auto statements = splitStatements(sql);
+  const auto statements = splitStatements(sql).all();
   std::vector<SqlStatementPtr> results;
   results.reserve(statements.size());
 
@@ -2195,9 +2195,16 @@ std::vector<SqlStatementPtr> PrestoParser::parseMultiple(
   return results;
 }
 
-std::vector<std::string_view> PrestoParser::splitStatements(
-    std::string_view sql) {
-  std::vector<std::string_view> statements;
+std::vector<std::string_view> PrestoParser::Statements::all() const {
+  std::vector<std::string_view> result = terminated;
+  if (!unterminated.empty()) {
+    result.push_back(unterminated);
+  }
+  return result;
+}
+
+PrestoParser::Statements PrestoParser::splitStatements(std::string_view sql) {
+  Statements statements;
 
   auto trim = [](std::string_view text) {
     while (!text.empty() &&
@@ -2211,13 +2218,9 @@ std::vector<std::string_view> PrestoParser::splitStatements(
     return text;
   };
 
+  // An unterminated quote or block comment counts as content, so the parser
+  // reports it.
   bool hasContent{false};
-  auto emit = [&](size_t begin, size_t end) {
-    if (hasContent) {
-      statements.push_back(trim(sql.substr(begin, end - begin)));
-    }
-    hasContent = false;
-  };
 
   // UTF-8 continuation bytes are >= 0x80 and cannot collide with the
   // ASCII delimiters tracked here.
@@ -2249,8 +2252,7 @@ std::vector<std::string_view> PrestoParser::splitStatements(
         ++i;
       }
     } else if (byte == '/' && i + 1 < sql.size() && sql[i + 1] == '*') {
-      // Block comment (non-nested, per ANSI SQL). An unterminated one is left
-      // for the parser to report.
+      // Block comment (non-nested, per ANSI SQL).
       i += 2;
       while (i + 1 < sql.size() && !(sql[i] == '*' && sql[i + 1] == '/')) {
         ++i;
@@ -2260,7 +2262,11 @@ std::vector<std::string_view> PrestoParser::splitStatements(
       }
       i = std::min(i + 2, sql.size());
     } else if (byte == ';') {
-      emit(statementStart, i);
+      if (hasContent) {
+        statements.terminated.push_back(
+            trim(sql.substr(statementStart, i - statementStart)));
+      }
+      hasContent = false;
       statementStart = i + 1;
       ++i;
     } else {
@@ -2270,7 +2276,9 @@ std::vector<std::string_view> PrestoParser::splitStatements(
       ++i;
     }
   }
-  emit(statementStart, sql.size());
+  if (hasContent) {
+    statements.unterminated = trim(sql.substr(statementStart));
+  }
 
   return statements;
 }

@@ -20,11 +20,12 @@
 
 namespace axiom::cli {
 
-/// Reads a multi-line command from stdin until encountering ';' with linenoise.
+/// Reads a multi-line command from stdin with linenoise, until the lines read
+/// hold no unterminated statement (see `PrestoParser::splitStatements`).
 /// @param prompt The prompt to display.
 /// @param atEnd Output parameter set to true if EOF is reached.
-/// @return Command text with leading/trailing whitespace and trailing ';'
-/// removed.
+/// @return Command text with leading whitespace removed, up to the end of its
+/// last statement, without the ';'. Empty when the lines hold no statement.
 std::string readCommand(const std::string& prompt, bool& atEnd);
 
 } // namespace axiom::cli
