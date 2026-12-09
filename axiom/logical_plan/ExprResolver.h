@@ -133,27 +133,34 @@ class ExprResolver {
   /// @param hook Optional rewrite hook for special functions.
   /// @param planNodeIdGenerator Plan node ID generator for subquery
   /// expressions.
-  /// @param sqlFunctionResolver Optional resolver for SQL-invoked functions
-  /// inlined from connectors. Requires a non-null 'coercer', since inlining
-  /// coerces the arguments and body to their declared types.
   /// @param failFunction The dialect's function that raises an error with a
   /// VARCHAR message and returns UNKNOWN. An expression whose evaluation fails
   /// becomes a cast of a call to it, with the error's message, to the
   /// expression's type. Empty to leave such an expression unfolded.
+  /// @param standardFunctionNames The dialect's names for StandardFunctions.
+  /// See PlanBuilder::Context::standardFunctionNames. Nullptr when the dialect
+  /// names none.
+  /// @param sqlFunctionResolver Optional resolver for SQL-invoked functions
+  /// inlined from connectors. Requires a non-null 'coercer', since inlining
+  /// coerces the arguments and body to their declared types.
   ExprResolver(
       ConstantEvaluator constantEvaluator,
       const velox::TypeCoercer* coercer,
-      FunctionRewriteHook hook = nullptr,
-      std::shared_ptr<velox::core::PlanNodeIdGenerator> planNodeIdGenerator =
-          nullptr,
-      SqlFunctionResolver sqlFunctionResolver = nullptr,
-      std::string failFunction = {})
+      FunctionRewriteHook hook,
+      std::shared_ptr<velox::core::PlanNodeIdGenerator> planNodeIdGenerator,
+      std::string failFunction,
+      const StandardFunctionNames* standardFunctionNames,
+      SqlFunctionResolver sqlFunctionResolver)
       : constantEvaluator_{std::move(constantEvaluator)},
         coercer_{coercer},
         hook_(std::move(hook)),
         planNodeIdGenerator_{std::move(planNodeIdGenerator)},
-        sqlFunctionResolver_{std::move(sqlFunctionResolver)},
-        failFunction_{std::move(failFunction)} {}
+        failFunction_{std::move(failFunction)},
+        standardFunctionNames_{standardFunctionNames},
+        sqlFunctionResolver_{std::move(sqlFunctionResolver)} {}
+
+  /// Returns the dialect's name for 'function'. Fails if the dialect has none.
+  const std::string& standardFunctionName(StandardFunction function) const;
 
   /// Resolves an untyped scalar expression into a typed expression. Handles
   /// column references, function calls, casts, literals, lambdas, and
@@ -300,13 +307,23 @@ class ExprResolver {
       const velox::core::IExpr& expr,
       const InputNameResolver& inputNameResolver) const;
 
+  // Returns the dialect's name for 'function', or nullptr if it has none.
+  const std::string* findStandardFunctionName(StandardFunction function) const;
+
+  // Returns a call of the dialect's function that 'call' stands for. AND and
+  // OR are special forms, named the same in every dialect.
+  velox::core::ExprPtr toDialectCall(
+      const velox::core::StandardCallExpr& call) const;
+
   ConstantEvaluator constantEvaluator_;
   // Nullable: nullptr means implicit coercions are disabled.
   const velox::TypeCoercer* coercer_;
   FunctionRewriteHook hook_;
   std::shared_ptr<velox::core::PlanNodeIdGenerator> planNodeIdGenerator_;
-  SqlFunctionResolver sqlFunctionResolver_;
   std::string failFunction_;
+  // Nullable. Not owned.
+  const StandardFunctionNames* standardFunctionNames_;
+  SqlFunctionResolver sqlFunctionResolver_;
 
   // Names of SQL-invoked functions currently being inlined on the active
   // resolveScalarTypes recursion, used to reject recursive definitions. This

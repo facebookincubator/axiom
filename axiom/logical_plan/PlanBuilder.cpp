@@ -1672,9 +1672,8 @@ PlanBuilder& PlanBuilder::joinUsing(
     usingColumns.push_back({column, leftId.value(), rightId.value()});
   }
 
-  VELOX_CHECK(
-      !context_.equalityFunction.empty(),
-      "joinUsing requires the context's equality function");
+  const std::string& equalityFunction =
+      resolver_.standardFunctionName(StandardFunction::kEqual);
 
   // Build equi-join condition.
   auto leftType = node_->outputType();
@@ -1693,7 +1692,7 @@ PlanBuilder& PlanBuilder::joinUsing(
 
     eqExprs.push_back(
         std::make_shared<CallExpr>(
-            velox::BOOLEAN(), context_.equalityFunction, leftRef, rightRef));
+            velox::BOOLEAN(), equalityFunction, leftRef, rightRef));
   }
 
   ExprPtr condition;

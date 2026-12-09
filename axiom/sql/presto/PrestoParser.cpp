@@ -15,6 +15,7 @@
  */
 
 #include "axiom/sql/presto/PrestoParser.h"
+#include "axiom/sql/presto/PrestoStandardFunctions.h"
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <folly/ScopeGuard.h>
@@ -182,7 +183,7 @@ class RelationPlanner : public AstVisitor {
     ctx.identifierCanonicalizer = &canonicalizeName;
     ctx.connectorContext = session->context();
     ctx.columnsById = true;
-    ctx.equalityFunction = "eq";
+    ctx.standardFunctionNames = &PrestoStandardFunctions::names();
     ctx.failFunction = "fail";
     ctx.tableFunctions = session->tableFunctions();
     ctx.sqlFunctionResolver =

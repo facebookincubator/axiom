@@ -238,7 +238,8 @@ SparkToAxiom::SparkToAxiom(
           &velox::functions::sparksql::typeCoercer(ansiEnabled)} {
   builderContext_.tableFunctions = std::move(tableFunctions);
   builderContext_.columnsById = true;
-  builderContext_.equalityFunction = sql::spark::SparkFunctions::equality();
+  builderContext_.standardFunctionNames =
+      &sql::spark::SparkFunctions::standardFunctionNames();
   builderContext_.connectorContext = std::make_shared<
       facebook::axiom::connector::ConnectorContext>(
       /*queryId=*/"collagen",

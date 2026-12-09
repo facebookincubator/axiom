@@ -21,6 +21,7 @@
 #include "axiom/connectors/tests/TestConnectorContext.h"
 #include "axiom/functions/prestosql/PrestoFunctions.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
+#include "axiom/sql/presto/PrestoStandardFunctions.h"
 #include "axiom/sql/presto/tests/ExprMatcher.h"
 #include "axiom/sql/presto/tests/LogicalPlanMatcher.h"
 #include "velox/common/base/tests/GTestUtils.h"
@@ -44,6 +45,8 @@ class PlanBuilderTest : public testing::Test {
     functions::prestosql::PrestoFunctions::registerVeloxFunctions();
 
     context_.connectorContext = connector::makeTestContext(kConnectorId);
+    context_.standardFunctionNames =
+        &::axiom::sql::presto::PrestoStandardFunctions::names();
     connector_ = std::make_shared<connector::TestConnector>(kConnectorId);
     velox::connector::ConnectorRegistry::global().insert(
         kConnectorId, connector_);
@@ -176,6 +179,63 @@ TEST_F(PlanBuilderTest, constantFolding) {
   // TRY_CAST folds to NULL even with a fail function.
   expectConstant(
       "try_cast('a' as integer)", Variant::null(TypeKind::INTEGER), INTEGER());
+}
+
+TEST_F(PlanBuilderTest, standardFunctions) {
+  PlanBuilder::Context context;
+  const auto values = [&]() {
+    return PlanBuilder(context).values(
+        ROW({"a", "b"}, BIGINT()), {Variant::row({int64_t{1}, int64_t{2}})});
+  };
+
+  const auto expectResolvesTo = [&](const ExprApi& expr,
+                                    const std::string& sql) {
+    SCOPED_TRACE(sql);
+    const auto plan = values().project({expr, DuckSql(sql)}).build();
+    const auto* project = plan->as<ProjectNode>();
+    EXPECT_EQ(
+        project->expressionAt(0)->toString(),
+        project->expressionAt(1)->toString());
+  };
+
+  VELOX_ASSERT_THROW(
+      values().project({Col("a") + Col("b")}),
+      "Dialect has no name for standard function: plus");
+
+  context.standardFunctionNames =
+      &::axiom::sql::presto::PrestoStandardFunctions::names();
+
+  expectResolvesTo(Col("a") + Col("b"), "plus(a, b)");
+  expectResolvesTo(Col("a") - Col("b"), "minus(a, b)");
+  expectResolvesTo(Col("a") * Col("b"), "multiply(a, b)");
+  expectResolvesTo(Col("a") / Col("b"), "divide(a, b)");
+  expectResolvesTo(Col("a") % Col("b"), "mod(a, b)");
+  expectResolvesTo(Col("a") == Col("b"), "eq(a, b)");
+  expectResolvesTo(Col("a") != Col("b"), "neq(a, b)");
+  expectResolvesTo(Col("a") < Col("b"), "lt(a, b)");
+  expectResolvesTo(Col("a") <= Col("b"), "lte(a, b)");
+  expectResolvesTo(Col("a") > Col("b"), "gt(a, b)");
+  expectResolvesTo(Col("a") >= Col("b"), "gte(a, b)");
+  expectResolvesTo(
+      (Col("a") < Col("b")) && (Col("b") < Col("a")), "lt(a, b) AND lt(b, a)");
+  expectResolvesTo(
+      (Col("a") < Col("b")) || (Col("b") < Col("a")), "lt(a, b) OR lt(b, a)");
+  expectResolvesTo(Col("a").isNull(), "is_null(a)");
+  expectResolvesTo(Col("a").isNotNull(), "not(is_null(a))");
+
+  // A dialect without a not-equal function compares with NOT of equal, and
+  // the alias names the result.
+  auto withoutNotEqual = ::axiom::sql::presto::PrestoStandardFunctions::names();
+  withoutNotEqual.erase(StandardFunction::kNotEqual);
+  context.standardFunctionNames = &withoutNotEqual;
+  expectResolvesTo(Col("a") != Col("b"), "not(eq(a, b))");
+  EXPECT_EQ(
+      values()
+          .project({(Col("a") != Col("b")).as("c")})
+          .build()
+          ->outputType()
+          ->nameOf(0),
+      "c");
 }
 
 TEST_F(PlanBuilderTest, projectWithHiddenColumns) {
@@ -748,7 +808,8 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
                          const velox::RowTypePtr& leftType,
                          const velox::RowTypePtr& rightType,
                          bool enableCoercions = true) {
-    context.equalityFunction = "eq";
+    context.standardFunctionNames =
+        &::axiom::sql::presto::PrestoStandardFunctions::names();
     if (enableCoercions) {
       context.coercer = &velox::TypeCoercer::defaults();
     }
@@ -1229,6 +1290,8 @@ TEST_F(PlanBuilderTest, conjunctTypeCoercion) {
 
 TEST_F(PlanBuilderTest, fixedPoint) {
   PlanBuilder::Context context;
+  context.standardFunctionNames =
+      &::axiom::sql::presto::PrestoStandardFunctions::names();
   auto anchor = PlanBuilder(context).values(
       ROW("n", BIGINT()), std::vector<Variant>{Variant::row({1LL})});
 
