@@ -210,8 +210,9 @@ would-I-say-this-aloud test to each):
   - One field: `ROW("a", BIGINT())`, not `ROW({"a"}, {BIGINT()})`.
   - Fields sharing a type: `ROW({"a", "b"}, BIGINT())`, not
     `ROW({"a", "b"}, {BIGINT(), BIGINT()})`.
-  - Mixed types keep the two-vector form: `ROW({"a", "b"}, {BIGINT(),
-    VARCHAR()})`.
+  - Mixed types: `ROW({{"a", BIGINT()}, {"b", VARCHAR()}})`, not
+    `ROW({"a", "b"}, {BIGINT(), VARCHAR()})`, which leaves the reader pairing
+    up two lists by position.
 
 ### Enums
 
