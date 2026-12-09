@@ -378,10 +378,16 @@ void PrestoSqlQueryRunner::initialize(
   for (const auto& [name, _] : prestoQueryConfig) {
     fixedProperties.insert(name);
   }
+  // Defaults, not overrides, so that RESET SESSION restores them.
+  auto executionDefaults = prestoQueryConfig;
+  executionDefaults[velox::core::QueryConfig::kSessionTimezone] =
+      getLocalTimezone();
+  executionDefaults[velox::core::QueryConfig::kAdjustTimestampToTimezone] =
+      "true";
   configRegistry_->add(
       kExecutionPrefix,
       std::make_shared<velox::core::QueryConfigProvider>(
-          prestoQueryConfig, std::move(fixedProperties)));
+          std::move(executionDefaults), std::move(fixedProperties)));
   configRegistry_->add(
       velox::functions::prestosql::PrestoQueryConfig::kPrefix,
       std::make_shared<
@@ -392,14 +398,6 @@ void PrestoSqlQueryRunner::initialize(
 
   sessionConfig_ =
       std::make_shared<facebook::axiom::SessionConfig>(configRegistry_);
-  sessionConfig_->set(
-      kExecutionPrefix,
-      velox::core::QueryConfig::kSessionTimezone,
-      getLocalTimezone());
-  sessionConfig_->set(
-      kExecutionPrefix,
-      velox::core::QueryConfig::kAdjustTimestampToTimezone,
-      "true");
   sessionConfig_->set(
       velox::functions::prestosql::PrestoQueryConfig::kPrefix,
       velox::functions::prestosql::PrestoQueryConfig::kArrayAggIgnoreNulls,
