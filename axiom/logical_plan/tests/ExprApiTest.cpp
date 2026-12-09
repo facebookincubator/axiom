@@ -80,9 +80,10 @@ TEST_F(ExprApiTest, standardFunctionEquality) {
   EXPECT_FALSE(*lessThan == *lessThan->withAlias("c"));
 
   // A plain call of a function named like the standard function is a
-  // different expression.
+  // different expression, compared either way.
   const auto plainCall = Call("less_than", Col("a"), Col("b")).expr();
   EXPECT_FALSE(*lessThan == *plainCall);
+  EXPECT_FALSE(*plainCall == *lessThan);
 
   const auto aliased = lessThan->withAlias("c");
   EXPECT_EQ(aliased->alias(), "c");
