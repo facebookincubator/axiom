@@ -749,11 +749,8 @@ TypePtr parseType(const TypeSignaturePtr& type) {
   auto veloxType = tryResolveBuiltinType(
       type,
       [](const TypeSignaturePtr& nestedType) { return parseType(nestedType); });
-  AXIOM_PRESTO_SEMANTIC_CHECK(
-      veloxType != nullptr,
-      type->location(),
-      type->baseName(),
-      "Cannot resolve type");
+  AXIOM_PRESTO_SEMANTIC_CHECK_NOT_NULL(
+      veloxType, type->location(), type->baseName(), "Cannot resolve type");
   return veloxType;
 }
 
@@ -766,11 +763,8 @@ TypePtr ExpressionPlanner::resolveType(const TypeSignaturePtr& type) {
     veloxType = tryConnectorBasedTypeResolution(
         *session_, type->baseName(), typeCache_);
   }
-  AXIOM_PRESTO_SEMANTIC_CHECK(
-      veloxType != nullptr,
-      type->location(),
-      type->baseName(),
-      "Cannot resolve type");
+  AXIOM_PRESTO_SEMANTIC_CHECK_NOT_NULL(
+      veloxType, type->location(), type->baseName(), "Cannot resolve type");
   return veloxType;
 }
 

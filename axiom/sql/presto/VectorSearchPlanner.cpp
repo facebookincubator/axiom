@@ -165,8 +165,8 @@ lp::PlanBuilder VectorSearchPlanner::plan(
       "hints"};
   folly::F14FastMap<std::string, const TableFunctionArgument*> arguments;
   for (const auto& argument : call.arguments()) {
-    AXIOM_PRESTO_SEMANTIC_CHECK(
-        argument->name() != nullptr,
+    AXIOM_PRESTO_SEMANTIC_CHECK_NOT_NULL(
+        argument->name(),
         argument->location(),
         "vector_search",
         "vector_search arguments must be named");
@@ -192,8 +192,8 @@ lp::PlanBuilder VectorSearchPlanner::plan(
   };
   const auto require = [&](const std::string& name) {
     const auto* argument = find(name);
-    AXIOM_PRESTO_SEMANTIC_CHECK(
-        argument != nullptr,
+    AXIOM_PRESTO_SEMANTIC_CHECK_NOT_NULL(
+        argument,
         call.location(),
         "vector_search",
         "Missing vector_search argument: {}",
@@ -231,8 +231,8 @@ lp::PlanBuilder VectorSearchPlanner::plan(
                          const std::string& name,
                          const TableFunctionArgument& embeddings,
                          std::string_view column) {
-    AXIOM_PRESTO_SEMANTIC_CHECK(
-        argument.table() != nullptr,
+    AXIOM_PRESTO_SEMANTIC_CHECK_NOT_NULL(
+        argument.table(),
         argument.location(),
         name,
         "vector_search argument must be a table: {}",
@@ -255,8 +255,8 @@ lp::PlanBuilder VectorSearchPlanner::plan(
       "vector_search",
       "vector_search takes one of queries and query");
   if (queryArgument != nullptr) {
-    AXIOM_PRESTO_SEMANTIC_CHECK(
-        queryArgument->expression() != nullptr,
+    AXIOM_PRESTO_SEMANTIC_CHECK_NOT_NULL(
+        queryArgument->expression(),
         queryArgument->location(),
         "query",
         "vector_search argument query must be an expression");
@@ -291,8 +291,8 @@ lp::PlanBuilder VectorSearchPlanner::plan(
   const auto* metricName = metricArgument.expression() != nullptr
       ? metricArgument.expression()->as<StringLiteral>()
       : nullptr;
-  AXIOM_PRESTO_SEMANTIC_CHECK(
-      metricName != nullptr,
+  AXIOM_PRESTO_SEMANTIC_CHECK_NOT_NULL(
+      metricName,
       metricArgument.location(),
       "metric",
       "vector_search argument metric must be a VARCHAR literal");

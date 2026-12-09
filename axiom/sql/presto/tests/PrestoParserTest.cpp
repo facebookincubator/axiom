@@ -2033,9 +2033,6 @@ TEST_F(PrestoParserTest, showTables) {
       parseSelect("SHOW TABLES FROM a.b.c"), "Invalid schema reference");
 
   VELOX_ASSERT_THROW(
-      parseSelect("SHOW TABLES FROM unknown_catalog.tiny"), "not registered");
-
-  VELOX_ASSERT_THROW(
       parseSelect("SHOW TABLES FROM nonexistent_schema"),
       "Schema does not exist");
 }
@@ -3012,6 +3009,23 @@ TEST_F(PrestoParserTest, semanticErrorHasMessageTemplate) {
     EXPECT_FALSE(std::string_view(e.messageTemplate()).empty())
         << "Semantic errors must have a messageTemplate for Scuba grouping";
     EXPECT_EQ(std::string(e.messageTemplate()), "Table not found: {}");
+  }
+}
+
+// A name that refers to a catalog the session does not know fails with a
+// semantic error naming the catalog.
+TEST_F(PrestoParserTest, unknownCatalog) {
+  for (const auto* sql : {
+           "SELECT * FROM x.y.z",
+           "SELECT * FROM x.information_schema.tables",
+           "SHOW SCHEMAS FROM x",
+           "SHOW TABLES FROM x.y",
+           "CREATE SCHEMA x.y",
+           "DROP SCHEMA x.y",
+           "CALL x.y.p()",
+       }) {
+    SCOPED_TRACE(sql);
+    AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(parseSql(sql), "Catalog not found: x");
   }
 }
 
