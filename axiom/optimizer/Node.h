@@ -2344,7 +2344,8 @@ class Window : public Node {
   /// `WindowNode::Function`), so functions sharing a partition / order but
   /// differing only in frame still group under a single `Window` node.
   struct Function {
-    /// The window function and its arguments.
+    /// The window function and its arguments. Each argument is a column or a
+    /// literal.
     ExprCP call;
 
     /// The row/range window over which this function is evaluated.

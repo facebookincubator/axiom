@@ -112,27 +112,6 @@ ColumnCP rewriteColumn(
   return rewritten->isColumn() ? rewritten->as<Column>() : column;
 }
 
-// Returns 'columns' with each column rewritten by 'substitutions'.
-// With 'dropDuplicates', a replacement already in the list is not added again.
-ColumnVector rewriteColumns(
-    ExprFactory& exprs,
-    const ColumnVector& columns,
-    const PlanSubstitutions& substitutions,
-    bool dropDuplicates) {
-  ColumnVector result;
-  result.reserve(columns.size());
-  PlanObjectSet added;
-  for (ColumnCP column : columns) {
-    ColumnCP rewritten = rewriteColumn(exprs, column, substitutions);
-    if (dropDuplicates && added.contains(rewritten)) {
-      continue;
-    }
-    added.add(rewritten);
-    result.push_back(rewritten);
-  }
-  return result;
-}
-
 // Replaces columns according to `substitutions`.
 PlanObjectSet rewriteColumnSet(
     ExprFactory& exprs,
@@ -141,6 +120,19 @@ PlanObjectSet rewriteColumnSet(
   PlanObjectSet result;
   columns.forEach<Column>([&](ColumnCP column) {
     result.add(rewriteColumn(exprs, column, substitutions));
+  });
+  return result;
+}
+
+// Returns the columns that reading 'columns' needs once 'substitutions' replace
+// them: a column replaced by an expression needs the expression's columns.
+PlanObjectSet rewriteRequiredColumns(
+    ExprFactory& exprs,
+    const PlanObjectSet& columns,
+    const PlanSubstitutions& substitutions) {
+  PlanObjectSet result;
+  columns.forEach<Column>([&](ColumnCP column) {
+    result.unionColumns(substitutions.apply(column, exprs));
   });
   return result;
 }
@@ -938,7 +930,8 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     // A required column may have been replaced below; the parent reads its
     // replacement instead.
     PlanObjectSet required = context.required;
-    rewriteColumnSet(exprs_, context.required, context.outputSubstitutions)
+    rewriteRequiredColumns(
+        exprs_, context.required, context.outputSubstitutions)
         .forEach<Column>([&](ColumnCP column) { required.add(column); });
     ColumnVector keep;
     for (ColumnCP column : node->outputColumns()) {
@@ -2777,7 +2770,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     childContext.required.unionColumns(childContext.pending);
     childContext.requiredAbove = childContext.required;
     NodeCP newInput = rewrite(node->input(), childContext);
-    const PlanObjectSet rewrittenRequired = rewriteColumnSet(
+    const PlanObjectSet rewrittenRequired = rewriteRequiredColumns(
         exprs_, childContext.required, childContext.outputSubstitutions);
     newInput = dropColumnsForWindow(
         newInput, rewrittenRequired, childContext.outputSubstitutions);
@@ -2879,7 +2872,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     childContext.required.unionColumns(childContext.pending);
     childContext.requiredAbove = childContext.required;
     NodeCP newInput = rewrite(node->input(), childContext);
-    const PlanObjectSet rewrittenRequired = rewriteColumnSet(
+    const PlanObjectSet rewrittenRequired = rewriteRequiredColumns(
         exprs_, childContext.required, childContext.outputSubstitutions);
     newInput = dropColumnsForWindow(
         newInput, rewrittenRequired, childContext.outputSubstitutions);
