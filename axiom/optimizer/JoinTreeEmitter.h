@@ -74,9 +74,6 @@ class JoinTreeEmitter {
   ///   order of `componentRoots`. That row joins as soon as a pending
   ///   cross-component filter conjunct connects it to the rows so far, and
   ///   last otherwise.
-  /// - When a pending conjunct is non-deterministic, the components of at
-  ///   most one row instead fold last, one at a time, in descending
-  ///   estimated cardinality.
   /// Each conjunct is placed at the lowest fold whose cover satisfies it.
   /// The root carries `rootOutputColumns`. Requires at least two components.
   /// With `numWorkers > 1`, each cross-product build is replicated to the tasks
