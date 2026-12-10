@@ -26,6 +26,7 @@
 #include "axiom/optimizer/JoinConstraints.h"
 #include "axiom/optimizer/JoinFanout.h"
 #include "axiom/optimizer/QueryGraph.h"
+#include "axiom/optimizer/TableAccessHandle.h"
 #include "axiom/optimizer/UnionConstraints.h"
 
 namespace facebook::axiom::optimizer {
@@ -422,6 +423,11 @@ Estimate EstimateProvider::compute(NodeCP node) {
       } else if (*baseTable->filteredCardinality > 0) {
         // Connector filtered-stats pass populated the post-filter row count.
         result.cardinality = std::max(1.0f, *baseTable->filteredCardinality);
+      } else if (
+          scan->scanHandle() != nullptr &&
+          !scan->scanHandle()->acceptedFilters.empty()) {
+        // No connector stats: the rows the accepted filters keep are unknown.
+        result.cardinality = std::nullopt;
       } else if (baseTable->schemaTable != nullptr) {
         // filteredCardinality == 0: no connector stats.
         result.cardinality = maxOf(1.0f, baseTable->schemaTable->cardinality);

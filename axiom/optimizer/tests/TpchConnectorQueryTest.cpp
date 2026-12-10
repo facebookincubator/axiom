@@ -18,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include "axiom/cli/Connectors.h"
+#include "axiom/optimizer/EstimateProvider.h"
 #include "axiom/optimizer/tests/QueryTestBase.h"
 #include "axiom/sql/presto/PrestoParser.h"
 
@@ -90,6 +91,28 @@ TEST_F(TpchConnectorQueryTest, scaleFactors) {
 
   ASSERT_EQ(1'500'000, runCountStar("sf1.orders"));
   ASSERT_EQ(1'500'000, runCountStar("tpch.sf1.orders"));
+}
+
+// The connector applies the filters it accepts and reports no statistics. A
+// scan returns all of the table's rows, and the rows a filtered scan returns
+// are unknown.
+TEST_F(TpchConnectorQueryTest, scanEstimate) {
+  const auto estimate = [&](std::string_view sql) {
+    SCOPED_TRACE(sql);
+    std::optional<float> cardinality;
+    verifyOptimization(
+        *parseSql(sql),
+        Optimizer::Pass::kPlanPhysical,
+        [&](NodeCP root) {
+          cardinality = EstimateProvider{}.estimate(root).cardinality;
+        },
+        {.maxRemotePartitions = 1, .maxLocalPartitions = 1});
+    return cardinality;
+  };
+
+  EXPECT_EQ(estimate("SELECT * FROM nation"), 25);
+  EXPECT_EQ(
+      estimate("SELECT * FROM nation WHERE n_regionkey = 1"), std::nullopt);
 }
 
 } // namespace

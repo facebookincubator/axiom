@@ -754,7 +754,9 @@ class TableLayout {
   /// its own logic.
   ///
   /// The default implementation returns std::nullopt, meaning the connector
-  /// does not support stats estimation. Connectors opt in by overriding.
+  /// does not support stats estimation. Connectors opt in by overriding. The
+  /// optimizer then knows the row count of a scan without accepted filters
+  /// from Table::numRows(), and of a scan with them not at all.
   virtual folly::coro::Task<std::optional<FilteredTableStats>> co_estimateStats(
       [[maybe_unused]] ConnectorSessionPtr session,
       [[maybe_unused]] velox::connector::ConnectorTableHandlePtr tableHandle,
