@@ -34,7 +34,6 @@ template <typename T>
 using NameMap = QGF14FastMap<Name, T>;
 
 using VariantCP = const velox::Variant*;
-using TypeCP = const velox::Type*;
 
 /// Represents constraints on a column value or intermediate result.
 // TODO: Refactor to separate schema facts from statistical estimates:

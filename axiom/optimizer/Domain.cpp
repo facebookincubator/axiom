@@ -518,8 +518,15 @@ std::optional<Domain> likePatternToDomain(const velox::Variant& pattern) {
   return domain;
 }
 
-std::optional<Domain>
-exprToDomain(ExprCP expr, ColumnCP column, PredicateResult result) {
+// Converts 'expr' to the Domain of 'column' where 'expr' evaluates to
+// 'result'. A child that cannot be converted makes the whole expression
+// unconvertible. With 'skipUnconverted', such a child is left out where
+// children are intersected, which widens the result.
+std::optional<Domain> exprToDomain(
+    ExprCP expr,
+    ColumnCP column,
+    PredicateResult result,
+    bool skipUnconverted) {
   if (!expr->is(PlanType::kCallExpr)) {
     return std::nullopt;
   }
@@ -530,7 +537,8 @@ exprToDomain(ExprCP expr, ColumnCP column, PredicateResult result) {
   const auto& functionNames = queryCtx()->functionNames();
 
   if (name == functionNames.negation && args.size() == 1) {
-    return exprToDomain(args.front(), column, opposite(result));
+    return exprToDomain(
+        args.front(), column, opposite(result), skipUnconverted);
   }
 
   if (name == SpecialFormCallNames::kAnd || name == SpecialFormCallNames::kOr) {
@@ -539,16 +547,20 @@ exprToDomain(ExprCP expr, ColumnCP column, PredicateResult result) {
     }
     const bool intersect = (name == SpecialFormCallNames::kAnd) ==
         (result == PredicateResult::kTrue);
-    auto domain = exprToDomain(args.front(), column, result);
-    if (!domain.has_value()) {
-      return std::nullopt;
-    }
-    for (size_t i = 1; i < args.size(); ++i) {
-      auto next = exprToDomain(args[i], column, result);
+    std::optional<Domain> domain;
+    for (ExprCP arg : args) {
+      auto next = exprToDomain(arg, column, result, skipUnconverted);
       if (!next.has_value()) {
+        if (intersect && skipUnconverted) {
+          continue;
+        }
         return std::nullopt;
       }
-      domain = intersect ? domain->intersect(*next) : domain->unite(*next);
+      if (!domain.has_value()) {
+        domain = std::move(next);
+      } else {
+        domain = intersect ? domain->intersect(*next) : domain->unite(*next);
+      }
     }
     return domain;
   }
@@ -634,7 +646,18 @@ std::optional<Domain> exprToDomain(ExprCP expr) {
     return std::nullopt;
   }
   return exprToDomain(
-      expr, expr->columns().onlyObject<Column>(), PredicateResult::kTrue);
+      expr,
+      expr->columns().onlyObject<Column>(),
+      PredicateResult::kTrue,
+      /*skipUnconverted=*/false);
+}
+
+// static
+std::optional<Domain> Domain::valuesAccepted(
+    ExprCP predicate,
+    ColumnCP column) {
+  return exprToDomain(
+      predicate, column, PredicateResult::kTrue, /*skipUnconverted=*/true);
 }
 
 } // namespace facebook::axiom::optimizer

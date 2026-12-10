@@ -907,6 +907,174 @@ TEST_P(SubfieldTest, cardinality) {
   }
 }
 
+TEST_P(SubfieldTest, mapFunctions) {
+  createFeaturesTable();
+
+  struct TestCase {
+    std::string expr;
+    std::string column;
+    std::vector<std::string> subfields;
+  };
+
+  const std::vector<TestCase> testCases = {
+      // A filter whose predicate names its keys reads only those keys.
+      {
+          "map_filter(float_features, (k, v) -> k IN (10100, 10200))",
+          "float_features",
+          {"[10100]", "[10200]"},
+      },
+      {
+          "map_filter(float_features, (k, v) -> k = 10100 OR k = 10200)",
+          "float_features",
+          {"[10100]", "[10200]"},
+      },
+      {
+          "map_filter(float_features, (k, v) -> k IN (10100, 10200) AND NOT (k = 10200))",
+          "float_features",
+          {"[10100]"},
+      },
+      {
+          "map_filter(float_features, (k, v) -> k >= 10100 AND k <= 10100)",
+          "float_features",
+          {"[10100]"},
+      },
+      {
+          "map_filter(float_features, (k, v) -> k IN (10100, NULL))",
+          "float_features",
+          {"[10100]"},
+      },
+      {
+          "map_filter(float_features, (k, v) -> k IN (10100, 10200) AND v > 0)",
+          "float_features",
+          {"[10100]", "[10200]"},
+      },
+      {
+          "map_subset(float_features, ARRAY[10100, 10200])",
+          "float_features",
+          {"[10100]", "[10200]"},
+      },
+      {
+          "map_intersect(float_features, ARRAY[10100])",
+          "float_features",
+          {"[10100]"},
+      },
+      // A predicate that does not bound the keys reads every key.
+      {
+          "map_filter(float_features, (k, v) -> v > 0)",
+          "float_features",
+          {},
+      },
+      {
+          "map_filter(float_features, (k, v) -> k > 10100)",
+          "float_features",
+          {},
+      },
+      {
+          "map_filter(float_features, (k, v) -> k = NULL)",
+          "float_features",
+          {},
+      },
+      // A key read from the result is read from the input, whatever the
+      // filter keeps.
+      {
+          "map_filter(float_features, (k, v) -> k = 10100)[10200]",
+          "float_features",
+          {"[10200]"},
+      },
+      {
+          "map_filter(id_score_list_features, (k, v) -> k = 200800)[200800][100000]",
+          "id_score_list_features",
+          {"[200800][100000]"},
+      },
+      {
+          "map_except(id_score_list_features, ARRAY[1])[200800][100000]",
+          "id_score_list_features",
+          {"[200800][100000]"},
+      },
+      {
+          "map_remove_null_values(id_score_list_features)[200800][100000]",
+          "id_score_list_features",
+          {"[200800][100000]"},
+      },
+      {
+          "map_values_in_range(float_features, REAL '0', REAL '1')[10100]",
+          "float_features",
+          {"[10100]"},
+      },
+      // A filter whose lambda reads values reads each value it keeps whole.
+      {
+          "map_filter(id_list_features, (k, v) -> v[2] > 0)[201800][1]",
+          "id_list_features",
+          {"[201800]"},
+      },
+      // A function that computes values keeps keys, and reads each value
+      // whole.
+      {
+          "transform_values(float_features, (k, v) -> v * 2)[10100]",
+          "float_features",
+          {"[10100]"},
+      },
+      {
+          "transform_values(id_score_list_features, (k, v) -> v)[200800][100000]",
+          "id_score_list_features",
+          {"[200800]"},
+      },
+      {
+          "transform_values(map_filter(float_features, (k, v) -> k IN (10100, 10200)), (k, v) -> v * 2)",
+          "float_features",
+          {"[10100]", "[10200]"},
+      },
+      {
+          "transform_values(float_features, (k, v) -> v * 2)",
+          "float_features",
+          {},
+      },
+      {
+          "map_trim_values(id_list_features, 1)[201800]",
+          "id_list_features",
+          {"[201800]"},
+      },
+      // A key of a union or a join is read from each input.
+      {
+          "map_concat(float_features, MAP(ARRAY[1], ARRAY[REAL '1']))[10100]",
+          "float_features",
+          {"[10100]"},
+      },
+      {
+          "map_append(float_features, ARRAY[1], ARRAY[REAL '1'])[10100]",
+          "float_features",
+          {"[10100]"},
+      },
+      {
+          "map_zip_with(float_features, map_filter(float_features, (k, v) -> k = 10200), (k, a, b) -> a + b)[10100]",
+          "float_features",
+          {"[10100]"},
+      },
+      // A check for keys reads only those keys.
+      {
+          "map_key_exists(float_features, 10100)",
+          "float_features",
+          {"[10100]"},
+      },
+      {
+          "map_keys_overlap(float_features, ARRAY[10100, 10200])",
+          "float_features",
+          {"[10100]", "[10200]"},
+      },
+  };
+
+  for (const auto& testCase : testCases) {
+    SCOPED_TRACE(testCase.expr);
+    auto logicalPlan =
+        parseSelect(fmt::format("SELECT {} FROM features", testCase.expr));
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan),
+        matchHiveScan("features", {{testCase.column, testCase.subfields}})
+            .project()
+            .build());
+  }
+}
+
 TEST_P(SubfieldTest, parallelExpr) {
   // v2 does not split an expression across parallel projections.
   if (useV2_) {

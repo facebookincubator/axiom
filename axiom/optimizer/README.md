@@ -23,7 +23,7 @@ Passes and IR:
 - [Graph Queries](docs/GraphTable.md) - GRAPH_TABLE pattern matching: the logical plan node and how optimizer v2 plans it
   - [Fixed-length patterns](docs/GraphTable-lowering.md) - Planned as joins
   - [Repeated patterns](docs/GraphTable-repetition.md) - Planned as loops
-- [proposal] [Maps and Arrays as Tables](docs/MapsAndArraysAsTables.md) - Treating map and array columns as relations
+- [Maps and Arrays as Tables](docs/MapsAndArraysAsTables.md) - Map and array functions as relational operators; map key pruning
 - [Grouping Sets](docs/GroupingSets.md) - Grouping sets, GroupId, and GROUPING()
 
 Estimation:

@@ -41,6 +41,8 @@ class FunctionRegistry;
 /// Used for identifiers. Allows comparing strings by comparing pointers.
 using Name = const char*;
 
+using TypeCP = const velox::Type*;
+
 /// Shorthand for a view on an array of T*
 template <typename T>
 using CPSpan = std::span<const T* const>;

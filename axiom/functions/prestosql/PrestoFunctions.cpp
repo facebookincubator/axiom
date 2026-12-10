@@ -16,8 +16,6 @@
 
 #include "axiom/functions/prestosql/PrestoFunctions.h"
 
-#include <concepts>
-
 #include <fmt/format.h>
 
 #include "velox/common/vectorindex/FaissLocalVectorIndex.h"
@@ -35,81 +33,161 @@ using optimizer::LambdaInfo;
 namespace {
 
 using DrawnFrom = FunctionMetadata::DrawnFrom;
+using MapOperator = FunctionMetadata::MapOperator;
 
-// Registers the functions whose result values are some of an argument's
-// values.
-void registerDrawnFrom(
+using DrawnFromFunction = FunctionMetadata::DrawnFromFunction;
+
+// Returns a 'drawnFrom' that draws as 'draws' says for every call.
+DrawnFromFunction drawnFromAlways(std::vector<DrawnFrom> draws) {
+  return [draws = std::move(draws)](auto) { return draws; };
+}
+
+// The result is an element of the array that is the first argument.
+DrawnFromFunction drawnFromArrayElement() {
+  return drawnFromAlways({DrawnFrom::resultValue().drawnFromElement(0)});
+}
+
+// The result's elements are elements of the array that is the first argument.
+DrawnFromFunction elementsDrawnFromArrayElements() {
+  return drawnFromAlways({DrawnFrom::resultElement().drawnFromElement(0)});
+}
+
+// The result is one of the first argument's values.
+DrawnFromFunction drawnFromFirstArgument() {
+  return drawnFromAlways({DrawnFrom::resultValue().drawnFromValue(0)});
+}
+
+// The result's elements are the first argument's values.
+DrawnFromFunction elementsDrawnFromFirstArgument() {
+  return drawnFromAlways({DrawnFrom::resultElement().drawnFromValue(0)});
+}
+
+// Returns a 'drawnFrom' for an aggregate that returns one of its first
+// argument's values when it takes 'numArgs' arguments, and an array of them
+// when it takes one more.
+DrawnFromFunction drawnFromValueOrArray(size_t numArgs) {
+  return [numArgs](auto argTypes) {
+    return std::vector<DrawnFrom>{
+        argTypes.size() == numArgs
+            ? DrawnFrom::resultValue().drawnFromValue(0)
+            : DrawnFrom::resultElement().drawnFromValue(0)};
+  };
+}
+
+// Registers what the optimizer knows about each function, all of it in one
+// place per function.
+void registerFunctionMetadata(
     optimizer::FunctionRegistry& registry,
     const auto& fullName) {
-  // Returns metadata for a function whose every overload draws the same way.
-  const auto makeMetadata = [](std::same_as<DrawnFrom> auto... drawnFrom) {
-    auto metadata = std::make_unique<FunctionMetadata>();
-    metadata->drawnFrom = [=](auto) {
-      return std::vector<DrawnFrom>{drawnFrom...};
-    };
-    return metadata;
-  };
-  const auto add = [&](std::string_view name,
-                       std::same_as<DrawnFrom> auto... drawnFrom) {
-    registry.registerFunction(fullName(name), makeMetadata(drawnFrom...));
-  };
-  // Registers a function whose draws depend on its argument types.
-  const auto addTyped = [&](std::string_view name,
-                            FunctionMetadata::DrawnFromFunction drawnFrom) {
-    auto metadata = std::make_unique<FunctionMetadata>();
-    metadata->drawnFrom = std::move(drawnFrom);
-    registry.registerFunction(fullName(name), std::move(metadata));
+  const auto add = [&](std::string_view name, FunctionMetadata metadata) {
+    registry.registerFunction(
+        fullName(name),
+        std::make_unique<FunctionMetadata>(std::move(metadata)));
   };
 
-  for (std::string_view name :
-       {"array_min", "array_max", "array_min_by", "array_max_by"}) {
-    add(name, DrawnFrom::resultValue().drawnFromElement(0));
-  }
-  for (std::string_view name :
-       {"filter", "array_sort", "array_distinct", "slice", "shuffle"}) {
-    add(name, DrawnFrom::resultElement().drawnFromElement(0));
-  }
-  add("map_keys", DrawnFrom::resultElement().drawnFromMapKey(0));
-  add("map_values", DrawnFrom::resultElement().drawnFromMapValue(0));
+  // Functions over arrays.
+  add("transform",
+      {
+          .lambdas = {LambdaInfo{
+              .ordinal = 1,
+              .lambdaArg = {LambdaArg::kElement},
+              .argOrdinal = {0},
+          }},
+          .subfieldArg = 0,
+          .cost = 20,
+      });
+  add("zip",
+      {
+          .lambdas = {LambdaInfo{
+              .ordinal = 2,
+              .lambdaArg = {LambdaArg::kElement, LambdaArg::kElement},
+              .argOrdinal = {0, 1},
+          }},
+          .cost = 20,
+      });
+  add("array_min", {.drawnFrom = drawnFromArrayElement()});
+  add("array_max", {.drawnFrom = drawnFromArrayElement()});
+  add("array_min_by", {.drawnFrom = drawnFromArrayElement()});
+  add("array_max_by", {.drawnFrom = drawnFromArrayElement()});
+  add("filter", {.drawnFrom = elementsDrawnFromArrayElements()});
+  add("array_sort", {.drawnFrom = elementsDrawnFromArrayElements()});
+  add("array_distinct", {.drawnFrom = elementsDrawnFromArrayElements()});
+  add("slice", {.drawnFrom = elementsDrawnFromArrayElements()});
+  add("shuffle", {.drawnFrom = elementsDrawnFromArrayElements()});
+  add("array_constructor",
+      {.drawnFrom = FunctionMetadata::drawnFromEachArgument(
+           DrawnFrom::resultElement())});
+
+  // Functions over maps.
+  add("transform_values",
+      {
+          .lambdas = {LambdaInfo{
+              .ordinal = 1,
+              .lambdaArg = {LambdaArg::kKey, LambdaArg::kValue},
+              .argOrdinal = {0, 0},
+          }},
+          .subfieldArg = 0,
+          .cost = 40,
+          .mapOperator = MapOperator::project(),
+      });
+  add("map_trim_values", {.mapOperator = MapOperator::project()});
+  add("map_keys",
+      {.drawnFrom =
+           drawnFromAlways({DrawnFrom::resultElement().drawnFromMapKey(0)})});
+  add("map_values",
+      {.drawnFrom =
+           drawnFromAlways({DrawnFrom::resultElement().drawnFromMapValue(0)})});
+  add("map_filter", {.mapOperator = MapOperator::filter(1)});
+  add("map_subset", {.mapOperator = MapOperator::filter(1)});
+  add("map_intersect", {.mapOperator = MapOperator::filter(1)});
+  add("map_key_exists", {.mapOperator = MapOperator::filter(1)});
+  add("map_keys_overlap", {.mapOperator = MapOperator::filter(1)});
+  add("map_except", {.mapOperator = MapOperator::filter()});
+  add("map_subset_key_in_range", {.mapOperator = MapOperator::filter()});
+  add("map_remove_null_values", {.mapOperator = MapOperator::filter()});
+  add("map_values_in_range", {.mapOperator = MapOperator::filter()});
+  add("map_concat", {.mapOperator = MapOperator::unite()});
+  add("map_append", {.mapOperator = MapOperator::unite()});
+  add("map_update", {.mapOperator = MapOperator::unite()});
+  add("map_zip_with", {.mapOperator = MapOperator::join()});
+
+  // Functions over arrays or maps.
+  add("element_at",
+      {.drawnFrom = FunctionMetadata::drawnFromElementOrMapValue()});
+  add("subscript",
+      {.drawnFrom = FunctionMetadata::drawnFromElementOrMapValue()});
+
+  // These return one of their arguments' values.
+  add("least",
+      {.drawnFrom =
+           FunctionMetadata::drawnFromEachArgument(DrawnFrom::resultValue())});
+  add("greatest",
+      {.drawnFrom =
+           FunctionMetadata::drawnFromEachArgument(DrawnFrom::resultValue())});
 
   // Aggregates draw from their arguments across the group's rows.
-  auto arrayAggMetadata =
-      makeMetadata(DrawnFrom::resultElement().drawnFromValue(0));
-  arrayAggMetadata->partialAggregationReduces = false;
-  registry.registerFunction(fullName("array_agg"), std::move(arrayAggMetadata));
-  add("set_agg", DrawnFrom::resultElement().drawnFromValue(0));
+  add("array_agg",
+      {
+          .partialAggregationReduces = false,
+          .drawnFrom = elementsDrawnFromFirstArgument(),
+      });
+  add("set_agg", {.drawnFrom = elementsDrawnFromFirstArgument()});
   add("map_agg",
-      DrawnFrom::resultMapKey().drawnFromValue(0),
-      DrawnFrom::resultMapValue().drawnFromValue(1));
-  add("arbitrary", DrawnFrom::resultValue().drawnFromValue(0));
-
-  // These return, or collect, the values of all their arguments.
-  for (std::string_view name : {"least", "greatest"}) {
-    addTyped(
-        name,
-        FunctionMetadata::drawnFromEachArgument(DrawnFrom::resultValue()));
-  }
-  addTyped(
-      "array_constructor",
-      FunctionMetadata::drawnFromEachArgument(DrawnFrom::resultElement()));
-  for (std::string_view name : {"element_at", "subscript"}) {
-    addTyped(name, FunctionMetadata::drawnFromElementOrMapValue());
-  }
+      {.drawnFrom = drawnFromAlways(
+           {DrawnFrom::resultMapKey().drawnFromValue(0),
+            DrawnFrom::resultMapValue().drawnFromValue(1)})});
+  add("arbitrary", {.drawnFrom = drawnFromFirstArgument()});
 
   // min(x) returns one of x's values; min(x, n) returns an array of them.
   // min_by(x, y) and min_by(x, y, n) likewise.
-  for (auto [name, numArgs] :
-       std::initializer_list<std::pair<std::string_view, size_t>>{
-           {"min", 1}, {"max", 1}, {"min_by", 2}, {"max_by", 2}}) {
-    auto metadata = std::make_unique<FunctionMetadata>();
-    metadata->drawnFrom = [numArgs](auto argTypes) {
-      return std::vector<DrawnFrom>{
-          argTypes.size() == numArgs
-              ? DrawnFrom::resultValue().drawnFromValue(0)
-              : DrawnFrom::resultElement().drawnFromValue(0)};
-    };
-    registry.registerFunction(fullName(name), std::move(metadata));
-  }
+  add("min", {.drawnFrom = drawnFromValueOrArray(1)});
+  add("max", {.drawnFrom = drawnFromValueOrArray(1)});
+  add("min_by", {.drawnFrom = drawnFromValueOrArray(2)});
+  add("max_by", {.drawnFrom = drawnFromValueOrArray(2)});
+  add("multimap_agg", {.partialAggregationReduces = false});
+  add("vector_index_build", {.partialAggregationReduces = false});
+  add("vector_index_pack", {.partialAggregationReduces = false});
+  add("vector_index_train", {.partialAggregationReduces = false});
 }
 
 } // namespace
@@ -122,48 +200,6 @@ void PrestoFunctions::registerAll(
     return prefix.empty() ? std::string(name)
                           : fmt::format("{}{}", prefix, name);
   };
-
-  {
-    LambdaInfo info{
-        .ordinal = 1,
-        .lambdaArg = {LambdaArg::kKey, LambdaArg::kValue},
-        .argOrdinal = {0, 0},
-    };
-
-    auto metadata = std::make_unique<FunctionMetadata>();
-    metadata->lambdas.push_back(std::move(info));
-    metadata->subfieldArg = 0;
-    metadata->cost = 40;
-    registry.registerFunction(
-        fullName("transform_values"), std::move(metadata));
-  }
-
-  {
-    LambdaInfo info{
-        .ordinal = 1,
-        .lambdaArg = {LambdaArg::kElement},
-        .argOrdinal = {0},
-    };
-
-    auto metadata = std::make_unique<FunctionMetadata>();
-    metadata->lambdas.push_back(std::move(info));
-    metadata->subfieldArg = 0;
-    metadata->cost = 20;
-    registry.registerFunction(fullName("transform"), std::move(metadata));
-  }
-
-  {
-    LambdaInfo info{
-        .ordinal = 2,
-        .lambdaArg = {LambdaArg::kElement, LambdaArg::kElement},
-        .argOrdinal = {0, 1},
-    };
-
-    auto metadata = std::make_unique<FunctionMetadata>();
-    metadata->lambdas.push_back(std::move(info));
-    metadata->cost = 20;
-    registry.registerFunction(fullName("zip"), std::move(metadata));
-  }
 
   registry.registerEquality(fullName("eq"));
   registry.registerNegation(fullName("not"));
@@ -221,17 +257,7 @@ void PrestoFunctions::registerAll(
         return velox::Variant::array({});
       });
 
-  registerDrawnFrom(registry, fullName);
-
-  for (std::string_view name :
-       {"multimap_agg",
-        "vector_index_build",
-        "vector_index_pack",
-        "vector_index_train"}) {
-    auto metadata = std::make_unique<FunctionMetadata>();
-    metadata->partialAggregationReduces = false;
-    registry.registerFunction(fullName(name), std::move(metadata));
-  }
+  registerFunctionMetadata(registry, fullName);
 
   registry.registerReversibleFunction(fullName("eq"));
   registry.registerReversibleFunction(fullName("lt"), fullName("gt"));

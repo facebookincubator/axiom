@@ -221,16 +221,11 @@ std::vector<FunctionMetadata::DrawnFrom> drawnFrom(const Call& call) {
   if (const auto form = SpecialFormCallNames::tryFromCallName(call.name())) {
     return specialFormDrawnFrom(*form, call.args().size());
   }
-  std::vector<TypeCP> argTypes;
-  argTypes.reserve(call.args().size());
-  for (const auto* arg : call.args()) {
-    argTypes.push_back(arg->value().type);
-  }
   const auto* metadata = call.metadata();
   if (metadata == nullptr || !metadata->drawnFrom) {
     return {};
   }
-  return metadata->drawnFrom(argTypes);
+  return metadata->drawnFrom(call.argTypes());
 }
 
 // The values a result subfield is drawn from, or nullopt when one of them is

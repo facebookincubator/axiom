@@ -17,6 +17,7 @@
 #include "axiom/optimizer/ColumnAccess.h"
 
 #include "axiom/optimizer/AppendAll.h"
+#include "axiom/optimizer/Domain.h"
 #include "axiom/optimizer/FunctionRegistry.h"
 #include "axiom/optimizer/NodeVisitor.h"
 #include "axiom/optimizer/PlanUtils.h"
@@ -204,32 +205,45 @@ void ColumnAccess::addSteps(
     return;
   }
 
+  if (addMapOperator(call, steps, tail)) {
+    return;
+  }
+
   addCallInputs(call);
 }
+
+namespace {
+
+// Calls 'func' with each path read from the expression 'steps' lead to:
+// 'steps' reversed, followed by each path in 'tail'.
+template <typename Func>
+void forEachPathRead(
+    const std::vector<Step>& steps,
+    const PathSet& tail,
+    Func func) {
+  const std::vector<Step> prefix(steps.rbegin(), steps.rend());
+  auto extendedBy = [&](std::span<const Step> suffix) {
+    std::vector<Step> full = prefix;
+    full.insert(full.end(), suffix.begin(), suffix.end());
+    dropTrailingWildcards(full);
+    func(toPath(full));
+  };
+
+  if (tail.empty()) {
+    extendedBy({});
+    return;
+  }
+  tail.forEachPath([&](PathCP suffix) { extendedBy(suffix->steps()); });
+}
+
+} // namespace
 
 void ColumnAccess::addColumn(
     ColumnCP column,
     const std::vector<Step>& steps,
     const PathSet& tail) {
-  // Reaching a column reverses 'steps' to get the path read from it.
-  const std::vector<Step> prefix(steps.rbegin(), steps.rend());
   PathSet& paths = byColumn_[column];
-
-  auto addExtendedBy = [&](std::span<const Step> suffix) {
-    std::vector<Step> full = prefix;
-    full.insert(full.end(), suffix.begin(), suffix.end());
-    dropTrailingWildcards(full);
-    paths.add(toPath(full)->id());
-  };
-
-  if (tail.empty()) {
-    addExtendedBy({});
-    return;
-  }
-
-  // Each path the reader takes from the result extends the path taken to
-  // reach this column.
-  tail.forEachPath([&](PathCP suffix) { addExtendedBy(suffix->steps()); });
+  forEachPathRead(steps, tail, [&](PathCP path) { paths.add(path->id()); });
 }
 
 bool ColumnAccess::addRowConstructor(
@@ -313,6 +327,184 @@ bool ColumnAccess::addPathStep(
   steps.push_back(step);
   addSteps(operand, steps, tail);
   steps.pop_back();
+  return true;
+}
+
+namespace {
+
+using MapOperator = FunctionMetadata::MapOperator;
+
+// A set of map keys, as the subscript steps that read them. Unset means any
+// key.
+using KeySet = std::optional<std::vector<Step>>;
+
+// Adds the step reading 'key' to 'keys'. Returns false for a key a subfield
+// cannot name, such as a REAL. A null key matches no entry and adds nothing.
+bool addKey(const velox::Variant& key, std::vector<Step>& keys) {
+  if (key.isNull()) {
+    return true;
+  }
+  Step step{.kind = StepKind::kSubscript};
+  setKey(step, key);
+  if (step.allFields) {
+    return false;
+  }
+  keys.push_back(step);
+  return true;
+}
+
+KeySet keysOfArray(const velox::Variant& array) {
+  std::vector<Step> keys;
+  for (const auto& element : array.array()) {
+    if (!addKey(element, keys)) {
+      return std::nullopt;
+    }
+  }
+  return keys;
+}
+
+// Returns the keys for which the predicate in 'lambda', which takes a map's
+// key and value, can be true. Returns nothing if they are not a finite set of
+// constants.
+KeySet keysAccepted(const Lambda& lambda) {
+  const auto domain = Domain::valuesAccepted(lambda.body(), lambda.args()[0]);
+  if (!domain.has_value()) {
+    return std::nullopt;
+  }
+  std::vector<Step> keys;
+  for (const auto& range : domain->ranges()) {
+    if (!range.isSingleValue() || !addKey(range.low()->value, keys)) {
+      return std::nullopt;
+    }
+  }
+  return keys;
+}
+
+// Returns the keys a filter keeps, as its argument at 'filterArg' names them.
+// Returns nothing if that argument does not name a finite set of constants.
+// 'keyType' is the key type of the filter's map.
+KeySet boundKeys(
+    const Call& call,
+    const MapOperator& mapOperator,
+    const velox::Type& keyType) {
+  if (!mapOperator.filterArg.has_value()) {
+    return std::nullopt;
+  }
+
+  ExprCP arg = call.args()[*mapOperator.filterArg];
+  if (arg->is(PlanType::kLambdaExpr)) {
+    return keysAccepted(*arg->as<Lambda>());
+  }
+
+  if (!arg->is(PlanType::kLiteralExpr)) {
+    return std::nullopt;
+  }
+  const auto& value = arg->as<Literal>()->literal();
+  if (*arg->value().type == keyType) {
+    std::vector<Step> keys;
+    if (!addKey(value, keys)) {
+      return std::nullopt;
+    }
+    return keys;
+  }
+  return value.isNull() ? std::nullopt : keysOfArray(value);
+}
+
+// True if the lambda at 'filterArg' reads its value parameter. Only then does
+// the filter need each value whole. A read of any part of a value still tells
+// whether the value is null.
+bool lambdaReadsValues(const Call& call, const MapOperator& mapOperator) {
+  if (!mapOperator.filterArg.has_value()) {
+    return false;
+  }
+  ExprCP arg = call.args()[*mapOperator.filterArg];
+  if (!arg->is(PlanType::kLambdaExpr)) {
+    return false;
+  }
+  const auto* lambda = arg->as<Lambda>();
+  return lambda->body()->columns().contains(lambda->args()[1]);
+}
+
+} // namespace
+
+bool ColumnAccess::addMapOperator(
+    const Call* call,
+    const std::vector<Step>& steps,
+    const PathSet& tail) {
+  const auto* metadata = call->metadata();
+  if (metadata == nullptr || !metadata->mapOperator.has_value()) {
+    return false;
+  }
+  const auto& mapOperator = metadata->mapOperator.value();
+
+  // Handles each path read from the result once, so a subexpression shared
+  // by several maps is walked once for each distinct path.
+  std::vector<PathCP> newPaths;
+  forEachPathRead(steps, tail, [&](PathCP path) {
+    if (mapOperatorPathsAdded_.emplace(call, path).second) {
+      newPaths.push_back(path);
+    }
+  });
+  if (newPaths.empty()) {
+    return true;
+  }
+
+  const auto maps = mapOperator.mapArgs(call->name(), call->argTypes());
+
+  // Paths name keys, so an empty set of keys reads every key.
+  const bool isFilter = mapOperator.kind == MapOperator::Kind::kFilter;
+  KeySet bound = isFilter
+      ? boundKeys(
+            *call,
+            mapOperator,
+            *call->args()[maps.front()]->value().type->childAt(0))
+      : std::nullopt;
+  if (bound.has_value() && bound->empty()) {
+    bound.reset();
+  }
+
+  // The paths to read from each map, as steps outermost first. A path below
+  // the key is kept when the entries pass through unchanged.
+  const bool keepsValues = mapOperator.kind == MapOperator::Kind::kUnion ||
+      (isFilter && !lambdaReadsValues(*call, mapOperator));
+  std::vector<std::vector<Step>> mapPaths;
+  auto addMapPath = [&](const Step& key, std::span<const Step> below) {
+    auto& mapPath = mapPaths.emplace_back();
+    if (keepsValues) {
+      mapPath.assign(below.rbegin(), below.rend());
+    }
+    mapPath.push_back(key);
+  };
+
+  for (PathCP path : newPaths) {
+    const std::span<const Step> pathSteps = path->steps();
+    if (!pathSteps.empty() && !pathSteps.front().allFields) {
+      addMapPath(pathSteps.front(), pathSteps.subspan(1));
+      continue;
+    }
+
+    // A read of every key reads only the keys a filter keeps, when it
+    // bounds them.
+    const auto below = pathSteps.empty() ? pathSteps : pathSteps.subspan(1);
+    if (bound.has_value()) {
+      for (const auto& key : *bound) {
+        addMapPath(key, below);
+      }
+    } else {
+      addMapPath({.kind = StepKind::kSubscript, .allFields = true}, below);
+    }
+  }
+
+  for (int32_t i = 0; i < static_cast<int32_t>(call->args().size()); ++i) {
+    ExprCP arg = call->args()[i];
+    if (std::find(maps.begin(), maps.end(), i) != maps.end()) {
+      for (auto& mapPath : mapPaths) {
+        addSteps(arg, mapPath, PathSet{});
+      }
+    } else {
+      add(arg);
+    }
+  }
   return true;
 }
 

@@ -40,14 +40,15 @@ namespace facebook::axiom::optimizer {
 ///   // At the Scan, negotiating with the connector:
 ///   toSubfields(column->name(), access_.subfieldsOf(column), ...);
 ///
-/// An expression is decomposed into a column and a path when it is a chain of
-/// struct dereferences and subscripts: `m[1].x` reads `[1].x` of `m`, and
-/// `m[k].x`, with a key computed at run time, reads `[*].x`.
-/// A chain rooted at anything else contributes the whole of every column it
-/// reaches, which is the current behavior of every read and therefore always
-/// safe. Note that an unrecognized call gives up only its own result: its
-/// arguments are still decomposed, so `f(m[1].x)` still reads one key and one
-/// field.
+/// An expression is decomposed into a column and a path through:
+///  - Struct dereferences and subscripts. `m[1].x` reads `[1].x` of `m`.
+///    `m[k].x`, with a key computed at run time, reads `[*].x`.
+///  - Functions that declare a `FunctionMetadata::MapOperator`, which pass
+///    map keys through. `transform_values(m, f)[1]` reads `[1]` of `m`.
+///
+/// Anything else reads the whole of every column it reaches, which is always
+/// safe. An unrecognized call gives up only its own result: its arguments are
+/// still decomposed, so `f(m[1].x)` still reads one key and one field.
 ///
 /// Absence of a column is not "reads nothing" — a column never passed to
 /// `add` has no entry, and `subfieldsOf` reports the whole column for it.
@@ -147,6 +148,21 @@ class ColumnAccess {
   bool
   addPathStep(const Call* call, std::vector<Step>& steps, const PathSet& tail);
 
+  // Records, for each map argument of 'call', only the keys read from its
+  // result, by the rule of its FunctionMetadata::MapOperator:
+  //  - kFilter: a read at a key reads that key, with the path below it unless
+  //    the filter reads values. A whole read reads the keys 'filterArg' bounds
+  //    the filter to when they are a finite set of constants, else every key.
+  //  - kUnion: a read at a key reads that key of each map, with the path
+  //    below it.
+  //  - kProject, kJoin: a read at a key reads that key of each map, whole.
+  // Every other argument is read whole. Returns false if 'call' declares no
+  // MapOperator.
+  bool addMapOperator(
+      const Call* call,
+      const std::vector<Step>& steps,
+      const PathSet& tail);
+
   // Records that 'call' reads each of its inputs in full, decomposing the
   // inputs themselves so a path inside one still prunes.
   void addCallInputs(const Call* call);
@@ -165,6 +181,10 @@ class ColumnAccess {
 
   // Calls whose inputs have been added; see `addCallInputs`.
   folly::F14FastSet<const Call*> callInputsAdded_;
+
+  // Each call with a MapOperator, paired with a path of its result already
+  // walked; see `addMapOperator`.
+  folly::F14FastSet<std::pair<const Call*, PathCP>> mapOperatorPathsAdded_;
 };
 
 } // namespace facebook::axiom::optimizer

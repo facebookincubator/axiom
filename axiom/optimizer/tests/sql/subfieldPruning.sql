@@ -85,6 +85,42 @@ SELECT k, m[0][1], m[k][1] FROM t
 -- duckdb: SELECT k, m[0][1][2], m[k][1][1] FROM t
 SELECT k, m[0][2], m[k][1] FROM t
 ----
+-- A key read through a filter on the map.
+-- duckdb: SELECT k, m[1][1][2] FROM t
+SELECT k, map_filter(m, (x, y) -> x = 1)[1][2] FROM t
+----
+-- A key read through a filter that decides by the values it keeps.
+-- duckdb: SELECT k, m[1][1][1] FROM t
+SELECT k, map_filter(m, (x, y) -> y[2] > 20)[1][1] FROM t
+----
+-- A key read through a filter that removes entries with null values.
+-- duckdb: SELECT k, m[0][1][2] FROM t
+SELECT k, map_remove_null_values(m)[0][2] FROM t
+----
+-- The entries a filter keeps, when its predicate names their keys.
+-- duckdb: SELECT k, CAST(1 AS BIGINT) FROM t
+SELECT k, cardinality(map_filter(m, (x, y) -> x IN (0, 5))) FROM t
+----
+-- A key read through a function that computes each value.
+-- duckdb: SELECT k, CAST(2 AS BIGINT) FROM t
+SELECT k, transform_values(m, (x, y) -> cardinality(y))[0] FROM t
+----
+-- A key read through a subset named by a constant array.
+-- duckdb: SELECT k, m[1][1][1] FROM t
+SELECT k, map_subset(m, ARRAY[1])[1][1] FROM t
+----
+-- Checks for a key present and a key absent.
+-- duckdb: SELECT k, true, false FROM t
+SELECT k, map_key_exists(m, 1), map_key_exists(m, 2) FROM t
+----
+-- A key read through a concatenation and through a zip of two maps.
+-- duckdb: SELECT k, m[0][1][2], m[1][1][1] * 2 FROM t
+SELECT
+  k,
+  map_concat(m, MAP(ARRAY[5], ARRAY[ARRAY[7]]))[0][2],
+  map_zip_with(m, m, (x, a, b) -> a[1] + b[1])[1]
+FROM t
+----
 -- An array element by index.
 SELECT k, a[2] FROM t
 ----

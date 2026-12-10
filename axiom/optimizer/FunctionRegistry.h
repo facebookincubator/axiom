@@ -16,6 +16,7 @@
 #pragma once
 
 #include <span>
+#include "axiom/common/Enums.h"
 #include "axiom/logical_plan/Expr.h"
 #include "axiom/optimizer/QueryGraphContext.h"
 #include "velox/type/Variant.h"
@@ -252,8 +253,8 @@ struct FunctionMetadata {
     uint32_t argSubfield{0};
   };
 
-  using DrawnFromFunction = std::function<std::vector<DrawnFrom>(
-      std::span<const velox::Type* const> argTypes)>;
+  using DrawnFromFunction =
+      std::function<std::vector<DrawnFrom>(std::span<const TypeCP> argTypes)>;
 
   /// Returns where the result's values come from for a call with 'argTypes'.
   /// Unset when nothing is known.
@@ -266,6 +267,121 @@ struct FunctionMetadata {
   /// Returns a 'drawnFrom' for a function whose result is an element of the
   /// array, or a value of the map, that is its first argument.
   static DrawnFromFunction drawnFromElementOrMapValue();
+
+  /// Describes a function over maps as a relational operator over each map's
+  /// entries, read as a table of (key, value) rows. A query that reads some
+  /// keys of the result then reads only the keys they come from in the input
+  /// maps (see axiom/optimizer/docs/MapsAndArraysAsTables.md).
+  ///
+  /// For example, map_filter(m, (k, v) -> k IN (1, 2)) is
+  ///
+  ///   {
+  ///     .kind = Kind::kFilter,
+  ///     .filterArg = 1,
+  ///   }
+  ///
+  /// The function's maps are its MAP-typed arguments other than 'filterArg'.
+  /// Their number depends on the kind, and 'mapArgs' checks it:
+  ///  - kFilter, kProject: one map.
+  ///  - kUnion: one or more maps; map_concat takes any number, map_append
+  ///    one map and two arrays.
+  ///  - kJoin: two or more maps; map_zip_with takes two.
+  ///
+  /// Invariants:
+  ///  - Only a kFilter sets 'filterArg'.
+  ///  - A kFilter without a lambda at 'filterArg' tests only keys, values
+  ///    that have no parts, such as numbers, or whether a value is null.
+  struct MapOperator {
+    /// Returns a kFilter whose keys no argument bounds.
+    static MapOperator filter() {
+      return {.kind = Kind::kFilter};
+    }
+
+    /// Returns a kFilter that keeps the keys its argument at 'filterArg'
+    /// names.
+    static MapOperator filter(int32_t filterArg) {
+      return {.kind = Kind::kFilter, .filterArg = filterArg};
+    }
+
+    static MapOperator project() {
+      return {.kind = Kind::kProject};
+    }
+
+    static MapOperator unite() {
+      return {.kind = Kind::kUnion};
+    }
+
+    static MapOperator join() {
+      return {.kind = Kind::kJoin};
+    }
+
+    enum class Kind {
+      /// Keeps the entries of its one map that meet a condition on the key,
+      /// the value or both: a filter over the map's rows. Returns the entries
+      /// kept, unchanged, or a value computed from all of them, such as
+      /// whether any remain.
+      ///
+      /// Examples:
+      ///   map_filter(m, (k, v) -> v > 0)
+      ///   map_subset(m, ARRAY[1, 2])
+      ///   map_remove_null_values(m)
+      ///   map_key_exists(m, 1)
+      kFilter,
+
+      /// Computes a new value for each entry of its one map, keeping the key: a
+      /// projection that rewrites the value column.
+      ///
+      /// Examples:
+      ///   transform_values(m, (k, v) -> v * 2)
+      ///   map_trim_values(m, 3)
+      kProject,
+
+      /// Combines the entries of its maps, and entries built from its other
+      /// arguments, into one map: a union of the maps' rows.
+      ///
+      /// Examples:
+      ///   map_concat(m1, m2)
+      ///   map_append(m, ARRAY[1], ARRAY[10])
+      kUnion,
+
+      /// Pairs the entries of its maps by key, and computes one value for each
+      /// key from the values paired: a full outer join on the key.
+      ///
+      /// Example:
+      ///   map_zip_with(m1, m2, (k, v1, v2) -> v1 + v2)
+      kJoin,
+    };
+
+    AXIOM_DECLARE_EMBEDDED_ENUM_NAME(Kind);
+
+    /// The operator the function is.
+    Kind kind;
+
+    /// Returns the ordinals of the map arguments in a call with 'argTypes'.
+    /// Throws if their number does not suit the kind. A Call checks this when
+    /// it is built.
+    std::vector<int32_t> mapArgs(
+        std::string_view functionName,
+        std::span<const TypeCP> argTypes) const;
+
+    /// Ordinal of the argument that bounds the keys a kFilter keeps. The
+    /// argument is one of:
+    ///  - A lambda whose predicate on its key parameter accepts the keys. In
+    ///    map_filter(m, (k, v) -> k = 1 OR k IN (2, 3)), it accepts keys 1, 2
+    ///    and 3; in map_filter(m, (k, v) -> k > 1), keys greater than 1.
+    ///  - A constant of the map's key type: the key, as in
+    ///    map_key_exists(m, 1).
+    ///  - Any other constant: an array of keys, as in
+    ///    map_subset(m, ARRAY[1, 2]).
+    ///
+    /// Unset when the function's arguments do not bound the keys, as for
+    /// map_remove_null_values(m).
+    std::optional<int32_t> filterArg;
+  };
+
+  /// Set for a function that reads from its maps only the keys its result
+  /// needs.
+  std::optional<MapOperator> mapOperator;
 };
 
 using FunctionMetadataCP = const FunctionMetadata*;
@@ -327,9 +443,8 @@ class FunctionRegistry {
   /// @param name The aggregate function name.
   /// @param argTypes The argument types of the aggregate function.
   /// @return The result as a Variant (must be non-null).
-  using AggregateEmptyResultResolver = std::function<velox::Variant(
-      std::string_view name,
-      std::span<const velox::Type* const> argTypes)>;
+  using AggregateEmptyResultResolver = std::function<
+      velox::Variant(std::string_view name, std::span<const TypeCP> argTypes)>;
 
   /// @return metadata for function 'name' or nullptr if 'name' is not
   /// registered.
@@ -659,7 +774,7 @@ class FunctionRegistry {
   ///   if no resolver is registered for this aggregate.
   velox::Variant aggregateResultForEmptyInput(
       std::string_view name,
-      std::span<const velox::Type* const> argTypes) const;
+      std::span<const TypeCP> argTypes) const;
 
  private:
   folly::F14FastMap<std::string, std::unique_ptr<FunctionMetadata>> metadata_;
@@ -713,3 +828,7 @@ FunctionSet functionBits(Name name, bool specialForm);
 bool isInferenceFunction(Name name);
 
 } // namespace facebook::axiom::optimizer
+
+AXIOM_EMBEDDED_ENUM_FORMATTER(
+    facebook::axiom::optimizer::FunctionMetadata::MapOperator,
+    Kind);
