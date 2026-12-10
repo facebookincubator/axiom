@@ -1,4 +1,13 @@
 -- setup_file: common_setup.sql
+-- setup
+CREATE TABLE d (a BIGINT, b BIGINT, c BIGINT)
+----
+INSERT INTO d VALUES (1, 10, 1), (1, NULL, 9), (2, 20, 9)
+----
+INSERT INTO d VALUES (1, 10, 9), (2, 20, 1), (2, NULL, 1)
+----
+INSERT INTO d VALUES (1, 10, 1), (2, 30, 9)
+-- end_setup
 
 -- Table t(a BIGINT, b BIGINT, c DOUBLE) with 15 rows across 3 splits:
 --   a |   b |    c
@@ -18,6 +27,12 @@
 --   1 | 130 | 13.5
 --   2 | 140 | 14.5
 --   3 | 150 | 15.5
+--
+-- Table d(a BIGINT, b BIGINT, c BIGINT) with 8 rows across 3 splits, one per
+-- line. b and c repeat across splits, and b has NULLs:
+--   (1, 10, 1), (1, NULL, 9), (2, 20, 9)
+--   (1, 10, 9), (2, 20, 1), (2, NULL, 1)
+--   (1, 10, 1), (2, 30, 9)
 --
 -- Distinct aggregation queries.
 
@@ -177,3 +192,45 @@ SELECT count(DISTINCT v.x) AS x, count(DISTINCT t.a) AS a
 FROM t
 LEFT JOIN (SELECT a AS x FROM t WHERE false) AS v ON t.a = v.x
 ----
+-- DISTINCT values that repeat across splits, and a NULL argument that count
+-- ignores and array_agg keeps.
+-- duckdb: VALUES (1, 1, 2), (2, 2, 3)
+SELECT a, count(DISTINCT b), cardinality(array_agg(DISTINCT b))
+FROM d
+GROUP BY a
+----
+-- DISTINCT: global aggregation over input that no row passes.
+SELECT count(DISTINCT b), sum(DISTINCT b) FROM d WHERE a * c < 0
+----
+-- DISTINCT of a literal over input that no row passes.
+SELECT count(DISTINCT 1) FROM d WHERE a * c < 0
+----
+-- DISTINCT with ROLLUP over input that no row passes: the global set's row
+-- has a NULL array.
+SELECT a, array_agg(DISTINCT b) FROM d WHERE a * c < 0 GROUP BY ROLLUP(a)
+----
+-- DISTINCT+FILTER: no row passes the filter, and each group keeps its row.
+SELECT a, count(DISTINCT b) FILTER (WHERE c > 100) FROM d GROUP BY a
+----
+-- DISTINCT with ORDER BY over values that repeat across splits.
+-- duckdb: SELECT a, array_agg(DISTINCT b ORDER BY b NULLS LAST) FROM d GROUP BY a
+SELECT a, array_agg(DISTINCT b ORDER BY b) FROM d GROUP BY a
+----
+-- DISTINCT with ROLLUP and grouping().
+SELECT a, count(DISTINCT b), grouping(a) FROM d GROUP BY ROLLUP(a)
+----
+-- DISTINCT over a table with no statistics.
+SELECT a, count(DISTINCT b) FROM t_no_stats GROUP BY a
+----
+-- DISTINCT aggregates whose other arguments are lambdas.
+-- duckdb: SELECT count(DISTINCT b), sum(DISTINCT b) FROM d
+SELECT count(DISTINCT b), reduce_agg(DISTINCT b, 0, (s, x) -> s + x, (s1, s2) -> s1 + s2)
+FROM d
+----
+-- DISTINCT grouped by a key that the WHERE clause fixes, with a lambda that
+-- holds the key's value.
+-- duckdb: VALUES (2, 54)
+SELECT a, reduce_agg(DISTINCT b, CAST(0 AS BIGINT), (s, x) -> s + x + 2, (s1, s2) -> s1 + s2)
+FROM d
+WHERE a = 2
+GROUP BY a
