@@ -431,6 +431,9 @@ class Call : public Expr {
     return metadata_;
   }
 
+  /// Returns the types of the arguments, in order.
+  std::vector<TypeCP> argTypes() const;
+
   /// Returns true if this call constructs a row.
   bool isRowConstructor() const;
 

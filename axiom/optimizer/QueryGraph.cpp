@@ -216,6 +216,18 @@ Call::Call(
     subexpressions_.unionSet(arg->subexpressions());
     subexpressions_.add(arg);
   }
+  if (metadata_ != nullptr && metadata_->mapOperator.has_value()) {
+    metadata_->mapOperator->mapArgs(name_, argTypes());
+  }
+}
+
+std::vector<TypeCP> Call::argTypes() const {
+  std::vector<TypeCP> types;
+  types.reserve(args_.size());
+  for (ExprCP arg : args_) {
+    types.push_back(arg->value().type);
+  }
+  return types;
 }
 
 bool Call::isRowConstructor() const {

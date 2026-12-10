@@ -6,9 +6,11 @@ complex value's entries.*
 ## Motivation
 
 Subfield pruning reads only the parts of a complex column a query touches:
-`m['k'].x` should fetch one key and one field rather than the whole map. That
-requires knowing, for every function standing between the column and the
-access, how an access on the result maps back to the arguments.
+`m['k'].x` should fetch one key and one field rather than the whole map. A
+feature map can hold thousands of keys of which a query reads a few, so the
+difference is most of what the scan reads and decodes. That requires knowing,
+for every function standing between the column and the access, how an access
+on the result maps back to the arguments.
 
 The functions that stand there are already relational operators over the
 value's entries. `map_filter` keeps the entries matching a predicate — a
@@ -94,7 +96,8 @@ correct while doing so.
 |---|---|---|
 | `map_filter`, `filter` | Filter | |
 | `map_remove_null_values` | Filter `v IS NOT NULL` | |
-| `map_subset` | Filter `k IN (...)` | |
+| `map_subset`, `map_intersect` | Filter `k IN (...)` | |
+| `map_key_exists`, `map_keys_overlap` | Filter `k IN (...)`, then whether any row remains | |
 | `transform`, `transform_keys`, `transform_values` | Project | |
 | `map_keys`, `map_values` | Project one column | array order is unspecified, so none need be chosen |
 | `cardinality` | `count(*)` | |
@@ -183,9 +186,9 @@ than narrowing a read:
 
 | Rewrite | Example | Effect |
 |---|---|---|
-| Empty domain eliminates the read | `map_filter(m, (k,v) -> k = 1 AND k = 2)` | domain is empty, so the column is not read |
+| Empty domain eliminates the read | `map_filter(m, (k,v) -> k = 1 AND k = 2)` | domain is empty, so only the column's nulls are read |
 | Aggregate over a constructor | `cardinality(array[a, b, c])` | 3, and `a`, `b`, `c` go unreferenced |
-| Filter into an aggregate's input | `map_agg(k, v)[42]` | rows eliminated upstream |
+| Filter into an aggregate's input | `map_agg(k, v)[42]` | `arbitrary(v) FILTER (WHERE k = 42)`: only matching rows reach the aggregate |
 
 The second entry is not constant folding: `a`, `b`, `c` need not be constants,
 and what is statically known is the constructed table's row count, taken from
@@ -193,7 +196,75 @@ the constructor's arity. For a map constructor it holds only when the keys are
 distinct.
 
 The second table is where the model reaches past subfield pruning. The last
-entry narrows no complex value at all: it turns a subscript into an ordinary
-predicate on the aggregate's input, which then travels by normal filter
-pushdown and may reach a scan, where partition and row-group pruning apply. A
-subscript on an aggregated map can therefore eliminate files.
+entry narrows no complex value at all: it turns a subscript into a filter on the
+aggregate's input. The filter can move below the aggregation, and on by normal
+filter pushdown to a scan where partition and row-group pruning apply, only
+when no group it removes is observable. Every aggregate in the node must carry
+it, and a group with no matching row, which the aggregation would otherwise
+emit with a null, must be rejected above. Under those conditions a subscript on
+an aggregated map can eliminate files.
+
+## Implementation
+
+The optimizer implements key-domain pushdown for maps, for the Filter, Project,
+Union and Join operators.
+
+Each function declares its operator in `FunctionMetadata::MapOperator`, and a
+Filter also names the argument that bounds its keys: a lambda, a key, or an
+array of keys. That is less than "What a declaration must state" asks for,
+because maps fix the rest. The function's maps are its MAP-typed arguments, a
+map lambda binds `k` and `v`, and the result is a map over its inputs' keys or,
+for `map_key_exists` and `map_keys_overlap`, a boolean. The Presto registration declares the functions
+below; Spark declares the ones it has, `map_filter`, `transform_values`,
+`map_concat` and `map_zip_with`:
+
+- **Filter:** `map_filter`, `map_subset`, `map_intersect`, `map_except`,
+  `map_remove_null_values`, `map_values_in_range`, `map_subset_key_in_range`,
+  `map_key_exists`, `map_keys_overlap`.
+- **Project:** `transform_values`, `map_trim_values`.
+- **Union:** `map_concat`, `map_append`, `map_update`.
+- **Join:** `map_zip_with`.
+
+`ColumnAccess` applies each operator's rule as it walks an expression from the
+read down to the column, and the scan asks the connector for the keys that
+reach the column. Rules compose with no code for the pair:
+`transform_values(map_filter(m, (k, v) -> k IN (1, 2)), f)` reads keys 1 and 2
+of `m`. The keys a lambda accepts come from `Domain::valuesAccepted`, the
+predicate analysis the optimizer uses for filters on columns, so `=`, `IN`,
+`NOT`, `AND`, `OR` and ranges that narrow to single keys all bound a filter.
+The optimizer names no map function, and a new function needs one declaration.
+
+### Follow-up
+
+Bound propagation for arrays and the rewrites in the second table above are not
+implemented. For maps, two kinds of read still take more than they need.
+
+The scan asks the connector for required subfields, which keep the column's
+type and name its keys and fields. Velox also supports column extraction
+pushdown (`velox/docs/designs/column-extraction-pushdown.md`), which the
+optimizer does not use yet. A column handle carries chains of extraction steps
+that produce a different type and skip the streams they do not need: `Size`,
+`MapKeys`, `MapValues`, `MapKeyFilter`, `StructField` and `ArrayElements`. A
+column uses either required subfields or extractions.
+
+- **Sizes, keys and values.** The operators map onto extraction steps: a count
+  is `Size`, projecting the keys or the values is `MapKeys` or `MapValues`, and
+  a filter on constant keys is `MapKeyFilter`.
+  - `cardinality(m)` is `[Size]`, which reads only lengths.
+  - `map_keys(m)` is `[MapKeys]`, which skips values.
+  - `map_key_exists(m, 1)` is `[MapKeyFilter([1]), MapKeys]`, which reads keys
+    only. `[MapKeyFilter([1]), Size]` returns the unfiltered size: the reader's
+    size extraction skips the key stream, so the key filter never runs.
+  - An empty key domain, as in `map_filter(m, (k, v) -> k = 1 AND k = 2)`, is
+    `[MapKeyFilter([])]`: the reader's key filter matches nothing, so each
+    non-null map comes back empty and a null map stays null.
+
+  A column read in two ways, such as `cardinality(m)` and `m[1]`, needs one
+  handle with two extractions. Velox then reads the whole column and applies
+  each chain afterward, so those reads gain nothing until the reader pushes
+  down several chains at once.
+- **Key ranges.** `map_filter(m, (k, v) -> k > 1)` bounds its keys to a range,
+  which `Domain` represents. A subscript and `MapKeyFilter` both name a list of
+  keys, so every key is read. The reader's filter on map keys already takes any
+  filter, a range included. The fix is a range form of `MapKeyFilter`, or of a
+  key in a required subfield, built from the domain.

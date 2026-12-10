@@ -16,8 +16,6 @@
 
 #include "axiom/functions/sparksql/SparkFunctions.h"
 
-#include <concepts>
-
 namespace facebook::axiom::functions::sparksql {
 
 using optimizer::FunctionMetadata;
@@ -27,98 +25,126 @@ using optimizer::LambdaInfo;
 namespace {
 
 using DrawnFrom = FunctionMetadata::DrawnFrom;
+using MapOperator = FunctionMetadata::MapOperator;
 
-// Registers the functions that take lambdas.
-void registerLambdaFunctions(optimizer::FunctionRegistry& registry) {
-  const auto add = [&](std::string_view name,
-                       LambdaInfo info,
-                       std::optional<int32_t> subfieldArg,
-                       float cost) {
-    auto metadata = std::make_unique<FunctionMetadata>();
-    metadata->lambdas.push_back(std::move(info));
-    metadata->subfieldArg = subfieldArg;
-    metadata->cost = cost;
-    registry.registerFunction(name, std::move(metadata));
-  };
+using DrawnFromFunction = FunctionMetadata::DrawnFromFunction;
 
-  add("transform",
-      {.ordinal = 1, .lambdaArg = {LambdaArg::kElement}, .argOrdinal = {0}},
-      0,
-      20);
-  add("transform_values",
-      {.ordinal = 1,
-       .lambdaArg = {LambdaArg::kKey, LambdaArg::kValue},
-       .argOrdinal = {0, 0}},
-      0,
-      40);
-  add("zip_with",
-      {.ordinal = 2,
-       .lambdaArg = {LambdaArg::kElement, LambdaArg::kElement},
-       .argOrdinal = {0, 1}},
-      std::nullopt,
-      20);
+// Returns a 'drawnFrom' that draws as 'draws' says for every call.
+DrawnFromFunction drawnFromAlways(std::vector<DrawnFrom> draws) {
+  return [draws = std::move(draws)](auto) { return draws; };
 }
 
-// Registers the functions whose result values are some of an argument's
-// values.
-void registerDrawnFrom(optimizer::FunctionRegistry& registry) {
-  const auto makeMetadata = [](std::same_as<DrawnFrom> auto... drawnFrom) {
-    auto metadata = std::make_unique<FunctionMetadata>();
-    metadata->drawnFrom = [=](auto) {
-      return std::vector<DrawnFrom>{drawnFrom...};
-    };
-    return metadata;
-  };
-  const auto add = [&](std::string_view name,
-                       std::same_as<DrawnFrom> auto... drawnFrom) {
-    registry.registerFunction(name, makeMetadata(drawnFrom...));
+// The result is an element of the array that is the first argument.
+DrawnFromFunction drawnFromArrayElement() {
+  return drawnFromAlways({DrawnFrom::resultValue().drawnFromElement(0)});
+}
+
+// The result's elements are elements of the array that is the first argument.
+DrawnFromFunction elementsDrawnFromArrayElements() {
+  return drawnFromAlways({DrawnFrom::resultElement().drawnFromElement(0)});
+}
+
+// The result is one of the first argument's values.
+DrawnFromFunction drawnFromFirstArgument() {
+  return drawnFromAlways({DrawnFrom::resultValue().drawnFromValue(0)});
+}
+
+// The result's elements are the first argument's values.
+DrawnFromFunction elementsDrawnFromFirstArgument() {
+  return drawnFromAlways({DrawnFrom::resultElement().drawnFromValue(0)});
+}
+
+// Registers what the optimizer knows about each function, all of it in one
+// place per function.
+void registerFunctionMetadata(optimizer::FunctionRegistry& registry) {
+  const auto add = [&](std::string_view name, FunctionMetadata metadata) {
+    registry.registerFunction(
+        name, std::make_unique<FunctionMetadata>(std::move(metadata)));
   };
 
-  for (std::string_view name : {"array_min", "array_max"}) {
-    add(name, DrawnFrom::resultValue().drawnFromElement(0));
-  }
-  for (std::string_view name :
-       {"filter", "array_sort", "array_distinct", "shuffle"}) {
-    add(name, DrawnFrom::resultElement().drawnFromElement(0));
-  }
-  add("map_keys", DrawnFrom::resultElement().drawnFromMapKey(0));
-  add("map_values", DrawnFrom::resultElement().drawnFromMapValue(0));
+  // Functions over arrays.
+  add("transform",
+      {
+          .lambdas = {LambdaInfo{
+              .ordinal = 1,
+              .lambdaArg = {LambdaArg::kElement},
+              .argOrdinal = {0},
+          }},
+          .subfieldArg = 0,
+          .cost = 20,
+      });
+  add("zip_with",
+      {
+          .lambdas = {LambdaInfo{
+              .ordinal = 2,
+              .lambdaArg = {LambdaArg::kElement, LambdaArg::kElement},
+              .argOrdinal = {0, 1},
+          }},
+          .cost = 20,
+      });
+  add("array_min", {.drawnFrom = drawnFromArrayElement()});
+  add("array_max", {.drawnFrom = drawnFromArrayElement()});
+  add("filter", {.drawnFrom = elementsDrawnFromArrayElements()});
+  add("array_sort", {.drawnFrom = elementsDrawnFromArrayElements()});
+  add("array_distinct", {.drawnFrom = elementsDrawnFromArrayElements()});
+  add("shuffle", {.drawnFrom = elementsDrawnFromArrayElements()});
+  add("array",
+      {.drawnFrom = FunctionMetadata::drawnFromEachArgument(
+           DrawnFrom::resultElement())});
+
+  // Functions over maps.
+  add("transform_values",
+      {
+          .lambdas = {LambdaInfo{
+              .ordinal = 1,
+              .lambdaArg = {LambdaArg::kKey, LambdaArg::kValue},
+              .argOrdinal = {0, 0},
+          }},
+          .subfieldArg = 0,
+          .cost = 40,
+          .mapOperator = MapOperator::project(),
+      });
+  add("map_keys",
+      {.drawnFrom =
+           drawnFromAlways({DrawnFrom::resultElement().drawnFromMapKey(0)})});
+  add("map_values",
+      {.drawnFrom =
+           drawnFromAlways({DrawnFrom::resultElement().drawnFromMapValue(0)})});
+  add("map_filter", {.mapOperator = MapOperator::filter(1)});
+  add("map_concat", {.mapOperator = MapOperator::unite()});
+  add("map_zip_with", {.mapOperator = MapOperator::join()});
+
+  // Functions over arrays or maps.
+  add("element_at",
+      {.drawnFrom = FunctionMetadata::drawnFromElementOrMapValue()});
+
+  // These return one of their arguments' values.
+  add("least",
+      {.drawnFrom =
+           FunctionMetadata::drawnFromEachArgument(DrawnFrom::resultValue())});
+  add("greatest",
+      {.drawnFrom =
+           FunctionMetadata::drawnFromEachArgument(DrawnFrom::resultValue())});
 
   // Aggregates draw from their arguments across the group's rows.
-  auto collectListMetadata =
-      makeMetadata(DrawnFrom::resultElement().drawnFromValue(0));
-  collectListMetadata->partialAggregationReduces = false;
-  registry.registerFunction("collect_list", std::move(collectListMetadata));
-  add("collect_set", DrawnFrom::resultElement().drawnFromValue(0));
-  for (std::string_view name :
-       {"min", "max", "min_by", "max_by", "arbitrary"}) {
-    add(name, DrawnFrom::resultValue().drawnFromValue(0));
-  }
-
-  // Registers a function whose draws depend on its argument types.
-  const auto addTyped = [&](std::string_view name,
-                            FunctionMetadata::DrawnFromFunction drawnFrom) {
-    auto metadata = std::make_unique<FunctionMetadata>();
-    metadata->drawnFrom = std::move(drawnFrom);
-    registry.registerFunction(name, std::move(metadata));
-  };
-  // These return, or collect, the values of all their arguments.
-  for (std::string_view name : {"least", "greatest"}) {
-    addTyped(
-        name,
-        FunctionMetadata::drawnFromEachArgument(DrawnFrom::resultValue()));
-  }
-  addTyped(
-      "array",
-      FunctionMetadata::drawnFromEachArgument(DrawnFrom::resultElement()));
-  addTyped("element_at", FunctionMetadata::drawnFromElementOrMapValue());
+  add("collect_list",
+      {
+          .partialAggregationReduces = false,
+          .drawnFrom = elementsDrawnFromFirstArgument(),
+      });
+  add("collect_set", {.drawnFrom = elementsDrawnFromFirstArgument()});
+  add("min", {.drawnFrom = drawnFromFirstArgument()});
+  add("max", {.drawnFrom = drawnFromFirstArgument()});
+  add("min_by", {.drawnFrom = drawnFromFirstArgument()});
+  add("max_by", {.drawnFrom = drawnFromFirstArgument()});
+  add("arbitrary", {.drawnFrom = drawnFromFirstArgument()});
 }
 
 } // namespace
 
 // static
 void SparkFunctions::registerAll(optimizer::FunctionRegistry& registry) {
-  registerLambdaFunctions(registry);
+  registerFunctionMetadata(registry);
 
   registry.registerEquality("equalto");
   registry.registerNegation("not");
@@ -154,8 +180,6 @@ void SparkFunctions::registerAll(optimizer::FunctionRegistry& registry) {
          std::span<const velox::Type* const> /*argTypes*/) {
         return velox::Variant::create<velox::TypeKind::BIGINT>(0);
       });
-
-  registerDrawnFrom(registry);
 
   registry.registerReversibleFunction("equalto");
   registry.registerReversibleFunction("lessthan", "greaterthan");

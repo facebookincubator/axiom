@@ -591,6 +591,11 @@ violation is a bug in the code that owns the invariant; fix it there.
   and different zones of equal `TIMESTAMP WITH TIME ZONE` values are
   representation differences, not correctness issues. Do not add per-type
   guards to substitutions, and do not raise these cases in designs or reviews.
+- REAL and DOUBLE values do not compare reliably: rounding, NaN, and the
+  precision of a REAL versus a DOUBLE literal make exact matching fragile. An
+  optimization that matches values exactly, such as pruning a map by its keys,
+  need not support floating-point values; leaving that case unoptimized is
+  intended. Do not raise it as a gap in designs or reviews.
 
 ## Directory Structure
 

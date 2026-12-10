@@ -22,6 +22,11 @@
 
 namespace facebook::axiom::optimizer {
 
+class Column;
+using ColumnCP = const Column*;
+class Expr;
+using ExprCP = const Expr*;
+
 /// Represents a bound of a range (low or high).
 struct Bound {
   velox::Variant value;
@@ -154,6 +159,15 @@ class Domain {
     return ranges_;
   }
 
+  /// Returns a Domain of every value of 'column' for which 'predicate' can be
+  /// true, or std::nullopt if the predicate says nothing about 'column'.
+  /// 'predicate' may read other columns too. A conjunct it cannot convert,
+  /// such as one on another column, is left out, which only widens the
+  /// result. For 'k IN (1, 2) AND v > 0' and column 'k', returns {1, 2}.
+  static std::optional<Domain> valuesAccepted(
+      ExprCP predicate,
+      ColumnCP column);
+
  private:
   Domain(bool nullsAllowed, std::vector<Range> ranges)
       : nullsAllowed_(nullsAllowed), ranges_(std::move(ranges)) {}
@@ -170,9 +184,6 @@ class Domain {
 /// Returns the complete non-null domain of a primitive integral type, or
 /// std::nullopt for other types.
 std::optional<Domain> integralTypeDomain(const velox::Type& type);
-
-class Expr;
-using ExprCP = const Expr*;
 
 /// Converts a filter expression to a Domain. Returns std::nullopt if any
 /// sub-expression cannot be converted.

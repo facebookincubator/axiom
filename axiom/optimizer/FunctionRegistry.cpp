@@ -31,6 +31,64 @@ FunctionMetadataCP FunctionRegistry::metadata(std::string_view name) const {
   return it->second.get();
 }
 
+namespace {
+const auto& mapOperatorKindNames() {
+  using Kind = FunctionMetadata::MapOperator::Kind;
+  static const folly::F14FastMap<Kind, std::string_view> kNames = {
+      {Kind::kFilter, "FILTER"},
+      {Kind::kProject, "PROJECT"},
+      {Kind::kUnion, "UNION"},
+      {Kind::kJoin, "JOIN"},
+  };
+  return kNames;
+}
+
+} // namespace
+
+AXIOM_DEFINE_EMBEDDED_ENUM_NAME(
+    FunctionMetadata::MapOperator,
+    Kind,
+    mapOperatorKindNames);
+
+std::vector<int32_t> FunctionMetadata::MapOperator::mapArgs(
+    std::string_view functionName,
+    std::span<const TypeCP> argTypes) const {
+  std::vector<int32_t> maps;
+  for (int32_t i = 0; i < static_cast<int32_t>(argTypes.size()); ++i) {
+    if (argTypes[i]->isMap() && filterArg != i) {
+      maps.push_back(i);
+    }
+  }
+  switch (kind) {
+    case Kind::kFilter:
+    case Kind::kProject:
+      VELOX_CHECK_EQ(
+          maps.size(),
+          1,
+          "MapOperator must take one map: {} ({})",
+          functionName,
+          kind);
+      break;
+    case Kind::kUnion:
+      VELOX_CHECK_GE(
+          maps.size(),
+          1,
+          "MapOperator must take one or more maps: {} ({})",
+          functionName,
+          kind);
+      break;
+    case Kind::kJoin:
+      VELOX_CHECK_GE(
+          maps.size(),
+          2,
+          "MapOperator must take two or more maps: {} ({})",
+          functionName,
+          kind);
+      break;
+  }
+  return maps;
+}
+
 std::vector<FunctionMetadata::DrawnFrom>
 FunctionMetadata::DrawnFrom::fromEachArgument(size_t numArgs) const {
   std::vector<DrawnFrom> result;
@@ -44,7 +102,7 @@ FunctionMetadata::DrawnFrom::fromEachArgument(size_t numArgs) const {
 // static
 FunctionMetadata::DrawnFromFunction FunctionMetadata::drawnFromEachArgument(
     DrawnFrom result) {
-  return [result](std::span<const velox::Type* const> argTypes) {
+  return [result](std::span<const TypeCP> argTypes) {
     return result.fromEachArgument(argTypes.size());
   };
 }
@@ -52,7 +110,7 @@ FunctionMetadata::DrawnFromFunction FunctionMetadata::drawnFromEachArgument(
 // static
 FunctionMetadata::DrawnFromFunction
 FunctionMetadata::drawnFromElementOrMapValue() {
-  return [](std::span<const velox::Type* const> argTypes) {
+  return [](std::span<const TypeCP> argTypes) {
     return std::vector<DrawnFrom>{
         argTypes[0]->isArray() ? DrawnFrom::resultValue().drawnFromElement(0)
                                : DrawnFrom::resultValue().drawnFromMapValue(0)};
@@ -63,6 +121,14 @@ bool FunctionRegistry::registerFunction(
     std::string_view name,
     std::unique_ptr<FunctionMetadata> metadata) {
   VELOX_USER_CHECK(!name.empty());
+  if (const auto& mapOperator = metadata->mapOperator;
+      mapOperator.has_value() && mapOperator->filterArg.has_value()) {
+    VELOX_CHECK_EQ(
+        mapOperator->kind,
+        FunctionMetadata::MapOperator::Kind::kFilter,
+        "MapOperator filterArg must be set only for a kFilter: {}",
+        name);
+  }
   return metadata_.emplace(name, std::move(metadata)).second;
 }
 
@@ -307,7 +373,7 @@ bool FunctionRegistry::registerAggregateEmptyResultResolver(
 
 velox::Variant FunctionRegistry::aggregateResultForEmptyInput(
     std::string_view name,
-    std::span<const velox::Type* const> argTypes) const {
+    std::span<const TypeCP> argTypes) const {
   if (count_.has_value() && count_.value() == name) {
     return velox::Variant::create<velox::TypeKind::BIGINT>(0);
   }
