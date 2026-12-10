@@ -553,7 +553,10 @@ PlanAndStats ToVelox::toVeloxPlan(
 
   if (options.remoteOutput) {
     rootPlanNode = velox::core::PartitionedOutputNode::single(
-        nextId(), rootPlanNode->outputType(), exchangeSerdeKind_, rootPlanNode);
+        nextId(),
+        rootPlanNode->outputType(),
+        velox::core::ShuffleOptions{.serdeKind = exchangeSerdeKind_},
+        rootPlanNode);
   }
 
   auto finishWrite = std::move(finishWrite_);
@@ -1133,13 +1136,20 @@ velox::core::PlanNodePtr ToVelox::makeOrderBy(
   }
 
   source.plan = velox::core::PartitionedOutputNode::single(
-      nextId(), node->outputType(), exchangeSerdeKind_, node);
+      nextId(),
+      node->outputType(),
+      velox::core::ShuffleOptions{.serdeKind = exchangeSerdeKind_},
+      node);
   makePredictionAndHistory(source.plan->id(), &op);
 
   applyGroupedScans(source, groupedScans_->root);
 
   auto merge = std::make_shared<velox::core::MergeExchangeNode>(
-      nextId(), node->outputType(), keys, sortOrder, exchangeSerdeKind_);
+      nextId(),
+      node->outputType(),
+      keys,
+      sortOrder,
+      velox::core::ShuffleOptions{.serdeKind = exchangeSerdeKind_});
 
   fragment.inputs.emplace_back(merge->id(), source.id);
   stages.push_back(std::move(source));
@@ -1164,13 +1174,18 @@ velox::core::PlanNodePtr ToVelox::makeOffset(
   auto input = makeFragment(op.input(), source, stages);
 
   source.plan = velox::core::PartitionedOutputNode::single(
-      nextId(), input->outputType(), exchangeSerdeKind_, input);
+      nextId(),
+      input->outputType(),
+      velox::core::ShuffleOptions{.serdeKind = exchangeSerdeKind_},
+      input);
   makePredictionAndHistory(source.plan->id(), &op);
 
   applyGroupedScans(source, groupedScans_->root);
 
   auto exchange = std::make_shared<velox::core::ExchangeNode>(
-      nextId(), input->outputType(), exchangeSerdeKind_);
+      nextId(),
+      input->outputType(),
+      velox::core::ShuffleOptions{.serdeKind = exchangeSerdeKind_});
 
   auto limitNode = addFinalLimit(nextId(), op.offset, op.limit, exchange);
 
@@ -1215,13 +1230,18 @@ velox::core::PlanNodePtr ToVelox::makeLimit(
   }
 
   source.plan = velox::core::PartitionedOutputNode::single(
-      nextId(), node->outputType(), exchangeSerdeKind_, node);
+      nextId(),
+      node->outputType(),
+      velox::core::ShuffleOptions{.serdeKind = exchangeSerdeKind_},
+      node);
   makePredictionAndHistory(source.plan->id(), &op);
 
   applyGroupedScans(source, groupedScans_->root);
 
   auto exchange = std::make_shared<velox::core::ExchangeNode>(
-      nextId(), node->outputType(), exchangeSerdeKind_);
+      nextId(),
+      node->outputType(),
+      velox::core::ShuffleOptions{.serdeKind = exchangeSerdeKind_});
 
   auto finalLimitNode = addFinalLimit(nextId(), op.offset, op.limit, exchange);
 
@@ -2025,22 +2045,35 @@ velox::core::PlanNodePtr ToVelox::makeRepartition(
   if (distribution.isArbitrary()) {
     VELOX_CHECK_EQ(0, keys.size());
     source.plan = velox::core::PartitionedOutputNode::arbitrary(
-        nextId(), outputType, exchangeSerdeKind_, sourcePlan);
+        nextId(),
+        outputType,
+        velox::core::ShuffleOptions{.serdeKind = exchangeSerdeKind_},
+        sourcePlan);
   } else if (distribution.isBroadcast()) {
     VELOX_CHECK_EQ(0, keys.size());
     source.plan = velox::core::PartitionedOutputNode::broadcast(
-        nextId(), 1, outputType, exchangeSerdeKind_, sourcePlan);
+        nextId(),
+        1,
+        outputType,
+        velox::core::ShuffleOptions{.serdeKind = exchangeSerdeKind_},
+        sourcePlan);
   } else if (distribution.isGather()) {
     VELOX_CHECK_EQ(0, keys.size());
     source.plan = velox::core::PartitionedOutputNode::single(
-        nextId(), outputType, exchangeSerdeKind_, sourcePlan);
+        nextId(),
+        outputType,
+        velox::core::ShuffleOptions{.serdeKind = exchangeSerdeKind_},
+        sourcePlan);
   } else {
     VELOX_CHECK_NE(0, keys.size());
     const auto numPartitions = groupedScansWidth(
         *outerConsumerGroupedScans, options_.maxRemotePartitions);
     if (numPartitions == 1) {
       source.plan = velox::core::PartitionedOutputNode::single(
-          nextId(), outputType, exchangeSerdeKind_, sourcePlan);
+          nextId(),
+          outputType,
+          velox::core::ShuffleOptions{.serdeKind = exchangeSerdeKind_},
+          sourcePlan);
     } else {
       auto partitionFunctionFactory = createPartitionFunctionSpec(
           sourcePlan->outputType(), keys, distribution, numPartitions);
@@ -2052,7 +2085,7 @@ velox::core::PlanNodePtr ToVelox::makeRepartition(
           repartition.isReplicateNullsAndAny(),
           std::move(partitionFunctionFactory),
           outputType,
-          exchangeSerdeKind_,
+          velox::core::ShuffleOptions{.serdeKind = exchangeSerdeKind_},
           sourcePlan);
     }
   }
@@ -2060,7 +2093,9 @@ velox::core::PlanNodePtr ToVelox::makeRepartition(
 
   if (exchange == nullptr) {
     exchange = std::make_shared<velox::core::ExchangeNode>(
-        nextId(), outputType, exchangeSerdeKind_);
+        nextId(),
+        outputType,
+        velox::core::ShuffleOptions{.serdeKind = exchangeSerdeKind_});
   }
 
   // Apply the optimizer-side groupedScans for this Repartition's PRODUCER
