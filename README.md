@@ -57,6 +57,36 @@ VELOX_BUILD_SHARED=ON PROMPT_ALWAYS_RESPOND=y velox/scripts/setup-ubuntu.sh
 `VELOX_BUILD_SHARED=ON` ensures dependencies are built for shared linking,
 which is required by the Velox mono library used in Axiom.
 
+The Iceberg connector has an additional iceberg-cpp dependency, which needs a
+C++23 compiler (gcc 14+ or clang 18+). Build Axiom with the same compiler, for
+example by setting `CC` and `CXX` for both: iceberg-cpp's libraries need that
+compiler's C++ standard library. Install iceberg-cpp before building with
+`AXIOM_ENABLE_ICEBERG_CPP=ON`:
+
+```
+scripts/setup-iceberg-cpp.sh
+```
+
+The setup script installs nanoarrow and the Iceberg C++ core, data, and REST
+libraries into `deps-install/iceberg-cpp`. To install elsewhere, set
+`ICEBERG_CPP_INSTALL_PREFIX` for the script and pass the same path to CMake as
+`AXIOM_ICEBERG_CPP_PREFIX`. Run the setup script again if your existing Iceberg C++
+install bundles its own copy of nanoarrow.
+
+Axiom pins the **same nanoarrow release and avro-cpp commit as the pinned
+Iceberg C++ revision**.
+
+- **nanoarrow 0.9.0** builds the Arrow C Data Interface batches returned to
+  Iceberg. The setup script downloads and verifies the Apache Arrow source
+  archive and installs one static library. Iceberg C++ and Axiom both use that
+  install. The CMake package is under `<prefix>/lib/cmake/nanoarrow/`.
+- **avro-cpp** at commit `3a207fa6e87c535b95eafca4cf5a6ef524d77df2` decodes
+  Avro manifests and manifest lists. The setup script builds Iceberg C++ with
+  `ICEBERG_BUILD_BUNDLE=OFF`, so only Axiom needs avro-cpp. When you configure
+  Axiom with `AXIOM_ENABLE_ICEBERG_CPP=ON`, CMake fetches the Apache Avro
+  repository and builds `lang/c++`. The source is under
+  `<build-dir>/_deps/iceberg-avro-cpp-src/` by default.
+
 ### Building
 
 On macOS, pass the path to the installed dependencies via `EXTRA_CMAKE_FLAGS`:
@@ -64,6 +94,9 @@ On macOS, pass the path to the installed dependencies via `EXTRA_CMAKE_FLAGS`:
 ```
 EXTRA_CMAKE_FLAGS="-DCMAKE_PREFIX_PATH=$(pwd)/deps-install" make debug
 ```
+
+To build with iceberg-cpp, add `-DAXIOM_ENABLE_ICEBERG_CPP=ON` to
+`EXTRA_CMAKE_FLAGS`.
 
 Other build targets:
 
@@ -342,7 +375,7 @@ Axiom integrates Velox as a Git submodule, referencing a specific commit of the
 Velox repository. The Velox badge at the top of this README shows the current
 commit and how far behind it is from Velox main.
 
-[See what changed since the current Velox commit.](https://github.com/facebookincubator/velox/compare/f477a6e65925c4b460d802a1761f6df6916a67e1...main)
+[See what changed since the current Velox commit.](https://github.com/facebookincubator/velox/compare/698884db7d626c6aca5100582831de7927735ecf...main)
 <!-- pre-commit check-velox-readme validates the SHA above matches the submodule -->
 
 Advance Velox when your changes depend on code in Velox that
