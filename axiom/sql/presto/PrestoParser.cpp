@@ -71,16 +71,27 @@ bool isInformationSchema(std::string_view schema) {
   return boost::iequals(schema, InformationSchema::kInformationSchema);
 }
 
+// Returns the metadata of catalog 'connectorId'. Fails with a semantic error at
+// 'location' if the session does not know the catalog.
+std::shared_ptr<facebook::axiom::connector::ConnectorMetadata> findCatalog(
+    const ParserSessionPtr& session,
+    const std::string& connectorId,
+    const NodeLocation& location) {
+  auto metadata = session->tryConnectorMetadata(connectorId);
+  AXIOM_PRESTO_SEMANTIC_CHECK_NOT_NULL(
+      metadata, location, connectorId, "Catalog not found: {}", connectorId);
+  return metadata;
+}
+
 // Returns 'identifier' as the catalog of 'connectorId' stores it (see
-// connector::ConnectorMetadata::normalizeIdentifier()), or as written if no
-// such connector is registered: the lookup then fails on the connector.
+// connector::ConnectorMetadata::normalizeIdentifier()). 'connectorId' must be
+// a catalog findCatalog() has accepted.
 std::string normalizeIdentifier(
     const ParserSessionPtr& session,
     const std::string& connectorId,
     std::string_view identifier) {
-  const auto metadata = session->tryConnectorMetadata(connectorId);
-  return metadata != nullptr ? metadata->normalizeIdentifier(identifier)
-                             : std::string(identifier);
+  return session->connectorMetadata(connectorId)
+      ->normalizeIdentifier(identifier);
 }
 
 std::pair<std::string, facebook::axiom::SchemaTableName>
@@ -97,10 +108,11 @@ toConnectorTableInCatalog(
   const auto& connectorId = parts.size() == 3 ? parts[0] : defaultConnectorId;
   const auto& schema =
       parts.size() >= 2 ? parts[parts.size() - 2] : defaultSchema;
+  const auto metadata = findCatalog(session, connectorId, name.location());
   return {
       connectorId,
-      {normalizeIdentifier(session, connectorId, schema),
-       normalizeIdentifier(session, connectorId, parts.back())}};
+      {metadata->normalizeIdentifier(schema),
+       metadata->normalizeIdentifier(parts.back())}};
 }
 
 // The information_schema relations describe a catalog but are served by one
@@ -2632,8 +2644,8 @@ SqlStatementPtr parseExplain(
 static void checkTableFound(
     const facebook::axiom::connector::TablePtr& table,
     const QualifiedName& name) {
-  AXIOM_PRESTO_SEMANTIC_CHECK(
-      table != nullptr,
+  AXIOM_PRESTO_SEMANTIC_CHECK_NOT_NULL(
+      table,
       name.location(),
       // Use suffix (unqualified name) as token — the user rarely writes the
       // fully qualified form.
@@ -2944,8 +2956,8 @@ SqlStatementPtr parseShowCreateView(
 
   const auto view =
       session->connectorMetadata(connectorId)->findView(schemaTableName);
-  AXIOM_PRESTO_SEMANTIC_CHECK(
-      view != nullptr,
+  AXIOM_PRESTO_SEMANTIC_CHECK_NOT_NULL(
+      view,
       showCreateView.name()->location(),
       showCreateView.name()->suffix(),
       "View not found: {}",
@@ -3142,8 +3154,8 @@ SqlStatementPtr parseRefreshVectorIndex(
   const auto indexName =
       normalizeIdentifier(session, connectorId, refresh.name()->value());
   const auto index = table->findVectorIndex(indexName);
-  AXIOM_PRESTO_SEMANTIC_CHECK(
-      index != nullptr,
+  AXIOM_PRESTO_SEMANTIC_CHECK_NOT_NULL(
+      index,
       refresh.name()->location(),
       refresh.name()->value(),
       "Vector index not found: {} of {}",
@@ -3379,8 +3391,8 @@ ColumnDeclaration parseColumnDefinition(
     const std::string& connectorId,
     const ColumnDefinition& column) {
   auto type = parseType(column.columnType());
-  AXIOM_PRESTO_SEMANTIC_CHECK(
-      type != nullptr,
+  AXIOM_PRESTO_SEMANTIC_CHECK_NOT_NULL(
+      type,
       column.location(),
       column.columnType()->baseName(),
       "Unknown type specifier");
@@ -3606,7 +3618,8 @@ SqlStatementPtr parseCreateSchema(
 
   std::string connectorId = parts.size() == 2 ? parts[0] : defaultConnectorId;
   std::string schemaName =
-      normalizeIdentifier(session, connectorId, parts.back());
+      findCatalog(session, connectorId, createSchema.schemaName()->location())
+          ->normalizeIdentifier(parts.back());
 
   auto properties = parseTableProperties(session, createSchema.properties());
 
@@ -3639,7 +3652,8 @@ SqlStatementPtr parseDropSchema(
 
   std::string connectorId = parts.size() == 2 ? parts[0] : defaultConnectorId;
   std::string schemaName =
-      normalizeIdentifier(session, connectorId, parts.back());
+      findCatalog(session, connectorId, dropSchema.schemaName()->location())
+          ->normalizeIdentifier(parts.back());
 
   return std::make_shared<DropSchemaStatement>(
       std::move(connectorId), std::move(schemaName), dropSchema.isExists());
@@ -3651,7 +3665,8 @@ SqlStatementPtr parseShowSchemas(
     const ParserSessionPtr& parserSession) {
   const auto connectorId = showSchemas.catalog().value_or(defaultConnectorId);
 
-  auto metadata = parserSession->connectorMetadata(connectorId);
+  auto metadata =
+      findCatalog(parserSession, connectorId, showSchemas.location());
   auto session = parserSession->context()->sessionFor(connectorId);
   auto schemaNames = InformationSchema::listedSchemaNames(*metadata, session);
   std::sort(schemaNames.begin(), schemaNames.end());
@@ -3697,7 +3712,12 @@ SqlStatementPtr parseShowTables(
     }
     schema = parts.back();
   }
-  schema = normalizeIdentifier(parserSession, connectorId, schema);
+  schema = findCatalog(
+               parserSession,
+               connectorId,
+               showTables.schemaName() ? showTables.schemaName()->location()
+                                       : showTables.location())
+               ->normalizeIdentifier(schema);
 
   // A catalog's information_schema is served by another connector, with the
   // catalog carried in the schema.
@@ -3841,17 +3861,11 @@ SqlStatementPtr parseCall(
   auto [connectorId, procedureName] = toConnectorProcedure(
       session, *call.name(), defaultConnectorId, defaultSchema);
 
-  auto metadata = session->tryConnectorMetadata(connectorId);
-  AXIOM_PRESTO_SEMANTIC_CHECK(
-      metadata != nullptr,
-      call.location(),
-      connectorId,
-      "Catalog not found: {}",
-      connectorId);
+  auto metadata = session->connectorMetadata(connectorId);
 
   auto procedure = metadata->findProcedure(procedureName);
-  AXIOM_PRESTO_SEMANTIC_CHECK(
-      procedure != nullptr,
+  AXIOM_PRESTO_SEMANTIC_CHECK_NOT_NULL(
+      procedure,
       call.location(),
       procedureName.procedure,
       "Procedure not found: {}",
