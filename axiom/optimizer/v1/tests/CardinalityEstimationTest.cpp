@@ -522,8 +522,9 @@ TEST_F(CardinalityEstimationTest, innerJoin) {
 }
 
 // Verifies join cardinality estimation when a join key is constrained by a
-// literal outside the connector-reported [min, max] range. The join should
-// produce an empty result (cardinality clamped to a minimum of 1).
+// literal outside the connector-reported [min, max] range. The statistics may
+// be stale, so such a filter keeps Selectivity::likelyZero() rows: 10 of each
+// table's 1000, holding one value.
 TEST_F(CardinalityEstimationTest, joinWithFilterOutsideMinMax) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()))
       ->setStats(
@@ -549,27 +550,35 @@ TEST_F(CardinalityEstimationTest, joinWithFilterOutsideMinMax) {
              .max = velox::Variant::create<int64_t>(100),
              .numDistinct = 100}}});
 
-  auto verify = [&](const std::string& sql) {
+  auto verify = [&](const std::string& sql, double expected) {
     SCOPED_TRACE(sql);
-    verifyPlan(sql, [](const Plan& plan) {
+    verifyPlan(sql, [&](const Plan& plan) {
       const auto& join = findOp<Join>(*plan.op, RelType::kJoin);
-      EXPECT_NEAR(join.resultCardinality().value(), 1, kCardinalityTolerance);
+      EXPECT_NEAR(
+          join.resultCardinality().value(), expected, kCardinalityTolerance);
     });
   };
 
-  // Both join keys constrained to a literal outside [1, 100].
+  // Both join keys constrained to a literal outside [1, 100]: 10 rows on each
+  // side, all holding 999, match each other.
   verify(
       "SELECT a, b, x, y FROM t JOIN u ON a = x "
-      "WHERE a = 999 AND x = 999");
+      "WHERE a = 999 AND x = 999",
+      10 * 10);
 
-  // Only the left join key constrained outside [1, 100].
-  verify("SELECT a, b, x, y FROM t JOIN u ON a = x WHERE a = 999");
+  // Only the left join key constrained outside [1, 100]: 10 rows of one value
+  // against 1000 rows of 100 values.
+  verify(
+      "SELECT a, b, x, y FROM t JOIN u ON a = x WHERE a = 999",
+      10 * 1'000 / 100);
 
   // Only the right join key constrained outside [1, 100].
-  verify("SELECT a, b, x, y FROM t JOIN u ON a = x WHERE x = 999");
+  verify(
+      "SELECT a, b, x, y FROM t JOIN u ON a = x WHERE x = 999",
+      1'000 * 10 / 100);
 
   // Multi-key join with only one key pair contradicted.
-  verify("SELECT a, b, x, y FROM t JOIN u ON a = x AND b = y WHERE a = 999");
+  verify("SELECT a, b, x, y FROM t JOIN u ON a = x AND b = y WHERE a = 999", 1);
 }
 
 // Verifies that inner join with a unique right side (DerivedTable with GROUP

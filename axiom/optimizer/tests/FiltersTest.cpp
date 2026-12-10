@@ -51,11 +51,36 @@ struct FilterTestCase {
   std::optional<T> expectedMin;
   std::optional<T> expectedMax;
   std::optional<double> expectedCardinality;
+  // True if the refined value must have no min, or no max.
+  bool expectNoMin{false};
+  bool expectNoMax{false};
   double cardinalityTolerance{kTolerance};
 };
 
 using IntegerFilterTestCase = FilterTestCase<int64_t>;
 using StringFilterTestCase = FilterTestCase<std::string>;
+
+// A filter the statistics rule out: estimated at 'selectivity', it refines the
+// column to one value within the filter's own bounds 'min' and 'max' (nullopt
+// for unbounded).
+template <typename T>
+FilterTestCase<T> ruledOutCase(
+    std::string condition,
+    velox::common::FilterPtr pushedDownFilter,
+    double selectivity,
+    std::optional<T> min,
+    std::optional<T> max) {
+  return {
+      .condition = std::move(condition),
+      .pushedDownFilter = std::move(pushedDownFilter),
+      .expectedSelectivity = selectivity,
+      .expectedMin = min,
+      .expectedMax = max,
+      .expectedCardinality = 1,
+      .expectNoMin = !min.has_value(),
+      .expectNoMax = !max.has_value(),
+  };
+}
 
 template <typename T>
 Value makeValue(float cardinality, T min, T max, float nullFraction = 0.0) {
@@ -307,6 +332,13 @@ class FiltersTest : public test::QueryTestBase {
       EXPECT_EQ(constraint.max->value<T>(), *testCase.expectedMax);
     }
 
+    if (testCase.expectNoMin) {
+      EXPECT_EQ(constraint.min, nullptr);
+    }
+    if (testCase.expectNoMax) {
+      EXPECT_EQ(constraint.max, nullptr);
+    }
+
     if (testCase.expectedCardinality.has_value()) {
       EXPECT_NEAR(
           constraint.cardinality.value(),
@@ -519,83 +551,137 @@ TEST_F(FiltersTest, combineDisjunctsAllNull) {
 // Column comparison unit tests
 // ============================================================
 
-TEST_F(FiltersTest, columnComparisonNoOverlapBelow) {
+// Estimates of comparisons between two columns, by how their ranges overlap.
+// A comparison no pair of values satisfies gets Selectivity::likelyZero() over
+// the pairs of distinct values. One the ranges admit gets at least one pair:
+// 1 / (left NDV * right NDV).
+TEST_F(FiltersTest, columnComparison) {
   withContext([&]() {
-    auto leftValue = makeValue<int64_t>(50, 100, 200);
-    auto rightValue = makeValue<int64_t>(50, 300, 400);
+    struct Layout {
+      std::string name;
+      Value left;
+      Value right;
+      // Expected estimate by comparison; a comparison not listed is checked
+      // only for its order relative to the others.
+      std::map<std::string, double> expected;
+    };
 
-    Selectivity result =
-        columnComparisonSelectivity(leftValue, rightValue, "lt");
-    EXPECT_NEAR(result.trueFraction, 1.0, kTolerance);
-    EXPECT_NEAR(result.nullFraction, 0.0, kTolerance);
+    // One pair of 50 x 50, 5 x 6 and 100 x 100 distinct values.
+    const double ruledOut2500 = Selectivity::likelyZero(2'500, 0).trueFraction;
+    const double ruledOut30 = Selectivity::likelyZero(30, 0).trueFraction;
 
-    result = columnComparisonSelectivity(leftValue, rightValue, "gt");
-    EXPECT_NEAR(result.trueFraction, 0.0, kTolerance);
-    EXPECT_NEAR(result.nullFraction, 0.0, kTolerance);
+    const std::vector<Layout> layouts = {
+        {
+            .name = "disjoint",
+            .left = makeValue<int64_t>(50, 100, 200),
+            .right = makeValue<int64_t>(50, 300, 400),
+            .expected =
+                {{"lt", 1.0},
+                 {"lte", 1.0},
+                 {"eq", ruledOut2500},
+                 {"gt", ruledOut2500},
+                 {"gte", ruledOut2500}},
+        },
+        {
+            // The ranges share only 5: one of 5 x 6 pairs is equal.
+            .name = "touching",
+            .left = makeValue<int64_t>(5, 1, 5),
+            .right = makeValue<int64_t>(6, 5, 10),
+            .expected =
+                {{"lt", 1 - 1.0 / 30},
+                 {"lte", 1.0},
+                 {"eq", 1.0 / 30},
+                 {"gt", ruledOut30},
+                 {"gte", 1.0 / 30}},
+        },
+        {
+            // 5 against 10 values from 1 to 10. Treating values as
+            // continuous, 5 is below 5 / 9 of [1, 10].
+            .name = "single value",
+            .left = makeValue<int64_t>(1, 5, 5),
+            .right = makeValue<int64_t>(10, 1, 10),
+            .expected =
+                {{"lt", 5.0 / 9 * 0.9},
+                 {"lte", 5.0 / 9 * 0.9 + 0.1},
+                 {"eq", 0.1},
+                 {"gt", 4.0 / 9 * 0.9},
+                 {"gte", 4.0 / 9 * 0.9 + 0.1}},
+        },
+        {
+            // [99, 100] is shared: one matching value, and left > right only
+            // within it, below one pair.
+            .name = "sliver",
+            .left = makeValue<int64_t>(100, 1, 100),
+            .right = makeValue<int64_t>(100, 99, 200),
+            .expected = {{"eq", 1.0 / 10'000}, {"gt", 1.0 / 10'000}},
+        },
+        {
+            // Half of each range overlaps: 50 matching values of 100 x 100.
+            // Treating values as continuous, P(lt) = 0.875.
+            .name = "partial overlap",
+            .left = makeValue<int64_t>(100, 1'000, 2'000),
+            .right = makeValue<int64_t>(100, 1'500, 2'500),
+            .expected =
+                {{"lt", 0.875 * (1 - 0.005)},
+                 {"eq", 0.005},
+                 {"gt", 0.125 * (1 - 0.005)}},
+        },
+        {
+            .name = "identical",
+            .left = makeValue<int64_t>(50, 100, 200),
+            .right = makeValue<int64_t>(50, 100, 200),
+            .expected =
+                {{"lt", 0.5 * (1 - 0.02)},
+                 {"lte", 0.5 * (1 - 0.02) + 0.02},
+                 {"eq", 0.02},
+                 {"gt", 0.5 * (1 - 0.02)},
+                 {"gte", 0.5 * (1 - 0.02) + 0.02}},
+        },
+        {
+            // Half of left's 10 values match among 10 x 100 pairs.
+            .name = "different NDVs",
+            .left = makeValue<int64_t>(10, 100, 200),
+            .right = makeValue<int64_t>(100, 150, 250),
+            .expected = {{"eq", 5.0 / 1'000}},
+        },
+        {
+            // left > right only when both fall in [0.25, 0.5]:
+            // 0.5 * 0.5 * 0.5 = 0.125. 500 matching values of 1000 x 1000.
+            .name = "continuous",
+            .left = makeValue<double>(1'000, 0, 0.5),
+            .right = makeValue<double>(1'000, 0.25, 0.75),
+            .expected =
+                {{"lt", 0.875 * (1 - 5e-4)},
+                 {"eq", 5e-4},
+                 {"gt", 0.125 * (1 - 5e-4)}},
+        },
+        {
+            // 0.3 is below 0.9 of [0.25, 0.75].
+            .name = "continuous single value",
+            .left = makeValue<double>(1, 0.3, 0.3),
+            .right = makeValue<double>(1'000, 0.25, 0.75),
+            .expected =
+                {{"lt", 0.9 * (1 - 1e-3)},
+                 {"eq", 1e-3},
+                 {"gt", 0.1 * (1 - 1e-3)}},
+        },
+    };
 
-    result = columnComparisonSelectivity(leftValue, rightValue, "eq");
-    EXPECT_NEAR(result.trueFraction, 0.0, kTolerance);
-    EXPECT_NEAR(result.nullFraction, 0.0, kTolerance);
-  });
-}
-
-TEST_F(FiltersTest, columnComparisonNoOverlapAbove) {
-  withContext([&]() {
-    auto leftValue = makeValue<int64_t>(50, 300, 400);
-    auto rightValue = makeValue<int64_t>(50, 100, 200);
-
-    Selectivity result =
-        columnComparisonSelectivity(leftValue, rightValue, "gt");
-    EXPECT_NEAR(result.trueFraction, 1.0, kTolerance);
-    EXPECT_NEAR(result.nullFraction, 0.0, kTolerance);
-
-    result = columnComparisonSelectivity(leftValue, rightValue, "lt");
-    EXPECT_NEAR(result.trueFraction, 0.0, kTolerance);
-    EXPECT_NEAR(result.nullFraction, 0.0, kTolerance);
-  });
-}
-
-TEST_F(FiltersTest, columnComparisonPartialOverlap) {
-  withContext([&]() {
-    // left [1000, 2000], right [1500, 2500]. Overlap = [1500, 2000].
-    auto leftValue = makeValue<int64_t>(100, 1000, 2000);
-    auto rightValue = makeValue<int64_t>(100, 1500, 2500);
-
-    // P(eq) = overlapFraction / maxCardinality = 0.5 / 100.
-    Selectivity result =
-        columnComparisonSelectivity(leftValue, rightValue, "eq");
-    EXPECT_NEAR(result.trueFraction, 0.5 / 100, kTolerance);
-    EXPECT_NEAR(result.nullFraction, 0.0, kTolerance);
-
-    result = columnComparisonSelectivity(leftValue, rightValue, "lt");
-    EXPECT_NEAR(result.trueFraction, 0.875, kTolerance);
-    EXPECT_NEAR(result.nullFraction, 0.0, kTolerance);
-
-    result = columnComparisonSelectivity(leftValue, rightValue, "gt");
-    EXPECT_NEAR(result.trueFraction, 0.125, kTolerance);
-    EXPECT_NEAR(result.nullFraction, 0.0, kTolerance);
-  });
-}
-
-TEST_F(FiltersTest, columnComparisonFullOverlap) {
-  withContext([&]() {
-    auto leftValue = makeValue<int64_t>(50, 100, 200);
-    auto rightValue = makeValue<int64_t>(50, 100, 200);
-
-    // P(eq) = 1 / maxCardinality = 1 / 50.
-    Selectivity result =
-        columnComparisonSelectivity(leftValue, rightValue, "eq");
-    EXPECT_NEAR(result.trueFraction, 1.0 / 50, kTolerance);
-    EXPECT_NEAR(result.nullFraction, 0.0, kTolerance);
-
-    // Identical ranges: P(lt) ≈ P(gt) ≈ 0.5.
-    result = columnComparisonSelectivity(leftValue, rightValue, "lt");
-    EXPECT_GT(result.trueFraction, 0.4);
-    EXPECT_LT(result.trueFraction, 0.6);
-
-    result = columnComparisonSelectivity(leftValue, rightValue, "gt");
-    EXPECT_GT(result.trueFraction, 0.4);
-    EXPECT_LT(result.trueFraction, 0.6);
+    for (const auto& layout : layouts) {
+      SCOPED_TRACE(layout.name);
+      std::map<std::string, double> actual;
+      for (const auto* op : {"lt", "lte", "eq", "gt", "gte"}) {
+        actual[op] = columnComparisonSelectivity(layout.left, layout.right, op)
+                         .trueFraction;
+      }
+      for (const auto& [op, expected] : layout.expected) {
+        EXPECT_NEAR(actual[op], expected, 1e-9) << op;
+      }
+      EXPECT_LE(actual["lt"], actual["lte"]);
+      EXPECT_LE(actual["gt"], actual["gte"]);
+      EXPECT_LE(actual["eq"], actual["lte"]);
+      EXPECT_LE(actual["eq"], actual["gte"]);
+    }
   });
 }
 
@@ -623,39 +709,6 @@ TEST_F(FiltersTest, columnComparisonWithNulls) {
         result.nullFraction, 1.0 - (1.0 - 0.1) * (1.0 - 0.2), kTolerance);
     EXPECT_GT(result.trueFraction, 0.0);
     EXPECT_LT(result.trueFraction, (1.0 - 0.1) * (1.0 - 0.2));
-  });
-}
-
-TEST_F(FiltersTest, columnComparisonDifferentCardinalities) {
-  withContext([&]() {
-    auto leftValue = makeValue<int64_t>(10, 100, 200);
-    auto rightValue = makeValue<int64_t>(100, 150, 250);
-
-    // P(eq) = overlapFraction / maxCardinality = 0.5 / 100.
-    Selectivity result =
-        columnComparisonSelectivity(leftValue, rightValue, "eq");
-    EXPECT_NEAR(result.trueFraction, 0.5 / 100, kTolerance);
-    EXPECT_NEAR(result.nullFraction, 0.0, kTolerance);
-  });
-}
-
-TEST_F(FiltersTest, columnComparisonLteGte) {
-  withContext([&]() {
-    // Non-overlapping ranges: lt/lte and gt/gte should be equivalent.
-    auto leftValue = makeValue<int64_t>(50, 100, 200);
-    auto rightValue = makeValue<int64_t>(50, 300, 400);
-
-    Selectivity resultLt =
-        columnComparisonSelectivity(leftValue, rightValue, "lt");
-    Selectivity resultLte =
-        columnComparisonSelectivity(leftValue, rightValue, "lte");
-    EXPECT_NEAR(resultLt.trueFraction, resultLte.trueFraction, kTolerance);
-
-    Selectivity resultGt =
-        columnComparisonSelectivity(leftValue, rightValue, "gt");
-    Selectivity resultGte =
-        columnComparisonSelectivity(leftValue, rightValue, "gte");
-    EXPECT_NEAR(resultGt.trueFraction, resultGte.trueFraction, kTolerance);
   });
 }
 
@@ -848,6 +901,270 @@ TEST_F(FiltersTest, integerFilterEdgeCases) {
       kTestConnectorId);
 }
 
+// Filters on one column of 50 distinct values, by type. A filter the
+// statistics rule out gets Selectivity::likelyZero(): 0.01, never above one
+// value. The rows that pass it hold one value of unknown position. A filter
+// that admits a value gets at least one value: 1 / 50. Within each type, each
+// filter of the chain admits every value the one before it does, so the
+// estimates do not decrease along it.
+TEST_F(FiltersTest, columnRange) {
+  const double kRuledOut = Selectivity::likelyZero(50, 0).trueFraction;
+  const double kOneValue = 1.0 / 50;
+
+  {
+    // Nullable, so IS NULL is not proven false, but with no nulls.
+    SCOPED_TRACE("BIGINT [1, 1000]");
+    testConnector_->addTable("t", ROW("c", BIGINT()))
+        ->setStats(
+            10'000,
+            {{"c",
+              {.min = velox::Variant::create<int64_t>(1),
+               .max = velox::Variant::create<int64_t>(1'000),
+               .numDistinct = 50}}});
+    std::vector<IntegerFilterTestCase> testCases;
+    // The chain.
+    testCases.push_back(
+        ruledOutCase<int64_t>(
+            "c > 1000",
+            velox::common::Filter::greaterThan(1'000),
+            kRuledOut,
+            1'001,
+            std::nullopt));
+    testCases.push_back({
+        .condition = "c >= 1000",
+        .pushedDownFilter = velox::common::Filter::greaterThanOrEqual(1'000),
+        .expectedSelectivity = kOneValue,
+        .expectedMin = 1'000,
+        .expectedMax = 1'000,
+        .expectedCardinality = 1,
+    });
+    testCases.push_back({
+        .condition = "c BETWEEN 999 AND 1000",
+        .pushedDownFilter = velox::common::Filter::between(999, 1'000),
+        .expectedSelectivity = kOneValue,
+    });
+    testCases.push_back({
+        .condition = "c >= 901",
+        .pushedDownFilter = velox::common::Filter::greaterThanOrEqual(901),
+        .expectedSelectivity = 0.1,
+    });
+    testCases.push_back({
+        .condition = "c > 500",
+        .pushedDownFilter = velox::common::Filter::greaterThan(500),
+        .expectedSelectivity = 0.5,
+    });
+    testCases.push_back({
+        .condition = "c >= 1",
+        .pushedDownFilter = velox::common::Filter::greaterThanOrEqual(1),
+        .expectedSelectivity = 1.0,
+    });
+    // Other filters the statistics rule out.
+    testCases.push_back(
+        ruledOutCase<int64_t>(
+            "c = 2000",
+            velox::common::Filter::equal(2'000),
+            kRuledOut,
+            2'000,
+            2'000));
+    testCases.push_back(
+        ruledOutCase<int64_t>(
+            "c IN (0, 2000)",
+            velox::common::Filter::in({0, 2'000}),
+            kRuledOut,
+            0,
+            2'000));
+    testCases.push_back(
+        ruledOutCase<int64_t>(
+            "c < 1",
+            velox::common::Filter::lessThan(1),
+            kRuledOut,
+            std::nullopt,
+            0));
+    testCases.push_back(
+        ruledOutCase<int64_t>(
+            "NOT (c BETWEEN 1 AND 1000)",
+            velox::common::Filter::notBetween(1, 1'000),
+            kRuledOut,
+            std::nullopt,
+            std::nullopt));
+    testCases.push_back({
+        .condition = "c IS NULL",
+        .pushedDownFilter = velox::common::Filter::isNull(),
+        .expectedSelectivity = kRuledOut,
+    });
+    verifyFilterTestCases("t", testCases, kTestConnectorId);
+
+    // No value lies beyond the type's limit. The optimizer folds such a filter
+    // to false, but a connector may hand it to the estimator.
+    withContext([&]() {
+      const folly::F14FastMap<std::string, connector::TypedColumnStatistics>
+          columnStats{
+              {"c",
+               {BIGINT().get(),
+                {.min = velox::Variant::create<int64_t>(1),
+                 .max = velox::Variant::create<int64_t>(1'000),
+                 .numDistinct = 50}}}};
+      const auto column =
+          std::make_shared<velox::core::FieldAccessTypedExpr>(BIGINT(), "c");
+      for (const auto& [name, limit] :
+           std::vector<std::pair<std::string, int64_t>>{
+               {"gt", std::numeric_limits<int64_t>::max()},
+               {"lt", std::numeric_limits<int64_t>::min()}}) {
+        SCOPED_TRACE(name);
+        const auto filter = std::make_shared<velox::core::CallTypedExpr>(
+            velox::BOOLEAN(),
+            name,
+            column,
+            std::make_shared<velox::core::ConstantTypedExpr>(
+                BIGINT(), velox::Variant(limit)));
+        EXPECT_DOUBLE_EQ(
+            StatsFilterSelectivityEstimator{}
+                .estimate({filter}, columnStats)
+                .selectivity,
+            kRuledOut);
+      }
+    });
+  }
+
+  {
+    SCOPED_TRACE("DOUBLE [0, 100]");
+    testConnector_->addTable("u", ROW("c", DOUBLE()))
+        ->setStats(
+            10'000,
+            {{"c",
+              {.nonNull = true,
+               .min = velox::Variant::create<double>(0),
+               .max = velox::Variant::create<double>(100),
+               .numDistinct = 50}}});
+    std::vector<FilterTestCase<double>> testCases;
+    // The chain.
+    testCases.push_back(
+        ruledOutCase<double>(
+            "c > 100E0",
+            velox::common::Filter::greaterThanDouble(100),
+            kRuledOut,
+            100,
+            std::nullopt));
+    testCases.push_back({
+        .condition = "c >= 100E0",
+        .pushedDownFilter =
+            velox::common::Filter::greaterThanOrEqualDouble(100),
+        .expectedSelectivity = kOneValue,
+        .expectedMin = 100,
+        .expectedMax = 100,
+        .expectedCardinality = 1,
+    });
+    testCases.push_back({
+        .condition = "c BETWEEN 99.9E0 AND 100E0",
+        .pushedDownFilter = velox::common::Filter::betweenDouble(99.9, 100),
+        .expectedSelectivity = kOneValue,
+    });
+    testCases.push_back({
+        .condition = "c >= 90E0",
+        .pushedDownFilter = velox::common::Filter::greaterThanOrEqualDouble(90),
+        .expectedSelectivity = 0.1,
+    });
+    testCases.push_back({
+        .condition = "c > 50E0",
+        .pushedDownFilter = velox::common::Filter::greaterThanDouble(50),
+        .expectedSelectivity = 0.5,
+    });
+    testCases.push_back({
+        .condition = "c >= 0E0",
+        .pushedDownFilter = velox::common::Filter::greaterThanOrEqualDouble(0),
+        .expectedSelectivity = 1.0,
+    });
+    // Other filters the statistics rule out.
+    testCases.push_back(
+        ruledOutCase<double>(
+            "c < 0E0",
+            velox::common::Filter::lessThanDouble(0),
+            kRuledOut,
+            std::nullopt,
+            0));
+    testCases.push_back(
+        ruledOutCase<double>(
+            "c = 200E0",
+            velox::common::Filter::betweenDouble(200, 200),
+            kRuledOut,
+            200,
+            200));
+    verifyFilterTestCases("u", testCases, kTestConnectorId);
+  }
+
+  {
+    // Strings compare by their first character: 'b' to 'y' spans 24.
+    SCOPED_TRACE("VARCHAR ['b', 'y']");
+    testConnector_->addTable("v", ROW("c", VARCHAR()))
+        ->setStats(
+            10'000,
+            {{"c",
+              {.nonNull = true,
+               .min = velox::Variant::create<std::string>("b"),
+               .max = velox::Variant::create<std::string>("y"),
+               .numDistinct = 50}}});
+    std::vector<StringFilterTestCase> testCases;
+    // The chain.
+    testCases.push_back(
+        ruledOutCase<std::string>(
+            "c > 'y'",
+            velox::common::Filter::greaterThan(std::string("y")),
+            kRuledOut,
+            "y",
+            std::nullopt));
+    testCases.push_back({
+        .condition = "c >= 'y'",
+        .pushedDownFilter =
+            velox::common::Filter::greaterThanOrEqual(std::string("y")),
+        .expectedSelectivity = kOneValue,
+        .expectedMin = "y",
+        .expectedMax = "y",
+        .expectedCardinality = 1,
+    });
+    testCases.push_back({
+        .condition = "c >= 'x'",
+        .pushedDownFilter =
+            velox::common::Filter::greaterThanOrEqual(std::string("x")),
+        .expectedSelectivity = 2.0 / 24,
+    });
+    testCases.push_back({
+        .condition = "c >= 'm'",
+        .pushedDownFilter =
+            velox::common::Filter::greaterThanOrEqual(std::string("m")),
+        .expectedSelectivity = 13.0 / 24,
+    });
+    testCases.push_back({
+        .condition = "c >= 'b'",
+        .pushedDownFilter =
+            velox::common::Filter::greaterThanOrEqual(std::string("b")),
+        .expectedSelectivity = 1.0,
+    });
+    // Other filters the statistics rule out.
+    testCases.push_back(
+        ruledOutCase<std::string>(
+            "c < 'b'",
+            velox::common::Filter::lessThan(std::string("b")),
+            kRuledOut,
+            std::nullopt,
+            "b"));
+    testCases.push_back(
+        ruledOutCase<std::string>(
+            "c = 'zz'",
+            velox::common::Filter::equal(std::string("zz")),
+            kRuledOut,
+            "zz",
+            "zz"));
+    testCases.push_back(
+        ruledOutCase<std::string>(
+            "c IN ('a', 'zz')",
+            velox::common::Filter::in(std::vector<std::string>{"a", "zz"}),
+            kRuledOut,
+            "a",
+            "zz"));
+    verifyFilterTestCases("v", testCases, kTestConnectorId);
+  }
+}
+
 TEST_F(FiltersTest, strictInequalityIntegerBounds) {
   // n_nationkey is BIGINT with min=0, max=24, cardinality=25.
   verifyFilterTestCases(
@@ -950,6 +1267,23 @@ TEST_F(FiltersTest, varcharRangeSelectivity) {
       kTestConnectorId);
 }
 
+// A range inside a VARBINARY column's [min, max] is not excluded. VARBINARY has
+// no range model, so it gets the default.
+TEST_F(FiltersTest, varbinaryRange) {
+  withContext([&]() {
+    Value value(toType(VARBINARY()), 100);
+    value.min = registerVariant(velox::Variant::binary("b"));
+    value.max = registerVariant(velox::Variant::binary("y"));
+    value.nullFraction = 0;
+    const auto filter = velox::common::Filter::between("c", "d");
+
+    verifyPushedDownFilter(
+        value, *filter, [](double selectivity, const Value& /*refined*/) {
+          EXPECT_DOUBLE_EQ(selectivity, Selectivity::kNoRange);
+        });
+  });
+}
+
 TEST_F(FiltersTest, doubleRangeSelectivity) {
   // o_totalprice is DOUBLE on orders table (150,000 rows, min ≈ 857.71).
   // Range filter within valid range.
@@ -966,18 +1300,65 @@ TEST_F(FiltersTest, doubleRangeSelectivity) {
         EXPECT_EQ(constraint.min->value<double>(), 1000.0);
       });
 
-  // Contradictory: column min ≈ 857.71, so o_totalprice < 10 has no rows.
+  // Contradictory: column min ≈ 857.71, so o_totalprice < 10 has no rows. The
+  // estimate is that of a single value among the 150,000 distinct prices.
   verifyFilter(
       "SELECT o_totalprice FROM orders WHERE o_totalprice < 10",
       "orders",
       [](const Selectivity& selectivity, const Value& constraint) {
-        EXPECT_NEAR(
-            selectivity.trueFraction, Selectivity::kLikelyZero, kTolerance);
+        EXPECT_DOUBLE_EQ(selectivity.trueFraction, 1.0 / 150'000);
 
-        EXPECT_EQ(constraint.cardinality, 0);
+        EXPECT_EQ(constraint.cardinality, 1);
         EXPECT_EQ(constraint.min, nullptr);
-        EXPECT_EQ(constraint.max, nullptr);
+        ASSERT_NE(constraint.max, nullptr);
+        EXPECT_EQ(constraint.max->value<double>(), 10.0);
       });
+}
+
+// A NaN or infinite min or max cannot bound a range, so a range filter gets the
+// estimate for a column without min and max.
+TEST_F(FiltersTest, nonFiniteDoubleBounds) {
+  const auto makeStats = [](double min, double max) {
+    return connector::ColumnStatistics{
+        .nonNull = true,
+        .min = velox::Variant::create<double>(min),
+        .max = velox::Variant::create<double>(max),
+        .numDistinct = 1'000};
+  };
+
+  {
+    SCOPED_TRACE("infinite min");
+    testConnector_->addTable("t", ROW("c", DOUBLE()))
+        ->setStats(
+            10'000,
+            {{"c", makeStats(-std::numeric_limits<double>::infinity(), 100)}});
+    verifyFilterTestCases(
+        "t",
+        std::vector<FilterTestCase<double>>{{
+            .condition = "c > 0",
+            .pushedDownFilter = velox::common::Filter::greaterThanDouble(0),
+            .expectedSelectivity = Selectivity::kNoRange,
+            .expectedCardinality = 1'000 * Selectivity::kNoRange,
+        }},
+        kTestConnectorId);
+  }
+
+  {
+    SCOPED_TRACE("NaN max");
+    testConnector_->addTable("u", ROW("c", DOUBLE()))
+        ->setStats(
+            10'000,
+            {{"c", makeStats(0, std::numeric_limits<double>::quiet_NaN())}});
+    verifyFilterTestCases(
+        "u",
+        std::vector<FilterTestCase<double>>{{
+            .condition = "c > 50",
+            .pushedDownFilter = velox::common::Filter::greaterThanDouble(50),
+            .expectedSelectivity = Selectivity::kNoRange,
+            .expectedCardinality = 1'000 * Selectivity::kNoRange,
+        }},
+        kTestConnectorId);
+  }
 }
 
 TEST_F(FiltersTest, orSelectivity) {
@@ -1009,17 +1390,13 @@ TEST_F(FiltersTest, notSelectivity) {
           // NOT(P(= 10)) = 1 - 1/25.
           {
               .condition = "NOT(n_nationkey = 10)",
-              .pushedDownFilter =
-                  std::make_unique<velox::common::NegatedBigintRange>(
-                      10, 10, /*nullAllowed=*/false),
+              .pushedDownFilter = velox::common::Filter::notEqual(10),
               .expectedSelectivity = 1.0 - 1.0 / 25,
           },
           // NOT(P(= 100)) = 1 - likelyZero (100 is out of range).
           {
               .condition = "NOT(n_nationkey = 100)",
-              .pushedDownFilter =
-                  std::make_unique<velox::common::NegatedBigintRange>(
-                      100, 100, /*nullAllowed=*/false),
+              .pushedDownFilter = velox::common::Filter::notEqual(100),
               .expectedSelectivity = 1.0 - Selectivity::kLikelyZero,
           },
           // NOT IN with 3 in-range values (2, 7, 8) and 1 out-of-range (100).
@@ -1045,10 +1422,8 @@ TEST_F(FiltersTest, notSelectivity) {
       std::vector<StringFilterTestCase>{
           {
               .condition = "n_name NOT IN ('FRANCE', 'EGYPT')",
-              .pushedDownFilter =
-                  std::make_unique<velox::common::NegatedBytesValues>(
-                      std::vector<std::string>{"FRANCE", "EGYPT"},
-                      /*nullAllowed=*/false),
+              .pushedDownFilter = velox::common::Filter::notIn(
+                  std::vector<std::string>{"FRANCE", "EGYPT"}),
               .expectedSelectivity = 1.0 - 2.0 / 25,
           },
       });
@@ -1269,6 +1644,100 @@ TEST_F(FiltersTest, equalityWithRange) {
               .expectedCardinality = 1.0,
           },
       });
+}
+
+// No pair of values in disjoint ranges is equal, so the passing rows hold one
+// value whose position the statistics do not tell.
+TEST_F(FiltersTest, disjointColumnsEquality) {
+  testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()))
+      ->setStats(
+          10'000,
+          {
+              {"a",
+               {.nonNull = true,
+                .min = velox::Variant::create<int64_t>(1),
+                .max = velox::Variant::create<int64_t>(100),
+                .numDistinct = 100}},
+              {"b",
+               {.nonNull = true,
+                .min = velox::Variant::create<int64_t>(200),
+                .max = velox::Variant::create<int64_t>(300),
+                .numDistinct = 50}},
+          });
+
+  verifyFilter(
+      "SELECT * FROM t WHERE a = b",
+      "t",
+      [](const Selectivity& selectivity, const Value& constraint) {
+        EXPECT_DOUBLE_EQ(
+            selectivity.trueFraction,
+            Selectivity::likelyZero(100 * 50, 0).trueFraction);
+        EXPECT_EQ(constraint.cardinality, 1);
+        EXPECT_EQ(constraint.min, nullptr);
+        EXPECT_EQ(constraint.max, nullptr);
+      });
+}
+
+// NOT of a comparison between two columns is the opposite comparison, with the
+// same estimate and the same refined statistics for both columns.
+TEST_F(FiltersTest, negatedColumnComparison) {
+  const auto makeStats = [](int64_t min, int64_t max) {
+    return connector::ColumnStatistics{
+        .min = velox::Variant::create<int64_t>(min),
+        .max = velox::Variant::create<int64_t>(max),
+        .numDistinct = 50};
+  };
+
+  // Selectivity and the refined NDV, min and max of each column.
+  using Estimate = std::pair<double, std::map<std::string, std::string>>;
+  const auto estimate = [&](std::string_view table,
+                            std::string_view condition) {
+    Estimate result;
+    verifyTranslation(
+        fmt::format("SELECT * FROM {} WHERE {}", table, condition),
+        [&](NodeCP root) {
+          auto allFilters = getAllFilters(root, table);
+          ASSERT_EQ(1, allFilters.size());
+          auto constraints = makeSchemaConstraints(allFilters);
+          auto selectivity =
+              conjunctsSelectivity(constraints, allFilters, true);
+          ASSERT_TRUE(selectivity.has_value());
+          result.first = selectivity->trueFraction;
+          allFilters[0]->columns().forEach<Column>([&](auto* column) {
+            const auto& value = optimizer::value(constraints, column);
+            result.second[column->outputName()] = fmt::format(
+                "ndv {} min {} max {}",
+                value.cardinality.value_or(-1),
+                value.min == nullptr ? "-" : value.min->toJson(BIGINT()),
+                value.max == nullptr ? "-" : value.max->toJson(BIGINT()));
+          });
+        },
+        kTestConnectorId);
+    return result;
+  };
+
+  // Disjoint ranges, where one comparison of each pair is ruled out, and
+  // overlapping ones.
+  testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()))
+      ->setStats(
+          10'000, {{"a", makeStats(1, 100)}, {"b", makeStats(200, 300)}});
+  testConnector_->addTable("u", ROW({"a", "b"}, BIGINT()))
+      ->setStats(10'000, {{"a", makeStats(1, 100)}, {"b", makeStats(50, 150)}});
+
+  for (const auto* table : {"t", "u"}) {
+    for (const auto& [comparison, opposite] :
+         std::vector<std::pair<std::string, std::string>>{
+             {"a < b", "a >= b"},
+             {"a <= b", "a > b"},
+             {"a > b", "a <= b"},
+             {"a >= b", "a < b"}}) {
+      SCOPED_TRACE(fmt::format("{}: NOT ({})", table, comparison));
+      const auto negated = estimate(table, fmt::format("NOT ({})", comparison));
+      const auto expected = estimate(table, opposite);
+      EXPECT_DOUBLE_EQ(negated.first, expected.first);
+      EXPECT_EQ(negated.second, expected.second);
+    }
+  }
 }
 
 TEST_F(FiltersTest, cardinalityBasedSelectivity) {

@@ -29,9 +29,7 @@ using velox::common::BigintValuesUsingBitmask;
 using velox::common::BigintValuesUsingHashTable;
 using velox::common::BytesRange;
 using velox::common::BytesValues;
-using velox::common::DoubleRange;
 using velox::common::FilterKind;
-using velox::common::FloatRange;
 using velox::common::NegatedBigintRange;
 using velox::common::NegatedBigintValuesUsingBitmask;
 using velox::common::NegatedBigintValuesUsingHashTable;
@@ -60,14 +58,28 @@ VariantCP registerIntegerBound(velox::TypeKind kind, int64_t value) {
   }
 }
 
-// Selectivity and refined Value of a range [lower, upper] (either bound nullptr
-// for unbounded) over a column.
-std::optional<Selectivity> rangeFilter(
+// Selectivity and refined Value of a filter that rules out every row. 'lower'
+// and 'upper' are the filter's own bounds, null for unbounded.
+Selectivity excludedFilter(
     const Value& value,
     VariantCP lower,
     VariantCP upper,
     Value& refined) {
-  auto selectivity = detail::rangeSelectivity(value, lower, upper);
+  refined = detail::refineExcluded(value, lower, upper);
+  return Selectivity::likelyZero(
+      value.cardinality, value.nullFraction.value_or(0));
+}
+
+// Selectivity and refined Value of 'range' over a column.
+std::optional<Selectivity> rangeFilter(
+    const Value& value,
+    const detail::RangeConstraints& range,
+    Value& refined) {
+  if (detail::computeEffectiveBounds(value, range).empty()) {
+    return excludedFilter(value, range.lower, range.upper, refined);
+  }
+
+  auto selectivity = detail::rangeSelectivity(value, range);
   refined = value;
   if (selectivity.has_value() && value.cardinality.has_value()) {
     // Undo null scaling to get the fraction of distinct values retained.
@@ -76,27 +88,26 @@ std::optional<Selectivity> rangeFilter(
         ? selectivity->trueFraction / (1.0 - nullFraction)
         : selectivity->trueFraction;
     refined = detail::refineRange(
-        value, lower, upper, *value.cardinality * baseTrueFraction);
+        value, range.lower, range.upper, *value.cardinality * baseTrueFraction);
   }
   return selectivity;
 }
 
 bool isWithinBounds(const Value& value, VariantCP candidate) {
-  return (value.min == nullptr || !(*candidate < *value.min)) &&
-      (value.max == nullptr || !(*value.max < *candidate));
+  return detail::EffectiveBounds{.lower = value.min, .upper = value.max}.admits(
+      *candidate);
 }
 
-// Estimates an integral point or IN-list filter from NDV after removing values
-// outside the column's known range.
-std::optional<Selectivity> integerValuesFilter(
+// Estimates a point or IN-list filter from NDV after removing values outside
+// the column's known range.
+std::optional<Selectivity> pointsFilter(
     const Value& value,
-    const std::vector<int64_t>& values,
+    const std::vector<VariantCP>& points,
     Value& refined) {
   VariantCP lower{nullptr};
   VariantCP upper{nullptr};
   double numValues{0};
-  for (const auto integerValue : values) {
-    auto* candidate = registerIntegerBound(value.type->kind(), integerValue);
+  for (auto* candidate : points) {
     if (!isWithinBounds(value, candidate)) {
       continue;
     }
@@ -106,10 +117,13 @@ std::optional<Selectivity> integerValuesFilter(
   }
 
   if (numValues == 0) {
-    refined = Value(value.type, 0);
-    refined.nullFraction = 0;
-    refined.nullable = false;
-    return Selectivity::likelyZero(value.nullFraction.value_or(0));
+    VariantCP smallest{nullptr};
+    VariantCP largest{nullptr};
+    for (auto* point : points) {
+      smallest = smallest == nullptr || *point < *smallest ? point : smallest;
+      largest = largest == nullptr || *largest < *point ? point : largest;
+    }
+    return excludedFilter(value, smallest, largest, refined);
   }
 
   auto selectivity = detail::inListSelectivity(value, numValues);
@@ -117,11 +131,46 @@ std::optional<Selectivity> integerValuesFilter(
   return selectivity;
 }
 
-std::optional<Selectivity>
-valuesFilter(const Value& value, double numValues, Value& refined) {
-  auto selectivity = detail::inListSelectivity(value, numValues);
-  refined = detail::refineRange(value, nullptr, nullptr, numValues);
-  return selectivity;
+std::vector<VariantCP> integerPoints(
+    velox::TypeKind kind,
+    const std::vector<int64_t>& values) {
+  std::vector<VariantCP> points;
+  points.reserve(values.size());
+  for (const auto value : values) {
+    points.push_back(registerIntegerBound(kind, value));
+  }
+  return points;
+}
+
+// Registers a string bound or point with the column's kind, so it compares with
+// the column's min and max.
+VariantCP bytesPoint(velox::TypeKind kind, const std::string& value) {
+  return registerVariant(
+      kind == velox::TypeKind::VARBINARY ? velox::Variant::binary(value)
+                                         : velox::Variant(value));
+}
+
+// Estimates a REAL or DOUBLE range filter.
+template <typename T>
+std::optional<Selectivity> floatingPointRangeFilter(
+    const velox::common::Filter& filter,
+    const Value& value,
+    Value& refined) {
+  const auto& range =
+      static_cast<const velox::common::FloatingPointRange<T>&>(filter);
+  return rangeFilter(
+      value,
+      {
+          .lower = range.lowerUnbounded()
+              ? nullptr
+              : registerVariant(velox::Variant::create<T>(range.lower())),
+          .upper = range.upperUnbounded()
+              ? nullptr
+              : registerVariant(velox::Variant::create<T>(range.upper())),
+          .lowerExclusive = range.lowerExclusive(),
+          .upperExclusive = range.upperExclusive(),
+      },
+      refined);
 }
 
 // Selectivity of a negated filter: the non-null rows its positive form rejects,
@@ -143,8 +192,15 @@ std::optional<Selectivity> negatedFilter(
 
   const bool nullAllowed = filter.testNull();
   const double nullFraction = value.nullFraction.value_or(0);
-  const double nonNullTrue =
-      std::max(0.0, 1.0 - nullFraction - positiveSelectivity->trueFraction);
+  // Negating a filter that keeps every non-null row rules those rows out.
+  const bool excludesNonNull =
+      positiveSelectivity->trueFraction >= 1.0 - nullFraction;
+  if (excludesNonNull && !nullAllowed) {
+    return excludedFilter(value, nullptr, nullptr, refined);
+  }
+  const double nonNullTrue = excludesNonNull
+      ? Selectivity::likelyZero(value.cardinality, nullFraction).trueFraction
+      : 1.0 - nullFraction - positiveSelectivity->trueFraction;
   const double trueFraction = nonNullTrue + (nullAllowed ? nullFraction : 0.0);
   refined = value;
   if (nullAllowed && trueFraction > 0) {
@@ -182,89 +238,77 @@ std::optional<Selectivity> commonFilterSelectivity(
     case FilterKind::kAlwaysTrue:
       return Selectivity{1.0, 0.0};
 
-    case FilterKind::kAlwaysFalse: {
-      refined = Value(value.type, 0);
-      refined.nullFraction = 0;
-      refined.nullable = false;
-      return Selectivity{0.0, 0.0};
-    }
+    case FilterKind::kAlwaysFalse:
+      return excludedFilter(value, nullptr, nullptr, refined);
 
     case FilterKind::kIsNull:
       refined = detail::refineNullTest(value, /*isNull=*/true);
-      return Selectivity{nullFraction, 0.0};
+      return detail::nullTestSelectivity(value, /*isNull=*/true);
 
     case FilterKind::kIsNotNull:
       refined = detail::refineNullTest(value, /*isNull=*/false);
-      return Selectivity{1.0 - nullFraction, 0.0};
+      return detail::nullTestSelectivity(value, /*isNull=*/false);
 
     case FilterKind::kBigintRange: {
       const auto& range = static_cast<const BigintRange&>(filter);
-      if (range.isSingleValue()) {
-        return integerValuesFilter(value, {range.lower()}, refined);
-      }
-
-      VariantCP lower = range.lowerUnbounded()
-          ? nullptr
-          : registerIntegerBound(kind, range.lower());
-      VariantCP upper = range.upperUnbounded()
-          ? nullptr
-          : registerIntegerBound(kind, range.upper());
-      return rangeFilter(value, lower, upper, refined);
+      return rangeFilter(
+          value,
+          {
+              .lower = range.lowerUnbounded()
+                  ? nullptr
+                  : registerIntegerBound(kind, range.lower()),
+              .upper = range.upperUnbounded()
+                  ? nullptr
+                  : registerIntegerBound(kind, range.upper()),
+          },
+          refined);
     }
 
-    case FilterKind::kDoubleRange: {
-      const auto& range = static_cast<const DoubleRange&>(filter);
-      VariantCP lower = range.lowerUnbounded()
-          ? nullptr
-          : registerVariant(velox::Variant::create<double>(range.lower()));
-      VariantCP upper = range.upperUnbounded()
-          ? nullptr
-          : registerVariant(velox::Variant::create<double>(range.upper()));
-      return rangeFilter(value, lower, upper, refined);
-    }
+    case FilterKind::kDoubleRange:
+      return floatingPointRangeFilter<double>(filter, value, refined);
 
-    case FilterKind::kFloatRange: {
-      const auto& range = static_cast<const FloatRange&>(filter);
-      VariantCP lower = range.lowerUnbounded()
-          ? nullptr
-          : registerVariant(velox::Variant::create<float>(range.lower()));
-      VariantCP upper = range.upperUnbounded()
-          ? nullptr
-          : registerVariant(velox::Variant::create<float>(range.upper()));
-      return rangeFilter(value, lower, upper, refined);
-    }
+    case FilterKind::kFloatRange:
+      return floatingPointRangeFilter<float>(filter, value, refined);
 
     case FilterKind::kBytesRange: {
       const auto& range = static_cast<const BytesRange&>(filter);
-      if (range.isSingleValue()) {
-        return valuesFilter(value, 1, refined);
-      }
-      VariantCP lower = range.lowerUnbounded()
-          ? nullptr
-          : registerVariant(velox::Variant(range.lower()));
-      VariantCP upper = range.upperUnbounded()
-          ? nullptr
-          : registerVariant(velox::Variant(range.upper()));
-      return rangeFilter(value, lower, upper, refined);
+      return rangeFilter(
+          value,
+          {
+              .lower = range.lowerUnbounded() ? nullptr
+                                              : bytesPoint(kind, range.lower()),
+              .upper = range.upperUnbounded() ? nullptr
+                                              : bytesPoint(kind, range.upper()),
+              .lowerExclusive = range.lowerExclusive(),
+              .upperExclusive = range.upperExclusive(),
+          },
+          refined);
     }
 
     case FilterKind::kBigintValuesUsingHashTable:
-      return integerValuesFilter(
+      return pointsFilter(
           value,
-          static_cast<const BigintValuesUsingHashTable&>(filter).values(),
+          integerPoints(
+              kind,
+              static_cast<const BigintValuesUsingHashTable&>(filter).values()),
           refined);
 
     case FilterKind::kBigintValuesUsingBitmask:
-      return integerValuesFilter(
+      return pointsFilter(
           value,
-          static_cast<const BigintValuesUsingBitmask&>(filter).values(),
+          integerPoints(
+              kind,
+              static_cast<const BigintValuesUsingBitmask&>(filter).values()),
           refined);
 
-    case FilterKind::kBytesValues:
-      return valuesFilter(
-          value,
-          static_cast<const BytesValues&>(filter).values().size(),
-          refined);
+    case FilterKind::kBytesValues: {
+      std::vector<VariantCP> points;
+      for (const auto& point :
+           static_cast<const BytesValues&>(filter).values()) {
+        points.push_back(bytesPoint(kind, point));
+      }
+      return pointsFilter(value, points, refined);
+    }
 
     case FilterKind::kNegatedBigintRange:
       return negatedFilter<NegatedBigintRange>(filter, value, refined);

@@ -40,7 +40,8 @@ struct Selectivity {
   /// 1.0).
   double nullFraction;
 
-  /// Default selectivity for near-zero estimates when zero is not certain.
+  /// Upper bound of likelyZero(), and the lower bound of the other default
+  /// selectivities.
   static constexpr double kLikelyZero = 0.01;
 
   /// Default selectivity for range comparisons (lt, lte, gt, gte) between two
@@ -72,11 +73,15 @@ struct Selectivity {
     return {0.0, nullFraction};
   }
 
-  /// Returns a Selectivity with near-zero true fraction. Used when estimation
-  /// suggests zero selectivity but it is not provably zero.
-  static Selectivity likelyZero(double nullFraction) {
-    return make(kLikelyZero, nullFraction);
-  }
+  /// Returns the selectivity of a filter that matches no rows according to the
+  /// column's statistics or to the filter itself, such as a value outside
+  /// [min, max] or x > 5 AND x < 3. The statistics may be stale, so the
+  /// estimate is not zero. The non-null fraction is
+  /// min(1 / numDistinct, kLikelyZero), so it never exceeds the estimate of a
+  /// single value that the statistics admit.
+  static Selectivity likelyZero(
+      std::optional<float> numDistinct,
+      double nullFraction);
 
   /// Returns a default selectivity when precise estimation is not possible.
   static Selectivity unknown(double nullFraction) {
