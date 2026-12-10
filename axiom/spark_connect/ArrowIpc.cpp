@@ -39,6 +39,22 @@ T valueOrThrow(arrow::Result<T> result) {
   return std::move(result).ValueUnsafe();
 }
 
+// Arrow export flattens only scalar constants.
+velox::RowVectorPtr flattenComplexConstants(const velox::RowVectorPtr& vector) {
+  auto children = vector->children();
+  for (auto& child : children) {
+    if (child->isConstantEncoding() && !child->isScalar()) {
+      velox::BaseVector::flattenVector(child);
+    }
+  }
+  return std::make_shared<velox::RowVector>(
+      vector->pool(),
+      vector->type(),
+      vector->nulls(),
+      vector->size(),
+      std::move(children));
+}
+
 } // namespace
 
 // static
@@ -63,7 +79,8 @@ std::shared_ptr<arrow::Buffer> ArrowIpc::serialize(
   // Get schema from the first vector (assuming all vectors have the same
   // schema)
   ArrowSchema arrowSchema;
-  velox::exportToArrow(vectors[0], arrowSchema, options);
+  velox::exportToArrow(
+      flattenComplexConstants(vectors[0]), arrowSchema, options);
   auto schema = valueOrThrow(arrow::ImportSchema(&arrowSchema));
 
   // Create output stream and writer
@@ -74,7 +91,8 @@ std::shared_ptr<arrow::Buffer> ArrowIpc::serialize(
   // Convert each Velox RowVector to Arrow RecordBatch and write to stream
   for (const auto& vector : vectors) {
     ArrowArray arrowArray;
-    velox::exportToArrow(vector, arrowArray, vector->pool(), options);
+    velox::exportToArrow(
+        flattenComplexConstants(vector), arrowArray, vector->pool(), options);
     auto arrowBatch =
         valueOrThrow(arrow::ImportRecordBatch(&arrowArray, schema));
     checkOk(arrowWriter->WriteRecordBatch(*arrowBatch));
