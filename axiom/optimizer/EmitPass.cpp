@@ -209,14 +209,15 @@ std::shared_ptr<velox::exec::HashPartitionFunctionSpec> makeHashPartitionSpec(
 
 // Walks the single-input chain down from 'node' and returns true if any node on
 // it requires single-threaded execution (a Values source, a gather). Returns
-// false at the first multi-input node (a join), which begins a separate
-// pipeline.
+// false at the first local repartition, which begins a separate pipeline, or at
+// a leaf or a node with several inputs (a join).
 bool isSingleThreadedPipeline(const velox::core::PlanNodePtr& node) {
   for (auto current = node;;) {
     if (current->requiresSingleThread()) {
       return true;
     }
-    if (current->sources().size() != 1) {
+    if (current->is<velox::core::LocalPartitionNode>() ||
+        current->sources().size() != 1) {
       return false;
     }
     current = current->sources()[0];
