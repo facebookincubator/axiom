@@ -336,8 +336,8 @@ PrestoQueryReplayRunner::deserializeSupportedPlan(
     planFragments[kFinalTaskPrefix].plan =
         velox::exec::test::PlanBuilder(
             std::make_shared<velox::core::PlanNodeIdGenerator>(100000))
-            .exchange(
-                partitionedOutput->outputType(), partitionedOutput->serdeKind())
+            .setShuffleOptions({.serdeKind = partitionedOutput->serdeKind()})
+            .exchange(partitionedOutput->outputType())
             .capturePlanNodeId(id)
             .planNode();
     planFragments[kFinalTaskPrefix].numWorkers = 1;

@@ -48,11 +48,7 @@ class MultiFragmentPlanTest : public testing::Test {
   }
 
   core::PlanNodePtr exchange() {
-    return PlanBuilder(idGenerator_)
-        .exchange(
-            ROW("a", BIGINT()),
-            VectorSerde::kindName(VectorSerde::Kind::kPresto))
-        .planNode();
+    return PlanBuilder(idGenerator_).exchange(ROW("a", BIGINT())).planNode();
   }
 
   // Creates a single-stage plan with the given type.

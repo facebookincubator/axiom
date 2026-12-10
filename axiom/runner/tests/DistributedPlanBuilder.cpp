@@ -35,6 +35,7 @@ DistributedPlanBuilder::DistributedPlanBuilder(DistributedPlanBuilder& root)
     : PlanBuilder(root.planNodeIdGenerator(), root.pool()),
       options_(root.options_),
       root_(&root) {
+  shuffleOptions_ = root.shuffleOptions_;
   root_->stack_.push_back(this);
   newFragment(options_.maxRemotePartitions);
 }
@@ -104,9 +105,7 @@ void DistributedPlanBuilder::addExchange(
     const velox::RowTypePtr& producerType,
     int32_t producerStageId,
     velox::core::Stage& fragment) {
-  exchange(
-      producerType,
-      velox::VectorSerde::kindName(velox::VectorSerde::Kind::kPresto));
+  exchange(producerType);
   auto* exchange = as<velox::core::ExchangeNode>(planNode_);
 
   fragment.inputs.push_back(
