@@ -247,9 +247,16 @@ Join planning:
 
 Other physical planning:
 
-- Splits eligible aggregations into partial and final stages and inserts a
-  remote exchange when groups must move between tasks. Emit supplies any local
-  exchange needed between drivers.
+- Splits eligible aggregations into partial and final stages, with a remote
+  exchange when groups must move between tasks and a local exchange when they
+  must move between drivers.
+- Deduplicates DISTINCT aggregates on every driver first when bringing the
+  groups together would move rows, and either the aggregation has no grouping
+  keys or a global grouping set, or its groups are too few to occupy the plan's
+  drivers. Aggregates that share their arguments run in two levels: an
+  inner aggregation on the grouping keys and those arguments, then an outer
+  aggregation without DISTINCT. Otherwise each group is brought together and
+  deduplicated where it lands.
 - Co-locates window partitions, row numbering, and distinct checks on their
   keys; keyless global operations gather to one task.
 - Distributes global sort as local sorts followed by a merge gather.
