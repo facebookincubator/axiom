@@ -241,6 +241,45 @@ WHERE EXISTS (SELECT 1 FROM u WHERE u.a = t.a AND u.a = t.b - 9)
 SELECT a, b, a IN (SELECT 1 WHERE b < 50)
 FROM t
 ----
+-- The result of an IN over one constant row as a sort key under LIMIT.
+-- ordered
+SELECT a, m
+FROM (SELECT a, a IN (SELECT 1) AS m FROM t)
+ORDER BY m DESC, a
+LIMIT 2
+----
+-- The result of an IN over one constant row as the partition key of a top-N
+-- per group.
+SELECT a, m
+FROM (
+  SELECT a, m, row_number() OVER (PARTITION BY m ORDER BY a) AS rn
+  FROM (SELECT a, a IN (SELECT 1) AS m FROM t)
+)
+WHERE rn <= 1
+----
+-- The result of an IN over one constant row as the partition key of a row
+-- numbering.
+SELECT m
+FROM (
+  SELECT m, row_number() OVER (PARTITION BY m) AS rn
+  FROM (SELECT a IN (SELECT 1) AS m FROM t)
+)
+WHERE rn <= 1
+----
+-- The result of an IN over one constant row carried through UNNEST.
+SELECT a, m, u
+FROM (SELECT a, a IN (SELECT 1) AS m FROM t)
+CROSS JOIN UNNEST(ARRAY[1, 2]) AS _(u)
+----
+-- The result of an IN over one constant row as an aggregate input under ROLLUP.
+SELECT a, count_if(m)
+FROM (SELECT a, a IN (SELECT 1) AS m FROM t)
+GROUP BY ROLLUP(a)
+----
+-- The result of an IN over one constant row as a window function argument.
+SELECT a, first_value(m) OVER (PARTITION BY a)
+FROM (SELECT a, a IN (SELECT 1) AS m FROM t)
+----
 -- A projected EXISTS over one row whose outer side fixes a column to a constant
 -- through an IN.
 SELECT a, b, EXISTS (SELECT 1 WHERE b > 100)

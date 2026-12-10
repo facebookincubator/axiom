@@ -45,6 +45,23 @@ SimplifiedNode emptyPassThroughResult(
                                     : input.originalColumns);
 }
 
+// Replaces each key in 'keyLists' that is not a column with a column computed
+// by a Project over 'input', records the computed columns in 'substitutions',
+// and returns the node the keys read.
+NodeCP keysToColumns(
+    NodeCP input,
+    std::initializer_list<ExprVector*> keyLists,
+    PlanSubstitutions& substitutions,
+    Builder& builder,
+    ExprSimplifier& simplifier) {
+  PrecomputeProjections precompute{input, builder, simplifier};
+  for (ExprVector* keys : keyLists) {
+    *keys = precompute.toColumns(*keys, /*allowConstant=*/false);
+  }
+  substitutions.merge(precompute.computedColumns());
+  return std::move(precompute).node();
+}
+
 } // namespace
 
 ExprVector NodeSimplifier::simplifyExpressions(
@@ -275,12 +292,12 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
       input.substitutions, /*partitionKeys=*/{}, key.orderKeys, key.orderTypes);
   NodeCP output = input.node;
   if (!key.orderKeys.empty()) {
-    PrecomputeProjections precompute{input.node, builder_, simplifier_};
-    for (ExprCP& orderKey : key.orderKeys) {
-      orderKey = precompute.toColumn(orderKey);
-    }
-    input.substitutions.merge(precompute.computedColumns());
-    key.input = std::move(precompute).node();
+    key.input = keysToColumns(
+        input.node,
+        {&key.orderKeys},
+        input.substitutions,
+        builder_,
+        simplifier_);
     output = builder_.make<Sort>(std::move(key));
   }
   input.substitutions =
@@ -315,10 +332,18 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
   key.input = input.node;
   simplifyOrderKeys(
       input.substitutions, /*partitionKeys=*/{}, key.orderKeys, key.orderTypes);
-  NodeCP output = key.orderKeys.empty()
-      ? static_cast<NodeCP>(
-            builder_.make<Limit>({input.node, key.offset, key.count}))
-      : static_cast<NodeCP>(builder_.make<TopN>(std::move(key)));
+  NodeCP output = nullptr;
+  if (key.orderKeys.empty()) {
+    output = builder_.make<Limit>({input.node, key.offset, key.count});
+  } else {
+    key.input = keysToColumns(
+        input.node,
+        {&key.orderKeys},
+        input.substitutions,
+        builder_,
+        simplifier_);
+    output = builder_.make<TopN>(std::move(key));
+  }
   input.substitutions =
       visibleSubstitutions(std::move(input.substitutions), output);
   input.node = output;
@@ -501,6 +526,7 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
   ColumnVector keptAggregationOutputs;
   keptAggregationInputs.reserve(aggregationInputs.size());
   keptAggregationOutputs.reserve(aggregationInputs.size());
+  PrecomputeProjections precompute{key.input, builder_, simplifier_};
   for (size_t i = 0; i < aggregationInputs.size(); ++i) {
     ExprCP rewritten = aggregationInputs[i];
     ColumnCP originalOutput = key.outputColumns[originalNumKeys + i];
@@ -508,14 +534,14 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
       outputSubstitutions.add(originalOutput, rewritten);
       continue;
     }
-    VELOX_CHECK(rewritten->isColumn());
-    ColumnCP rewrittenColumn = rewritten->as<Column>();
+    ColumnCP rewrittenColumn = precompute.toColumn(rewritten)->as<Column>();
     keptAggregationInputs.push_back(rewrittenColumn);
     keptAggregationOutputs.push_back(rewrittenColumn);
     if (originalOutput != rewrittenColumn) {
       outputSubstitutions.add(originalOutput, rewrittenColumn);
     }
   }
+  key.input = std::move(precompute).node();
 
   key.aggregationInputs = std::move(keptAggregationInputs);
   key.groupingKeys = std::move(keptKeys);
@@ -610,14 +636,18 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
       std::ranges::find(key.partitionKeys, key.orderKeys.front()) !=
           key.partitionKeys.end();
   PrecomputeProjections precompute{key.input, builder_, simplifier_};
-  for (ExprCP& partitionKey : key.partitionKeys) {
-    partitionKey = precompute.toColumn(partitionKey);
-  }
+  key.partitionKeys =
+      precompute.toColumns(key.partitionKeys, /*allowConstant=*/false);
   for (ExprCP& orderKey : key.orderKeys) {
     orderKey = precompute.toColumn(
         orderKey,
         orderKeyRepeatsPartitionKey ? Column::create("__p", orderKey->value())
                                     : nullptr);
+  }
+  for (auto& function : key.functions) {
+    const auto* call = function.call->as<Call>();
+    function.call = exprs_.rebuildCall(
+        call, precompute.toColumns(call->args(), /*allowConstant=*/true));
   }
   input.substitutions.merge(precompute.computedColumns());
   VELOX_CHECK_GE(key.outputColumns.size(), key.functions.size());
@@ -686,16 +716,20 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
     return emptyResult(std::move(key.outputColumns));
   }
 
-  key.input = input.node;
   simplifyPartitionKeys(input.substitutions, key.partitionKeys);
-
-  key.outputColumns = input.node->outputColumns();
-  if (key.rankColumn != nullptr) {
-    key.outputColumns.push_back(key.rankColumn);
-  }
 
   NodeCP output = input.node;
   if (key.rankColumn != nullptr || key.limit.has_value()) {
+    key.input = keysToColumns(
+        input.node,
+        {&key.partitionKeys},
+        input.substitutions,
+        builder_,
+        simplifier_);
+    key.outputColumns = key.input->outputColumns();
+    if (key.rankColumn != nullptr) {
+      key.outputColumns.push_back(key.rankColumn);
+    }
     output = builder_.make<RowNumber>(std::move(key));
   }
   input.substitutions =
@@ -739,8 +773,13 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
     return input;
   }
 
-  key.input = input.node;
-  key.outputColumns = input.node->outputColumns();
+  key.input = keysToColumns(
+      input.node,
+      {&key.partitionKeys, &key.orderKeys},
+      input.substitutions,
+      builder_,
+      simplifier_);
+  key.outputColumns = key.input->outputColumns();
   if (key.rankColumn != nullptr) {
     key.outputColumns.push_back(key.rankColumn);
   }
@@ -766,21 +805,22 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
   ColumnVector replicatedColumns;
   PlanObjectSet addedReplicated;
   replicatedColumns.reserve(key.replicatedColumns.size());
+  PrecomputeProjections precompute{key.input, builder_, simplifier_};
   for (ColumnCP column : key.replicatedColumns) {
     ExprCP replacement = input.substitutions.apply(column, exprs_);
-    rewrittenReplicated.emplace(column, replacement);
     if (replacement->is(PlanType::kLiteralExpr)) {
+      rewrittenReplicated.emplace(column, replacement);
       outputSubstitutions.add(column, replacement);
-    } else {
-      VELOX_CHECK(replacement->isColumn());
-      ColumnCP replacementColumn = replacement->as<Column>();
-      if (!addedReplicated.contains(replacementColumn)) {
-        replicatedColumns.push_back(replacementColumn);
-        addedReplicated.add(replacementColumn);
-      }
-      if (replacementColumn != column) {
-        outputSubstitutions.add(column, replacementColumn);
-      }
+      continue;
+    }
+    ColumnCP replacementColumn = precompute.toColumn(replacement)->as<Column>();
+    rewrittenReplicated.emplace(column, replacementColumn);
+    if (!addedReplicated.contains(replacementColumn)) {
+      replicatedColumns.push_back(replacementColumn);
+      addedReplicated.add(replacementColumn);
+    }
+    if (replacement->isColumn() && replacementColumn != column) {
+      outputSubstitutions.add(column, replacementColumn);
     }
   }
   key.replicatedColumns = std::move(replicatedColumns);
@@ -847,6 +887,9 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
       return {input.node, std::move(outputSubstitutions)};
     }
   }
+
+  outputSubstitutions.merge(precompute.computedColumns());
+  key.input = std::move(precompute).node();
 
   NodeCP output = builder_.make<Unnest>(std::move(key));
   outputSubstitutions.retainVisible(output->outputColumns(), exprs_);

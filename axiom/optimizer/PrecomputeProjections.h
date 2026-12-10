@@ -93,6 +93,10 @@ class PrecomputeProjections {
   ExprCP
   toColumn(ExprCP expr, ColumnCP alias = nullptr, bool allowConstant = false);
 
+  // Returns 'exprs' with each one replaced as `toColumn` replaces it, with no
+  // alias.
+  ExprVector toColumns(const ExprVector& exprs, bool allowConstant);
+
   // Returns the input unchanged if no projections were added, otherwise the
   // input wrapped in a fresh `Project`. With `projectAllInputs` the project
   // adds the lifted columns alongside all input columns; without it the
