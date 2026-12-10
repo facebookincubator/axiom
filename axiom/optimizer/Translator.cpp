@@ -1488,14 +1488,10 @@ NodeCP Translator::maybeWrapInWindow(
       Name windowName = toName(windowExpr->name());
       // A subquery or inference call here would have to lift onto the
       // Window's input, which 'precompute' is already assembling.
-      ExprVector windowArgs = translateAll(
-          windowExpr->inputs(), inputScope, /*liftTarget=*/nullptr);
-      for (ExprCP& arg : windowArgs) {
-        arg = precompute.toColumn(
-            arg,
-            /*alias=*/nullptr, /*allowConstant=*/
-            true);
-      }
+      ExprVector windowArgs = precompute.toColumns(
+          translateAll(
+              windowExpr->inputs(), inputScope, /*liftTarget=*/nullptr),
+          /*allowConstant=*/true);
       // Window functions are non-deterministic with non-default null behavior.
       FunctionSet windowFuncs =
           Call::unionArgFunctions(FunctionSet{}, windowArgs) |

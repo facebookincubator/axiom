@@ -227,20 +227,13 @@ AggregateCallVector precomputeAggregateArgs(
   AggregateCallVector result;
   result.reserve(aggregates.size());
   for (const auto* aggregate : aggregates) {
-    ExprVector args;
-    args.reserve(aggregate->args().size());
-    for (ExprCP arg : aggregate->args()) {
-      args.push_back(
-          precompute.toColumn(arg, /*alias=*/nullptr, /*allowConstant=*/true));
-    }
+    ExprVector args =
+        precompute.toColumns(aggregate->args(), /*allowConstant=*/true);
     ExprCP condition = aggregate->condition() != nullptr
         ? precompute.toColumn(aggregate->condition())
         : nullptr;
-    ExprVector orderKeys;
-    orderKeys.reserve(aggregate->orderKeys().size());
-    for (ExprCP key : aggregate->orderKeys()) {
-      orderKeys.push_back(precompute.toColumn(key));
-    }
+    ExprVector orderKeys =
+        precompute.toColumns(aggregate->orderKeys(), /*allowConstant=*/false);
     result.push_back(builder.rebuildAggregate(
         aggregate,
         std::move(args),

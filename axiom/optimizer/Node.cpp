@@ -1709,6 +1709,7 @@ GroupId::GroupId(Key key)
   VELOX_CHECK_EQ(groupId_->value().type->kind(), velox::TypeKind::BIGINT);
   VELOX_CHECK_EQ(groupingKeys_.size(), groupingKeyColumns_.size());
   VELOX_CHECK(!groupingSets_.empty());
+  checkColumns(aggregationInputs_, "GroupId aggregation input");
   VELOX_CHECK_EQ(
       this->outputColumns().size(),
       groupingKeyColumns_.size() + aggregationInputs_.size() + 1);
@@ -3820,6 +3821,14 @@ Window::Window(Key key)
   VELOX_CHECK_EQ(orderKeys_.size(), orderTypes_.size());
   checkColumns(partitionKeys_, "Window partition key");
   checkColumns(orderKeys_, "Window order key");
+  for (const auto& function : functions_) {
+    for (ExprCP arg : function.call->as<Call>()->args()) {
+      VELOX_CHECK(
+          arg->isColumn() || arg->is(PlanType::kLiteralExpr),
+          "Window function argument must be a column or a literal: {}",
+          arg->toString());
+    }
+  }
   checkDistinctKeys(partitionKeys_, orderKeys_, "Window");
   for (const auto& function : functions_) {
     // A ROWS bound is an offset in rows, which Velox reads as a constant.

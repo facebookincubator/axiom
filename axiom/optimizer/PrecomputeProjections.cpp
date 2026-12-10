@@ -142,6 +142,17 @@ ColumnCP computedColumn(NodeCP input, ExprCP expr) {
 
 } // namespace
 
+ExprVector PrecomputeProjections::toColumns(
+    const ExprVector& exprs,
+    bool allowConstant) {
+  ExprVector columns;
+  columns.reserve(exprs.size());
+  for (ExprCP expr : exprs) {
+    columns.push_back(toColumn(expr, /*alias=*/nullptr, allowConstant));
+  }
+  return columns;
+}
+
 ExprCP PrecomputeProjections::toColumn(
     ExprCP expr,
     ColumnCP alias,
