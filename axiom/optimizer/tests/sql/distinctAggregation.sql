@@ -263,3 +263,52 @@ SELECT a, count(DISTINCT b) FILTER (WHERE c > 5), count(DISTINCT c)
 FROM d
 WHERE a * c < 0
 GROUP BY ROLLUP(a)
+----
+-- DISTINCT over a grouping key and a literal, grouped by a key with a NULL
+-- group, which count ignores and array_agg keeps.
+-- duckdb: VALUES (10, 1, 1, 10, [10]), (20, 1, 1, 20, [20]), (30, 1, 1, 30, [30]),
+--   (NULL, 1, 0, NULL, [NULL::BIGINT])
+SELECT b, count(DISTINCT 1), count(DISTINCT b), sum(DISTINCT b), array_agg(DISTINCT b)
+FROM d
+GROUP BY b
+----
+-- DISTINCT of a literal and of NULL, grouped by a key with a NULL group.
+SELECT b, count(DISTINCT 1), count(DISTINCT NULL) FROM d GROUP BY b
+----
+-- DISTINCT over a grouping key that the WHERE clause fixes.
+SELECT a, count(DISTINCT a), count(DISTINCT 1) FROM d WHERE a = 1 GROUP BY a
+----
+-- The same over input that no row passes.
+-- count 0
+SELECT a, count(DISTINCT a), count(DISTINCT 1)
+FROM d
+WHERE a = 1 AND a * c < 0
+GROUP BY a
+----
+-- DISTINCT grouped by a key that the WHERE clause fixes, with a bucket count
+-- that equals the key's value and must be constant.
+-- duckdb: VALUES (3, MAP {3::bigint: 1::bigint})
+SELECT a, approx_most_frequent(DISTINCT 3, a, 100)
+FROM t
+WHERE a = 3
+GROUP BY a
+----
+-- DISTINCT of a literal over grouped input that no row passes.
+-- count 0
+SELECT a, count(DISTINCT 1) FROM d WHERE a * c < 0 GROUP BY a
+----
+-- DISTINCT of a literal with ROLLUP.
+SELECT a, count(DISTINCT 1) FROM d GROUP BY ROLLUP(a)
+----
+-- DISTINCT of a literal with ROLLUP over input that no row passes: the global
+-- set's row counts 0.
+SELECT a, count(DISTINCT 1) FROM d WHERE a * c < 0 GROUP BY ROLLUP(a)
+----
+-- DISTINCT over a grouping key with ORDER BY.
+SELECT a, array_agg(DISTINCT a ORDER BY a) FROM d GROUP BY a
+----
+-- DISTINCT of a literal beside aggregates that read every row.
+SELECT a, count(DISTINCT 1), count(*), sum(c) FROM d GROUP BY a
+----
+-- DISTINCT+FILTER of a literal, where one group has no row that passes.
+SELECT a, count(DISTINCT 1) FILTER (WHERE b > 10) FROM d GROUP BY a

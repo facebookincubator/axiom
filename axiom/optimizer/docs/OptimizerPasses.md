@@ -252,13 +252,16 @@ Other physical planning:
   must move between drivers.
 - Deduplicates DISTINCT aggregates on every driver first when bringing the
   groups together would move rows, and either the aggregation has no grouping
-  keys or a global grouping set, or its groups are too few to occupy the plan's
-  drivers. Aggregates that share their arguments run in two levels: an
-  inner aggregation on the grouping keys and those arguments, then an outer
-  aggregation without DISTINCT. Other aggregations that can split get a
-  MarkDistinct per set of arguments, after an exchange on its keys, and read
-  the markers as masks. In every other case each group is brought together and
-  deduplicated where it lands.
+  keys or a global grouping set, its groups are too few to occupy the plan's
+  drivers, or it has grouping keys and every aggregate is DISTINCT, with no
+  FILTER, over those keys and literals. When every aggregate is DISTINCT with
+  no FILTER, and they share their arguments or read only grouping keys and
+  literals, the aggregation runs in two levels: an inner aggregation on the
+  grouping keys and any shared arguments, then an outer aggregation without
+  DISTINCT. Other
+  aggregations that can split get a MarkDistinct per set of arguments, after
+  an exchange on its keys, and read the markers as masks. In every other case
+  each group is brought together and deduplicated where it lands.
 - Co-locates window partitions, row numbering, and distinct checks on their
   keys; keyless global operations gather to one task.
 - Distributes global sort as local sorts followed by a merge gather.
