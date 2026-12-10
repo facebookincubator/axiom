@@ -22,6 +22,7 @@
 #include "axiom/optimizer/ConstantExprEvaluator.h"
 #include "axiom/optimizer/tests/HiveQueriesTestBase.h"
 #include "velox/common/base/tests/GTestUtils.h"
+#include "velox/exec/PartitionFunction.h"
 
 #include <folly/coro/BlockingWait.h>
 
@@ -60,6 +61,7 @@ class WriteTest : public test::HiveQueriesTestBase {
     velox::core::ITypedExpr::registerSerDe();
     velox::core::PlanNode::registerSerDe();
     velox::connector::hive::HiveConnector::registerSerDe();
+    velox::exec::registerPartitionFunctionSerDe();
     createTpchTables(
         {velox::tpch::Table::TBL_NATION, velox::tpch::Table::TBL_LINEITEM});
   }
@@ -916,6 +918,32 @@ TEST_F(WriteTest, ctasValuesNoMerge) {
         AXIOM_ASSERT_PLAN(nodeAt(plan, 0), matcher);
       },
       {.maxRemotePartitions = 4, .maxLocalPartitions = 4});
+}
+
+// In a single-fragment plan, a GROUP BY over Values repartitions locally, so
+// the write runs on multiple drivers and their stats need a merge.
+TEST_F(WriteTest, ctasValuesAggregationMerge) {
+  SCOPE_EXIT {
+    dropTableIfExists("test");
+  };
+
+  runCtas(
+      "CREATE TABLE test AS "
+      "SELECT x, count(*) AS c FROM (VALUES 1, 2, 3) AS t(x) GROUP BY x",
+      3,
+      [](const auto& plan) {
+        ASSERT_EQ(1, plan.stages().size());
+
+        auto matcher = matchValues()
+                           .aliases({"x"})
+                           .localAggregation({"x"}, {"count(*) as c"})
+                           .tableWrite({"x", "c"})
+                           .localGather()
+                           .tableWriteMerge()
+                           .build();
+        AXIOM_ASSERT_PLAN(nodeAt(plan, 0), matcher);
+      },
+      {.maxRemotePartitions = 1, .maxLocalPartitions = 4});
 }
 
 // One source value written into two target columns.
