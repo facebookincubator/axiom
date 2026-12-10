@@ -27,6 +27,20 @@
 
 namespace facebook::axiom::optimizer {
 
+// static
+Selectivity Selectivity::likelyZero(
+    std::optional<float> numDistinct,
+    double nullFraction) {
+  VELOX_DCHECK_GE(nullFraction, 0.0);
+  VELOX_DCHECK_LE(nullFraction, 1.0);
+  double baseSelectivity = kLikelyZero;
+  if (numDistinct.has_value()) {
+    baseSelectivity =
+        std::min(baseSelectivity, 1.0 / std::max(1.0f, *numDistinct));
+  }
+  return {baseSelectivity * (1.0 - nullFraction), nullFraction};
+}
+
 void Selectivity::checkConsistency() const {
   [[maybe_unused]] static constexpr double kTolerance = 1e-9;
 
