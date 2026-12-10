@@ -440,6 +440,9 @@ class Translator::GraphMatchLowering {
       const logical_plan::GraphRepetition& repetition,
       TermCursor& cursor);
 
+  // Returns the names of the patterns under a repetition.
+  folly::F14FastSet<std::string> groupNames() const;
+
   // Fails if a predicate reads a name inside a repetition outside it: there it
   // stands for one element per hop.
   void checkGroupReads() const;
@@ -532,6 +535,11 @@ class Translator::GraphMatchLowering {
   // Sets the properties of the elements inside a walk of zero hops: NULL for
   // an optional subpath, empty arrays otherwise.
   void bindZeroHopNames();
+
+  // Sets the properties of the patterns repeated exactly once, which match
+  // like patterns without repetition, to one-element arrays: the match
+  // predicate and the outputs read a repeated pattern's properties as arrays.
+  void bindSingleRepetitionNames();
 
   // Binds each named element's pattern name to a ROW of its properties.
   void bindPatternNames();

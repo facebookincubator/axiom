@@ -128,6 +128,15 @@ TEST_F(GraphParserTest, sharedLabel) {
       matchGraph({"e.name"}).output());
 }
 
+// An element table may be a CTE.
+TEST_F(GraphParserTest, cteElementTable) {
+  testSelect(
+      "WITH n AS (SELECT * FROM nation), "
+      "GRAPH g AS (VERTEX TABLES (n KEY (n_nationkey) LABEL N)) "
+      "SELECT * FROM GRAPH_TABLE (g MATCH (a IS N) COLUMNS (a.n_name))",
+      matchGraph({"a.n_name"}).output());
+}
+
 // Predicates read properties of the patterns they can see.
 TEST_F(GraphParserTest, predicates) {
   for (const auto* match : {

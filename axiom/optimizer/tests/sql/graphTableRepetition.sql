@@ -80,6 +80,15 @@ SELECT * FROM GRAPH_TABLE (g
   WHERE cardinality(k.since) = 0
   COLUMNS (b.name AS b))
 ----
+-- A pattern repeated exactly once reads as a one-element array, in the
+-- match's WHERE and in COLUMNS.
+-- duckdb: VALUES ('Bob', 1, 2010)
+WITH ${graph}
+SELECT * FROM GRAPH_TABLE (g
+  MATCH (a IS Person WHERE a.name = 'Alice') -[k IS Knows]->{1,1} (b IS Person)
+  WHERE cardinality(k.since) = 1
+  COLUMNS (b.name AS b, cardinality(k.since) AS hops, k.since[1] AS since))
+----
 -- Whom Alice reaches in up to three hops over edges since 2010: each hop
 -- satisfies the edge pattern's condition, so Dave's edge to himself is never
 -- taken.

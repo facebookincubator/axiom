@@ -33,15 +33,19 @@ using Scope = Translator::Scope;
 using Translated = Translator::Translated;
 
 // Fails for a pattern name used in a predicate other than to read a property,
-// such as a = b, which compares elements, and for a subquery.
-void checkPropertyReads(const lp::Expr& expr) {
+// such as a = b, which compares elements, and for a subquery. 'lambdaNames'
+// are the parameters of the lambdas around 'expr', which are not pattern names.
+void checkPropertyReads(
+    const lp::Expr& expr,
+    const folly::F14FastSet<std::string>& lambdaNames) {
   if (expr.isSpecialForm() &&
       expr.as<lp::SpecialFormExpr>()->form() == lp::SpecialForm::kDereference &&
       expr.inputAt(0)->isInputReference()) {
     return;
   }
   VELOX_NYI_CHECK(
-      !expr.isInputReference(),
+      !expr.isInputReference() ||
+          lambdaNames.contains(expr.as<lp::InputReferenceExpr>()->name()),
       "Graph pattern name outside a property reference is not supported "
       "yet: {}",
       expr.as<lp::InputReferenceExpr>()->name());
@@ -49,12 +53,21 @@ void checkPropertyReads(const lp::Expr& expr) {
       !expr.isSubquery(),
       "Subquery in a graph pattern predicate is not supported yet");
   if (expr.isLambda()) {
-    checkPropertyReads(*expr.as<lp::LambdaExpr>()->body());
+    const auto* lambda = expr.as<lp::LambdaExpr>();
+    auto names = lambdaNames;
+    names.insert(
+        lambda->signature()->names().begin(),
+        lambda->signature()->names().end());
+    checkPropertyReads(*lambda->body(), names);
     return;
   }
   for (const auto& input : expr.inputs()) {
-    checkPropertyReads(*input);
+    checkPropertyReads(*input, lambdaNames);
   }
+}
+
+void checkPropertyReads(const lp::Expr& expr) {
+  checkPropertyReads(expr, {});
 }
 
 // Returns the repetition of 'term' if it is an edge pattern or a subpath that
@@ -231,6 +244,7 @@ std::optional<Translated> Translator::GraphMatchLowering::lower(
     nodes.push_back(lowerComponent(component));
   }
   NodeCP node = join(groups, std::move(nodes));
+  bindSingleRepetitionNames();
 
   ExprVector conjuncts;
   if (match_.predicate() != nullptr) {
@@ -299,11 +313,17 @@ void Translator::GraphMatchLowering::recordPathLengths() {
   }
 }
 
-void Translator::GraphMatchLowering::checkGroupReads() const {
+folly::F14FastSet<std::string> Translator::GraphMatchLowering::groupNames()
+    const {
   folly::F14FastSet<std::string> names;
   for (const auto& path : match_.paths()) {
     lp::GraphPatternTerm::collectGroupNames(path.terms, names);
   }
+  return names;
+}
+
+void Translator::GraphMatchLowering::checkGroupReads() const {
+  const auto names = groupNames();
   if (names.empty()) {
     return;
   }
@@ -1431,6 +1451,31 @@ void Translator::GraphMatchLowering::bindZeroHopNames() {
             : translator_.builder_.makeEmptyArray(toType(velox::ARRAY(type)));
       }
     }
+  }
+}
+
+void Translator::GraphMatchLowering::bindSingleRepetitionNames() {
+  folly::F14FastSet<size_t> walked;
+  for (const auto& repetition : repetitions_) {
+    for (const auto i : repetition.hopElements()) {
+      walked.insert(i);
+    }
+  }
+  for (const auto& name : groupNames()) {
+    const auto index = elementByName_.at(name);
+    const auto reads = propertyReads_.find(name);
+    if (walked.contains(index) || reads == propertyReads_.end()) {
+      continue;
+    }
+    auto& element = elements_[index];
+    for (const auto& property : reads->second) {
+      ExprCP value = element.scope.at(property);
+      element.scope[property] = translator_.exprFactory_.makeArrayAppend(
+          translator_.builder_.makeEmptyArray(
+              toType(velox::ARRAY(toTypePtr(value->value().type)))),
+          value);
+    }
+    element.row = groupRow(element, reads->second);
   }
 }
 
