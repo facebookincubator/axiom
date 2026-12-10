@@ -723,17 +723,24 @@ double applyBucketFilter(
     const HiveTableLayout& layout,
     const velox::common::Filter& filter,
     int32_t numBuckets,
-    const FilterSelectivityEstimator& estimator,
     FilteredTableStats& stats) {
-  const auto estimate = estimateOverDomain(
-      estimator,
-      filter,
-      HiveTable::kBucket,
-      velox::INTEGER(),
-      numBuckets,
-      velox::Variant(int32_t{0}),
-      velox::Variant(numBuckets - 1));
-  const double bucketedFraction = estimate.selectivity;
+  // Bucket identities are exact (0 to numBuckets - 1), not statistics, so the
+  // filter is evaluated against them directly. A statistical estimate credits a
+  // ruled-out filter with one value for possibly-stale statistics, and that
+  // phantom value dilutes "$bucket" nulls with bucketed rows that cannot
+  // exist.
+  int64_t numKeptIdentities{0};
+  std::optional<int32_t> keptMin;
+  std::optional<int32_t> keptMax;
+  for (int32_t bucket{0}; bucket < numBuckets; ++bucket) {
+    if (filter.testInt64(bucket)) {
+      ++numKeptIdentities;
+      keptMin = keptMin.has_value() ? std::min(*keptMin, bucket) : bucket;
+      keptMax = keptMax.has_value() ? std::max(*keptMax, bucket) : bucket;
+    }
+  }
+  const double bucketedFraction =
+      static_cast<double>(numKeptIdentities) / numBuckets;
 
   auto* bucketStats = findColumnStats(stats, HiveTable::kBucket);
   const double unbucketedShare =
@@ -746,10 +753,9 @@ double applyBucketFilter(
         static_cast<int64_t>(std::ceil(numDistinct * bucketedFraction));
   };
   if (bucketStats != nullptr) {
-    const auto it = estimate.columnStats.find(HiveTable::kBucket);
-    if (it != estimate.columnStats.end()) {
-      bucketStats->min = it->second.min;
-      bucketStats->max = it->second.max;
+    if (numKeptIdentities > 0) {
+      bucketStats->min = velox::Variant(*keptMin);
+      bucketStats->max = velox::Variant(*keptMax);
     }
     if (bucketStats->numDistinct.has_value()) {
       scaleDistinct(*bucketStats->numDistinct);
@@ -823,8 +829,7 @@ double HiveTableLayout::foldNonPartitionFilterStats(
       bucket != dataFilters.end() && numBuckets().has_value()) {
     filesRead = std::min(
         filesRead,
-        applyBucketFilter(
-            *this, *bucket->second, *numBuckets(), estimator, stats));
+        applyBucketFilter(*this, *bucket->second, *numBuckets(), stats));
     dataFilters.erase(bucket);
   }
   if (const auto path = dataFilters.find(HiveTable::kPath);
