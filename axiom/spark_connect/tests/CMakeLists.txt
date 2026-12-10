@@ -12,6 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+add_executable(axiom_arrow_ipc_test ArrowIpcTest.cpp)
+
+target_link_libraries(
+  axiom_arrow_ipc_test
+  axiom_spark_connect
+  velox_vector_test_lib
+  GTest::gtest
+  GTest::gtest_main
+)
+
+add_test(NAME axiom_arrow_ipc_test COMMAND axiom_arrow_ipc_test)
+
 add_executable(axiom_spark_types_test SparkTypesTest.cpp)
 
 target_link_libraries(
