@@ -183,10 +183,6 @@ class SelectivityEngine {
       VariantCP upper,
       float cardinality);
 
-  // Computes selectivity for an expression falling within [lower, upper].
-  std::optional<Selectivity>
-  rangeSelectivity(Expr expr, VariantCP lower, VariantCP upper);
-
   std::optional<Selectivity> computeEqualitySelectivity(
       Expr leftSide,
       const detail::RangeConstraints& rangeConstraints,
@@ -212,11 +208,20 @@ class SelectivityEngine {
       std::span<const Expr> exprs,
       bool updateConstraints);
 
-  // Column-vs-column comparison entry: reads statistics via valueOf and
-  // dispatches to range- or cardinality-based estimation.
-  std::optional<Selectivity> comparisonSelectivity(
-      Expr expr,
-      bool updateConstraints);
+  // Column-vs-column comparison entry: estimates comparison 'funcName' between
+  // the two arguments of 'expr'. Reads statistics via valueOf and dispatches
+  // to range- or cardinality-based estimation.
+  std::optional<Selectivity>
+  comparisonSelectivity(Expr expr, Name funcName, bool updateConstraints);
+
+  // Returns the comparison that holds where 'expr', a range comparison between
+  // two columns, is false: lt for gte, lte for gt and so on. Returns nullptr
+  // for any other expression.
+  Name oppositeComparison(Expr expr) const;
+
+  // Returns the column 'filter' reads when it is a call on one column and
+  // constants, with the column first. Returns nullopt for any other filter.
+  std::optional<Expr> filteredColumn(Expr filter) const;
 
   // Comparison selectivity from cardinality only (no usable range on one or
   // both sides).
@@ -267,10 +272,10 @@ inline double combinedNullFraction(
       (leftNullFraction * rightNullFraction);
 }
 
-// Computes the size of a range, returning at least 1.0 to avoid division by
-// zero.
-inline double rangeSize(double low, double high) {
-  return std::max(1.0, high - low);
+// Length of [low, high]. A range of a discrete type holds at least one value,
+// so its length is at least 1. A continuous range may have length 0.
+inline double rangeSize(double low, double high, bool continuous) {
+  return continuous ? high - low : std::max(1.0, high - low);
 }
 
 // Holds pre-computed overlap information for two ranges.
@@ -399,59 +404,26 @@ inline bool isValueInArray(const velox::Variant& value, VariantCP array) {
   return false;
 }
 
-// Prunes elements from an IN list based on lower and upper bounds.
-// Returns a new registered variant with the filtered list.
-inline VariantCP
-pruneInList(VariantCP inList, VariantCP lower, VariantCP upper) {
-  if (inList == nullptr) {
-    return nullptr;
-  }
-
-  std::vector<velox::Variant> filteredList;
-  const auto& array = inList->array();
-
-  for (const auto& elem : array) {
-    bool keep = true;
-    if (upper != nullptr && *upper < elem) {
-      keep = false;
-    }
-    if (lower != nullptr && elem < *lower) {
-      keep = false;
-    }
-    if (keep) {
-      filteredList.push_back(elem);
-    }
-  }
-
-  if (filteredList.size() != array.size()) {
-    return registerVariant(velox::Variant::array(filteredList));
-  }
-  return inList;
-}
-
-// Computes selectivity as ratio of intersection to total range.
+// Computes selectivity as ratio of intersection to total range. The
+// intersection [effectiveLower, effectiveUpper] holds more than one value:
+// callers estimate an empty one as Selectivity::likelyZero() and a single value
+// as a point.
 // For discrete types (integers, VARCHAR), uses +1 to count distinct values.
-// For continuous types (REAL, DOUBLE), uses the range difference.
-// Returns selectivity clamped to [0, 1].
+// For continuous types (REAL, DOUBLE), uses the range length.
 inline float computeRangeSelectivity(
     double exprMin,
     double exprMax,
     double effectiveLower,
     double effectiveUpper,
     bool discrete) {
-  if (effectiveLower > effectiveUpper) {
-    return 0.0f;
-  }
+  VELOX_DCHECK_LE(effectiveLower, effectiveUpper);
 
-  double offset = discrete ? 1.0 : 0.0;
-  double intersectionRange = effectiveUpper - effectiveLower + offset;
-  double exprRange = exprMax - exprMin + offset;
+  const double offset = discrete ? 1.0 : 0.0;
+  const double exprRange = exprMax - exprMin + offset;
+  VELOX_DCHECK_GT(exprRange, 0);
 
-  if (exprRange < 1.0) {
-    exprRange = 1.0;
-  }
-
-  return std::clamp<float>(intersectionRange / exprRange, 0.0f, 1.0f);
+  return std::clamp<float>(
+      (effectiveUpper - effectiveLower + offset) / exprRange, 0.0f, 1.0f);
 }
 
 template <velox::TypeKind KIND>
@@ -574,41 +546,129 @@ struct RangeConstraints {
   VariantCP eqValue = nullptr;
   VariantCP inList = nullptr;
   bool empty = false;
+  // True if 'lower' or 'upper' itself fails the filter. Integer bounds are
+  // made inclusive instead, by stepping to the adjacent value.
+  bool lowerExclusive = false;
+  bool upperExclusive = false;
 };
 
+// Raises 'range''s lower bound to 'bound' if that excludes more values. Of two
+// equal bounds, the exclusive one excludes more.
+inline void
+tightenLower(RangeConstraints& range, VariantCP bound, bool exclusive) {
+  if (range.lower == nullptr || *range.lower < *bound) {
+    range.lower = bound;
+    range.lowerExclusive = exclusive;
+  } else if (*range.lower == *bound) {
+    range.lowerExclusive = range.lowerExclusive || exclusive;
+  }
+}
+
+// Lowers 'range''s upper bound to 'bound' if that excludes more values.
+inline void
+tightenUpper(RangeConstraints& range, VariantCP bound, bool exclusive) {
+  if (range.upper == nullptr || *bound < *range.upper) {
+    range.upper = bound;
+    range.upperExclusive = exclusive;
+  } else if (*range.upper == *bound) {
+    range.upperExclusive = range.upperExclusive || exclusive;
+  }
+}
+
 // Holds effective bounds after combining query constraints with column stats.
+// A null bound is unbounded. A bound is inclusive unless marked exclusive.
 struct EffectiveBounds {
   VariantCP lower{nullptr};
   VariantCP upper{nullptr};
   VariantCP inList{nullptr};
+  bool lowerExclusive{false};
+  bool upperExclusive{false};
+
+  // True if 'value' lies within the bounds.
+  bool admits(const velox::Variant& value) const {
+    if (lower != nullptr &&
+        (value < *lower || (lowerExclusive && value == *lower))) {
+      return false;
+    }
+    return upper == nullptr ||
+        !(*upper < value || (upperExclusive && value == *upper));
+  }
+
+  // True if no value lies within the bounds.
+  bool empty() const {
+    if (lower == nullptr || upper == nullptr) {
+      return false;
+    }
+    return *upper < *lower ||
+        (*upper == *lower && (lowerExclusive || upperExclusive));
+  }
+
+  // True if exactly one value lies within the bounds.
+  bool singleValue() const {
+    return lower != nullptr && upper != nullptr && *upper == *lower &&
+        !lowerExclusive && !upperExclusive;
+  }
 };
 
 // Computes effective bounds by combining query constraints with column
-// min/max.
+// min/max, which are inclusive.
 inline EffectiveBounds computeEffectiveBounds(
     const Value& exprValue,
     const RangeConstraints& rangeConstraints) {
-  VariantCP effectiveLower = rangeConstraints.lower;
-  VariantCP effectiveUpper = rangeConstraints.upper;
+  EffectiveBounds bounds{
+      .lower = rangeConstraints.lower,
+      .upper = rangeConstraints.upper,
+      .lowerExclusive = rangeConstraints.lowerExclusive,
+      .upperExclusive = rangeConstraints.upperExclusive,
+  };
 
-  if (exprValue.min != nullptr) {
-    if (effectiveLower == nullptr || *effectiveLower < *exprValue.min) {
-      effectiveLower = exprValue.min;
+  if (exprValue.min != nullptr &&
+      (bounds.lower == nullptr || *bounds.lower < *exprValue.min)) {
+    bounds.lower = exprValue.min;
+    bounds.lowerExclusive = false;
+  }
+
+  if (exprValue.max != nullptr &&
+      (bounds.upper == nullptr || *exprValue.max < *bounds.upper)) {
+    bounds.upper = exprValue.max;
+    bounds.upperExclusive = false;
+  }
+
+  if (rangeConstraints.inList != nullptr) {
+    std::vector<velox::Variant> admitted;
+    for (const auto& element : rangeConstraints.inList->array()) {
+      if (bounds.admits(element)) {
+        admitted.push_back(element);
+      }
     }
+    bounds.inList = admitted.size() == rangeConstraints.inList->array().size()
+        ? rangeConstraints.inList
+        : registerVariant(velox::Variant::array(admitted));
   }
 
-  if (exprValue.max != nullptr) {
-    if (effectiveUpper == nullptr || *exprValue.max < *effectiveUpper) {
-      effectiveUpper = exprValue.max;
-    }
-  }
+  return bounds;
+}
 
-  VariantCP prunedInList = rangeConstraints.inList;
-  if (prunedInList != nullptr) {
-    prunedInList = pruneInList(prunedInList, effectiveLower, effectiveUpper);
+// Returns the bounds the filters in 'range' alone put on a column: the equality
+// value, the IN list's smallest and largest values, or the range bounds. Either
+// is null for unbounded. Returns no bounds when the filters contradict each
+// other.
+inline std::pair<VariantCP, VariantCP> filterBounds(
+    const RangeConstraints& range) {
+  if (range.empty) {
+    return {nullptr, nullptr};
   }
-
-  return {effectiveLower, effectiveUpper, prunedInList};
+  if (range.eqValue != nullptr) {
+    return {range.eqValue, range.eqValue};
+  }
+  if (range.inList != nullptr) {
+    return findArrayMinMax(range.inList->array());
+  }
+  if (range.lower != nullptr && range.upper != nullptr &&
+      *range.upper < *range.lower) {
+    return {nullptr, nullptr};
+  }
+  return {range.lower, range.upper};
 }
 
 // Detects contradictory constraints between bounds, equality, and IN list.
@@ -629,33 +689,50 @@ inline bool hasContradiction(
     }
   }
 
-  if (rangeConstraints.eqValue != nullptr && bounds.lower != nullptr) {
-    if (*rangeConstraints.eqValue < *bounds.lower) {
-      return true;
-    }
+  if (rangeConstraints.eqValue != nullptr &&
+      !bounds.admits(*rangeConstraints.eqValue)) {
+    return true;
   }
 
-  if (rangeConstraints.eqValue != nullptr && bounds.upper != nullptr) {
-    if (*bounds.upper < *rangeConstraints.eqValue) {
-      return true;
-    }
-  }
-
-  if (bounds.lower != nullptr && bounds.upper != nullptr) {
-    if (*bounds.upper < *bounds.lower) {
-      return true;
-    }
+  if (bounds.empty()) {
+    return true;
   }
 
   return false;
 }
 
-// Selectivity of a column value falling within [lower, upper] (either bound
-// nullptr for unbounded), given the column's statistics. Single-column
-// primitive shared by the engine's Expr path and the connector's common::Filter
-// path.
-inline std::optional<Selectivity>
-rangeSelectivity(const Value& exprValue, VariantCP lower, VariantCP upper) {
+// Selectivity of an IN list of 'listSize' distinct values against a column.
+// Single-column primitive shared by both paths.
+inline std::optional<Selectivity> inListSelectivity(
+    const Value& exprValue,
+    double listSize) {
+  double nullFraction = exprValue.nullFraction.value_or(0);
+  if (!exprValue.cardinality.has_value()) {
+    return Selectivity::unknown(nullFraction);
+  }
+  double trueFraction =
+      std::clamp(listSize / *exprValue.cardinality, 0.0, 1.0) *
+      (1.0 - nullFraction);
+  return Selectivity{trueFraction, nullFraction};
+}
+
+// Selectivity of a column value falling within 'range' (its lower and upper
+// bounds; either may be null for unbounded), given the column's statistics.
+// 'range' admits at least one value of the column: callers estimate an empty
+// range as Selectivity::likelyZero(). A range of one value is a point. With a
+// known NDV, no range is estimated below one value: every range holds a value
+// that could be one.
+// Single-column primitive shared by the engine's Expr path and the connector's
+// common::Filter path.
+inline std::optional<Selectivity> rangeSelectivity(
+    const Value& exprValue,
+    const RangeConstraints& range) {
+  const auto bounds = computeEffectiveBounds(exprValue, range);
+  VELOX_DCHECK(!bounds.empty());
+  if (bounds.singleValue()) {
+    return inListSelectivity(exprValue, 1);
+  }
+
   const auto kind = exprValue.type->kind();
   double nullFraction = exprValue.nullFraction.value_or(0);
 
@@ -679,24 +756,27 @@ rangeSelectivity(const Value& exprValue, VariantCP lower, VariantCP upper) {
   }
 
   float baseTrueFraction = VELOX_DYNAMIC_SCALAR_TYPE_DISPATCH(
-      rangeSelectivityImpl, kind, exprValue, lower, upper);
+      rangeSelectivityImpl, kind, exprValue, range.lower, range.upper);
 
-  return Selectivity{baseTrueFraction * (1.0 - nullFraction), nullFraction};
+  // A range that admits a value is estimated at least as high as one value.
+  const double oneValue = exprValue.cardinality.has_value()
+      ? 1.0 / std::max(1.0f, *exprValue.cardinality)
+      : 0.0;
+  return Selectivity{
+      std::max<double>(baseTrueFraction, oneValue) * (1.0 - nullFraction),
+      nullFraction};
 }
 
-// Selectivity of an IN list of 'listSize' distinct values against a column.
-// Single-column primitive shared by both paths.
-inline std::optional<Selectivity> inListSelectivity(
-    const Value& exprValue,
-    double listSize) {
-  double nullFraction = exprValue.nullFraction.value_or(0);
-  if (!exprValue.cardinality.has_value()) {
-    return Selectivity::unknown(nullFraction);
-  }
-  double trueFraction =
-      std::clamp(listSize / *exprValue.cardinality, 0.0, 1.0) *
-      (1.0 - nullFraction);
-  return Selectivity{trueFraction, nullFraction};
+// Selectivity of IS NULL, if 'isNull', or of IS NOT NULL on a column. No
+// estimate falls below Selectivity::likelyZero(): statistics showing that no
+// row passes may be stale. Shared by both paths.
+inline Selectivity nullTestSelectivity(const Value& value, bool isNull) {
+  const double nullFraction = value.nullFraction.value_or(0);
+  return {
+      std::max(
+          isNull ? nullFraction : 1.0 - nullFraction,
+          Selectivity::likelyZero(value.cardinality, 0).trueFraction),
+      0.0};
 }
 
 // Refined column Value on the rows where it is NULL, if 'isNull', or on the
@@ -705,6 +785,21 @@ inline Value refineNullTest(const Value& value, bool isNull) {
   Value result = value;
   result.nullFraction = isNull ? 1.0f : 0.0f;
   result.nullable = isNull;
+  return result;
+}
+
+// Refined column Value on the rows that pass a filter the column's statistics
+// exclude entirely: the Selectivity::likelyZero() rows hold one value, within
+// the filter's own bounds 'lower' and 'upper' (either may be null for
+// unbounded). Shared by both paths.
+inline Value
+refineExcluded(const Value& value, VariantCP lower, VariantCP upper) {
+  Value result = value;
+  result.cardinality = 1;
+  result.min = lower;
+  result.max = upper;
+  result.nullFraction = 0;
+  result.nullable = false;
   return result;
 }
 
@@ -878,14 +973,56 @@ std::optional<Selectivity> SelectivityEngine<Policy>::columnSelectivity(
 template <SelectivityPolicy Policy>
 void SelectivityEngine<Policy>::refineNullTest(Expr expr, bool negated) {
   if constexpr (Policy::kUpdatesConstraints) {
-    if (!policy_.isCall(expr) ||
-        policy_.name(expr) != queryCtx()->functionNames().isNull) {
-      return;
-    }
+    VELOX_DCHECK(policy_.name(expr) == queryCtx()->functionNames().isNull);
     const Expr& arg = policy_.args(expr)[0];
     policy_.refine(
         arg, detail::refineNullTest(policy_.valueOf(arg), /*isNull=*/!negated));
   }
+}
+
+template <SelectivityPolicy Policy>
+Name SelectivityEngine<Policy>::oppositeComparison(Expr expr) const {
+  if (!policy_.isCall(expr)) {
+    return nullptr;
+  }
+  const auto args = policy_.args(expr);
+  if (args.size() != 2 || !policy_.isColumn(args[0]) ||
+      !policy_.isColumn(args[1])) {
+    return nullptr;
+  }
+  const auto& fn = queryCtx()->functionNames();
+  const auto name = policy_.name(expr);
+  if (name == fn.lt) {
+    return fn.gte;
+  }
+  if (name == fn.lte) {
+    return fn.gt;
+  }
+  if (name == fn.gt) {
+    return fn.lte;
+  }
+  if (name == fn.gte) {
+    return fn.lt;
+  }
+  return nullptr;
+}
+
+template <SelectivityPolicy Policy>
+std::optional<typename SelectivityEngine<Policy>::Expr>
+SelectivityEngine<Policy>::filteredColumn(Expr filter) const {
+  if (!policy_.isCall(filter)) {
+    return std::nullopt;
+  }
+  const auto args = policy_.args(filter);
+  if (args.empty() || !policy_.isColumn(args[0])) {
+    return std::nullopt;
+  }
+  for (size_t i = 1; i < args.size(); ++i) {
+    if (!policy_.isLiteral(args[i])) {
+      return std::nullopt;
+    }
+  }
+  return args[0];
 }
 
 template <SelectivityPolicy Policy>
@@ -899,14 +1036,42 @@ std::optional<Selectivity> SelectivityEngine<Policy>::callSelectivity(
   // NOT: null fraction stays the same, true becomes false and vice versa.
   if (funcName == fn.negation) {
     VELOX_CHECK_EQ(args.size(), 1, "NOT must have exactly 1 argument");
+    // NOT(IS NULL) is the canonical form of IS NOT NULL.
+    if (policy_.isCall(args[0]) && policy_.name(args[0]) == fn.isNull) {
+      const auto selectivity = detail::nullTestSelectivity(
+          policy_.valueOf(policy_.args(args[0])[0]), /*isNull=*/false);
+      if (updateConstraints) {
+        refineNullTest(args[0], /*negated=*/true);
+      }
+      return selectivity;
+    }
+    // NOT of a comparison between two columns is the opposite comparison.
+    if (const auto opposite = oppositeComparison(args[0])) {
+      return comparisonSelectivity(args[0], opposite, updateConstraints);
+    }
     auto innerSel = exprSelectivity(args[0], false);
     if (!innerSel.has_value()) {
       return std::nullopt;
     }
-    if (updateConstraints) {
-      refineNullTest(args[0], /*negated=*/true);
+    // Negating a filter that keeps every row gives one the statistics rule
+    // out. A filter on one column is estimated and refined by that column.
+    std::optional<float> numDistinct;
+    if (const auto column = filteredColumn(args[0])) {
+      const Value value = policy_.valueOf(*column);
+      numDistinct = value.cardinality;
+      if constexpr (Policy::kUpdatesConstraints) {
+        if (updateConstraints && innerSel->falseFraction() <= 0) {
+          policy_.refine(
+              *column, detail::refineExcluded(value, nullptr, nullptr));
+        }
+      }
     }
-    return Selectivity{innerSel->falseFraction(), innerSel->nullFraction};
+    return Selectivity{
+        std::max(
+            innerSel->falseFraction(),
+            Selectivity::likelyZero(numDistinct, innerSel->nullFraction)
+                .trueFraction),
+        innerSel->nullFraction};
   }
 
   if (funcName == SpecialFormCallNames::kAnd) {
@@ -941,8 +1106,8 @@ std::optional<Selectivity> SelectivityEngine<Policy>::callSelectivity(
   // ISNULL: trueFraction = argument's nullFraction, nullFraction = 0.
   if (funcName == fn.isNull) {
     VELOX_CHECK_EQ(args.size(), 1, "isnull must have exactly 1 argument");
-    const Selectivity selectivity{
-        policy_.valueOf(args[0]).nullFraction.value_or(0), 0.0};
+    const Selectivity selectivity =
+        detail::nullTestSelectivity(policy_.valueOf(args[0]), /*isNull=*/true);
     if (updateConstraints) {
       refineNullTest(expr, /*negated=*/false);
     }
@@ -969,7 +1134,7 @@ std::optional<Selectivity> SelectivityEngine<Policy>::callSelectivity(
       return rangeSelectivity(singleExpr, updateConstraints);
     }
     // Column-vs-column comparison (e.g. a = b).
-    return comparisonSelectivity(expr, updateConstraints);
+    return comparisonSelectivity(expr, funcName, updateConstraints);
   }
 
   // Other (unmodelable) function - heuristic default, stats not the issue.
@@ -1104,30 +1269,29 @@ std::optional<Selectivity> SelectivityEngine<Policy>::processRangeBound(
     return Selectivity::zero(nullFraction);
   }
 
-  auto kind = policy_.valueOf(args[0]).type->kind();
-
-  if (funcName == fn.lt || funcName == fn.lte) {
-    VariantCP bound = &litValue;
-    if (funcName == fn.lt && detail::isIntegerKind(kind)) {
-      bound = detail::adjustStrictIntegerBound(bound, kind, /*isLower=*/false);
-    }
-    if (bound != nullptr &&
-        (rangeConstraints.upper == nullptr ||
-         *bound < *rangeConstraints.upper)) {
-      rangeConstraints.upper = bound;
-    }
-  } else if (funcName == fn.gt || funcName == fn.gte) {
-    VariantCP bound = &litValue;
-    if (funcName == fn.gt && detail::isIntegerKind(kind)) {
-      bound = detail::adjustStrictIntegerBound(bound, kind, /*isLower=*/true);
-    }
-    if (bound != nullptr &&
-        (rangeConstraints.lower == nullptr ||
-         *rangeConstraints.lower < *bound)) {
-      rangeConstraints.lower = bound;
-    }
+  const bool isUpper = funcName == fn.lt || funcName == fn.lte;
+  if (!isUpper && funcName != fn.gt && funcName != fn.gte) {
+    return std::nullopt;
   }
 
+  VariantCP bound = &litValue;
+  bool exclusive = funcName == fn.lt || funcName == fn.gt;
+  const auto kind = policy_.valueOf(args[0]).type->kind();
+  if (exclusive && detail::isIntegerKind(kind)) {
+    bound = detail::adjustStrictIntegerBound(bound, kind, /*isLower=*/!isUpper);
+    if (bound == nullptr) {
+      // No value of the type lies beyond its limit.
+      rangeConstraints.empty = true;
+      return std::nullopt;
+    }
+    exclusive = false;
+  }
+
+  if (isUpper) {
+    detail::tightenUpper(rangeConstraints, bound, exclusive);
+  } else {
+    detail::tightenLower(rangeConstraints, bound, exclusive);
+  }
   return std::nullopt;
 }
 
@@ -1147,13 +1311,8 @@ std::optional<Selectivity> SelectivityEngine<Policy>::processBetweenClause(
     return Selectivity::zero(nullFraction);
   }
 
-  if (rangeConstraints.lower == nullptr || *rangeConstraints.lower < lower) {
-    rangeConstraints.lower = &lower;
-  }
-  if (rangeConstraints.upper == nullptr || upper < *rangeConstraints.upper) {
-    rangeConstraints.upper = &upper;
-  }
-
+  detail::tightenLower(rangeConstraints, &lower, /*exclusive=*/false);
+  detail::tightenUpper(rangeConstraints, &upper, /*exclusive=*/false);
   return std::nullopt;
 }
 
@@ -1179,43 +1338,6 @@ Value SelectivityEngine<Policy>::makeConstraint(
   result.nullFraction = 0;
   result.nullable = false;
   return result;
-}
-
-template <SelectivityPolicy Policy>
-std::optional<Selectivity> SelectivityEngine<Policy>::rangeSelectivity(
-    Expr expr,
-    VariantCP lower,
-    VariantCP upper) {
-  const Value exprValue = policy_.valueOf(expr);
-  const auto kind = exprValue.type->kind();
-
-  double nullFraction = exprValue.nullFraction.value_or(0);
-
-  switch (kind) {
-    case velox::TypeKind::ARRAY:
-    case velox::TypeKind::MAP:
-    case velox::TypeKind::ROW:
-    case velox::TypeKind::UNKNOWN:
-    case velox::TypeKind::FUNCTION:
-    case velox::TypeKind::OPAQUE:
-    case velox::TypeKind::INVALID:
-    case velox::TypeKind::VARBINARY:
-    case velox::TypeKind::TIMESTAMP:
-      return Selectivity::noRange(nullFraction);
-    default:
-      break;
-  }
-
-  if (!exprValue.min || !exprValue.max) {
-    return Selectivity::noRange(nullFraction);
-  }
-
-  float baseTrueFraction = VELOX_DYNAMIC_SCALAR_TYPE_DISPATCH(
-      detail::rangeSelectivityImpl, kind, exprValue, lower, upper);
-
-  double trueFraction = baseTrueFraction * (1.0 - nullFraction);
-
-  return Selectivity{trueFraction, nullFraction};
 }
 
 template <SelectivityPolicy Policy>
@@ -1273,8 +1395,7 @@ std::optional<Selectivity> SelectivityEngine<Policy>::computeBoundsSelectivity(
     const Value& exprValue,
     double nullFraction,
     bool updateConstraints) {
-  auto selectivity = rangeSelectivity(
-      leftSide, rangeConstraints.lower, rangeConstraints.upper);
+  auto selectivity = detail::rangeSelectivity(exprValue, rangeConstraints);
   if (!selectivity.has_value()) {
     return std::nullopt;
   }
@@ -1347,12 +1468,12 @@ std::optional<Selectivity> SelectivityEngine<Policy>::rangeSelectivity(
   if (detail::hasContradiction(rangeConstraints, bounds)) {
     if constexpr (Policy::kUpdatesConstraints) {
       if (updateConstraints) {
-        Value emptyConstraint(exprValue.type, 0);
-        emptyConstraint.nullFraction = nullFraction;
-        policy_.refine(leftSide, emptyConstraint);
+        const auto [lower, upper] = detail::filterBounds(rangeConstraints);
+        policy_.refine(
+            leftSide, detail::refineExcluded(exprValue, lower, upper));
       }
     }
-    return Selectivity::likelyZero(nullFraction);
+    return Selectivity::likelyZero(exprValue.cardinality, nullFraction);
   }
 
   if (rangeConstraints.eqValue != nullptr) {
@@ -1376,9 +1497,9 @@ std::optional<Selectivity> SelectivityEngine<Policy>::rangeSelectivity(
 template <SelectivityPolicy Policy>
 std::optional<Selectivity> SelectivityEngine<Policy>::comparisonSelectivity(
     Expr expr,
+    Name funcName,
     bool updateConstraints) {
   auto args = policy_.args(expr);
-  auto funcName = policy_.name(expr);
   VELOX_DCHECK_EQ(
       args.size(), 2, "Comparison operators must have exactly 2 arguments");
 
@@ -1438,11 +1559,8 @@ SelectivityEngine<Policy>::cardinalityBasedSelectivity(
     return Selectivity{trueFraction, nullFraction};
   }
 
-  if (detail::isComparisonOperator(funcName)) {
-    return Selectivity::unknown(nullFraction);
-  }
-
-  return Selectivity::likelyZero(nullFraction);
+  VELOX_DCHECK(detail::isRangeBoundOperator(funcName));
+  return Selectivity::unknown(nullFraction);
 }
 
 template <SelectivityPolicy Policy>
@@ -1469,40 +1587,78 @@ std::optional<Selectivity> SelectivityEngine<Policy>::comparisonSelectivityImpl(
   double leftNdv = std::max<double>(1.0, *leftValue.cardinality);
   double rightNdv = std::max<double>(1.0, *rightValue.cardinality);
 
-  double leftRange = detail::rangeSize(leftMin, leftMax);
-  double rightRange = detail::rangeSize(rightMin, rightMax);
+  constexpr bool kContinuous =
+      std::is_floating_point_v<typename velox::TypeTraits<KIND>::NativeType>;
+  double leftRange = detail::rangeSize(leftMin, leftMax, kContinuous);
+  double rightRange = detail::rangeSize(rightMin, rightMax, kContinuous);
 
   auto overlap =
       detail::RangeOverlap::compute(leftMin, leftMax, rightMin, rightMax);
 
   const auto& fn = queryCtx()->functionNames();
-  double probTrue = 0.0;
 
-  if (funcName == fn.equality) {
-    if (overlap.size > 0) {
-      double leftMatches = leftNdv * (overlap.size / leftRange);
-      double rightMatches = rightNdv * (overlap.size / rightRange);
-      double matchingNdv = std::min(leftMatches, rightMatches);
-      probTrue = matchingNdv / (leftNdv * rightNdv);
-
-      if constexpr (Policy::kUpdatesConstraints) {
-        if (updateConstraints) {
-          Value newConstraint(leftValue.type, matchingNdv);
-          newConstraint.min =
-              detail::variantMax<KIND>(leftValue.min, rightValue.min);
-          newConstraint.max =
-              detail::variantMin<KIND>(leftValue.max, rightValue.max);
-          newConstraint.nullFraction = 0.0f;
-          policy_.refine(left, newConstraint);
-          policy_.refine(right, newConstraint);
-        }
+  // Pairs the ranges rule out entirely: equality of disjoint ranges, or an
+  // order that no pair of values satisfies.
+  const bool intersects = overlap.low <= overlap.high;
+  const bool impossible = (funcName == fn.equality && !intersects) ||
+      (funcName == fn.lt && leftMin >= rightMax) ||
+      (funcName == fn.lte && leftMin > rightMax) ||
+      (funcName == fn.gt && leftMax <= rightMin) ||
+      (funcName == fn.gte && leftMax < rightMin);
+  if (impossible) {
+    if constexpr (Policy::kUpdatesConstraints) {
+      if (updateConstraints) {
+        policy_.refine(
+            left, detail::refineExcluded(leftValue, nullptr, nullptr));
+        policy_.refine(
+            right, detail::refineExcluded(rightValue, nullptr, nullptr));
       }
     }
-  } else if (funcName == fn.lt || funcName == fn.lte) {
+    return Selectivity::likelyZero(leftNdv * rightNdv, nullFraction);
+  }
+
+  // Share of pairs where the values are equal. Intersecting ranges share at
+  // least one value, even when they only touch.
+  double equalFraction = 0.0;
+  if (intersects) {
+    double matchingNdv = 1.0;
+    if (overlap.size > 0) {
+      matchingNdv = std::max(
+          1.0,
+          std::min(
+              leftNdv * (overlap.size / leftRange),
+              rightNdv * (overlap.size / rightRange)));
+    }
+    equalFraction = matchingNdv / (leftNdv * rightNdv);
+
+    if constexpr (Policy::kUpdatesConstraints) {
+      if (updateConstraints && funcName == fn.equality) {
+        Value newConstraint(leftValue.type, matchingNdv);
+        newConstraint.min =
+            detail::variantMax<KIND>(leftValue.min, rightValue.min);
+        newConstraint.max =
+            detail::variantMin<KIND>(leftValue.max, rightValue.max);
+        newConstraint.nullFraction = 0.0f;
+        policy_.refine(left, newConstraint);
+        policy_.refine(right, newConstraint);
+      }
+    }
+  }
+
+  double probTrue = equalFraction;
+  if (funcName != fn.equality) {
+    // P(left < right) treating values as continuous, so it ignores ties.
+    double lessFraction = 0.0;
     if (leftMax < rightMin) {
-      probTrue = 1.0;
-    } else if (leftMin > rightMax) {
-      probTrue = 0.0;
+      lessFraction = 1.0;
+    } else if (leftMin >= rightMax) {
+      lessFraction = 0.0;
+    } else if (leftMin == leftMax) {
+      // 'left' is one value in [rightMin, rightMax).
+      lessFraction = (rightMax - leftMin) / rightRange;
+    } else if (rightMin == rightMax) {
+      // 'right' is one value in (leftMin, leftMax].
+      lessFraction = (rightMin - leftMin) / leftRange;
     } else {
       double belowRight = std::max(0.0, std::min(leftMax, rightMin) - leftMin);
       double overlapIntegral = 0.0;
@@ -1510,25 +1666,21 @@ std::optional<Selectivity> SelectivityEngine<Policy>::comparisonSelectivityImpl(
         overlapIntegral = overlap.size *
             (2.0 * rightMax - overlap.high - overlap.low) / (2.0 * rightRange);
       }
-      probTrue = (belowRight + overlapIntegral) / leftRange;
+      lessFraction = (belowRight + overlapIntegral) / leftRange;
     }
-  } else if (funcName == fn.gt || funcName == fn.gte) {
-    if (leftMin > rightMax) {
-      probTrue = 1.0;
-    } else if (leftMax < rightMin) {
-      probTrue = 0.0;
-    } else {
-      double belowLeft = std::max(0.0, std::min(rightMax, leftMin) - rightMin);
-      double overlapIntegral = 0.0;
-      if (overlap.size > 0) {
-        overlapIntegral = overlap.size *
-            (2.0 * leftMax - overlap.high - overlap.low) / (2.0 * leftRange);
-      }
-      probTrue = (belowLeft + overlapIntegral) / rightRange;
+
+    const double orderedFraction = (funcName == fn.lt || funcName == fn.lte)
+        ? lessFraction
+        : 1.0 - lessFraction;
+    probTrue = orderedFraction * (1.0 - equalFraction);
+    if (funcName == fn.lte || funcName == fn.gte) {
+      probTrue += equalFraction;
     }
   }
 
-  probTrue = std::clamp(probTrue, 0.0, 1.0);
+  // The ranges admit a pair that satisfies the comparison, so it is estimated
+  // at least as high as one pair.
+  probTrue = std::clamp(probTrue, 1.0 / (leftNdv * rightNdv), 1.0);
   double trueFraction = probTrue * (1.0 - nullFraction);
 
   return Selectivity{trueFraction, nullFraction};

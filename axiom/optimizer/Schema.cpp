@@ -24,6 +24,7 @@
 #include "velox/connectors/ConnectorRegistry.h"
 
 #include <algorithm>
+#include <cmath>
 #include <numbers>
 
 namespace facebook::axiom::optimizer {
@@ -212,6 +213,29 @@ std::optional<float> connectorCardinality(
   return std::max<float>(1, static_cast<float>(*numRows));
 }
 
+// Returns the bound, or nullptr if it is a NaN or infinite floating-point
+// value, which cannot measure a range.
+VariantCP finiteBound(const std::optional<velox::Variant>& bound) {
+  if (!bound.has_value()) {
+    return nullptr;
+  }
+  switch (bound->kind()) {
+    case velox::TypeKind::REAL:
+      if (!std::isfinite(bound->value<float>())) {
+        return nullptr;
+      }
+      break;
+    case velox::TypeKind::DOUBLE:
+      if (!std::isfinite(bound->value<double>())) {
+        return nullptr;
+      }
+      break;
+    default:
+      break;
+  }
+  return registerVariant(*bound);
+}
+
 } // namespace
 
 Value Value::fromColumnStatistics(
@@ -221,10 +245,8 @@ Value Value::fromColumnStatistics(
   if (stats.numDistinct.has_value()) {
     value.cardinality = std::max<float>(1, stats.numDistinct.value());
   }
-  value.min =
-      stats.min.has_value() ? registerVariant(stats.min.value()) : nullptr;
-  value.max =
-      stats.max.has_value() ? registerVariant(stats.max.value()) : nullptr;
+  value.min = finiteBound(stats.min);
+  value.max = finiteBound(stats.max);
   value.nullFraction = stats.nullPct / 100.0f;
   value.avgSizeInBytes = stats.avgSizeInBytes;
   value.nullable = !stats.nonNull;

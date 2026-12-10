@@ -4476,10 +4476,10 @@ TEST_P(JoinTest, impliedFilters) {
     SCOPED_TRACE(query);
 
     auto matcher =
-        matchScan("t")
-            .filter("a IS NULL")
+        matchScan("u")
+            .filter("x IS NULL")
             .hashJoin(
-                matchScan("u").filter("x IS NULL"), core::JoinType::kInner)
+                matchScan("t").filter("a IS NULL"), core::JoinType::kInner)
             .build();
 
     auto plan = toSingleNodePlan(query);
