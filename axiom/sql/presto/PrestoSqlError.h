@@ -236,6 +236,14 @@ PrestoErrorClassification classify(PrestoSqlErrorKind kind);
         fmt_str);                                                     \
   } while (0)
 
+/// Throws PrestoSqlError with kSemantic kind if `value` is null.
+/// Same parameter contract as AXIOM_PRESTO_SYNTAX_CHECK.
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
+#define AXIOM_PRESTO_SEMANTIC_CHECK_NOT_NULL( \
+    value, location, token, fmt_str, ...)     \
+  AXIOM_PRESTO_SEMANTIC_CHECK(                \
+      (value) != nullptr, location, token, fmt_str, ##__VA_ARGS__)
+
 /// Throws PrestoSqlError with kSemantic kind if `value` is not null.
 /// Same parameter contract as AXIOM_PRESTO_SYNTAX_CHECK.
 // NOLINTNEXTLINE(cppcoreguidelines-macro-usage)

@@ -174,7 +174,7 @@ TEST_F(PrestoSqlQueryRunnerTest, independentCatalogs) {
           "SELECT catalog_name FROM "
           "first_only.information_schema.schemata",
           {}),
-      "Table not found: first_only.information_schema.schemata");
+      "Catalog not found: first_only");
   first.reset();
   test::assertEqualVectors(
       second->run("SELECT a FROM u", {}).results.at(0),
