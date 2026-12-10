@@ -1128,8 +1128,8 @@ class PlanMatcherBuilder {
       int32_t limit,
       TopNRowNumberNode::RankFunction function);
 
-  /// Matches the distributed mark-distinct pattern:
-  /// shuffle → localPartition(keys) → markDistinct(keys, markerAliases). The
+  /// Matches the distributed mark-distinct pattern: shuffle(keys) →
+  /// localPartition(keys) → markDistinct(keys, markerAliases). The
   /// localPartition is expected only in multiThreaded() mode.
   PlanMatcherBuilder& distributedMarkDistinct(
       const std::vector<std::string>& keys,

@@ -1669,20 +1669,27 @@ TEST_P(AggregationTest, distinctAggregate) {
 
   // Distributed, the distinct values are deduplicated by an aggregation over
   // the distinct key before being counted.
-  auto distributedMatcher = matchScan("nation")
-                                .partialAggregation({"n_regionkey"}, {})
-                                .shuffle()
-                                .localPartition()
-                                .finalAggregation({"n_regionkey"}, {})
-                                .partialAggregation({}, {"count(n_regionkey)"})
-                                .shuffle()
-                                .localPartition()
-                                .finalAggregation({}, {"count(count)"})
-                                .build();
-  // v2 does not distribute DISTINCT aggregates: it gathers to one task and
-  // counts there rather than deduplicating per partition first.
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V1(
+  auto distributedMatcher =
+      matchScan("nation")
+          .partialAggregation({"n_regionkey"}, {})
+          .shuffle()
+          .localPartition()
+          .finalAggregation({"n_regionkey"}, {})
+          .partialAggregation({}, {"count(n_regionkey) as c"})
+          .shuffle()
+          .localPartition()
+          .finalAggregation({}, {"count(c)"})
+          .build();
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
       planVelox(logicalPlan).plan, distributedMatcher);
+
+  // On one worker with several drivers, the drivers deduplicate the same way.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("nation")
+          .localAggregation({"n_regionkey"}, {})
+          .localAggregation({}, {"count(n_regionkey)"})
+          .build());
 }
 
 TEST_P(AggregationTest, orderedAggregate) {
