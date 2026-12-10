@@ -333,7 +333,10 @@ void GroupByPlanner::buildAggregationPlan(
   // are included in the project node. Must happen before builder_->project().
   auto sortingKeyOrdinals = resolveSortOrdinals();
 
-  if (!isIdentityProjection()) {
+  if (isIdentityProjection()) {
+    // The SELECT list excludes the hidden grouping-set id.
+    builder_->dropHiddenColumns();
+  } else {
     builder_->project(projections_);
   }
 
