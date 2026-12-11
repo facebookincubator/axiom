@@ -28,6 +28,7 @@ namespace axiom::sql {
 ///   DepthLimitListener depthLimit(1024, [](const antlr4::Token& start) {
 ///     VELOX_USER_FAIL("Expression exceeds maximum nesting depth");
 ///   });
+///   depthLimit.checkBrackets(tokens);
 ///   parser.addParseListener(&depthLimit);
 class DepthLimitListener : public antlr4::tree::ParseTreeListener {
  public:
@@ -37,6 +38,12 @@ class DepthLimitListener : public antlr4::tree::ParseTreeListener {
       uint32_t maxDepth,
       std::function<void(const antlr4::Token& start)> fail)
       : maxDepth_{maxDepth}, fail_{std::move(fail)} {}
+
+  /// Calls 'fail' with the first ( or [ in 'tokens' nested deeper than
+  /// 'maxDepth'. Call it before parsing, which looks ahead through nested
+  /// brackets before it enters a rule. Each bracket must open at least one
+  /// grammar rule, so that this rejects only input the parse would also reject.
+  void checkBrackets(antlr4::CommonTokenStream& tokens) const;
 
   void enterEveryRule(antlr4::ParserRuleContext* context) override;
 

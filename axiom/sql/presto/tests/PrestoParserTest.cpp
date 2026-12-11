@@ -936,15 +936,25 @@ TEST_F(PrestoParserTest, parseDepthCapped) {
 
   testSelect(sql, matchValues().project().output({"x"}));
 
-  auto parseWithDepth = [&](uint32_t maxExpressionDepth) {
-    ParserOptions options;
-    options.maxExpressionDepth = maxExpressionDepth;
-    PrestoParser parser(
-        kConnectorId, "default", makeParserSession(std::move(options)));
-    return parser.parse(sql);
+  ParserOptions options;
+  options.maxExpressionDepth = 10;
+  auto parseWithDepth = [&](std::string_view query) {
+    PrestoParser parser(kConnectorId, "default", makeParserSession(options));
+    return parser.parse(query);
   };
   AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
-      parseWithDepth(10), "Expression exceeds maximum nesting depth");
+      parseWithDepth(sql), "Expression exceeds maximum nesting depth");
+
+  // Brackets nested past the parser's limit fail at the first one past it,
+  // before parsing, so they need not form valid SQL.
+  const uint32_t limit{options.maxExpressionDepth};
+  for (const char open : {'(', '['}) {
+    SCOPED_TRACE(open);
+    AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+        parseWithDepth("SELECT " + std::string(limit + 1, open)),
+        fmt::format(
+            "at 0:{}: Expression exceeds maximum nesting depth", 7 + limit));
+  }
 }
 
 TEST_F(PrestoParserTest, withShadowingCte) {
