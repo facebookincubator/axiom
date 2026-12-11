@@ -20,6 +20,7 @@
 #include "axiom/connectors/tests/TestConnectorContext.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
 #include "axiom/optimizer/tests/QueryTestBase.h"
+#include "axiom/runner/tests/DistributedPlanBuilder.h"
 #include "axiom/sql/presto/PrestoParser.h"
 #include "velox/common/testutil/TempDirectoryPath.h"
 #include "velox/tpch/gen/TpchGen.h"
@@ -62,6 +63,22 @@ class HiveQueriesTestBase : public QueryTestBase {
   /// Returns a schema of a table.
   velox::RowTypePtr getSchema(std::string_view tableName);
 
+  /// Adds to 'builder' a scan of the columns of 'outputType' of Hive table
+  /// 'tableName', built from the table's Axiom handle. Returns 'builder'.
+  static runner::test::DistributedPlanBuilder& hiveScan(
+      runner::test::DistributedPlanBuilder& builder,
+      std::string_view tableName,
+      velox::RowTypePtr outputType);
+
+  /// Same as above for a temporary 'builder', such as one leaf() returns. The
+  /// returned reference is valid until the end of the full expression: use it
+  /// within one chain, e.g. hiveScan(builder.leaf(), "t", type).planNode(), and
+  /// don't store it.
+  static runner::test::DistributedPlanBuilder& hiveScan(
+      runner::test::DistributedPlanBuilder&& builder,
+      std::string_view tableName,
+      velox::RowTypePtr outputType);
+
   logical_plan::LogicalPlanNodePtr parseInsert(std::string_view sql);
 
   using QueryTestBase::toSingleNodePlan;
@@ -72,7 +89,7 @@ class HiveQueriesTestBase : public QueryTestBase {
 
   void checkResults(
       std::string_view sql,
-      const velox::core::PlanNodePtr& referencePlan);
+      const MultiFragmentPlan& referencePlan);
 
   ::axiom::sql::presto::PrestoParser& prestoParser() {
     return *prestoParser_;

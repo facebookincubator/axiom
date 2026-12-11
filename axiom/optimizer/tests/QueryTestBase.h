@@ -214,6 +214,10 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
       const std::optional<OptimizerOptions>& optimizerOptions = std::nullopt,
       const std::optional<std::string>& planFilePathPrefix = std::nullopt);
 
+  /// Plans 'plan' for a single node with a single driver.
+  PlannedQuery planVeloxSingleNode(
+      const logical_plan::LogicalPlanNodePtr& plan);
+
   /// Plans 'plan' with 'placeholderValues', the values of its placeholders in
   /// order of position, with the default options. A non-empty 'queryId' names
   /// the query's contexts and plan; otherwise a unique ID is generated.
@@ -239,6 +243,9 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
           .maxLocalPartitions = 4,
       });
 
+  /// Plans and runs 'plan' on a single node with a single driver.
+  TestResult runVeloxSingleNode(const logical_plan::LogicalPlanNodePtr& plan);
+
   TestResult runVelox(
       const logical_plan::LogicalPlanNodePtr& plan,
       const connector::SchemaResolver& schemaResolver,
@@ -251,18 +258,19 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
   /// Consumes its execution contexts even when execution fails.
   TestResult runFragmentedPlan(PlannedQuery& query);
 
-  /// Runs the given single-stage Velox plan single-threaded.
-  TestResult runVelox(const velox::core::PlanNodePtr& plan);
+  /// Runs the stages of 'reference' single-node and single-threaded, with the
+  /// records of their scans.
+  TestResult runVelox(const MultiFragmentPlan& reference);
 
   /// Checks that 'reference' and 'experiment' produce the same result.
-  /// Runs 'reference' plan single-threaded.
+  /// Runs 'reference' single-threaded.
   /// @return 'reference' result.
   TestResult checkSame(
       PlannedQuery& experiment,
-      const velox::core::PlanNodePtr& reference);
+      const MultiFragmentPlan& reference);
 
   /// Checks that 'reference' and 'velox' produce the same result.
-  /// Runs 'referencePlan' single-threaded. Runs 'planNode' multiple times using
+  /// Runs 'reference' single-threaded. Runs 'planNode' multiple times using
   /// different parallelism settings. Runs single-node-single-threaded,
   /// single-node-multi-threaded, multi-node-single-threaded, and
   /// multi-node-multi-threaded. Uses options.maxRemotePartitions for multi-node
@@ -270,10 +278,10 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
   /// with higher parallelism than specified in 'options'. E.g. if options =
   /// {.maxRemotePartitions = 1, .maxLocalPartitions = 1}, then runs only once
   /// (single-node-single-threaded). All runs are expected to produce the same
-  /// result that matches result of 'referencePlan'.
+  /// result that matches result of 'reference'.
   void checkSame(
       const logical_plan::LogicalPlanNodePtr& planNode,
-      const velox::core::PlanNodePtr& referencePlan,
+      const MultiFragmentPlan& reference,
       const MultiFragmentPlan::Options& options = {
           .maxRemotePartitions = 4,
           .maxLocalPartitions = 4,
@@ -302,11 +310,11 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
 
   void checkSameSingleNode(
       const logical_plan::LogicalPlanNodePtr& planNode,
-      const velox::core::PlanNodePtr& referencePlan,
+      const MultiFragmentPlan& reference,
       int32_t numDrivers = 1) {
     checkSame(
         planNode,
-        referencePlan,
+        reference,
         {.maxRemotePartitions = 1, .maxLocalPartitions = numDrivers});
   }
 
@@ -538,6 +546,12 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
   // Returns a context for 'queryId' with this fixture's connector session
   // properties and connector stat writer.
   connector::ConnectorContextPtr makeConnectorContext(std::string queryId);
+
+  // Checks that 'experiment' produces 'referenceResult'. Returns
+  // 'referenceResult'.
+  TestResult checkSameResult(
+      PlannedQuery& experiment,
+      TestResult referenceResult);
 
   // Transposes 'rows' into 'numColumns' flat vectors.
   template <typename T>

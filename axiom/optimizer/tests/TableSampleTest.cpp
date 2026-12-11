@@ -55,68 +55,70 @@ TEST_F(TableSampleTest, bernoulli) {
 TEST_F(TableSampleTest, system) {
   testConnector_->addTable("t", ROW({"a", "b"}, INTEGER()));
 
-  // Returns the single fragment's plan node and its sampled-scan map.
+  // Returns the single fragment's plan node and its scan records.
   auto planSampled = [&](const lp::LogicalPlanNodePtr& logicalPlan) {
     auto result = planVelox(
         logicalPlan, {.maxRemotePartitions = 1, .maxLocalPartitions = 1});
     EXPECT_EQ(result.plan->stages().size(), 1);
     const auto& fragment = result.plan->stages().at(0);
     return std::make_pair(
-        fragment.plan, result.plan->scans(fragment.id).sampledScans);
+        fragment.plan, result.plan->scansOf(fragment.id).scans);
   };
 
   // SYSTEM samples whole splits, so the percentage rides on the scan's split
   // generation with no per-row filter.
   {
-    const auto& [plan, sampledScans] =
-        planSampled(parseSampledScan("SYSTEM (50)"));
+    const auto& [plan, scans] = planSampled(parseSampledScan("SYSTEM (50)"));
     AXIOM_ASSERT_PLAN(plan, matchScan("t").build());
-    ASSERT_EQ(sampledScans.size(), 1);
-    EXPECT_EQ(sampledScans.begin()->second, 50);
+    ASSERT_EQ(scans.size(), 1);
+    ASSERT_TRUE(scans.begin()->second.samplePercentage.has_value());
+    EXPECT_EQ(*scans.begin()->second.samplePercentage, 50);
   }
 
   // 100% is a no-op passthrough: a plain scan with nothing sampled.
   {
-    const auto& [plan, sampledScans] =
-        planSampled(parseSampledScan("SYSTEM (100)"));
+    const auto& [plan, scans] = planSampled(parseSampledScan("SYSTEM (100)"));
     AXIOM_ASSERT_PLAN(plan, matchScan("t").build());
-    EXPECT_TRUE(sampledScans.empty());
+    ASSERT_EQ(scans.size(), 1);
+    EXPECT_FALSE(scans.begin()->second.samplePercentage.has_value());
   }
 
   // 0% produces an empty result: no scan, nothing sampled.
   {
-    const auto& [plan, sampledScans] =
-        planSampled(parseSampledScan("SYSTEM (0)"));
+    const auto& [plan, scans] = planSampled(parseSampledScan("SYSTEM (0)"));
     AXIOM_ASSERT_PLAN(plan, matchValues().build());
-    EXPECT_TRUE(sampledScans.empty());
+    EXPECT_TRUE(scans.empty());
   }
 
   // SYSTEM over a filtered or projected table samples the table's scan.
   {
-    const auto& [plan, sampledScans] = planSampled(parseSelect(
+    const auto& [plan, scans] = planSampled(parseSelect(
         "SELECT * FROM (SELECT a FROM t WHERE b > 1) TABLESAMPLE SYSTEM (50)"));
     AXIOM_ASSERT_PLAN(
         plan, matchScan("t").filter("b > 1").project({"a"}).build());
-    ASSERT_EQ(sampledScans.size(), 1);
-    EXPECT_EQ(sampledScans.begin()->second, 50);
+    ASSERT_EQ(scans.size(), 1);
+    ASSERT_TRUE(scans.begin()->second.samplePercentage.has_value());
+    EXPECT_EQ(*scans.begin()->second.samplePercentage, 50);
   }
   {
-    const auto& [plan, sampledScans] = planSampled(parseSelect(
+    const auto& [plan, scans] = planSampled(parseSelect(
         "SELECT * FROM (SELECT a + b AS c FROM t) TABLESAMPLE SYSTEM (50)"));
     AXIOM_ASSERT_PLAN(plan, matchScan("t").project({"a + b AS c"}).build());
-    ASSERT_EQ(sampledScans.size(), 1);
-    EXPECT_EQ(sampledScans.begin()->second, 50);
+    ASSERT_EQ(scans.size(), 1);
+    ASSERT_TRUE(scans.begin()->second.samplePercentage.has_value());
+    EXPECT_EQ(*scans.begin()->second.samplePercentage, 50);
   }
 
   // Nested SYSTEM samples of one table multiply their rates.
   {
-    const auto& [plan, sampledScans] = planSampled(parseSelect(
+    const auto& [plan, scans] = planSampled(parseSelect(
         "SELECT * "
         "FROM (SELECT * FROM t TABLESAMPLE SYSTEM (50)) "
         "TABLESAMPLE SYSTEM (10)"));
     AXIOM_ASSERT_PLAN(plan, matchScan("t").build());
-    ASSERT_EQ(sampledScans.size(), 1);
-    EXPECT_EQ(sampledScans.begin()->second, 5);
+    ASSERT_EQ(scans.size(), 1);
+    ASSERT_TRUE(scans.begin()->second.samplePercentage.has_value());
+    EXPECT_EQ(*scans.begin()->second.samplePercentage, 5);
   }
 
   // SYSTEM over anything other than a table, optionally filtered or projected,

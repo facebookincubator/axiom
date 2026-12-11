@@ -40,18 +40,17 @@ class SplitSourceFactory {
  public:
   virtual ~SplitSourceFactory() = default;
 
-  /// Returns a splitSource for one TableScan across all Tasks of
-  /// the fragment. The source will be invoked to produce splits for
-  /// each individual worker running the scan. When 'partitionType' is
-  /// non-null, emitted Splits are tagged with a remotePartition. When
-  /// 'samplePercentage' is set (TABLESAMPLE SYSTEM), the source emits each
-  /// split with that probability.
+  /// Returns a splitSource for the scan 'scanId' with record 'scan' across
+  /// all Tasks of the fragment. The source will be invoked to produce splits
+  /// for each individual worker running the scan. When the record's
+  /// groupedPartitionType is non-null, emitted Splits are tagged with a
+  /// remotePartition. When its samplePercentage is set (TABLESAMPLE SYSTEM),
+  /// the source emits each split with that probability.
   virtual std::shared_ptr<connector::SplitSource> splitSourceForScan(
       const RunnerSessionPtr& session,
-      const velox::core::TableScanNode& scan,
-      velox::core::ExpressionEvaluator& evaluator,
-      const std::shared_ptr<connector::PartitionType>& partitionType,
-      std::optional<double> samplePercentage) = 0;
+      const velox::core::PlanNodeId& scanId,
+      const optimizer::FragmentScan& scan,
+      velox::core::ExpressionEvaluator& evaluator) = 0;
 };
 
 class SimpleSplitSourceFactory : public SplitSourceFactory {
@@ -65,10 +64,9 @@ class SimpleSplitSourceFactory : public SplitSourceFactory {
 
   std::shared_ptr<connector::SplitSource> splitSourceForScan(
       const RunnerSessionPtr& session,
-      const velox::core::TableScanNode& scan,
-      velox::core::ExpressionEvaluator& evaluator,
-      const std::shared_ptr<connector::PartitionType>& partitionType,
-      std::optional<double> samplePercentage) override;
+      const velox::core::PlanNodeId& scanId,
+      const optimizer::FragmentScan& scan,
+      velox::core::ExpressionEvaluator& evaluator) override;
 
  private:
   folly::F14FastMap<
@@ -84,10 +82,9 @@ class ConnectorSplitSourceFactory : public SplitSourceFactory {
  public:
   std::shared_ptr<connector::SplitSource> splitSourceForScan(
       const RunnerSessionPtr& session,
-      const velox::core::TableScanNode& scan,
-      velox::core::ExpressionEvaluator& evaluator,
-      const std::shared_ptr<connector::PartitionType>& partitionType,
-      std::optional<double> samplePercentage) override;
+      const velox::core::PlanNodeId& scanId,
+      const optimizer::FragmentScan& scan,
+      velox::core::ExpressionEvaluator& evaluator) override;
 };
 
 /// Runner for in-process execution of a distributed plan.
@@ -226,9 +223,8 @@ class LocalRunner : public Runner,
 
   std::shared_ptr<connector::SplitSource> splitSourceForScan(
       const RunnerSessionPtr& session,
-      const velox::core::TableScanNode& scan,
-      const std::shared_ptr<connector::PartitionType>& partitionType,
-      std::optional<double> samplePercentage);
+      const velox::core::PlanNodeId& scanId,
+      const optimizer::FragmentScan& scan);
 
   // Aggregates the live per-fragment task stats. This is the in-progress
   // snapshot returned by stats() before the run completes. Caller must hold

@@ -66,32 +66,26 @@ TEST_F(SyntacticJoinOrderTest, innerJoins) {
           .build();
 
   // Reference Velox plan.
-  auto planNodeIdGenerator = std::make_shared<core::PlanNodeIdGenerator>();
-  auto startReferencePlan = [&](const auto& tableName) {
-    return exec::test::PlanBuilder(planNodeIdGenerator)
-        .tableScan(tableName, getSchema(tableName));
-  };
+  runner::test::DistributedPlanBuilder referencePlan(
+      MultiFragmentPlan::Options::singleNode(),
+      std::make_shared<core::PlanNodeIdGenerator>());
+  hiveScan(referencePlan, "lineitem", getSchema("lineitem"))
+      .filter("l_shipdate > date '1995-03-15'")
+      .hashJoin(
+          "l_orderkey = o_orderkey",
+          hiveScan(referencePlan.leaf(), "customer", getSchema("customer"))
+              .filter("c_mktsegment = 'BUILDING'")
+              .hashJoin(
+                  "c_custkey = o_custkey",
+                  hiveScan(referencePlan.leaf(), "orders", getSchema("orders"))
+                      .filter("o_orderdate < date '1995-03-15'")
+                      .planNode(),
+                  {"o_orderkey"})
+              .planNode(),
+          {})
+      .singleAggregation({}, {"count(1)"});
 
-  auto referencePlan =
-      startReferencePlan("lineitem")
-          .filter("l_shipdate > date '1995-03-15'")
-          .hashJoin(
-              "l_orderkey = o_orderkey",
-              startReferencePlan("customer")
-                  .filter("c_mktsegment = 'BUILDING'")
-                  .hashJoin(
-                      "c_custkey = o_custkey",
-                      startReferencePlan("orders")
-                          .filter("o_orderdate < date '1995-03-15'")
-                          .planNode(),
-                      {"o_orderkey"})
-                  .planNode(),
-              {})
-          .singleAggregation({}, {"count(1)"})
-          .planNode();
-
-  auto reference = runVelox(referencePlan);
-  auto referenceResults = reference.results;
+  const auto referenceResults = runVelox(*referencePlan.build()).results;
 
   // Syntactic join order: (a x b) x c.
   {
@@ -212,23 +206,19 @@ TEST_F(SyntacticJoinOrderTest, outerJoins) {
           .build();
 
   // Reference Velox plan.
-  auto planNodeIdGenerator = std::make_shared<core::PlanNodeIdGenerator>();
-  auto startReferencePlan = [&](const auto& tableName) {
-    return exec::test::PlanBuilder(planNodeIdGenerator)
-        .tableScan(tableName, getSchema(tableName));
-  };
+  runner::test::DistributedPlanBuilder referencePlan(
+      MultiFragmentPlan::Options::singleNode(),
+      std::make_shared<core::PlanNodeIdGenerator>());
+  hiveScan(referencePlan, "lineitem", getSchema("lineitem"))
+      .hashJoin(
+          "l_orderkey = o_orderkey AND l_returnflag = 'R'",
+          hiveScan(referencePlan.leaf(), "orders", getSchema("orders"))
+              .planNode(),
+          {},
+          core::JoinType::kLeft)
+      .singleAggregation({}, {"count(1)"});
 
-  auto referencePlan = startReferencePlan("lineitem")
-                           .hashJoin(
-                               "l_orderkey = o_orderkey AND l_returnflag = 'R'",
-                               startReferencePlan("orders").planNode(),
-                               {},
-                               core::JoinType::kLeft)
-                           .singleAggregation({}, {"count(1)"})
-                           .planNode();
-
-  auto reference = runVelox(referencePlan);
-  auto referenceResults = reference.results;
+  const auto referenceResults = runVelox(*referencePlan.build()).results;
 
   // Syntactic join order: a LEFT JOIN b.
   {

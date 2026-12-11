@@ -822,6 +822,12 @@ velox::core::PlanNodePtr Emitter::emitScan(const Scan& scan) {
       tableHandle,
       std::move(assignments));
 
+  // Record what the scan needs under the emitted node's id. Keyed by the
+  // final node id, not by the IR scan, since passes may rebuild a scan
+  // before emission.
+  auto& scanRecord = scans_[fragmentState_.fragment->id].scans[scanNode->id()];
+  scanRecord.tableHandle = tableHandle;
+
   // A grouped scan makes its fragment bucketed.
   if (scan.groupedPartitionType() != nullptr) {
     fragmentState_.addGroupedScan(scanNode->id());
@@ -830,8 +836,7 @@ velox::core::PlanNodePtr Emitter::emitScan(const Scan& scan) {
   // TABLESAMPLE SYSTEM: the split source emits each split with this
   // probability. Recorded per scan so split generation can sample.
   if (scan.baseTable()->sampledPercentage.has_value()) {
-    scans_[fragmentState_.fragment->id].sampledScans.emplace(
-        scanNode->id(), *scan.baseTable()->sampledPercentage);
+    scanRecord.samplePercentage = *scan.baseTable()->sampledPercentage;
   }
 
   velox::core::PlanNodePtr result = std::move(scanNode);
@@ -1743,6 +1748,13 @@ velox::core::PlanNodePtr Emitter::emitIndexLookupJoin(
       handle.tableHandle,
       std::move(assignments));
 
+  // A lookup source in a fixed point's step runs in the step's stages, which
+  // read only the loop's state and take no splits, so it gets no record.
+  if (fixedPoint_ == nullptr) {
+    scans_[fragmentState_.fragment->id].scans[lookupSource->id()].tableHandle =
+        handle.tableHandle;
+  }
+
   velox::core::TypedExprPtr filter;
   if (!join.filter().empty()) {
     filter = exprEmitter_.makeAnd(join.filter());
@@ -2510,10 +2522,10 @@ void Emitter::finalizeGroupedScans(velox::core::Stage& fragment) {
       queryCtx()->sharedPartitionType(fragmentState_.groupedPartitionType);
   VELOX_CHECK_NOT_NULL(
       owned, "A grouped scan's PartitionType must be owned by the context");
-  auto& groupedScans = scans_[fragment.id].groupedScans;
+  auto& fragmentScans = scans_[fragment.id];
   for (const auto& scanId : fragmentState_.groupedScans) {
-    groupedScans.emplace(
-        scanId, std::const_pointer_cast<connector::PartitionType>(owned));
+    fragmentScans.scans.at(scanId).groupedPartitionType =
+        std::const_pointer_cast<connector::PartitionType>(owned);
   }
   fragment.type = velox::core::StageType::kFixed;
   fragment.numRemotePartitions =

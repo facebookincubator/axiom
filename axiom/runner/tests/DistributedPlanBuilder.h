@@ -16,10 +16,13 @@
 
 #pragma once
 
+#include "axiom/common/SchemaTableName.h"
 #include "axiom/optimizer/MultiFragmentPlan.h"
 #include "velox/exec/tests/utils/PlanBuilder.h"
 
 namespace facebook::axiom::runner::test {
+
+class AxiomTableScanResolver;
 
 /// Builder for distributed plans. Adds a shuffle() and related
 /// methods for building PartitionedOutput-Exchange pairs between
@@ -37,6 +40,28 @@ class DistributedPlanBuilder : public velox::exec::test::PlanBuilder {
   DistributedPlanBuilder(DistributedPlanBuilder& root);
 
   ~DistributedPlanBuilder() override;
+
+  /// Returns a builder for a leaf subplan of this builder's plan, e.g. a join
+  /// build side that reads no shuffle: its planNode() becomes an input of this
+  /// builder's plan. It shares this builder's plan node ids and table scans, so
+  /// build() on this builder records the leaf's scans. The leaf's own fragment
+  /// is never built: stages a shuffle on the leaf would add are left out of the
+  /// plan.
+  ///
+  ///   auto build = builder.leaf();
+  ///   build.tableScan(connectorId, buildTable, buildType);
+  ///   builder.tableScan(connectorId, probeTable, probeType)
+  ///       .hashJoin({"a"}, {"b"}, build.planNode(), "", {"a", "b"});
+  DistributedPlanBuilder leaf();
+
+  /// Adds a scan of the columns of 'outputType' of 'table' in connector
+  /// 'connectorId', built from the Axiom table handle the connector creates.
+  /// build() records a scan record for the scan. Hides PlanBuilder's tableScan
+  /// overloads, which build Velox handles only.
+  DistributedPlanBuilder& tableScan(
+      std::string connectorId,
+      SchemaTableName table,
+      velox::RowTypePtr outputType);
 
   DistributedPlanBuilder& shufflePartitioned(
       const std::vector<std::string>& keys,
@@ -59,6 +84,13 @@ class DistributedPlanBuilder : public velox::exec::test::PlanBuilder {
   optimizer::MultiFragmentPlanPtr build();
 
  private:
+  // Constructs a top level builder whose table scans go through 'resolver'.
+  DistributedPlanBuilder(
+      const optimizer::MultiFragmentPlan::Options& options,
+      std::shared_ptr<velox::core::PlanNodeIdGenerator> planNodeIdGenerator,
+      velox::memory::MemoryPool* pool,
+      std::shared_ptr<AxiomTableScanResolver> resolver);
+
   void newFragment(std::optional<int32_t> numRemotePartitions = std::nullopt);
 
   void appendFragments(std::vector<velox::core::Stage> fragments);
@@ -68,7 +100,7 @@ class DistributedPlanBuilder : public velox::exec::test::PlanBuilder {
       int32_t producerStageId,
       velox::core::Stage& fragment);
 
-  const optimizer::MultiFragmentPlan::Options& options_;
+  const optimizer::MultiFragmentPlan::Options options_;
 
   DistributedPlanBuilder* const root_;
 
@@ -78,6 +110,11 @@ class DistributedPlanBuilder : public velox::exec::test::PlanBuilder {
   // builder and the fragment current in the calling builder. Only filled in the
   // root builder.
   std::vector<DistributedPlanBuilder*> stack_;
+
+  // Builds the table scans of this builder, its children and its leaves from
+  // Axiom table handles, and records them. Shared by all of them, so build()
+  // finds the records of every scan in the plan.
+  std::shared_ptr<AxiomTableScanResolver> resolver_;
 
   // Fragment counter. Only used in root builder.
   int32_t fragmentCounter_{0};

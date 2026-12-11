@@ -9,7 +9,7 @@ The optimizer's role is to decide where exchanges go, what partitioning each exc
 **Implementation status.** Sections 1 and 2 describe the fragment and exchange model that is in place today, with two exceptions called out where they appear:
 
 - **`kCoordinator` fragments and SystemConnector isolation** are not yet implemented. Section 1 (UNION ALL with single-task inputs) and Section 2 (`StageType::kCoordinator`) describe the intended behavior.
-- **Grouped execution** (Section 3) is partially implemented. The shuffle-avoidance path is in place: the `PartitionType` API, the `groupedScans` field of `FragmentScans`, split-level `remotePartition` tagging, and `scaleDown` to a `kFixed` fragment whose tasks are routed by `remotePartition`. The full per-group-processing path — `GroupedSplitSource` (complete groups in order) and the `groupedExecution` flag that clears hash tables between groups — is not yet implemented.
+- **Grouped execution** (Section 3) is partially implemented. The shuffle-avoidance path is in place: the `PartitionType` API, the grouped scan records of `FragmentScans`, split-level `remotePartition` tagging, and `scaleDown` to a `kFixed` fragment whose tasks are routed by `remotePartition`. The full per-group-processing path — `GroupedSplitSource` (complete groups in order) and the `groupedExecution` flag that clears hash tables between groups — is not yet implemented.
 
 ### 1. Fragment Structure and Scheduling Constraints
 
@@ -147,8 +147,9 @@ The partitioning scheme determines how many downstream tasks are needed:
 
 Only multi-input plan nodes can bring different data sources into the same
 fragment: **joins** (hash, merge, nested loop, spatial) and **UNION ALL**. Index lookup joins are different — the lookup side
-is accessed via the connector's index lookup API, not through splits or
-exchanges.
+is accessed via the connector's index lookup API, not through exchanges.
+It takes splits only when its table handle needs index splits
+(`needsIndexSplit()`); see "Split generation and distribution" below.
 
 **Joins** have three valid input combinations:
 
@@ -296,6 +297,80 @@ via connector APIs and distributes them to tasks. Each split is assigned
 to exactly one task. A task may receive multiple splits and process them
 sequentially (or in parallel using multiple drivers).
 
+The plan says how to make the split sources of a stage's scans, in the
+`FragmentScans` that `MultiFragmentPlan::scansOf(stageId)` returns, and which
+scans take splits and in what order to schedule them, from
+`MultiFragmentPlan::listScansInDependencyOrder(stageId, visit)`. A runner never
+walks a stage's plan to find its scans or to derive an order:
+
+```cpp
+/// One scan of a stage.
+struct FragmentScan {
+    /// The Velox table handle the scan's split source is made from.
+    velox::connector::ConnectorTableHandlePtr tableHandle;
+
+    /// The partitioning a grouped scan is read by (Section 3). Null when
+    /// the scan is not grouped.
+    std::shared_ptr<PartitionType> groupedPartitionType;
+
+    /// Sample percentage for TABLESAMPLE SYSTEM. Empty when the scan is
+    /// not sampled.
+    std::optional<double> samplePercentage;
+};
+
+/// The scans of a stage.
+struct FragmentScans {
+    /// A record for every scan of the stage, by scan node id.
+    folly::F14FastMap<velox::core::PlanNodeId, FragmentScan> scans;
+
+    /// Returns the number of grouped scans.
+    size_t numGroupedScans() const;
+
+    /// Returns the ids of the grouped scans.
+    folly::F14FastSet<velox::core::PlanNodeId> groupedScanIds() const;
+};
+
+class MultiFragmentPlan {
+    /// Calls 'visit' with the id and record of each scan of a stage that
+    /// takes splits, in data dependency order.
+    void listScansInDependencyOrder(
+        int32_t stageId,
+        const std::function<void(
+            const velox::core::PlanNodeId& scanId,
+            const FragmentScan& scan)>& visit) const;
+};
+```
+
+For each scan `listScansInDependencyOrder` lists, in order, the runtime makes a
+split source from the scan's record — its `tableHandle`,
+`groupedPartitionType` and `samplePercentage` go to
+`ConnectorSplitManager::getSplitSource` — and schedules the source's splits to
+that scan.
+
+`listScansInDependencyOrder` computes the order from the stage's plan. It is the
+plan's data dependency order: a scan comes before the scans whose operators wait
+for its input.
+
+- Hash, nested loop, spatial and vector search joins: the build side before
+  the probe side.
+- Index lookup joins: the lookup source before the probe side. The lookup
+  source takes splits only if its handle needs index splits; otherwise the
+  join reads it through its index source.
+- Fixed points: the scans of the initial plans, in the order the plans are
+  declared.
+- Other nodes, including merge joins, which read both sides together: the
+  scans under each source, in source order.
+
+The scans of a stage are its table scan nodes, including the lookup source of
+an index lookup join and the scans of a fixed point's initial plans. A fixed
+point's body reads only the loop's state, so the scan nodes in it are not
+scans of the stage. The `MultiFragmentPlan` constructor checks that:
+
+- Every scan of a stage has a record whose `tableHandle` is the scan node's
+  handle, and every record names a scan of its stage.
+- The grouped scans of a stage share `numPartitions()`, which is the stage's
+  `numRemotePartitions`.
+
 For fragments without scans (kSingle, kCoordinator), there are no
 connector splits. Data arrives through exchanges or is embedded in the
 plan (e.g., Values). kFixed fragments typically have no scans, but may have them in grouped execution (see Section 3) or when a scan leg is co-located in a kFixed UNION ALL fragment (see [UnionAllPlanning.md](UnionAllPlanning.md)).
@@ -340,7 +415,7 @@ The FINAL aggregation lives in the same fragment as the UNION ALL because A6 (kS
 ### 3. Grouped Execution (Bucketed Tables)
 
 > **Status (2026-07-31): partially implemented.** The shuffle-avoidance
-> path is in place — the `PartitionType` API, the `groupedScans` field of
+> path is in place — the `PartitionType` API, the grouped scan records of
 > `FragmentScans`, split-level `remotePartition` tagging, and `scaleDown`
 > to a `kFixed` fragment routed by `remotePartition` (see "Shuffle avoidance without
 > per-group processing" below). The full per-group-processing path described
@@ -396,46 +471,28 @@ tables), the non-bucketed side goes through a hash-partitioned
 exchange compatible with the bucketing. The fragment processes
 exchange partitions and scan splits together in groups.
 
-#### FragmentScans
+#### Grouped scans in FragmentScans
 
-Grouped execution is described per stage in Axiom's `FragmentScans`, which
-`MultiFragmentPlan::scans(stageId)` returns:
-
-```cpp
-struct FragmentScans {
-    /// The grouped scans, each with the PartitionType passed to
-    /// getGroupedSplitSource / getSplitSource — the connector uses it
-    /// to compute group IDs. Empty when not grouped.
-    folly::F14FastMap<
-        velox::core::PlanNodeId,
-        std::shared_ptr<PartitionType>> groupedScans;
-
-    /// Sample percentage per scan node for TABLESAMPLE SYSTEM.
-    folly::F14FastMap<velox::core::PlanNodeId, double> sampledScans;
-
-    /// Planned. When true, the runtime processes one group at a time and
-    /// clears hash tables between groups. When false, all groups are
-    /// processed at once (shuffle avoidance only, no memory reduction).
-    /// Only meaningful when groupedScans is non-empty.
-    bool groupedExecution{false};
-};
-```
+Grouped execution is described per stage in Axiom's `FragmentScans` (see
+"Split generation and distribution" in Section 2): a grouped scan's record has
+a non-null `groupedPartitionType`, the `PartitionType` passed to
+`getSplitSource` — the connector uses it to compute group IDs.
 
 The group count is derived from the `PartitionType` via
-`numPartitions()`. All `PartitionType`s in a fragment's `groupedScans` are aligned —
-same group count and compatible grouping, so that group `i` from
-every node contains rows with matching key values. This is
-guaranteed by the optimizer's `copartition()` logic. The runtime can read the
-group count from any entry.
+`numPartitions()`. All `PartitionType`s in a fragment's grouped scan
+records are aligned — same group count and compatible grouping, so
+that group `i` from every node contains rows with matching key values.
+This is guaranteed by the optimizer's `copartition()` logic. The runtime
+can read the group count from any entry.
 
-A fragment has at most one grouped set. When `groupedScans` is
-non-empty, the runtime routes splits to tasks by group ID, ensuring
-co-bucketed splits land on the same task. When `groupedExecution`
-is also true, the runtime processes one group at a time and clears
-hash tables between groups. A fragment's grouped scans may be only
-some of its inputs.
+A fragment has at most one grouped set. When any record has a non-null
+`groupedPartitionType`, the runtime routes splits to tasks by group
+ID, ensuring co-bucketed splits land on the same task. (Grouped execution
+proper — processing one group at a time and clearing hash tables between
+groups — is planned, not yet implemented.) A fragment's grouped scans may
+be only some of its inputs.
 
-For example, in a fragment that co-bucket-joins t and u and then broadcast-joins the result with a small dimension d, `groupedScans` holds the scans of t and u — see examples 9 and 10 below.
+For example, in a fragment that co-bucket-joins t and u and then broadcast-joins the result with a small dimension d, the scans of t and u are grouped — see examples 9 and 10 below.
 
 **The model is connector-agnostic.** It applies to any connector whose physical layout induces a partitioning of rows, not just Hive bucketing. The `PartitionType` is a connector-defined projection from the file's partition tuple to a group ID in `[0, numPartitions())`, so the runtime can route splits and consume hash exchanges uniformly without knowing how each connector computes group IDs:
 
@@ -493,7 +550,7 @@ A hash-partitioned exchange with N partitions is conceptually similar to a table
 
 `scaleDown` exists because of streaming shuffle's constraint: the consumer fragment must run exactly N tasks concurrently, so N can be at most `maxRemotePartitions`. With durable shuffle, the consumer can process groups dynamically and `scaleDown` is unnecessary — the producer can use the bucketed side's native group count `g` directly. See "Mixed inputs (scans + exchanges)" under Runtime contract below for how the streaming vs. durable choice changes fragment type.
 
-The consumer fragment is `kFixed` with `numRemotePartitions = N`, and its `groupedScans` holds the bucketed scan node(s).
+The consumer fragment is `kFixed` with `numRemotePartitions = N`, and its bucketed scan node(s) are grouped.
 
 For Hive, `scaleDown(maxPartitions)` returns a `HivePartitionType` with the largest divisor of `numBuckets` that is <= `maxPartitions`; its `makeSpec` produces `nativeBucketFunction % N`.
 
@@ -654,9 +711,8 @@ the runtime can co-schedule splits by `remotePartition` deterministically.
 complete groups in order — connectors like Hive that discover
 splits incrementally cannot support it, hence this fallback.)
 
-The optimizer populates `groupedScans` with the scaled
-`PartitionType` for each scan node and sets
-`groupedExecution = false`.
+The optimizer records the scaled
+`PartitionType` for each grouped scan node in `FragmentScans`.
 
 **Split delivery.** Since `ConnectorSplit` is a Velox type and
 cannot carry `remotePartition` directly, Axiom defines its own
@@ -753,7 +809,7 @@ from the examples below.
 
 `SELECT k, COUNT(*) FROM t GROUP BY k` where t has 256 buckets on k.
 
-- Fragment 0 (kSource, groupedScans={scan_t: hive256}):
+- Fragment 0 (kSource, grouped scans={scan_t: hive256}):
   TableScan(t) → Aggregation.
 
 The runtime uses `GroupedSplitSource` (configured with t's
@@ -766,7 +822,7 @@ groups.
 `SELECT *, ROW_NUMBER() OVER (PARTITION BY k ORDER BY v) FROM t`
 where t has 256 buckets on k.
 
-- Fragment 0 (kSource, groupedScans={scan_t: hive256}):
+- Fragment 0 (kSource, grouped scans={scan_t: hive256}):
   TableScan(t) → Window.
 
 Same as aggregation — per-group processing via `GroupedSplitSource`
@@ -781,7 +837,7 @@ u has 128 buckets, both on k.
 `copartition(t, u)` returns a `PartitionType` with `g = 128`
 (min of 256 and 128, since 128 divides 256).
 
-- Fragment 0 (kSource, groupedScans={scan_t: copart128,
+- Fragment 0 (kSource, grouped scans={scan_t: copart128,
   scan_u: copart128}):
   TableScan(t) → HashJoin ← TableScan(u).
 
@@ -803,7 +859,7 @@ divisor of 256 that is <= 100).
 - Fragment 0 (kSource): TableScan(w), output via hash-partitioned
   on k into 64 partitions using `scaleDown`'s `makeSpec`.
 - Fragment 1 (kFixed, width=64,
-  groupedScans={scan_t: scaled64}):
+  grouped scans={scan_t: scaled64}):
   TableScan(t) → HashJoin ← Exchange(w).
 
 Task `i` gets exchange partition `i` and scan splits for buckets
@@ -817,7 +873,7 @@ with the scaled `PartitionType`).
 
 `copartition(t, u)` → g = 128. `copartition(result, v)` → g = 64.
 
-- Fragment 0 (kSource, groupedScans={scan_t: copart64,
+- Fragment 0 (kSource, grouped scans={scan_t: copart64,
   scan_u: copart64, scan_v: copart64}):
   TableScan(t) → HashJoin ← TableScan(u) → HashJoin ← TableScan(v).
 
@@ -836,7 +892,7 @@ divisor of 128 that is <= 100).
 - Fragment 0 (kSource): TableScan(w), output via hash-partitioned
   on k into 64 partitions.
 - Fragment 1 (kFixed, width=64,
-  groupedScans={scan_t: scaled64, scan_u: scaled64}):
+  grouped scans={scan_t: scaled64, scan_u: scaled64}):
   TableScan(t) → HashJoin ← TableScan(u) → HashJoin ← Exchange(w).
 
 Group `i` contains: from t, splits for buckets {i, i+64, i+128,
@@ -855,7 +911,7 @@ t has 256 buckets on k, w1 and w2 are not bucketed.
 - Fragment 1 (kSource): TableScan(w2), output via hash-partitioned
   on k into 64 partitions.
 - Fragment 2 (kFixed, width=64,
-  groupedScans={scan_t: scaled64}):
+  grouped scans={scan_t: scaled64}):
   TableScan(t) → HashJoin ← Exchange(w1) → HashJoin ← Exchange(w2).
 
 Two exchanges feed the fragment. Task `i` gets exchange
@@ -872,7 +928,7 @@ both on k.
 is kSource with no exchanges, so the runtime assigns groups to
 workers dynamically.
 
-- Fragment 0 (kSource, groupedScans={scan_t: copart128,
+- Fragment 0 (kSource, grouped scans={scan_t: copart128,
   scan_u: copart128}):
   TableScan(t) → Aggregation(k) → HashJoin ← TableScan(u).
 
@@ -887,11 +943,11 @@ table are cleared between groups.
 dimension table (broadcast).
 
 - Fragment 0 (kSource): TableScan(d), output via broadcast.
-- Fragment 1 (kSource, groupedScans={scan_t: hive256}):
+- Fragment 1 (kSource, grouped scans={scan_t: hive256}):
   TableScan(t) → Aggregation(k) → HashJoin ← Exchange(d).
 
-`groupedScans` holds scan_t. Every task gets the full copy of d
-through the broadcast exchange. The aggregation
+scan_t is grouped. Every task gets the full copy of d through the
+broadcast exchange. The aggregation
 hash table is cleared between groups; the broadcast join's hash
 table (built from d) is the same for all groups and is not cleared.
 
@@ -902,7 +958,7 @@ where t has 256 buckets on k, d is a small dimension table
 (broadcast).
 
 - Fragment 0 (kSource): TableScan(d), output via broadcast.
-- Fragment 1 (kSource, groupedScans={scan_t: hive256}):
+- Fragment 1 (kSource, grouped scans={scan_t: hive256}):
   TableScan(t) → HashJoin ← Exchange(d) → Aggregation(k).
 
 Same structure as example 9. The broadcast join enriches each row

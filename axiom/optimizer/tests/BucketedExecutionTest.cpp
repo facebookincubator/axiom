@@ -80,16 +80,16 @@ class BucketedExecutionTest : public test::QueryTestBase,
       int32_t expectedBucketedScans = -1) {
     bool found = false;
     for (const auto& fragment : plan.stages()) {
-      const auto& groupedScans = plan.scans(fragment.id).groupedScans;
-      if (groupedScans.empty()) {
+      const auto bucketedScans =
+          static_cast<int32_t>(plan.scansOf(fragment.id).numGroupedScans());
+      if (bucketedScans == 0) {
         continue;
       }
       EXPECT_EQ(fragment.type, velox::core::StageType::kFixed);
       ASSERT_TRUE(fragment.numRemotePartitions.has_value());
       EXPECT_EQ(*fragment.numRemotePartitions, expectedWidth);
       if (expectedBucketedScans >= 0) {
-        EXPECT_EQ(
-            groupedScans.size(), static_cast<size_t>(expectedBucketedScans));
+        EXPECT_EQ(bucketedScans, expectedBucketedScans);
       }
       found = true;
     }

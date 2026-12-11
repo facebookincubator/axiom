@@ -17,6 +17,7 @@
 #include "axiom/runner/tests/PrestoQueryReplayRunner.h"
 #include <folly/coro/BlockingWait.h>
 #include "axiom/connectors/tests/TestConnectorContext.h"
+#include "axiom/optimizer/MultiFragmentPlan.h"
 #include "axiom/runner/LocalRunner.h"
 #include "velox/connectors/hive/HiveConnectorSplit.h"
 #include "velox/exec/tests/utils/PlanBuilder.h"
@@ -255,6 +256,30 @@ std::string findRootTaskPrefix(
   }
   VELOX_UNREACHABLE("No root task found.");
 }
+
+// Adds a record for each scan under 'node' to 'scans', as MultiFragmentPlan
+// requires.
+void addScans(
+    const velox::core::PlanNode& node,
+    optimizer::FragmentScans& scans) {
+  if (const auto* scan = node.as<velox::core::TableScanNode>()) {
+    scans.scans[scan->id()].tableHandle = scan->tableHandle();
+    return;
+  }
+  for (const auto& source : node.sources()) {
+    addScans(*source, scans);
+  }
+}
+
+// Returns the scan records of 'stages', deserialized from a Presto plan.
+folly::F14FastMap<int32_t, optimizer::FragmentScans> scanRecords(
+    const std::vector<velox::core::Stage>& stages) {
+  folly::F14FastMap<int32_t, optimizer::FragmentScans> scans;
+  for (const auto& stage : stages) {
+    addScans(*stage.plan, scans[stage.id]);
+  }
+  return scans;
+}
 } // namespace
 
 optimizer::MultiFragmentPlanPtr
@@ -344,11 +369,11 @@ PrestoQueryReplayRunner::deserializeSupportedPlan(
     planFragments[kFinalTaskPrefix].remoteTaskIdMap[id] = {rootTaskPrefix};
   }
 
+  auto stages = createStages(planFragments);
+  auto scans = scanRecords(stages);
   optimizer::MultiFragmentPlan::Options options{queryId, width_, maxDrivers_};
   return std::make_shared<optimizer::MultiFragmentPlan>(
-      createStages(planFragments),
-      folly::F14FastMap<int32_t, optimizer::FragmentScans>{},
-      std::move(options));
+      std::move(stages), std::move(scans), std::move(options));
 }
 
 folly::F14FastMap<velox::core::PlanNodeId, std::vector<ConnectorSplitPtr>>

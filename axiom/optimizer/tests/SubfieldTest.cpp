@@ -461,13 +461,14 @@ TEST_P(SubfieldTest, structs) {
             .project()
             .build());
 
-    auto referencePlan = PlanBuilder()
-                             .tableScan("structs", rowType)
-                             .filter("s.s1 < 10")
-                             .project({"s.s1", "s.s3[1]"})
-                             .planNode();
+    runner::test::DistributedPlanBuilder reference(
+        MultiFragmentPlan::Options::singleNode(),
+        std::make_shared<core::PlanNodeIdGenerator>());
+    hiveScan(reference, "structs", rowType)
+        .filter("s.s1 < 10")
+        .project({"s.s1", "s.s3[1]"});
     auto fragmentedPlan = planVelox(logicalPlan);
-    checkSame(fragmentedPlan, referencePlan);
+    checkSame(fragmentedPlan, *reference.build());
   }
 
   {
@@ -484,13 +485,14 @@ TEST_P(SubfieldTest, structs) {
             .project()
             .build());
 
-    auto referencePlan = PlanBuilder()
-                             .tableScan("structs", rowType)
-                             .filter("s.s1 < 10")
-                             .project({"s.s1", "(s.s2).s2s1", "s.s3[1]"})
-                             .planNode();
+    runner::test::DistributedPlanBuilder reference(
+        MultiFragmentPlan::Options::singleNode(),
+        std::make_shared<core::PlanNodeIdGenerator>());
+    hiveScan(reference, "structs", rowType)
+        .filter("s.s1 < 10")
+        .project({"s.s1", "(s.s2).s2s1", "s.s3[1]"});
     auto fragmentedPlan = planVelox(logicalPlan);
-    checkSame(fragmentedPlan, referencePlan);
+    checkSame(fragmentedPlan, *reference.build());
   }
 }
 
@@ -514,12 +516,12 @@ TEST_P(SubfieldTest, anonymousStructs) {
             .project({"a", "c[1]"})
             .build());
 
-    auto referencePlan = PlanBuilder()
-                             .tableScan("anon_structs", rowType)
-                             .project({"a", "c[1]"})
-                             .planNode();
+    runner::test::DistributedPlanBuilder reference(
+        MultiFragmentPlan::Options::singleNode(),
+        std::make_shared<core::PlanNodeIdGenerator>());
+    hiveScan(reference, "anon_structs", rowType).project({"a", "c[1]"});
     auto fragmentedPlan = planVelox(logicalPlan);
-    checkSame(fragmentedPlan, referencePlan);
+    checkSame(fragmentedPlan, *reference.build());
   }
 
   {
@@ -533,13 +535,14 @@ TEST_P(SubfieldTest, anonymousStructs) {
             .project({"c[1]"})
             .build());
 
-    auto referencePlan = PlanBuilder()
-                             .tableScan("anon_structs", rowType)
-                             .filter("a > 0")
-                             .project({"c[1]"})
-                             .planNode();
+    runner::test::DistributedPlanBuilder reference(
+        MultiFragmentPlan::Options::singleNode(),
+        std::make_shared<core::PlanNodeIdGenerator>());
+    hiveScan(reference, "anon_structs", rowType)
+        .filter("a > 0")
+        .project({"c[1]"});
     auto fragmentedPlan = planVelox(logicalPlan);
-    checkSame(fragmentedPlan, referencePlan);
+    checkSame(fragmentedPlan, *reference.build());
   }
 }
 
@@ -1088,7 +1091,9 @@ TEST_P(SubfieldTest, parallelExpr) {
   // No randoms in test expr, different runs must come out the same.
   opts.randomPct = 0;
 
-  core::PlanNodePtr referencePlan;
+  runner::test::DistributedPlanBuilder reference(
+      MultiFragmentPlan::Options::singleNode(),
+      std::make_shared<core::PlanNodeIdGenerator>());
   {
     std::vector<std::string> names;
     std::vector<core::TypedExprPtr> exprs;
@@ -1096,13 +1101,11 @@ TEST_P(SubfieldTest, parallelExpr) {
     opts.rng.seed(1);
     makeExprs(opts, names, exprs);
 
-    referencePlan = PlanBuilder()
-                        .tableScan("features", rowType)
-                        .addNode([&](std::string id, auto node) {
-                          return std::make_shared<core::ProjectNode>(
-                              id, std::move(names), std::move(exprs), node);
-                        })
-                        .planNode();
+    hiveScan(reference, "features", rowType)
+        .addNode([&](const std::string& id, auto node) {
+          return std::make_shared<core::ProjectNode>(
+              id, std::move(names), std::move(exprs), node);
+        });
   }
 
   std::vector<std::string> names;
@@ -1129,7 +1132,7 @@ TEST_P(SubfieldTest, parallelExpr) {
 
   ASSERT_TRUE(parallelProject != nullptr);
 
-  checkSame(fragmentedPlan, referencePlan);
+  checkSame(fragmentedPlan, *reference.build());
 }
 
 TEST_P(SubfieldTest, unnest) {

@@ -1752,7 +1752,10 @@ TEST_P(SubqueryTest, enforceSingleRow) {
     auto plan = toSingleNodePlan(logicalPlan);
     AXIOM_ASSERT_PLAN_V2(plan, matcher);
 
-    VELOX_ASSERT_THROW(runVelox(plan), "Expected single row of input.");
+    auto planned =
+        planVelox(logicalPlan, MultiFragmentPlan::Options::singleNode());
+    VELOX_ASSERT_THROW(
+        runVelox(*planned.plan), "Expected single row of input.");
   }
 
   {

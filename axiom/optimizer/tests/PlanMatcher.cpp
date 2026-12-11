@@ -1992,7 +1992,7 @@ class BucketedAssertionMatcher : public PlanMatcher {
     const auto& fragment = *context->currentFragment;
     assertion_(
         fragment,
-        context->plan != nullptr ? context->plan->scans(fragment.id)
+        context->plan != nullptr ? context->plan->scansOf(fragment.id)
                                  : kNoScans);
     AXIOM_TEST_RETURN_IF_FAILURE
     return sourceMatcher_->match(plan, symbols, context);
@@ -3755,7 +3755,7 @@ PlanMatcherBuilder& PlanMatcherBuilder::bucketed() {
       matcher_,
       [](const Stage& /*fragment*/,
          const axiom::optimizer::FragmentScans& scans) {
-        EXPECT_FALSE(scans.groupedScans.empty())
+        EXPECT_GT(scans.numGroupedScans(), 0)
             << "fragment does not run grouped";
       });
   return *this;
@@ -3767,9 +3767,9 @@ PlanMatcherBuilder& PlanMatcherBuilder::notBucketed() {
       matcher_,
       [](const Stage& /*fragment*/,
          const axiom::optimizer::FragmentScans& scans) {
-        EXPECT_TRUE(scans.groupedScans.empty())
-            << "fragment runs grouped over " << scans.groupedScans.size()
-            << " nodes";
+        const auto numGrouped = scans.numGroupedScans();
+        EXPECT_EQ(numGrouped, 0)
+            << "fragment runs grouped over " << numGrouped << " scans";
       });
   return *this;
 }
@@ -3795,7 +3795,7 @@ PlanMatcherBuilder& PlanMatcherBuilder::fragment(FragmentDetails details) {
           return;
         }
         EXPECT_EQ(
-            fragmentScans.groupedScans.size(),
+            fragmentScans.numGroupedScans(),
             static_cast<size_t>(details.bucketedScans.value()))
             << "bucketed scans";
       });
