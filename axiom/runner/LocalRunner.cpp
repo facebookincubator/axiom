@@ -485,18 +485,19 @@ velox::RowVectorPtr LocalRunner::makeWriteResult(std::optional<int64_t> rows) {
 
 namespace {
 
-// Returns the in-process task id of the producer 'planNodeId' of the loop at
-// 'address' in 'iteration'.
+// Returns the in-process task id of 'producer'.
 std::string producerTaskId(
-    const velox::exec::FixedPointOptions::LoopAddress& address,
-    int32_t iteration,
-    const std::string& planNodeId) {
+    const velox::exec::FixedPointOptions::ProducerAddress& producer) {
   std::string nesting;
-  for (const auto& step : address.nesting) {
+  for (const auto& step : producer.loop.nesting) {
     nesting += fmt::format("/{}.{}", step.planNodeId, step.iteration);
   }
   return fmt::format(
-      "{}{}.it{}.{}", address.worker, nesting, iteration, planNodeId);
+      "{}{}.it{}.{}",
+      producer.loop.worker,
+      nesting,
+      producer.iteration,
+      producer.planNodeId);
 }
 
 } // namespace
@@ -602,13 +603,15 @@ const velox::exec::FixedPointOptions* LocalRunner::prepareFixedPointOptions() {
         };
   }
   fixedPointOptions_->producerTaskId = producerTaskId;
-  fixedPointOptions_->producerSplit =
-      [](const velox::exec::FixedPointOptions::LoopAddress& peer,
-         int32_t iteration,
-         const std::string& planNodeId) {
-        return remoteSplit(
-            velox::exec::test::LocalExchangeSource::subTaskLocation(
-                producerTaskId(peer, iteration, planNodeId), peer.worker));
+  fixedPointOptions_->producerSplits =
+      [](const velox::exec::FixedPointOptions::ProducerAddress& producer,
+         const velox::core::PartitionedOutputNode& /*output*/,
+         int32_t /*consumer*/,
+         const folly::CancellationToken& /*cancel*/) {
+        return folly::makeSemiFuture(
+            velox::exec::FixedPointOptions::ProducerSplits{remoteSplit(
+                velox::exec::test::LocalExchangeSource::subTaskLocation(
+                    producerTaskId(producer), producer.loop.worker))});
       };
   fixedPointOptions_->subTaskId = [](const std::string& workerTaskId,
                                      int64_t counter) {
