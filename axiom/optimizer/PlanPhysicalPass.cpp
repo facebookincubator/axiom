@@ -181,6 +181,14 @@ struct DistinctKeySets {
     return sharedSignature && numKeySets == 1;
   }
 
+  // True when the aggregates have no two-level form and markers can replace
+  // every DISTINCT in an aggregation that can then split: each DISTINCT
+  // aggregate has a column argument outside the grouping keys, and no
+  // aggregate is ordered.
+  bool marked() const {
+    return !twoLevel() && numKeySets > 0 && !keysOnly && !ordered;
+  }
+
   // Per aggregate, the index of its key set, or -1 when the aggregate is not
   // DISTINCT or its key set is the grouping keys. Key sets are numbered in the
   // order their first aggregate appears.
@@ -192,6 +200,8 @@ struct DistinctKeySets {
   bool sharedSignature{true};
   // True when an aggregate has an ORDER BY.
   bool ordered{false};
+  // True when a DISTINCT aggregate's key set is the grouping keys.
+  bool keysOnly{false};
 };
 
 DistinctKeySets::DistinctKeySets(
@@ -214,7 +224,12 @@ DistinctKeySets::DistinctKeySets(
     }
     PlanObjectSet keySet = groupingKeySet;
     keySet.unionSet(columnArgs);
-    if (!aggregate->isDistinct() || keySet == groupingKeySet) {
+    if (!aggregate->isDistinct()) {
+      keySetOf.push_back(-1);
+      continue;
+    }
+    if (keySet == groupingKeySet) {
+      keysOnly = true;
       keySetOf.push_back(-1);
       continue;
     }
@@ -240,6 +255,7 @@ struct MarkDistinctGroup {
 
 struct DistinctExpansion {
   NodeCP input;
+  ExprVector groupingKeys;
   AggregateCallVector aggregates;
 };
 
@@ -278,112 +294,6 @@ AggregateCallVector precomputeAggregateArgs(
         std::move(orderKeys)));
   }
   return result;
-}
-
-// Lowers DISTINCT aggregates. When Velox can dedup them natively (see
-// `DistinctKeySets::native`) the aggregates are left as-is. Otherwise each key
-// set in 'keySets' gets a `MarkDistinct` and its aggregates are rewritten as
-// non-distinct with the marker as their FILTER. Distinct aggregates whose args
-// are all grouping keys are redundant (GROUP BY already dedups) and keep a
-// native distinct flag without a marker. 'aggregates' are the calls 'keySets'
-// was built from, with their arguments computed into columns.
-//
-// Grouping-set lowering already ran in translate, so the group-id column (if
-// any) is one of the grouping keys and dedup is per grouping set.
-DistinctExpansion expandDistinct(
-    NodeCP input,
-    const ExprVector& groupingKeys,
-    const AggregateCallVector& aggregates,
-    const DistinctKeySets& keySets,
-    Builder& builder,
-    int32_t numDrivers) {
-  if (keySets.native() || keySets.numKeySets == 0) {
-    return {input, aggregates};
-  }
-
-  std::vector<MarkDistinctGroup> groups(keySets.numKeySets);
-  folly::F14FastMap<const optimizer::Aggregate*, ColumnCP> aggregateToMarker;
-
-  for (size_t i = 0; i < aggregates.size(); ++i) {
-    if (keySets.keySetOf[i] < 0) {
-      continue;
-    }
-    const auto* aggregate = aggregates[i];
-    auto& group = groups[keySets.keySetOf[i]];
-    if (group.markers.empty()) {
-      group.keys = unionColumnArgs(groupingKeys, aggregate->args());
-      group.markers.push_back(Column::createBoolean("mark"));
-      group.filterToMarker[nullptr] = group.markers.back();
-    }
-
-    ExprCP filter = aggregate->condition();
-    auto [filterIt, isNewFilter] =
-        group.filterToMarker.try_emplace(filter, nullptr);
-    if (isNewFilter) {
-      group.markers.push_back(Column::createBoolean("mark"));
-      filterIt->second = group.markers.back();
-
-      ColumnCP maskColumn = filter->as<Column>();
-      VELOX_CHECK_NOT_NULL(
-          maskColumn,
-          "MarkDistinct mask must be a Column reference; got: {}",
-          filter->toString());
-      group.masks.push_back(maskColumn);
-    }
-    aggregateToMarker[aggregate] = filterIt->second;
-  }
-
-  NodeCP currentInput = input;
-  // The first key set sits closest to the original input.
-  for (auto& group : groups) {
-    // Each distinct key must reach one driver so it receives exactly one
-    // first-row marker.
-    if (numDrivers > 1 &&
-        !currentInput->physicalProperties().coLocates(
-            PropertyScope::kDriver, group.keys)) {
-      Partitioning partitioning =
-          Partitioning::hash(PropertyScope::kDriver, group.keys);
-      const Placement placement = Exchange::placementAfter(
-          currentInput, partitioning, /*oneDriverPerTask=*/numDrivers == 1);
-      currentInput = builder.make<Exchange>(
-          {currentInput, std::move(partitioning), placement});
-    }
-    ColumnVector outputColumns;
-    outputColumns.reserve(
-        currentInput->outputColumns().size() + group.markers.size());
-    appendAll(outputColumns, currentInput->outputColumns());
-    appendAll(outputColumns, group.markers);
-
-    currentInput = builder.make<MarkDistinct>({
-        currentInput,
-        group.markers,
-        group.keys,
-        group.masks,
-        std::move(outputColumns),
-    });
-  }
-
-  AggregateCallVector newAggregates;
-  newAggregates.reserve(aggregates.size());
-  for (const auto* aggregate : aggregates) {
-    if (auto it = aggregateToMarker.find(aggregate);
-        it != aggregateToMarker.end()) {
-      // The marker replaces DISTINCT and any FILTER: it already encodes which
-      // rows pass the filter.
-      newAggregates.push_back(builder.rebuildAggregate(
-          aggregate,
-          aggregate->args(),
-          /*isDistinct=*/false,
-          it->second,
-          aggregate->orderKeys()));
-    } else {
-      // Either non-distinct, or distinct whose args are all in `groupingKeys`
-      // (per-group dedup is implicit; Velox handles `distinct=true` natively
-      // for the trivial case).
-      newAggregates.push_back(aggregate);
-    }
-  }
-  return {currentInput, std::move(newAggregates)};
 }
 
 // Walks a cluster's subtree, taking each node into the cluster or ending the
@@ -2927,6 +2837,11 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     if (keySets.twoLevel() && dedupsFirst(node, input, keys)) {
       return distributeTwoLevel(node, input);
     }
+    // Markers pay off only when the aggregation they mask then splits.
+    if (keySets.marked() && shouldSplitAggregate(node) &&
+        dedupsFirst(node, input, keys)) {
+      return distributeMarked(node, input, keySets);
+    }
     if (isSplittableAggregate(node) && shouldSplitAggregate(node)) {
       // Remote two-stage: the input must shuffle across workers to co-locate
       // its groups, so the partial reduces rows before that remote exchange.
@@ -2961,43 +2876,17 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       groupingKeys = exprFactory_.replace(groupingKeys, materialized);
     }
 
-    // Every position the aggregate reads becomes a column here rather than in
-    // a later pass: a grouping key is also part of each MarkDistinct key set,
-    // and a Project inserted above the MarkDistinct chain would separate it
-    // from the aggregate that reads its markers. Narrowing, so an input column
-    // that only fed a lifted expression stops here.
-    PrecomputeProjections precompute{
-        coLocatedInput,
-        builder(),
-        simplifier_,
-        /*projectAllInputs=*/false};
-    for (size_t i = 0; i < groupingKeys.size(); ++i) {
-      groupingKeys[i] =
-          precompute.toColumn(groupingKeys[i], node->outputColumns()[i]);
-    }
-    AggregateCallVector precomputedAggregates = precomputeAggregateArgs(
-        node->aggregates(), node->step(), precompute, builder());
-    coLocatedInput = std::move(precompute).node();
-
-    // A distinct aggregate never splits, so this is the only place the
-    // MarkDistinct chain can land: between the co-located input and the
-    // aggregate, above whatever exchange brought the groups together.
-    auto [distinctInput, aggregates] = expandDistinct(
-        coLocatedInput,
-        groupingKeys,
-        precomputedAggregates,
-        keySets,
-        builder(),
-        numDrivers_);
+    auto [distinctInput, distinctKeys, aggregates] =
+        expandDistinct(node, coLocatedInput, std::move(groupingKeys), keySets);
     const ColumnVector groupingAliases{
         node->outputColumns().begin(),
-        node->outputColumns().begin() + groupingKeys.size()};
-    std::tie(distinctInput, groupingKeys) =
-        ensureDriverCoLocated(distinctInput, groupingKeys, groupingAliases);
+        node->outputColumns().begin() + distinctKeys.size()};
+    std::tie(distinctInput, distinctKeys) =
+        ensureDriverCoLocated(distinctInput, distinctKeys, groupingAliases);
 
     return builder().make<Aggregation>(
         {.input = distinctInput,
-         .groupingKeys = groupingKeys,
+         .groupingKeys = distinctKeys,
          .aggregates = std::move(aggregates),
          .outputColumns = node->outputColumns(),
          .step = node->step(),
@@ -3025,6 +2914,145 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     const auto& numGroups = estimateProvider_.estimate(node).maxCardinality;
     return numGroups.has_value() &&
         *numGroups < static_cast<float>(numWorkers_ * numDrivers_);
+  }
+
+  // Computes the grouping keys of 'node' and every argument, FILTER mask and
+  // ORDER BY key its aggregates read into columns over 'input', then lowers
+  // its DISTINCT aggregates. 'groupingKeys' are the keys of 'node' as 'input'
+  // reads them, and 'keySets' groups its aggregates. When Velox can dedup them
+  // natively the aggregates are left as-is. Otherwise each key set gets a
+  // `MarkDistinct`, after the rows of each of its tuples are brought to one
+  // driver of one task, and its aggregates are rewritten as non-distinct with
+  // the marker as their FILTER. Distinct aggregates whose args are all
+  // grouping keys are redundant (GROUP BY already dedups) and keep a native
+  // distinct flag without a marker.
+  //
+  // Every position the aggregate reads becomes a column here rather than in a
+  // later pass: a grouping key is also part of each MarkDistinct key set, and
+  // a Project inserted above the MarkDistinct chain would separate it from the
+  // aggregate that reads its markers. Narrowing, so an input column that only
+  // fed a lifted expression stops here.
+  //
+  // Grouping-set lowering already ran in translate, so the group-id column (if
+  // any) is one of the grouping keys and dedup is per grouping set.
+  DistinctExpansion expandDistinct(
+      const Aggregation* node,
+      NodeCP input,
+      ExprVector groupingKeys,
+      const DistinctKeySets& keySets) {
+    PrecomputeProjections precompute{
+        input, builder(), simplifier_, /*projectAllInputs=*/false};
+    for (size_t i = 0; i < groupingKeys.size(); ++i) {
+      groupingKeys[i] =
+          precompute.toColumn(groupingKeys[i], node->outputColumns()[i]);
+    }
+    AggregateCallVector aggregates = precomputeAggregateArgs(
+        node->aggregates(), node->step(), precompute, builder());
+    NodeCP currentInput = std::move(precompute).node();
+    if (keySets.native() || keySets.numKeySets == 0) {
+      return {currentInput, std::move(groupingKeys), std::move(aggregates)};
+    }
+
+    std::vector<MarkDistinctGroup> groups(keySets.numKeySets);
+    folly::F14FastMap<const optimizer::Aggregate*, ColumnCP> aggregateToMarker;
+
+    for (size_t i = 0; i < aggregates.size(); ++i) {
+      if (keySets.keySetOf[i] < 0) {
+        continue;
+      }
+      const auto* aggregate = aggregates[i];
+      auto& group = groups[keySets.keySetOf[i]];
+      if (group.markers.empty()) {
+        group.keys = unionColumnArgs(groupingKeys, aggregate->args());
+        group.markers.push_back(Column::createBoolean("mark"));
+        group.filterToMarker[nullptr] = group.markers.back();
+      }
+
+      ExprCP filter = aggregate->condition();
+      auto [filterIt, isNewFilter] =
+          group.filterToMarker.try_emplace(filter, nullptr);
+      if (isNewFilter) {
+        group.markers.push_back(Column::createBoolean("mark"));
+        filterIt->second = group.markers.back();
+
+        ColumnCP maskColumn = filter->as<Column>();
+        VELOX_CHECK_NOT_NULL(
+            maskColumn,
+            "MarkDistinct mask must be a Column reference; got: {}",
+            filter->toString());
+        group.masks.push_back(maskColumn);
+      }
+      aggregateToMarker[aggregate] = filterIt->second;
+    }
+
+    // The first key set sits closest to the input.
+    for (auto& group : groups) {
+      // Each tuple of the keys must reach one driver of one task so it
+      // receives exactly one first-row marker.
+      std::tie(currentInput, group.keys) =
+          ensureCoLocated(currentInput, group.keys);
+      std::tie(currentInput, group.keys) =
+          ensureDriverCoLocated(currentInput, group.keys);
+      ColumnVector outputColumns;
+      outputColumns.reserve(
+          currentInput->outputColumns().size() + group.markers.size());
+      appendAll(outputColumns, currentInput->outputColumns());
+      appendAll(outputColumns, group.markers);
+
+      currentInput = builder().make<MarkDistinct>({
+          currentInput,
+          group.markers,
+          group.keys,
+          group.masks,
+          std::move(outputColumns),
+      });
+    }
+
+    AggregateCallVector newAggregates;
+    newAggregates.reserve(aggregates.size());
+    for (const auto* aggregate : aggregates) {
+      if (auto it = aggregateToMarker.find(aggregate);
+          it != aggregateToMarker.end()) {
+        // The marker replaces DISTINCT and any FILTER: it already encodes
+        // which rows pass the filter.
+        newAggregates.push_back(
+            builder().rebuildAggregate(
+                aggregate,
+                aggregate->args(),
+                /*isDistinct=*/false,
+                it->second,
+                aggregate->orderKeys()));
+      } else {
+        // Either non-distinct, or distinct whose args are all in
+        // `groupingKeys` (per-group dedup is implicit; Velox handles
+        // `distinct=true` natively for the trivial case).
+        newAggregates.push_back(aggregate);
+      }
+    }
+    return {currentInput, std::move(groupingKeys), std::move(newAggregates)};
+  }
+
+  // Plans 'node' with a MarkDistinct per key set of its DISTINCT aggregates
+  // over 'input', then the aggregation that reads each marker as a mask,
+  // distributed as any aggregation.
+  NodeCP distributeMarked(
+      const Aggregation* node,
+      NodeCP input,
+      const DistinctKeySets& keySets) {
+    auto [markedInput, groupingKeys, aggregates] =
+        expandDistinct(node, input, node->groupingKeys(), keySets);
+    const auto* masked =
+        builder()
+            .make<Aggregation>({
+                .input = markedInput,
+                .groupingKeys = std::move(groupingKeys),
+                .aggregates = std::move(aggregates),
+                .outputColumns = node->outputColumns(),
+                .groupId = node->groupId(),
+                .globalGroupingSets = node->globalGroupingSets(),
+            })
+            ->as<Aggregation>();
+    return distributeAggregate(masked, markedInput);
   }
 
   // Plans 'node', whose aggregates are DISTINCT over the same column arguments,

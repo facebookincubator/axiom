@@ -234,3 +234,32 @@ SELECT a, reduce_agg(DISTINCT b, CAST(0 AS BIGINT), (s, x) -> s + x + 2, (s1, s2
 FROM d
 WHERE a = 2
 GROUP BY a
+----
+-- DISTINCT+FILTER over values that repeat across splits, with a second
+-- argument set.
+SELECT a, count(DISTINCT b) FILTER (WHERE c > 5), count(DISTINCT c)
+FROM d
+GROUP BY a
+----
+-- DISTINCT alongside a non-DISTINCT aggregate that reads every row.
+SELECT a, count(DISTINCT b), sum(c) FROM d GROUP BY a
+----
+-- DISTINCT: global aggregation with two argument sets whose values repeat
+-- across splits.
+SELECT count(DISTINCT b), count(DISTINCT c) FROM d
+----
+-- DISTINCT+FILTER whose condition is NULL where b is NULL.
+SELECT a, count(DISTINCT c) FILTER (WHERE b * c < 0) FROM d GROUP BY a
+----
+-- DISTINCT+FILTER: two filters on the same argument, each passed by rows of
+-- different splits.
+SELECT a, count(DISTINCT b) FILTER (WHERE c > 5), count(DISTINCT b) FILTER (WHERE c < 5)
+FROM d
+GROUP BY a
+----
+-- DISTINCT+FILTER with two argument sets and ROLLUP over input that no row
+-- passes.
+SELECT a, count(DISTINCT b) FILTER (WHERE c > 5), count(DISTINCT c)
+FROM d
+WHERE a * c < 0
+GROUP BY ROLLUP(a)

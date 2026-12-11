@@ -3664,7 +3664,7 @@ PlanMatcherBuilder& PlanMatcherBuilder::partialTopNRank(
 PlanMatcherBuilder& PlanMatcherBuilder::distributedMarkDistinct(
     const std::vector<std::string>& keys,
     const std::vector<std::string>& markerAliases) {
-  shuffle();
+  shuffle(keys);
   if (localExchanges_) {
     localPartition(keys);
   }

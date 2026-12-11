@@ -255,7 +255,9 @@ Other physical planning:
   keys or a global grouping set, or its groups are too few to occupy the plan's
   drivers. Aggregates that share their arguments run in two levels: an
   inner aggregation on the grouping keys and those arguments, then an outer
-  aggregation without DISTINCT. Otherwise each group is brought together and
+  aggregation without DISTINCT. Other aggregations that can split get a
+  MarkDistinct per set of arguments, after an exchange on its keys, and read
+  the markers as masks. In every other case each group is brought together and
   deduplicated where it lands.
 - Co-locates window partitions, row numbering, and distinct checks on their
   keys; keyless global operations gather to one task.
