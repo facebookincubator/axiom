@@ -31,6 +31,7 @@
 #include "axiom/optimizer/v1/VeloxHistory.h"
 #include "axiom/sql/presto/PrestoParser.h"
 #include "axiom/sql/presto/PrestoStandardFunctions.h"
+#include "velox/core/FixedPointPlanNodes.h"
 #include "velox/core/QueryCtx.h"
 #include "velox/dwio/common/tests/utils/DataFiles.h"
 #include "velox/exec/tests/utils/LocalExchangeSource.h"
@@ -316,19 +317,19 @@ runner::RunnerSessionPtr makeRunnerSession(
 }
 } // namespace
 
-TestResult QueryTestBase::runVelox(const core::PlanNodePtr& plan) {
+TestResult QueryTestBase::runVelox(const MultiFragmentPlan& reference) {
   PlannedQuery query;
   query.queryCtx = newQueryCtx();
   query.connectorContext = makeConnectorContext(query.queryCtx->queryId());
-  MultiFragmentPlan::Options options;
-  options.maxRemotePartitions = 1;
-  options.maxLocalPartitions = 1;
+  auto options = MultiFragmentPlan::Options::singleNode();
   options.queryId = query.queryCtx->queryId();
 
+  folly::F14FastMap<int32_t, FragmentScans> scans;
+  for (const auto& stage : reference.stages()) {
+    scans.emplace(stage.id, reference.scansOf(stage.id));
+  }
   query.plan = std::make_shared<MultiFragmentPlan>(
-      std::vector<core::Stage>{{.id = 1, .plan = plan}},
-      folly::F14FastMap<int32_t, FragmentScans>{},
-      std::move(options));
+      reference.stages(), std::move(scans), std::move(options));
 
   return runFragmentedPlan(query);
 }
@@ -483,6 +484,11 @@ PlannedQuery QueryTestBase::planVelox(
       plan, schemaResolver, options, optimizerOptions, planFilePathPrefix);
 }
 
+PlannedQuery QueryTestBase::planVeloxSingleNode(
+    const logical_plan::LogicalPlanNodePtr& plan) {
+  return planVelox(plan, MultiFragmentPlan::Options::singleNode());
+}
+
 PlannedQuery QueryTestBase::planVeloxWithPlaceholders(
     const logical_plan::LogicalPlanNodePtr& plan,
     const std::vector<velox::Variant>& placeholderValues,
@@ -620,6 +626,11 @@ TestResult QueryTestBase::runVelox(
   return runFragmentedPlan(veloxPlan);
 }
 
+TestResult QueryTestBase::runVeloxSingleNode(
+    const logical_plan::LogicalPlanNodePtr& plan) {
+  return runVelox(plan, MultiFragmentPlan::Options::singleNode());
+}
+
 TestResult QueryTestBase::runVelox(
     const logical_plan::LogicalPlanNodePtr& plan,
     const connector::SchemaResolver& schemaResolver,
@@ -630,8 +641,13 @@ TestResult QueryTestBase::runVelox(
 
 TestResult QueryTestBase::checkSame(
     PlannedQuery& experiment,
-    const core::PlanNodePtr& reference) {
-  auto referenceResult = runVelox(reference);
+    const MultiFragmentPlan& reference) {
+  return checkSameResult(experiment, runVelox(reference));
+}
+
+TestResult QueryTestBase::checkSameResult(
+    PlannedQuery& experiment,
+    TestResult referenceResult) {
   auto experimentResult = runFragmentedPlan(experiment);
 
   exec::test::assertEqualResults(
@@ -642,14 +658,12 @@ TestResult QueryTestBase::checkSame(
 
 void QueryTestBase::checkSame(
     const logical_plan::LogicalPlanNodePtr& planNode,
-    const velox::core::PlanNodePtr& referencePlan,
+    const MultiFragmentPlan& reference,
     const MultiFragmentPlan::Options& options) {
   VELOX_CHECK_NOT_NULL(planNode);
-  VELOX_CHECK_NOT_NULL(referencePlan);
 
-  SCOPED_TRACE("reference plan:\n" + referencePlan->toString(true, true));
-  auto referenceResult = runVelox(referencePlan);
-  checkSame(planNode, referenceResult.results, options);
+  SCOPED_TRACE("reference plan:\n" + reference.toString());
+  checkSame(planNode, runVelox(reference).results, options);
 }
 
 void QueryTestBase::checkSame(

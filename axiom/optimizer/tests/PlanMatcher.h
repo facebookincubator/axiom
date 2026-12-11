@@ -1217,11 +1217,11 @@ class PlanMatcherBuilder {
       const std::string& groupIdAlias,
       const std::vector<std::pair<std::string, std::string>>& keyAliases = {});
 
-  /// Asserts the current fragment has a non-empty groupedScans map (bucketed
-  /// scheduling is active).
+  /// Asserts the current fragment has at least one grouped scan record
+  /// (bucketed scheduling is active).
   PlanMatcherBuilder& bucketed();
 
-  /// Asserts the current fragment has an empty groupedScans map (no bucketed
+  /// Asserts the current fragment has no grouped scan record (no bucketed
   /// scheduling).
   PlanMatcherBuilder& notBucketed();
 

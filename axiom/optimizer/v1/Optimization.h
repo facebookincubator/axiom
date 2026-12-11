@@ -196,8 +196,8 @@ class Optimization {
 
   /// Per-Repartition map from grouped scan to its scaled-down
   /// PartitionType, captured at fragment commit. ToVelox reads it at
-  /// makeRepartition emission to populate the producer
-  /// FragmentScans::groupedScans.
+  /// makeRepartition emission to populate the producer's grouped scan
+  /// records in FragmentScans.
   folly::F14FastMap<const Repartition*, GroupedScans>&
   repartitionGroupedScans() {
     return repartitionGroupedScans_;
@@ -501,7 +501,7 @@ class Optimization {
 
   // Per-Repartition map from grouped scan to its scaled-down PartitionType,
   // committed at every make<Repartition>. Consumed by ToVelox at Repartition
-  // emission to populate the producer FragmentScans::groupedScans.
+  // emission to populate the producer's grouped scan records.
   folly::F14FastMap<const Repartition*, GroupedScans> repartitionGroupedScans_;
 
   // Grouped scans of the root (topmost) fragment with their scaled-down

@@ -107,7 +107,8 @@ class LocalRunnerTest : public test::LocalRunnerTestBase {
         .maxLocalPartitions = 2};
 
     test::DistributedPlanBuilder builder(options, idGenerator_, pool_.get());
-    builder.tableScan("t", rowType_);
+    builder.tableScan(
+        velox::exec::test::kHiveConnectorId, {"default", "t"}, rowType_);
     if (numWorkers > 1) {
       builder.shufflePartitioned({}, 1, false);
     }
@@ -125,18 +126,26 @@ class LocalRunnerTest : public test::LocalRunnerTestBase {
 
     test::DistributedPlanBuilder rootBuilder(
         options, idGenerator_, pool_.get());
-    rootBuilder.tableScan("t", rowType_)
+    rootBuilder
+        .tableScan(
+            velox::exec::test::kHiveConnectorId, {"default", "t"}, rowType_)
         .project({std::string{project}})
         .shufflePartitioned({"c0"}, 3, false)
         .hashJoin(
             "c0 = b0",
             broadcastBuild
                 ? test::DistributedPlanBuilder(rootBuilder)
-                      .tableScan("u", rowType_)
+                      .tableScan(
+                          velox::exec::test::kHiveConnectorId,
+                          {"default", "u"},
+                          rowType_)
                       .project({"c0 as b0"})
                       .shuffleBroadcastResult()
                 : test::DistributedPlanBuilder(rootBuilder)
-                      .tableScan("u", rowType_)
+                      .tableScan(
+                          velox::exec::test::kHiveConnectorId,
+                          {"default", "u"},
+                          rowType_)
                       .project({"c0 as b0"})
                       .shufflePartitionedResult({"b0"}, width, false),
             {"c0", "b0"})
@@ -382,13 +391,11 @@ class PendingSplitSourceFactory : public SplitSourceFactory {
 
   std::shared_ptr<connector::SplitSource> splitSourceForScan(
       const RunnerSessionPtr& session,
-      const velox::core::TableScanNode& scan,
-      velox::core::ExpressionEvaluator& evaluator,
-      const std::shared_ptr<connector::PartitionType>& partitionType,
-      std::optional<double> samplePercentage) override {
+      const velox::core::PlanNodeId& scanId,
+      const optimizer::FragmentScan& scan,
+      velox::core::ExpressionEvaluator& evaluator) override {
     return std::make_shared<PendingSplitSource>(
-        inner_.splitSourceForScan(
-            session, scan, evaluator, partitionType, samplePercentage),
+        inner_.splitSourceForScan(session, scanId, scan, evaluator),
         gate_,
         waiting_);
   }
@@ -887,14 +894,18 @@ TEST_F(LocalRunnerTest, lastStageWithMultipleInputs) {
       .queryId = "test.", .maxRemotePartitions = 1, .maxLocalPartitions = 1};
 
   test::DistributedPlanBuilder rootBuilder(options, idGenerator_, pool_.get());
-  auto probe = test::DistributedPlanBuilder(rootBuilder)
-                   .tableScan("t", rowType_)
-                   .project({"c0"})
-                   .shuffleBroadcastResult();
-  auto build = test::DistributedPlanBuilder(rootBuilder)
-                   .tableScan("u", rowType_)
-                   .project({"c0 as b0"})
-                   .shuffleBroadcastResult();
+  auto probe =
+      test::DistributedPlanBuilder(rootBuilder)
+          .tableScan(
+              velox::exec::test::kHiveConnectorId, {"default", "t"}, rowType_)
+          .project({"c0"})
+          .shuffleBroadcastResult();
+  auto build =
+      test::DistributedPlanBuilder(rootBuilder)
+          .tableScan(
+              velox::exec::test::kHiveConnectorId, {"default", "u"}, rowType_)
+          .project({"c0 as b0"})
+          .shuffleBroadcastResult();
   rootBuilder.addNode([&](const auto&, auto) { return probe; })
       .hashJoin("c0 = b0", build, {"c0", "b0"});
 

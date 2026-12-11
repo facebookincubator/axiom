@@ -420,34 +420,44 @@ void ToVelox::applyGroupedScans(
     velox::core::Stage& fragment,
     const GroupedScans& groupedScans) {
   // A fragment is bucketed iff it has grouped scans. Non-bucketed
-  // fragments leave groupedScans empty and don't participate in
+  // fragments have no grouped scan records and don't participate in
   // remotePartition routing. Every entry carries a non-null PartitionType,
   // so no null check is needed here.
   if (groupedScans.empty()) {
     return;
   }
-  auto& fragmentGroupedScans = scans_[fragment.id].groupedScans;
+  auto& fragmentScans = scans_[fragment.id];
   for (const auto& [relOp, partitionType] : groupedScans) {
     auto idIt = relationOpToNodeId_.find(relOp);
     VELOX_CHECK(
         idIt != relationOpToNodeId_.end(),
         "GroupedScans references a RelationOp not yet emitted by ToVelox");
-    // FragmentScans::groupedScans' contract is non-const PartitionType
-    // (axel/runtime side); groupedScans are const for optimizer-side
-    // immutability. Drop-const is safe — neither consumer mutates the type.
-    fragmentGroupedScans.emplace(
-        idIt->second,
-        std::const_pointer_cast<connector::PartitionType>(partitionType));
+    auto scanIt = fragmentScans.scans.find(idIt->second);
+    VELOX_CHECK(
+        scanIt != fragmentScans.scans.end(),
+        "GroupedScans references a scan of another fragment: {}",
+        idIt->second);
+    // FragmentScan::groupedPartitionType's contract is non-const
+    // PartitionType (axel/runtime side); groupedScans are const for
+    // optimizer-side immutability. Drop-const is safe — neither
+    // consumer mutates the type.
+    scanIt->second.groupedPartitionType =
+        std::const_pointer_cast<connector::PartitionType>(partitionType);
   }
   int32_t numRemotePartitions = -1;
-  for (const auto& [_, pt] : fragmentGroupedScans) {
+  for (const auto& [_, scan] : fragmentScans.scans) {
+    const auto& pt = scan.groupedPartitionType;
+    // The records of the fragment's ungrouped scans have no PartitionType.
+    if (pt == nullptr) {
+      continue;
+    }
     if (numRemotePartitions < 0) {
       numRemotePartitions = pt->numPartitions();
     } else {
       VELOX_CHECK_EQ(
           pt->numPartitions(),
           numRemotePartitions,
-          "groupedScans has PartitionTypes with disagreeing numPartitions");
+          "Grouped scans have PartitionTypes with disagreeing numPartitions");
     }
   }
   if (numRemotePartitions >= 0) {
@@ -514,8 +524,8 @@ PlanAndStats ToVelox::toVeloxPlan(
   top.plan = std::move(rootNode);
 
   // For the root fragment when no addGather was inserted, apply the
-  // optimizer's root groupedScans directly to top's groupedScans so the
-  // runtime/connector pair sees the root's grouped scan routing.
+  // optimizer's root groupedScans directly to top's grouped scan records so
+  // the runtime/connector pair sees the root's grouped scan routing.
   // Skip when top.type is kSingle: a single-task root has no groupId
   // routing (local consumer) and applyGroupedScans would otherwise
   // overwrite the type with kFixed and trip the root stage check.
@@ -1593,9 +1603,10 @@ velox::core::PlanNodePtr ToVelox::makeScan(
 
   relationOpToNodeId_.insert_or_assign(&scan, scanId);
 
+  auto& scanRecord = scans_[fragment.id].scans[scanId];
+  scanRecord.tableHandle = tableHandle;
   if (scan.baseTable->sampledPercentage.has_value()) {
-    scans_[fragment.id].sampledScans.emplace(
-        scanId, *scan.baseTable->sampledPercentage);
+    scanRecord.samplePercentage = *scan.baseTable->sampledPercentage;
   }
 
   if (!scan.keys.empty()) {

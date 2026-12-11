@@ -60,9 +60,12 @@ class TestConnectorQueryTest : public QueryTestBase {
     auto writeStage = stage;
     writeStage.plan = std::move(write);
 
+    // Keep the original stage's recorded scans: the write wraps the
+    // stage's plan, and its scans still need their scan records.
     return std::make_shared<MultiFragmentPlan>(
         std::vector<core::Stage>{std::move(writeStage)},
-        folly::F14FastMap<int32_t, FragmentScans>{},
+        folly::F14FastMap<int32_t, FragmentScans>{
+            {stage.id, plan->scansOf(stage.id)}},
         options_);
   }
 
@@ -126,6 +129,23 @@ TEST_F(TestConnectorQueryTest, tableReferenceId) {
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
   ASSERT_EQ(ids.size(), 2);
   EXPECT_NE(ids[0], ids[1]);
+}
+
+// Every emitted scan has a record. Constructing the
+// plan checks each record against its scan node.
+TEST_F(TestConnectorQueryTest, scanRecordsForEveryScan) {
+  testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
+
+  auto logicalPlan =
+      parseSelect("SELECT count(*) FROM t x JOIN t y ON x.a = y.b");
+  auto query = planVelox(logicalPlan, options_);
+  ASSERT_NE(query.plan, nullptr);
+
+  size_t numScans{0};
+  for (const auto& stage : query.plan->stages()) {
+    numScans += query.plan->scansOf(stage.id).scans.size();
+  }
+  EXPECT_EQ(numScans, 2);
 }
 
 TEST_F(TestConnectorQueryTest, writeFiltered) {

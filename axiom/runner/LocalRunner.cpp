@@ -73,16 +73,15 @@ class SimpleSplitSource : public connector::SplitSource {
 std::shared_ptr<connector::SplitSource>
 SimpleSplitSourceFactory::splitSourceForScan(
     const RunnerSessionPtr& /* session */,
-    const velox::core::TableScanNode& scan,
-    velox::core::ExpressionEvaluator& /*evaluator*/,
-    const std::shared_ptr<connector::PartitionType>& /*partitionType*/,
-    std::optional<double> samplePercentage) {
+    const velox::core::PlanNodeId& scanId,
+    const optimizer::FragmentScan& scan,
+    velox::core::ExpressionEvaluator& /*evaluator*/) {
   VELOX_USER_CHECK(
-      !samplePercentage.has_value(),
+      !scan.samplePercentage.has_value(),
       "SYSTEM sampling is not supported for pre-materialized splits");
-  auto it = nodeSplitMap_.find(scan.id());
+  auto it = nodeSplitMap_.find(scanId);
   if (it == nodeSplitMap_.end()) {
-    VELOX_FAIL("Splits are not provided for scan {}", scan.id());
+    VELOX_FAIL("Splits are not provided for scan {}", scanId);
   }
   return std::make_shared<SimpleSplitSource>(it->second);
 }
@@ -90,13 +89,12 @@ SimpleSplitSourceFactory::splitSourceForScan(
 std::shared_ptr<connector::SplitSource>
 ConnectorSplitSourceFactory::splitSourceForScan(
     const RunnerSessionPtr& session,
-    const velox::core::TableScanNode& scan,
-    velox::core::ExpressionEvaluator& evaluator,
-    const std::shared_ptr<connector::PartitionType>& partitionType,
-    std::optional<double> samplePercentage) {
+    const velox::core::PlanNodeId& /*scanId*/,
+    const optimizer::FragmentScan& scan,
+    velox::core::ExpressionEvaluator& evaluator) {
   VELOX_CHECK_NOT_NULL(session);
 
-  const auto& handle = scan.tableHandle();
+  const auto& handle = scan.tableHandle;
   auto metadata = session->connectorMetadata(handle->connectorId());
   auto splitManager = metadata->splitManager();
   auto connectorSession = session->context()->sessionFor(handle->connectorId());
@@ -111,7 +109,11 @@ ConnectorSplitSourceFactory::splitSourceForScan(
   runnerWriter.addCount(LocalRunner::kListPartitionsCount, partitions.size());
 
   return splitManager->getSplitSource(
-      connectorSession, handle, partitions, partitionType, samplePercentage);
+      connectorSession,
+      handle,
+      partitions,
+      scan.groupedPartitionType,
+      scan.samplePercentage);
 }
 
 namespace {
@@ -666,15 +668,10 @@ void LocalRunner::start() {
 
 std::shared_ptr<connector::SplitSource> LocalRunner::splitSourceForScan(
     const RunnerSessionPtr& session,
-    const velox::core::TableScanNode& scan,
-    const std::shared_ptr<connector::PartitionType>& partitionType,
-    std::optional<double> samplePercentage) {
+    const velox::core::PlanNodeId& scanId,
+    const optimizer::FragmentScan& scan) {
   return splitSourceFactory_->splitSourceForScan(
-      session,
-      scan,
-      *splitExpressionEvaluator_,
-      partitionType,
-      samplePercentage);
+      session, scanId, scan, *splitExpressionEvaluator_);
 }
 
 void LocalRunner::cancelTasks() {
@@ -851,38 +848,6 @@ void addFixedPointSplits(
   }
 }
 
-void gatherScans(
-    const velox::core::PlanNodePtr& plan,
-    std::vector<velox::core::TableScanNodePtr>& scans) {
-  if (auto scan =
-          std::dynamic_pointer_cast<const velox::core::TableScanNode>(plan)) {
-    scans.push_back(scan);
-    return;
-  }
-  if (const auto* fixedPoint = plan->as<velox::core::FixedPointNode>()) {
-    // The loop feeds splits to its initial plans, which run once. The plans
-    // it runs each iteration read no splits.
-    for (const auto& declaration : fixedPoint->stateDeclarations()) {
-      if (declaration->initialPlan() != nullptr) {
-        gatherScans(declaration->initialPlan(), scans);
-      }
-    }
-    return;
-  }
-  if (const auto* lookupJoin = plan->as<velox::core::IndexLookupJoinNode>()) {
-    // The lookup side is not a driver source: the join operator reads it
-    // through an IndexSource. Only a lookup source that asks for splits gets
-    // them, and then the operator, not a TableScan, consumes them.
-    gatherScans(lookupJoin->sources()[0], scans);
-    if (lookupJoin->lookupSource()->tableHandle()->needsIndexSplit()) {
-      scans.push_back(lookupJoin->lookupSource());
-    }
-    return;
-  }
-  for (const auto& source : plan->sources()) {
-    gatherScans(source, scans);
-  }
-}
 } // namespace
 
 void LocalRunner::makeStages(
@@ -971,34 +936,22 @@ void LocalRunner::makeStages(
       const auto& fragment = fragments_[fragmentIndex];
       const auto& stage = stages_[fragmentIndex];
 
-      std::vector<velox::core::TableScanNodePtr> scans;
-      gatherScans(fragment.plan, scans);
-
-      const auto& fragmentScans = plan_->scans(fragment.id);
-      for (const auto& scan : scans) {
-        std::shared_ptr<connector::PartitionType> partitionType;
-        if (auto it = fragmentScans.groupedScans.find(scan->id());
-            it != fragmentScans.groupedScans.end()) {
-          partitionType = it->second;
-        }
-        std::optional<double> samplePercentage;
-        if (auto it = fragmentScans.sampledScans.find(scan->id());
-            it != fragmentScans.sampledScans.end()) {
-          samplePercentage = it->second;
-        }
-        auto source = splitSourceForScan(
-            session_, *scan, partitionType, samplePercentage);
-        splitScope_.add(
-            folly::coro::co_withExecutor(
-                params_.queryCtx->executor(),
-                co_generateAndDistributeSplits(
-                    source,
-                    scan->id(),
-                    stage,
-                    /*grouped=*/partitionType != nullptr,
-                    onError,
-                    session_->statsWriter())));
-      }
+      plan_->listScansInDependencyOrder(
+          fragment.id,
+          [&](const velox::core::PlanNodeId& scanId,
+              const optimizer::FragmentScan& scan) {
+            auto source = splitSourceForScan(session_, scanId, scan);
+            splitScope_.add(
+                folly::coro::co_withExecutor(
+                    params_.queryCtx->executor(),
+                    co_generateAndDistributeSplits(
+                        source,
+                        scanId,
+                        stage,
+                        /*grouped=*/scan.groupedPartitionType != nullptr,
+                        onError,
+                        session_->statsWriter())));
+          });
 
       for (const auto& input : fragment.inputs) {
         const auto sourceStage = stageMap.at(input.producerStageId);

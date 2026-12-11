@@ -36,7 +36,7 @@ struct OutputColumnNameMapping {
 };
 
 /// Per-fragment grouped scans produced by the optimizer and consumed by
-/// ToVelox to populate FragmentScans::groupedScans.
+/// ToVelox to populate the grouped scan records of FragmentScans.
 struct GroupedScansBundle {
   /// One entry per Repartition (fragment boundary).
   folly::F14FastMap<const Repartition*, GroupedScans> perRepartition;
@@ -409,9 +409,9 @@ class ToVelox {
   std::optional<velox::core::ColumnStatsSpec> finalMergeSpec_;
 
   // Translates 'groupedScans' (keyed by const RelationOp*) into entries in
-  // 'fragment's groupedScans (keyed by Velox PlanNodeId) using
-  // 'relationOpToNodeId_'. After translation, if 'groupedScans' is
-  // non-empty, sets fragment.type = kFixed and
+  // 'fragment's grouped scan records (keyed by Velox PlanNodeId) using
+  // 'relationOpToNodeId_'. After translation, if the fragment has grouped
+  // scans, sets fragment.type = kFixed and
   // fragment.numRemotePartitions = numPartitions().
   void applyGroupedScans(
       velox::core::Stage& fragment,

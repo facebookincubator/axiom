@@ -158,6 +158,25 @@ RowTypePtr HiveQueriesTestBase::getSchema(std::string_view tableName) {
       ->type();
 }
 
+// static
+runner::test::DistributedPlanBuilder& HiveQueriesTestBase::hiveScan(
+    runner::test::DistributedPlanBuilder& builder,
+    std::string_view tableName,
+    velox::RowTypePtr outputType) {
+  return builder.tableScan(
+      velox::exec::test::kHiveConnectorId,
+      {kDefaultSchema, std::string(tableName)},
+      std::move(outputType));
+}
+
+// static
+runner::test::DistributedPlanBuilder& HiveQueriesTestBase::hiveScan(
+    runner::test::DistributedPlanBuilder&& builder,
+    std::string_view tableName,
+    velox::RowTypePtr outputType) {
+  return hiveScan(builder, tableName, std::move(outputType));
+}
+
 velox::core::PlanNodePtr HiveQueriesTestBase::toSingleNodePlan(
     std::string_view sql,
     int32_t numDrivers) {
@@ -174,9 +193,8 @@ velox::core::PlanNodePtr HiveQueriesTestBase::toSingleNodePlan(
 
 void HiveQueriesTestBase::checkResults(
     std::string_view sql,
-    const core::PlanNodePtr& referencePlan) {
+    const MultiFragmentPlan& referencePlan) {
   SCOPED_TRACE(sql);
-  VELOX_CHECK_NOT_NULL(referencePlan);
 
   auto logicalPlan = parseSelect(sql);
   checkSame(logicalPlan, referencePlan);

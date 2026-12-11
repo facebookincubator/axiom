@@ -70,14 +70,11 @@ class GatedSplitSourceFactory : public SplitSourceFactory {
 
   std::shared_ptr<connector::SplitSource> splitSourceForScan(
       const RunnerSessionPtr& session,
-      const velox::core::TableScanNode& scan,
-      velox::core::ExpressionEvaluator& evaluator,
-      const std::shared_ptr<connector::PartitionType>& partitionType,
-      std::optional<double> samplePercentage) override {
+      const velox::core::PlanNodeId& scanId,
+      const optimizer::FragmentScan& scan,
+      velox::core::ExpressionEvaluator& evaluator) override {
     return std::make_shared<GatedSplitSource>(
-        inner_.splitSourceForScan(
-            session, scan, evaluator, partitionType, samplePercentage),
-        gate_);
+        inner_.splitSourceForScan(session, scanId, scan, evaluator), gate_);
   }
 
  private:
@@ -107,7 +104,8 @@ class ProgressReporterTest : public test::LocalRunnerTestBase {
         .maxRemotePartitions = 1,
         .maxLocalPartitions = 1};
     test::DistributedPlanBuilder builder(options, idGenerator_, pool_.get());
-    builder.tableScan("t", rowType_);
+    builder.tableScan(
+        velox::exec::test::kHiveConnectorId, {"default", "t"}, rowType_);
     return builder.build();
   }
 

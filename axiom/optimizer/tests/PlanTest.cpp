@@ -24,7 +24,7 @@
 #include "axiom/optimizer/tests/PlanMatcher.h"
 #include "axiom/optimizer/tests/utils/DfFunctions.h"
 #include "velox/core/FixedPointPlanNodes.h"
-#include "velox/exec/tests/utils/TpchQueryBuilder.h"
+#include "velox/exec/tests/utils/PlanBuilder.h"
 #include "velox/type/tests/SubfieldFiltersBuilder.h"
 
 namespace facebook::axiom::optimizer {
@@ -79,7 +79,12 @@ TEST_P(PlanTest, dedupEmptyArrays) {
           .project({"'array(array(real))'", "'array(map(integer, varchar))'"})
           .planNode();
 
-  checkSameSingleNode(logicalPlan, referencePlan);
+  checkSameSingleNode(
+      logicalPlan,
+      MultiFragmentPlan(
+          {{.id = 1, .plan = referencePlan}},
+          {},
+          MultiFragmentPlan::Options::singleNode()));
 }
 
 // Verify that optimizer can handle connectors that do not support filter
@@ -605,19 +610,18 @@ TEST_P(PlanTest, filterToJoinEdge) {
     AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
-  auto planNodeIdGenerator = std::make_shared<core::PlanNodeIdGenerator>();
-  auto referencePlan = exec::test::PlanBuilder(planNodeIdGenerator)
-                           .tableScan("nation", nationType)
-                           .nestedLoopJoin(
-                               exec::test::PlanBuilder(planNodeIdGenerator)
-                                   .tableScan("region", regionType)
-                                   .planNode(),
-                               {"n_regionkey", "r_regionkey"},
-                               core::JoinType::kInner)
-                           .filter("n_regionkey + 1 = r_regionkey + 1")
-                           .planNode();
+  runner::test::DistributedPlanBuilder reference(
+      MultiFragmentPlan::Options::singleNode(),
+      std::make_shared<core::PlanNodeIdGenerator>());
+  hiveScan(reference, "nation", nationType)
+      .nestedLoopJoin(
+          hiveScan(reference.leaf(), "region", regionType).planNode(),
+          {"n_regionkey", "r_regionkey"},
+          core::JoinType::kInner)
+      .filter("n_regionkey + 1 = r_regionkey + 1");
+  const auto referencePlan = reference.build();
 
-  checkSame(logicalPlan, referencePlan);
+  checkSame(logicalPlan, *referencePlan);
 
   // Add non-deterministic always-true filters to both branches of the join and
   // after the join.
@@ -654,7 +658,7 @@ TEST_P(PlanTest, filterToJoinEdge) {
     AXIOM_ASSERT_PLAN_V2(plan, matcher);
   }
 
-  checkSame(logicalPlan, referencePlan);
+  checkSame(logicalPlan, *referencePlan);
 }
 
 TEST_P(PlanTest, filterBreakup) {
@@ -736,13 +740,21 @@ TEST_P(PlanTest, filterBreakup) {
     AXIOM_ASSERT_PLAN_V2(plan, matcher);
   }
 
-  auto referenceBuilder =
-      std::make_unique<exec::test::TpchQueryBuilder>(localFileFormat_);
-  referenceBuilder->initialize(localDataPath_);
+  runner::test::DistributedPlanBuilder reference(
+      MultiFragmentPlan::Options::singleNode(),
+      std::make_shared<core::PlanNodeIdGenerator>(),
+      pool_.get());
+  hiveScan(reference, "lineitem", getSchema("lineitem"))
+      .hashJoin(
+          {"l_partkey"},
+          {"p_partkey"},
+          hiveScan(reference.leaf(), "part", getSchema("part")).planNode(),
+          filterText,
+          {"l_extendedprice", "l_discount"})
+      .project({"l_extendedprice * (1.0 - l_discount) as part_revenue"})
+      .singleAggregation({}, {"sum(part_revenue)"});
 
-  auto referencePlan = referenceBuilder->getQueryPlan(19).plan;
-
-  checkSame(logicalPlan, referencePlan);
+  checkSame(logicalPlan, *reference.build());
 }
 
 TEST_P(PlanTest, values) {
@@ -791,7 +803,12 @@ TEST_P(PlanTest, values) {
             .filter("rk in (1, 2, 4, 5)")
             .planNode();
 
-    checkSame(logicalPlanExcept, referencePlanExcept);
+    checkSame(
+        logicalPlanExcept,
+        MultiFragmentPlan(
+            {{.id = 1, .plan = referencePlanExcept}},
+            {},
+            MultiFragmentPlan::Options::singleNode()));
   }
 
   // In this test, we verify that the optimizer can handle
@@ -823,21 +840,23 @@ TEST_P(PlanTest, values) {
       });
     };
 
-    auto idGenerator = std::make_shared<core::PlanNodeIdGenerator>();
-    auto makePhysicalPlan =
-        [&](int leafType, const std::string& filter, std::string_view alias) {
-          auto plan = exec::test::PlanBuilder(idGenerator, pool_.get());
-          if (leafType == 0) {
-            plan.tableScan("nation", nationType);
-          } else {
-            plan.values({rowVector});
-          }
-          return plan.filter(filter).project({
-              fmt::format("n_nationkey AS {}1", alias),
-              fmt::format("n_regionkey AS {}2", alias),
-              fmt::format("n_comment AS {}3", alias),
-          });
-        };
+    // Adds the leaf, filter and projection of one join side to 'plan'.
+    auto addPhysicalPlan =
+        [&](auto&& plan,
+            int leafType,
+            const std::string& filter,
+            std::string_view alias) -> exec::test::PlanBuilder& {
+      if (leafType == 0) {
+        hiveScan(plan, "nation", nationType);
+      } else {
+        plan.values({rowVector});
+      }
+      return plan.filter(filter).project({
+          fmt::format("n_nationkey AS {}1", alias),
+          fmt::format("n_regionkey AS {}2", alias),
+          fmt::format("n_comment AS {}3", alias),
+      });
+    };
 
     auto numJoins = 1;
     auto numCombinations = 1 << (numJoins + 1);
@@ -854,16 +873,19 @@ TEST_P(PlanTest, values) {
               .project({"x1", "x2", "y3"})
               .build();
 
-      auto referencePlan =
-          makePhysicalPlan(leafType1, "n_regionkey < 3", "x")
-              .hashJoin(
-                  "x2 = y2",
-                  makePhysicalPlan(leafType2, "n_regionkey > 1", "y")
-                      .planNode(),
-                  {"x1", "x2", "y3"})
-              .planNode();
+      runner::test::DistributedPlanBuilder reference(
+          MultiFragmentPlan::Options::singleNode(),
+          std::make_shared<core::PlanNodeIdGenerator>(),
+          pool_.get());
+      addPhysicalPlan(reference, leafType1, "n_regionkey < 3", "x")
+          .hashJoin(
+              "x2 = y2",
+              addPhysicalPlan(
+                  reference.leaf(), leafType2, "n_regionkey > 1", "y")
+                  .planNode(),
+              {"x1", "x2", "y3"});
 
-      checkSame(logicalPlan, referencePlan);
+      checkSame(logicalPlan, *reference.build());
     }
 
     numJoins = 2;
@@ -888,21 +910,25 @@ TEST_P(PlanTest, values) {
               .project({"x1", "x2", "y1", "z3"})
               .build();
 
-      auto referencePlan =
-          makePhysicalPlan(leafType1, "n_regionkey < 3", "x")
-              .hashJoin(
-                  "x2 = y2",
-                  makePhysicalPlan(leafType2, "n_regionkey < 3", "y")
-                      .hashJoin(
-                          "y2 = z2",
-                          makePhysicalPlan(leafType3, "n_regionkey > 1", "z")
-                              .planNode(),
-                          {"y1", "y2", "z3"})
-                      .planNode(),
-                  {"x1", "x2", "y1", "z3"})
-              .planNode();
+      runner::test::DistributedPlanBuilder reference(
+          MultiFragmentPlan::Options::singleNode(),
+          std::make_shared<core::PlanNodeIdGenerator>(),
+          pool_.get());
+      addPhysicalPlan(reference, leafType1, "n_regionkey < 3", "x")
+          .hashJoin(
+              "x2 = y2",
+              addPhysicalPlan(
+                  reference.leaf(), leafType2, "n_regionkey < 3", "y")
+                  .hashJoin(
+                      "y2 = z2",
+                      addPhysicalPlan(
+                          reference.leaf(), leafType3, "n_regionkey > 1", "z")
+                          .planNode(),
+                      {"y1", "y2", "z3"})
+                  .planNode(),
+              {"x1", "x2", "y1", "z3"});
 
-      checkSame(logicalPlan, referencePlan);
+      checkSame(logicalPlan, *reference.build());
     }
 
     numJoins = 3;
@@ -940,27 +966,34 @@ TEST_P(PlanTest, values) {
               .project({"x1", "x2", "y1", "z1", "w3"})
               .build();
 
-      auto referencePlan =
-          makePhysicalPlan(leafType1, "n_regionkey < 3", "x")
-              .hashJoin(
-                  "x2 = y2",
-                  makePhysicalPlan(leafType2, "n_regionkey < 3", "y")
-                      .hashJoin(
-                          "y2 = z2",
-                          makePhysicalPlan(leafType3, "n_regionkey < 3", "z")
-                              .hashJoin(
-                                  "z2 = w2",
-                                  makePhysicalPlan(
-                                      leafType4, "n_regionkey > 1", "w")
-                                      .planNode(),
-                                  {"z1", "z2", "w3"})
-                              .planNode(),
-                          {"y1", "y2", "z1", "w3"})
-                      .planNode(),
-                  {"x1", "x2", "y1", "z1", "w3"})
-              .planNode();
+      runner::test::DistributedPlanBuilder reference(
+          MultiFragmentPlan::Options::singleNode(),
+          std::make_shared<core::PlanNodeIdGenerator>(),
+          pool_.get());
+      addPhysicalPlan(reference, leafType1, "n_regionkey < 3", "x")
+          .hashJoin(
+              "x2 = y2",
+              addPhysicalPlan(
+                  reference.leaf(), leafType2, "n_regionkey < 3", "y")
+                  .hashJoin(
+                      "y2 = z2",
+                      addPhysicalPlan(
+                          reference.leaf(), leafType3, "n_regionkey < 3", "z")
+                          .hashJoin(
+                              "z2 = w2",
+                              addPhysicalPlan(
+                                  reference.leaf(),
+                                  leafType4,
+                                  "n_regionkey > 1",
+                                  "w")
+                                  .planNode(),
+                              {"z1", "z2", "w3"})
+                          .planNode(),
+                      {"y1", "y2", "z1", "w3"})
+                  .planNode(),
+              {"x1", "x2", "y1", "z1", "w3"});
 
-      checkSame(logicalPlan, referencePlan);
+      checkSame(logicalPlan, *reference.build());
     }
   }
 }

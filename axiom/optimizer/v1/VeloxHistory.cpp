@@ -185,17 +185,17 @@ void VeloxHistory::estimateLeafSelectivity(
 
 namespace {
 
-const velox::core::TableScanNode* findScan(
+// Returns the record of the scan 'id' of 'plan', or nullptr if 'id' is not a
+// scan of 'plan'.
+const FragmentScan* findScan(
     const velox::core::PlanNodeId& id,
-    const MultiFragmentPlanPtr& plan) {
-  for (const auto& fragment : plan->stages()) {
-    if (auto node = velox::core::PlanNode::findFirstNode(
-            fragment.plan.get(),
-            [&](const auto* node) { return node->id() == id; })) {
-      return dynamic_cast<const velox::core::TableScanNode*>(node);
+    const MultiFragmentPlan& plan) {
+  for (const auto& fragment : plan.stages()) {
+    const auto& scans = plan.scansOf(fragment.id).scans;
+    if (auto it = scans.find(id); it != scans.end()) {
+      return &it->second;
     }
   }
-
   return nullptr;
 }
 
@@ -273,10 +273,9 @@ void VeloxHistory::recordVeloxExecution(
               NodePrediction{.cardinality = static_cast<float>(actualRows)};
         }
         if (op.operatorType == "TableScanOperator") {
-          if (const auto* scan = findScan(op.planNodeId, plan.plan)) {
-            std::string handle = scan->tableHandle()->toString();
+          if (const auto* scan = findScan(op.planNodeId, *plan.plan)) {
             recordSampledLeafSelectivity(
-                handle,
+                scan->tableHandle->toString(),
                 static_cast<float>(actualRows) /
                     std::max(1.F, static_cast<float>(op.rawInputPositions)),
                 true);

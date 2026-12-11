@@ -54,10 +54,41 @@ class TpchResultTest : public test::HiveQueriesTestBase {
   };
 
   void checkTpchQuery(int32_t query) {
-    checkSame(
+    checkReference(
         parseSelect(test::readTpchSql(query)),
-        referenceBuilder_->getQueryPlan(query).plan,
+        referenceBuilder_->getQueryPlan(query).plan);
+  }
+
+  // Checks that 'logicalPlan' produces the results of 'reference', a plan from
+  // TpchQueryBuilder.
+  void checkReference(
+      const logical_plan::LogicalPlanNodePtr& logicalPlan,
+      const core::PlanNodePtr& reference) {
+    SCOPED_TRACE("reference plan:\n" + reference->toString(true, true));
+    FragmentScans scans;
+    populateFragmentScans(*reference, scans);
+    checkSame(
+        logicalPlan,
+        runVelox(MultiFragmentPlan(
+                     {{.id = 1, .plan = reference}},
+                     {{1, std::move(scans)}},
+                     MultiFragmentPlan::Options::singleNode()))
+            .results,
         kMaxParallelism);
+  }
+
+  // Adds a record for each scan under 'node', a reference plan node from
+  // TpchQueryBuilder.
+  static void populateFragmentScans(
+      const core::PlanNode& node,
+      FragmentScans& scans) {
+    if (const auto* scan = node.as<core::TableScanNode>()) {
+      scans.scans[scan->id()].tableHandle = scan->tableHandle();
+      return;
+    }
+    for (const auto& source : node.sources()) {
+      populateFragmentScans(*source, scans);
+    }
   }
 
   std::unique_ptr<exec::test::TpchQueryBuilder> referenceBuilder_;
@@ -102,10 +133,9 @@ TEST_F(TpchResultTest, q09) {
 // q9 with `p_name like '%green%'` replaced by the estimable `p_size <= 3`. The
 // reference comes from `getAltPlan(9)`.
 TEST_F(TpchResultTest, q09Alt) {
-  checkSame(
+  checkReference(
       parseSelect(test::readTpchSql("q9_alt")),
-      referenceBuilder_->getAltPlan(9).plan,
-      kMaxParallelism);
+      referenceBuilder_->getAltPlan(9).plan);
 }
 
 TEST_F(TpchResultTest, q10) {

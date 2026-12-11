@@ -20,12 +20,14 @@
 #include "velox/core/TableWriteTraits.h"
 
 #include <folly/Conv.h>
+#include <folly/String.h>
 #include <folly/container/F14Map.h>
 #include <folly/container/F14Set.h>
 #include <glog/logging.h>
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <utility>
 
 namespace facebook::axiom::optimizer {
@@ -560,11 +562,10 @@ const FragmentScans& noScans() {
 
 std::string formatFragmentHeader(
     const velox::core::Stage& stage,
-    const FragmentScans& scans) {
+    size_t numGroupedScans) {
   std::string bucketedSuffix;
-  if (!scans.groupedScans.empty()) {
-    bucketedSuffix =
-        fmt::format(" bucketed(scans={})", scans.groupedScans.size());
+  if (numGroupedScans > 0) {
+    bucketedSuffix = fmt::format(" bucketed(scans={})", numGroupedScans);
   }
   return fmt::format(
       "Fragment {}: {}{}{}:",
@@ -592,48 +593,104 @@ void checkMaxRemotePartitions(
   }
 }
 
-void checkGroupedScans(
-    const velox::core::Stage& stage,
-    const FragmentScans& scans) {
-  if (scans.groupedScans.empty()) {
+// Returns true if 'node' reads its last source before its first, so the scans
+// under the last source come first in data dependency order.
+bool readsLastSourceFirst(const velox::core::PlanNode& node) {
+  return node.is<velox::core::HashJoinNode>() ||
+      node.is<velox::core::NestedLoopJoinNode>() ||
+      node.is<velox::core::SpatialJoinNode>() ||
+      node.is<velox::core::VectorSearchJoinNode>() ||
+      node.is<velox::core::IndexLookupJoinNode>();
+}
+
+// Calls 'visit' with each scan of 'plan', a stage's plan, in the order
+// MultiFragmentPlan::listScansInDependencyOrder() states, and whether the scan
+// takes splits.
+void forEachScan(
+    const velox::core::PlanNode& plan,
+    const std::function<
+        void(const velox::core::TableScanNode& scan, bool takesSplits)>&
+        visit) {
+  if (const auto* scan = plan.as<velox::core::TableScanNode>()) {
+    visit(*scan, /*takesSplits=*/true);
     return;
   }
-
-  folly::F14FastSet<velox::core::PlanNodeId> scanIds;
-  std::vector<const velox::core::PlanNode*> stack;
-  stack.push_back(stage.plan.get());
-  while (!stack.empty()) {
-    const auto* node = stack.back();
-    stack.pop_back();
-    if (dynamic_cast<const velox::core::TableScanNode*>(node) != nullptr) {
-      scanIds.insert(node->id());
+  if (const auto* fixedPoint = plan.as<velox::core::FixedPointNode>()) {
+    for (const auto& declaration : fixedPoint->stateDeclarations()) {
+      if (declaration->initialPlan() != nullptr) {
+        forEachScan(*declaration->initialPlan(), visit);
+      }
     }
-    for (const auto& child : node->sources()) {
-      stack.push_back(child.get());
-    }
+    return;
   }
-
-  std::optional<int32_t> commonNumPartitions;
-  for (const auto& [planNodeId, partitionType] : scans.groupedScans) {
-    VELOX_CHECK(
-        scanIds.contains(planNodeId),
-        "groupedScans references a PlanNodeId that is not a TableScan in fragment '{}': {}",
-        stage.id,
-        planNodeId);
-    VELOX_CHECK_NOT_NULL(
-        partitionType,
-        "groupedScans entry has no PartitionType in fragment '{}': {}",
-        stage.id,
-        planNodeId);
-    if (commonNumPartitions.has_value()) {
-      VELOX_CHECK_EQ(
-          commonNumPartitions.value(),
-          partitionType->numPartitions(),
-          "All groupedScans entries in a fragment must share numPartitions(): {}",
-          stage.id);
-    } else {
-      commonNumPartitions = partitionType->numPartitions();
+  const auto* lookupJoin = plan.as<velox::core::IndexLookupJoinNode>();
+  const auto& sources = plan.sources();
+  const bool lastSourceFirst = readsLastSourceFirst(plan);
+  for (size_t i = 0; i < sources.size(); ++i) {
+    const auto& source = sources[lastSourceFirst ? sources.size() - 1 - i : i];
+    if (lookupJoin != nullptr && source == lookupJoin->lookupSource()) {
+      const auto& lookupSource = *lookupJoin->lookupSource();
+      visit(lookupSource, lookupSource.tableHandle()->needsIndexSplit());
+      continue;
     }
+    forEachScan(*source, visit);
+  }
+}
+
+void checkScans(const velox::core::Stage& stage, const FragmentScans& scans) {
+  folly::F14FastSet<velox::core::PlanNodeId> scanIds;
+  std::optional<int32_t> commonNumPartitions;
+  forEachScan(
+      *stage.plan,
+      [&](const velox::core::TableScanNode& scanNode, bool /*takesSplits*/) {
+        scanIds.insert(scanNode.id());
+        const auto it = scans.scans.find(scanNode.id());
+        VELOX_CHECK(
+            it != scans.scans.end(),
+            "Scan must have a record in fragment {}: {}",
+            stage.id,
+            scanNode.id());
+        const auto& scan = it->second;
+        VELOX_CHECK_NOT_NULL(
+            scan.tableHandle,
+            "Scan record must have a table handle in fragment {}: {}",
+            stage.id,
+            scanNode.id());
+        VELOX_CHECK(
+            scan.tableHandle == scanNode.tableHandle(),
+            "Scan record's table handle must be the scan's table handle in fragment {}: {}",
+            stage.id,
+            scanNode.id());
+        if (scan.groupedPartitionType == nullptr) {
+          return;
+        }
+        const auto numPartitions = scan.groupedPartitionType->numPartitions();
+        if (commonNumPartitions.has_value()) {
+          VELOX_CHECK_EQ(
+              commonNumPartitions.value(),
+              numPartitions,
+              "Grouped scans in a fragment must share numPartitions(): {}",
+              stage.id);
+        } else {
+          commonNumPartitions = numPartitions;
+        }
+      });
+  // Every scan found its own record, so a record left over names no scan.
+  VELOX_CHECK_EQ(
+      scans.scans.size(),
+      scanIds.size(),
+      "Scan records must name scans of fragment {}",
+      stage.id);
+  if (commonNumPartitions.has_value()) {
+    VELOX_CHECK(
+        stage.numRemotePartitions.has_value(),
+        "Grouped scans require numRemotePartitions in fragment {}",
+        stage.id);
+    VELOX_CHECK_EQ(
+        stage.numRemotePartitions.value(),
+        commonNumPartitions.value(),
+        "Grouped scans must share the numRemotePartitions of fragment {}",
+        stage.id);
   }
 }
 
@@ -648,10 +705,16 @@ void checkGroupedExchangesAlign(
     const velox::core::Stage& stage,
     const FragmentScans& scans,
     const velox::core::MultiStagePlan& stagePlan) {
-  if (scans.groupedScans.empty()) {
+  const connector::PartitionType* groupedPartitionType{nullptr};
+  for (const auto& [_, scan] : scans.scans) {
+    if (scan.groupedPartitionType != nullptr) {
+      groupedPartitionType = scan.groupedPartitionType.get();
+      break;
+    }
+  }
+  if (groupedPartitionType == nullptr) {
     return;
   }
-  const auto& partitionType = scans.groupedScans.begin()->second;
   for (const auto& input : stage.inputs) {
     const auto& output = *stagePlan.stage(input.producerStageId)
                               .plan->as<velox::core::PartitionedOutputNode>();
@@ -662,21 +725,21 @@ void checkGroupedExchangesAlign(
     }
     VELOX_CHECK_EQ(
         output.numPartitions(),
-        partitionType->numPartitions(),
+        groupedPartitionType->numPartitions(),
         "Exchange feeding grouped fragment {} must partition into the grouped scans' partitions: {}",
         stage.id,
         input.exchangeId);
     std::vector<velox::column_index_t> channels(output.keys().size());
     std::iota(channels.begin(), channels.end(), velox::column_index_t{0});
-    const auto bucketSpec =
-        partitionType->makeSpec(channels, /*constants=*/{}, /*isLocal=*/false);
+    const auto bucketSpec = groupedPartitionType->makeSpec(
+        channels, /*constants=*/{}, /*isLocal=*/false);
     const auto& spec = output.partitionFunctionSpec();
     VELOX_CHECK(
         std::type_index(typeid(spec)) == std::type_index(typeid(*bucketSpec)),
         "Exchange feeding grouped fragment {} must use the grouped scans' partition function: {}",
         stage.id,
         input.exchangeId);
-    const auto& keyTypes = partitionType->keyTypes();
+    const auto& keyTypes = groupedPartitionType->keyTypes();
     VELOX_CHECK_EQ(
         output.keys().size(),
         keyTypes.size(),
@@ -770,8 +833,8 @@ MultiFragmentPlan::MultiFragmentPlan(
   }
   checkMaxRemotePartitions(stagePlan_->stages(), options_.maxRemotePartitions);
   for (const auto& stage : stagePlan_->stages()) {
-    checkGroupedScans(stage, this->scans(stage.id));
-    checkGroupedExchangesAlign(stage, this->scans(stage.id), *stagePlan_);
+    checkScans(stage, this->scansOf(stage.id));
+    checkGroupedExchangesAlign(stage, this->scansOf(stage.id), *stagePlan_);
   }
   if (!options_.remoteOutput) {
     checkRootStage(stagePlan_->root(), options_.maxRemotePartitions);
@@ -788,9 +851,42 @@ const std::vector<velox::core::Stage>& MultiFragmentPlan::stages() const {
   return stagePlan_.has_value() ? stagePlan_->stages() : kNoStages;
 }
 
-const FragmentScans& MultiFragmentPlan::scans(int32_t stageId) const {
+const FragmentScans& MultiFragmentPlan::scansOf(int32_t stageId) const {
   const auto it = scans_.find(stageId);
   return it == scans_.end() ? noScans() : it->second;
+}
+
+void MultiFragmentPlan::listScansInDependencyOrder(
+    int32_t stageId,
+    const std::function<
+        void(const velox::core::PlanNodeId& scanId, const FragmentScan& scan)>&
+        visit) const {
+  const auto& scans = scansOf(stageId).scans;
+  forEachScan(
+      *stagePlan().stage(stageId).plan,
+      [&](const velox::core::TableScanNode& scanNode, bool takesSplits) {
+        if (takesSplits) {
+          visit(scanNode.id(), scans.at(scanNode.id()));
+        }
+      });
+}
+
+size_t FragmentScans::numGroupedScans() const {
+  return static_cast<size_t>(
+      std::ranges::count_if(scans, [](const auto& entry) {
+        return entry.second.groupedPartitionType != nullptr;
+      }));
+}
+
+folly::F14FastSet<velox::core::PlanNodeId> FragmentScans::groupedScanIds()
+    const {
+  folly::F14FastSet<velox::core::PlanNodeId> grouped;
+  for (const auto& [planNodeId, scan] : scans) {
+    if (scan.groupedPartitionType != nullptr) {
+      grouped.emplace(planNodeId);
+    }
+  }
+  return grouped;
 }
 
 namespace {
@@ -837,8 +933,9 @@ std::string MultiFragmentPlan::toString(
 
   std::stringstream out;
   for (const auto& stage : stages()) {
-    const auto& stageScans = scans(stage.id);
-    out << formatFragmentHeader(stage, stageScans) << std::endl;
+    const auto& stageScans = scansOf(stage.id);
+    out << formatFragmentHeader(stage, stageScans.numGroupedScans())
+        << std::endl;
 
     out << stage.plan->toString(
                detailed,
@@ -849,10 +946,12 @@ std::string MultiFragmentPlan::toString(
                  if (addContext != nullptr) {
                    addContext(planNodeId, indentation, stream);
                  }
-                 if (auto sampled = stageScans.sampledScans.find(planNodeId);
-                     sampled != stageScans.sampledScans.end()) {
-                   stream << indentation << "sample: " << sampled->second << "%"
-                          << std::endl;
+                 if (auto sampled = stageScans.scans.find(planNodeId);
+                     sampled != stageScans.scans.end() &&
+                     sampled->second.samplePercentage.has_value()) {
+                   stream << indentation
+                          << "sample: " << *sampled->second.samplePercentage
+                          << "%" << std::endl;
                  }
                  auto it = planNodeToProducers.find(planNodeId);
                  if (it != planNodeToProducers.end()) {
@@ -874,7 +973,8 @@ std::string MultiFragmentPlan::toSummaryString(
     velox::core::PlanSummaryOptions options) const {
   std::stringstream out;
   for (const auto& stage : stages()) {
-    out << formatFragmentHeader(stage, scans(stage.id)) << std::endl;
+    out << formatFragmentHeader(stage, scansOf(stage.id).numGroupedScans())
+        << std::endl;
     out << stage.plan->toSummaryString(options) << std::endl;
     if (!stage.inputs.empty()) {
       out << "Inputs: ";

@@ -66,14 +66,14 @@ TEST_P(FilterPushdownTest, throughAggregation) {
     AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
-  auto referencePlan =
-      exec::test::PlanBuilder()
-          .tableScan("orders", getSchema("orders"))
-          .singleAggregation({"o_custkey"}, {"sum(o_totalprice)"})
-          .filter("o_custkey < 100 and a0 > 200.0")
-          .planNode();
+  runner::test::DistributedPlanBuilder reference(
+      MultiFragmentPlan::Options::singleNode(),
+      std::make_shared<core::PlanNodeIdGenerator>());
+  hiveScan(reference, "orders", getSchema("orders"))
+      .singleAggregation({"o_custkey"}, {"sum(o_totalprice)"})
+      .filter("o_custkey < 100 and a0 > 200.0");
 
-  checkSame(logicalPlan, referencePlan);
+  checkSame(logicalPlan, *reference.build());
 
   // The same split happens when the predicates arrive as separate filters:
   // the one over grouping keys moves down, and the rest are combined above.

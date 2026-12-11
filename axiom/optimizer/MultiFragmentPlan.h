@@ -16,10 +16,12 @@
 
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <variant>
 
 #include <folly/container/F14Map.h>
+#include <folly/container/F14Set.h>
 #include "axiom/common/Enums.h"
 #include "axiom/connectors/ConnectorMetadata.h"
 #include "velox/core/MultiStagePlan.h"
@@ -147,25 +149,63 @@ class FinishWrite {
   std::optional<Operation> operation_;
 };
 
-/// Describes what a runner needs to read the scans of one stage of a
-/// MultiFragmentPlan: which scans run one bucket group at a time, and which
-/// scans sample. Empty for most stages.
-struct FragmentScans {
-  /// The scans of a stage that run one bucket group at a time. A scan
-  /// read that way maps to the partitioning it is read by, already coarsened to
-  /// the worker count, and the connector tags each emitted Split with a
-  /// remotePartition the runtime routes by. Every entry carries a non-null
-  /// PartitionType, and all entries share numPartitions(), which is the
-  /// stage's numRemotePartitions. Empty when the stage does not run grouped.
-  folly::F14FastMap<
-      velox::core::PlanNodeId,
-      std::shared_ptr<connector::PartitionType>>
-      groupedScans;
+/// Describes one scan of a stage of a MultiFragmentPlan: the table handle a
+/// runner makes the scan's split source from, the partitioning its splits are
+/// routed by, and its sampling.
+struct FragmentScan {
+  /// The Velox table handle for the scan. A runner makes the scan's
+  /// split source from it; it never has to find the scan's node in the
+  /// plan. Always set: every record describes a table scan.
+  velox::connector::ConnectorTableHandlePtr tableHandle;
 
-  /// Sample percentage per scan node for TABLESAMPLE SYSTEM. The split source
-  /// for the scan emits each split with this probability, in the open interval
-  /// (0, 100). Empty when no scan in this stage is sampled.
-  folly::F14FastMap<velox::core::PlanNodeId, double> sampledScans;
+  /// The partitioning a grouped scan is read by, already coarsened to
+  /// the worker count, passed to ConnectorSplitManager::getSplitSource;
+  /// the connector tags each emitted Split with a remotePartition the
+  /// runtime routes by. All grouped scans of a stage share
+  /// numPartitions(), which is the stage's numRemotePartitions. Null
+  /// when the scan is not grouped.
+  std::shared_ptr<connector::PartitionType> groupedPartitionType;
+
+  /// The TABLESAMPLE SYSTEM percentage for the scan. The split source
+  /// emits each split with this probability, in the open interval
+  /// (0, 100). Empty when the scan is not sampled.
+  std::optional<double> samplePercentage;
+};
+
+/// The scans of one stage of a MultiFragmentPlan. A runner makes split sources
+/// from these records, for the scans
+/// MultiFragmentPlan::listScansInDependencyOrder() lists:
+///
+///   plan.listScansInDependencyOrder(
+///       stage.id,
+///       [&](const velox::core::PlanNodeId& scanId, const FragmentScan& scan) {
+///         auto source = splitManager->getSplitSource(
+///             session,
+///             scan.tableHandle,
+///             partitions,
+///             scan.groupedPartitionType,
+///             scan.samplePercentage);
+///         ... // Schedules the splits of 'source' to the scan 'scanId'.
+///       });
+///
+/// The scans of a stage are its TableScanNodes, including the lookup source of
+/// an index lookup join and the scans of a fixed point's initial plans. A fixed
+/// point's body reads only the loop's state, so the TableScanNodes in it are
+/// not scans of the stage. The MultiFragmentPlan constructor checks that:
+///   - Every scan of the stage has a record whose tableHandle is the scan
+///     node's handle, and every record names a scan of the stage.
+///   - The grouped scans share numPartitions(), which is the stage's
+///     numRemotePartitions.
+struct FragmentScans {
+  /// A record for every scan of the stage, by scan node id.
+  folly::F14FastMap<velox::core::PlanNodeId, FragmentScan> scans;
+
+  /// Returns the number of grouped scans. A stage with any routes their
+  /// splits to its tasks by remotePartition.
+  size_t numGroupedScans() const;
+
+  /// Returns the ids of the grouped scans.
+  folly::F14FastSet<velox::core::PlanNodeId> groupedScanIds() const;
 };
 
 /// An observation that a Velox ObserveNode in a plan computes: how to merge
@@ -214,7 +254,7 @@ struct Observation {
 ///
 ///   MultiFragmentPlan plan(std::move(stages), std::move(scans), options);
 ///   for (const auto& stage : plan.stages()) {
-///     const auto& scans = plan.scans(stage.id);
+///     const auto& scans = plan.scansOf(stage.id);
 ///     ...
 ///   }
 ///   plan.stagePlan().root();  // produces the query result
@@ -273,7 +313,8 @@ class MultiFragmentPlan {
 
   /// Makes a plan of 'stages', which form a velox::core::MultiStagePlan unless
   /// empty; the constructor throws a user error if they do not. 'scans' maps a
-  /// stage id to what its scans need, for the stages that need anything.
+  /// stage id to the scans of the stage, which must hold what FragmentScans
+  /// lists; the constructor checks it.
   MultiFragmentPlan(
       std::vector<velox::core::Stage> stages,
       folly::F14FastMap<int32_t, FragmentScans> scans,
@@ -291,9 +332,27 @@ class MultiFragmentPlan {
   /// Returns the stages in the order they were given; empty when empty().
   const std::vector<velox::core::Stage>& stages() const;
 
-  /// Returns what the scans of stage 'stageId' need; empty for a stage
-  /// without grouped or sampled scans.
-  const FragmentScans& scans(int32_t stageId) const;
+  /// Returns the scans of stage 'stageId'; empty for a stage
+  /// without scans.
+  const FragmentScans& scansOf(int32_t stageId) const;
+
+  /// Calls 'visit' with the id and record of each scan of stage 'stageId' that
+  /// takes splits, in data dependency order: a scan comes before the scans
+  /// whose operators wait for its input.
+  ///   - Hash, nested loop, spatial and vector search joins: the build side
+  ///     before the probe side.
+  ///   - Index lookup joins: the lookup source before the probe side. The
+  ///     lookup source takes splits only if its handle needs index splits.
+  ///   - Fixed points: the scans of the initial plans, in the order the
+  ///     plans are declared.
+  ///   - Other nodes: the scans under each source, in source order.
+  /// Walks the stage's plan on each call. 'scanId' and 'scan' refer into this
+  /// plan and stay valid as long as it does.
+  void listScansInDependencyOrder(
+      int32_t stageId,
+      const std::function<void(
+          const velox::core::PlanNodeId& scanId,
+          const FragmentScan& scan)>& visit) const;
 
   const Options& options() const {
     return options_;

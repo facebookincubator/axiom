@@ -791,10 +791,13 @@ TEST_P(HiveBucketedExecutionTest, vectorSearch) {
   // no query probes.
   {
     core::PlanNodeId indexScanId;
-    const auto plan = toSingleNodePlan(search);
+    auto plan =
+        planVelox(search, {.maxRemotePartitions = 1, .maxLocalPartitions = 1});
+    ASSERT_EQ(plan.plan->stages().size(), 1);
     AXIOM_ASSERT_PLAN(
-        plan, matchSearch(/*distributed=*/false, indexScanId).build());
-    const auto result = runVelox(plan);
+        plan.plan->stages().at(0).plan,
+        matchSearch(/*distributed=*/false, indexScanId).build());
+    const auto result = runFragmentedPlan(plan);
     EXPECT_EQ(result.getOnlyResult<int64_t>(), 0);
     const auto stats = result.planNodeStats(indexScanId);
     EXPECT_EQ(stats.customStats.at("processedSplits").sum, 1);
