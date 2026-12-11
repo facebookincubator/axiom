@@ -434,34 +434,22 @@ TEST_F(AggregationParserTest, groupByLateralAlias) {
       "Cannot nest an aggregate or a window function inside aggregation: max");
 }
 TEST_F(AggregationParserTest, groupingSets) {
-  lp::AggregateNodePtr agg;
-  auto matcher =
-      matchScan()
-          .aggregate([&](const auto& node) {
-            agg = std::dynamic_pointer_cast<const lp::AggregateNode>(node);
-          })
-          .output();
-
   testSelect(
       "SELECT n_regionkey, count(1) FROM nation "
       "GROUP BY GROUPING SETS (n_regionkey, ())",
-      matcher);
-  ASSERT_TRUE(agg != nullptr);
-  EXPECT_THAT(
-      agg->groupingSets(),
-      testing::ElementsAre(testing::ElementsAre(0), testing::IsEmpty()));
+      matchScan()
+          .aggregate({"n_regionkey"}, {"count(1) AS c"}, {{0}, {}})
+          .project({"n_regionkey", "c"})
+          .output());
 
   testSelect(
       "SELECT n_regionkey, n_name, count(1) FROM nation "
       "GROUP BY GROUPING SETS ((n_regionkey, n_name), (n_regionkey), ())",
-      matcher);
-  ASSERT_TRUE(agg != nullptr);
-  EXPECT_THAT(
-      agg->groupingSets(),
-      testing::ElementsAre(
-          testing::ElementsAre(0, 1),
-          testing::ElementsAre(0),
-          testing::IsEmpty()));
+      matchScan()
+          .aggregate(
+              {"n_regionkey", "n_name"}, {"count(1) AS c"}, {{0, 1}, {0}, {}})
+          .project({"n_regionkey", "n_name", "c"})
+          .output());
 
   // Empty grouping set collapses to global aggregation.
   testSelect(
@@ -473,12 +461,11 @@ TEST_F(AggregationParserTest, groupingSets) {
   testSelect(
       "SELECT n_regionkey, n_name, count(1) FROM nation "
       "GROUP BY GROUPING SETS ((1, 2), (1))",
-      matcher);
-  ASSERT_TRUE(agg != nullptr);
-  EXPECT_THAT(
-      agg->groupingSets(),
-      testing::ElementsAre(
-          testing::ElementsAre(0, 1), testing::ElementsAre(0)));
+      matchScan()
+          .aggregate(
+              {"n_regionkey", "n_name"}, {"count(1) AS c"}, {{0, 1}, {0}})
+          .project({"n_regionkey", "n_name", "c"})
+          .output());
 }
 
 TEST_F(AggregationParserTest, groupingFunction) {
@@ -752,133 +739,111 @@ TEST_F(AggregationParserTest, groupingFunction) {
 }
 
 TEST_F(AggregationParserTest, rollup) {
-  lp::AggregateNodePtr agg;
-  auto matcher =
-      matchScan()
-          .aggregate([&](const auto& node) {
-            agg = std::dynamic_pointer_cast<const lp::AggregateNode>(node);
-          })
-          .output();
-
   testSelect(
       "SELECT n_regionkey, n_name, count(1) FROM nation "
       "GROUP BY ROLLUP(n_regionkey, n_name)",
-      matcher);
-  ASSERT_TRUE(agg != nullptr);
-  EXPECT_THAT(
-      agg->groupingSets(),
-      testing::ElementsAre(
-          testing::ElementsAre(0, 1),
-          testing::ElementsAre(0),
-          testing::IsEmpty()));
+      matchScan()
+          .aggregate(
+              {"n_regionkey", "n_name"}, {"count(1) AS c"}, {{0, 1}, {0}, {}})
+          .project({"n_regionkey", "n_name", "c"})
+          .output());
 
   testSelect(
       "SELECT n_regionkey, count(1) FROM nation "
       "GROUP BY ROLLUP(n_regionkey)",
-      matcher);
-  ASSERT_TRUE(agg != nullptr);
-  EXPECT_THAT(
-      agg->groupingSets(),
-      testing::ElementsAre(testing::ElementsAre(0), testing::IsEmpty()));
+      matchScan()
+          .aggregate({"n_regionkey"}, {"count(1) AS c"}, {{0}, {}})
+          .project({"n_regionkey", "c"})
+          .output());
+}
+
+// The grouping-set id column is dropped before the query block's result, so
+// DISTINCT or a set operation over it sees only the SELECT list's columns.
+TEST_F(AggregationParserTest, groupingSetIdDropped) {
+  testSelect(
+      "SELECT DISTINCT n_regionkey, count(1) FROM nation "
+      "GROUP BY GROUPING SETS ((n_regionkey), (n_regionkey))",
+      matchScan()
+          .aggregate({"n_regionkey"}, {"count(1) AS c"}, {{0}, {0}})
+          .project({"n_regionkey", "c"})
+          .distinct()
+          .output());
+
+  testSelect(
+      "SELECT n_regionkey, count(1) FROM nation "
+      "GROUP BY ROLLUP(n_regionkey) "
+      "UNION ALL "
+      "SELECT r_regionkey, count(1) FROM region "
+      "GROUP BY r_regionkey",
+      matchScan()
+          .aggregate({"n_regionkey"}, {"count(1) AS c"}, {{0}, {}})
+          .project({"n_regionkey", "c"})
+          .unionAll(
+              matchScan().aggregate({"r_regionkey"}, {"count(1)"}).build())
+          .output());
 }
 
 TEST_F(AggregationParserTest, cube) {
-  lp::AggregateNodePtr agg;
-  auto matcher =
-      matchScan()
-          .aggregate([&](const auto& node) {
-            agg = std::dynamic_pointer_cast<const lp::AggregateNode>(node);
-          })
-          .output();
-
   testSelect(
       "SELECT n_regionkey, n_name, count(1) FROM nation "
       "GROUP BY CUBE(n_regionkey, n_name)",
-      matcher);
-  ASSERT_TRUE(agg != nullptr);
-  EXPECT_THAT(
-      agg->groupingSets(),
-      testing::ElementsAre(
-          testing::ElementsAre(0, 1),
-          testing::ElementsAre(0),
-          testing::ElementsAre(1),
-          testing::IsEmpty()));
+      matchScan()
+          .aggregate(
+              {"n_regionkey", "n_name"},
+              {"count(1) AS c"},
+              {{0, 1}, {0}, {1}, {}})
+          .project({"n_regionkey", "n_name", "c"})
+          .output());
 
   testSelect(
       "SELECT n_regionkey, count(1) FROM nation "
       "GROUP BY CUBE(n_regionkey)",
-      matcher);
-  ASSERT_TRUE(agg != nullptr);
-  EXPECT_THAT(
-      agg->groupingSets(),
-      testing::ElementsAre(testing::ElementsAre(0), testing::IsEmpty()));
+      matchScan()
+          .aggregate({"n_regionkey"}, {"count(1) AS c"}, {{0}, {}})
+          .project({"n_regionkey", "c"})
+          .output());
 }
 
 TEST_F(AggregationParserTest, mixedGroupByWithRollup) {
-  lp::AggregateNodePtr agg;
-  auto matcher =
-      matchScan()
-          .aggregate([&](const auto& node) {
-            agg = std::dynamic_pointer_cast<const lp::AggregateNode>(node);
-          })
-          .output();
-
   testSelect(
       "SELECT n_regionkey, n_name, count(1) FROM nation "
       "GROUP BY n_regionkey, ROLLUP(n_name)",
-      matcher);
-  ASSERT_TRUE(agg != nullptr);
-  EXPECT_THAT(
-      agg->groupingSets(),
-      testing::ElementsAre(
-          testing::ElementsAre(0, 1), testing::ElementsAre(0)));
+      matchScan()
+          .aggregate(
+              {"n_regionkey", "n_name"}, {"count(1) AS c"}, {{0, 1}, {0}})
+          .project({"n_regionkey", "n_name", "c"})
+          .output());
 }
 
 TEST_F(AggregationParserTest, groupingSetsOrdinalCaching) {
-  lp::AggregateNodePtr agg;
-  auto matcher =
-      matchScan()
-          .aggregate([&](const auto& node) {
-            agg = std::dynamic_pointer_cast<const lp::AggregateNode>(node);
-          })
-          .output();
-
   testSelect(
       "SELECT n_regionkey, n_name, count(1) FROM nation "
       "GROUP BY GROUPING SETS ((1), (1, 2), (2))",
-      matcher);
-  ASSERT_TRUE(agg != nullptr);
-  EXPECT_THAT(
-      agg->groupingSets(),
-      testing::ElementsAre(
-          testing::ElementsAre(0),
-          testing::ElementsAre(0, 1),
-          testing::ElementsAre(1)));
+      matchScan()
+          .aggregate(
+              {"n_regionkey", "n_name"}, {"count(1) AS c"}, {{0}, {0, 1}, {1}})
+          .project({"n_regionkey", "n_name", "c"})
+          .output());
 
   testSelect(
       "SELECT n_regionkey, n_name, count(1) FROM nation "
       "GROUP BY ROLLUP(1, 2)",
-      matcher);
-  ASSERT_TRUE(agg != nullptr);
-  EXPECT_THAT(
-      agg->groupingSets(),
-      testing::ElementsAre(
-          testing::ElementsAre(0, 1),
-          testing::ElementsAre(0),
-          testing::IsEmpty()));
+      matchScan()
+          .aggregate(
+              {"n_regionkey", "n_name"}, {"count(1) AS c"}, {{0, 1}, {0}, {}})
+          .project({"n_regionkey", "n_name", "c"})
+          .output());
 
   testSelect(
       "SELECT n_regionkey, n_name, count(1) FROM nation "
       "GROUP BY CUBE(1, 2)",
-      matcher);
-  ASSERT_TRUE(agg != nullptr);
-  EXPECT_THAT(
-      agg->groupingSets(),
-      testing::ElementsAre(
-          testing::ElementsAre(0, 1),
-          testing::ElementsAre(0),
-          testing::ElementsAre(1),
-          testing::IsEmpty()));
+      matchScan()
+          .aggregate(
+              {"n_regionkey", "n_name"},
+              {"count(1) AS c"},
+              {{0, 1}, {0}, {1}, {}})
+          .project({"n_regionkey", "n_name", "c"})
+          .output());
 }
 
 TEST_F(AggregationParserTest, groupingSetsSubqueryOrdinal) {
@@ -888,6 +853,8 @@ TEST_F(AggregationParserTest, groupingSetsSubqueryOrdinal) {
           .aggregate([&](const auto& node) {
             agg = std::dynamic_pointer_cast<const lp::AggregateNode>(node);
           })
+          .aliases({"s", std::nullopt, "c"})
+          .project({"s", "n_name", "c"})
           .output();
 
   testSelect(
@@ -944,7 +911,8 @@ TEST_F(AggregationParserTest, groupByDistinct) {
   {
     auto matcher =
         matchScan()
-            .aggregate({"n_regionkey", "n_name"}, {"count(1)"}, {{0}, {1}})
+            .aggregate({"n_regionkey", "n_name"}, {"count(1) AS c"}, {{0}, {1}})
+            .project({"n_regionkey", "n_name", "c"})
             .output();
     testSelect(
         "SELECT n_regionkey, n_name, count(1) FROM nation "
@@ -979,8 +947,9 @@ TEST_F(AggregationParserTest, groupingSetsDedup) {
     auto matcher = matchScan()
                        .aggregate(
                            {"n_regionkey", "n_name"},
-                           {"count(1)"},
+                           {"count(1) AS c"},
                            {{0, 1}, {1, 0}, {0, 1}})
+                       .project({"n_regionkey", "n_name", "c"})
                        .output();
     testSelect(
         "SELECT n_regionkey, n_name, count(1) FROM nation "
@@ -993,7 +962,9 @@ TEST_F(AggregationParserTest, groupingSetsDedup) {
   {
     auto matcher =
         matchScan()
-            .aggregate({"n_regionkey", "n_name"}, {"count(1)"}, {{0}, {1}, {0}})
+            .aggregate(
+                {"n_regionkey", "n_name"}, {"count(1) AS c"}, {{0}, {1}, {0}})
+            .project({"n_regionkey", "n_name", "c"})
             .output();
     testSelect(
         "SELECT n_regionkey, n_name, count(1) FROM nation "
