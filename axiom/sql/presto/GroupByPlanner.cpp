@@ -27,6 +27,7 @@
 #include "axiom/sql/presto/ast/DefaultTraversalVisitor.h"
 #include "folly/container/F14Set.h"
 #include "velox/common/base/BitUtil.h"
+#include "velox/common/base/CheckedArithmetic.h"
 #include "velox/exec/Aggregate.h"
 
 namespace axiom::sql::presto {
@@ -111,13 +112,8 @@ std::vector<std::vector<lp::ExprApi>> expandRollup(
 
 // CUBE(a,b) -> {(a,b), (a), (b), ()}
 std::vector<std::vector<lp::ExprApi>> expandCube(
-    const std::vector<lp::ExprApi>& expressions,
-    NodeLocation location) {
+    const std::vector<lp::ExprApi>& expressions) {
   const size_t n = expressions.size();
-  // Presto limits CUBE to 30 columns (2^30 possible grouping sets).
-  // https://github.com/prestodb/presto/issues/27096
-  AXIOM_PRESTO_SEMANTIC_CHECK(
-      n <= 30, location, "CUBE", "CUBE supports at most 30 columns, got {}", n);
   const size_t numGroupingSets = 1ULL << n;
   std::vector<std::vector<lp::ExprApi>> groupingSets;
   groupingSets.reserve(numGroupingSets);
@@ -133,6 +129,61 @@ std::vector<std::vector<lp::ExprApi>> expandCube(
     groupingSets.push_back(std::move(groupingSet));
   }
   return groupingSets;
+}
+
+// Maximum number of grouping sets one GROUP BY expands to. Every set is built
+// before planning, so the count is checked first.
+constexpr uint64_t kMaxGroupingSets = 65'535;
+
+// Returns the number of grouping sets 'element' expands to, or nullopt past the
+// range of uint64_t.
+std::optional<uint64_t> countGroupingSets(const GroupingElement& element) {
+  switch (element.type()) {
+    case NodeType::kSimpleGroupBy:
+      return 1;
+    case NodeType::kRollup:
+      return element.as<Rollup>()->expressions().size() + 1;
+    case NodeType::kCube: {
+      const auto numColumns = element.as<Cube>()->expressions().size();
+      if (numColumns >= 64) {
+        return std::nullopt;
+      }
+      return uint64_t{1} << numColumns;
+    }
+    case NodeType::kGroupingSets:
+      return element.as<GroupingSets>()->sets().size();
+    default:
+      VELOX_UNREACHABLE(
+          "Grouping element type not supported: {}",
+          NodeTypeName::toName(element.type()));
+  }
+}
+
+// Fails if 'groupingElements' expand to more than kMaxGroupingSets grouping
+// sets. The number of sets is the product of each element's count.
+void checkNumGroupingSets(
+    const std::vector<GroupingElementPtr>& groupingElements) {
+  const auto& location = groupingElements.front()->location();
+  uint64_t numGroupingSets{1};
+  for (const auto& element : groupingElements) {
+    const auto numElementSets = countGroupingSets(*element);
+    uint64_t product{0};
+    const bool fits = numElementSets.has_value() &&
+        !mulWithOverflow(numGroupingSets, *numElementSets, &product);
+    AXIOM_PRESTO_SEMANTIC_CHECK(
+        fits,
+        location,
+        std::nullopt,
+        "GROUP BY exceeds the maximum number of grouping sets: at least 2^64 vs {}",
+        kMaxGroupingSets);
+    numGroupingSets = product;
+  }
+  AXIOM_PRESTO_SEMANTIC_CHECK_LE(
+      numGroupingSets,
+      kMaxGroupingSets,
+      location,
+      std::nullopt,
+      "GROUP BY exceeds the maximum number of grouping sets");
 }
 
 // Computes Cartesian product of accumulatedSets and newSets.
@@ -427,6 +478,7 @@ bool GroupByPlanner::containsAggregate(
 std::vector<std::vector<lp::ExprApi>> GroupByPlanner::expandGroupingSets(
     const std::vector<GroupingElementPtr>& groupingElements,
     const std::vector<lp::ExprApi>& selectExprs) {
+  checkNumGroupingSets(groupingElements);
   std::vector<std::vector<lp::ExprApi>> groupingSets;
   for (const auto& element : groupingElements) {
     switch (element->type()) {
@@ -449,9 +501,8 @@ std::vector<std::vector<lp::ExprApi>> GroupByPlanner::expandGroupingSets(
 
       case NodeType::kCube: {
         const auto* cube = element->as<Cube>();
-        auto cubeSets = expandCube(
-            resolveWithCache(cube->expressions(), selectExprs),
-            element->location());
+        auto cubeSets =
+            expandCube(resolveWithCache(cube->expressions(), selectExprs));
         groupingSets =
             crossProductGroupingSets(groupingSets, std::move(cubeSets));
         break;

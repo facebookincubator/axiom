@@ -28,7 +28,19 @@ namespace lp = facebook::axiom::logical_plan;
 
 namespace {
 
-class AggregationParserTest : public PrestoParserTestBase {};
+class AggregationParserTest : public PrestoParserTestBase {
+ protected:
+  // Adds table 'wide' with BIGINT columns c0 to c63 and returns their names.
+  std::vector<std::string> addWideTable() {
+    std::vector<std::string> names;
+    names.reserve(64);
+    for (int32_t i = 0; i < 64; ++i) {
+      names.push_back(fmt::format("c{}", i));
+    }
+    connector_->addTable("wide", ROW(names, BIGINT()));
+    return names;
+  }
+};
 
 TEST_F(AggregationParserTest, countStar) {
   {
@@ -705,12 +717,7 @@ TEST_F(AggregationParserTest, groupingFunction) {
   // Past 31 columns the bitmask no longer fits in int32, so it becomes BIGINT.
   // Past 63 it does not fit at all.
   {
-    std::vector<std::string> names;
-    names.reserve(64);
-    for (int32_t i = 0; i < 64; ++i) {
-      names.push_back(fmt::format("c{}", i));
-    }
-    connector_->addTable("wide", ROW(names, BIGINT()));
+    const auto names = addWideTable();
 
     const auto query = [&](int32_t numColumns) {
       const auto columns = fmt::to_string(
@@ -868,29 +875,77 @@ TEST_F(AggregationParserTest, groupingSetsSubqueryOrdinal) {
           testing::ElementsAre(0), testing::ElementsAre(0, 1)));
 }
 
-TEST_F(AggregationParserTest, cubeColumnLimit) {
-  // CUBE is limited to 30 columns (2^30 grouping sets).
-  // Generate a query with 31 columns to verify the limit is enforced.
-  std::string columns;
-  for (int i = 1; i <= 31; ++i) {
-    if (i > 1) {
-      columns += ", ";
-    }
-    columns += fmt::format("c{}", i);
+// A GROUP BY expands to at most 65,535 grouping sets. The count is the product
+// over its elements: 1 for plain keys, n + 1 for ROLLUP, 2^n for CUBE and the
+// number of sets for GROUPING SETS.
+TEST_F(AggregationParserTest, groupingSetLimit) {
+  const auto names = addWideTable();
+
+  const auto columns = [&](int32_t begin, int32_t end) {
+    return fmt::to_string(
+        fmt::join(names.begin() + begin, names.begin() + end, ", "));
+  };
+  const auto query = [](std::string_view groupBy) {
+    return fmt::format("SELECT count(1) FROM wide GROUP BY {}", groupBy);
+  };
+
+  lp::AggregateNodePtr agg;
+  auto matcher =
+      matchScan("wide")
+          .aggregate([&](const auto& node) {
+            agg = std::dynamic_pointer_cast<const lp::AggregateNode>(node);
+          })
+          .project({"count"})
+          .output();
+
+  const std::vector<std::pair<std::string, uint64_t>> withinLimit = {
+      {fmt::format("CUBE({})", columns(0, 15)), 32'768},
+      {fmt::format("c15, CUBE({})", columns(0, 15)), 32'768},
+      {fmt::format(
+           "GROUPING SETS ((c0), (c1), (c2)), CUBE({})", columns(0, 14)),
+       49'152},
+      {fmt::format(
+           "ROLLUP(c0, c1), ROLLUP({}), CUBE({})",
+           columns(2, 6),
+           columns(6, 18)),
+       61'440},
+  };
+  for (const auto& [groupBy, numGroupingSets] : withinLimit) {
+    SCOPED_TRACE(groupBy);
+    agg = nullptr;
+    testSelect(query(groupBy), matcher);
+    ASSERT_TRUE(agg != nullptr);
+    EXPECT_THAT(agg->groupingSets(), testing::SizeIs(numGroupingSets));
   }
 
-  std::string sql = fmt::format(
-      "SELECT {}, count(1) FROM (SELECT 1 as c1, 2 as c2, 3 as c3, 4 as c4, "
-      "5 as c5, 6 as c6, 7 as c7, 8 as c8, 9 as c9, 10 as c10, "
-      "11 as c11, 12 as c12, 13 as c13, 14 as c14, 15 as c15, 16 as c16, "
-      "17 as c17, 18 as c18, 19 as c19, 20 as c20, 21 as c21, 22 as c22, "
-      "23 as c23, 24 as c24, 25 as c25, 26 as c26, 27 as c27, 28 as c28, "
-      "29 as c29, 30 as c30, 31 as c31) GROUP BY CUBE({})",
-      columns,
-      columns);
+  const std::vector<std::pair<std::string, uint64_t>> overLimit = {
+      {fmt::format("CUBE({})", columns(0, 16)), 65'536},
+      {fmt::format("ROLLUP(c0, c1, c2), CUBE({})", columns(3, 17)), 65'536},
+      {fmt::format(
+           "GROUPING SETS ((c0), (c1), (c2), (c3)), CUBE({})", columns(0, 14)),
+       65'536},
+      // Duplicates count before GROUP BY DISTINCT removes them.
+      {fmt::format("DISTINCT CUBE({}), CUBE(c0)", columns(0, 15)), 65'536},
+  };
+  for (const auto& [groupBy, numGroupingSets] : overLimit) {
+    SCOPED_TRACE(groupBy);
+    AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+        parseSql(query(groupBy)),
+        fmt::format(
+            "GROUP BY exceeds the maximum number of grouping sets: {} vs 65535",
+            numGroupingSets));
+  }
 
-  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
-      parseSql(sql), "CUBE supports at most 30 columns");
+  // A CUBE over 64 or more columns, or a product of 2^64 or more.
+  for (const auto& groupBy :
+       {fmt::format("CUBE({})", columns(0, 64)),
+        fmt::format("CUBE({}), CUBE({})", columns(0, 40), columns(40, 64))}) {
+    SCOPED_TRACE(groupBy);
+    AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+        parseSql(query(groupBy)),
+        "GROUP BY exceeds the maximum number of grouping sets: at least 2^64 "
+        "vs 65535");
+  }
 }
 
 TEST_F(AggregationParserTest, groupByDistinct) {
