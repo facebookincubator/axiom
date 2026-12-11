@@ -512,21 +512,30 @@ class Emitter {
       const ColumnVector& keepColumns,
       velox::core::PlanNodePtr input);
 
-  const std::string& chooseExchangeSerdeKind(
+  // Returns the shuffle options of an exchange between stages that carries
+  // rows of 'outputType'.
+  velox::core::ShuffleOptions exchangeShuffleOptions(
       const velox::RowType& outputType) const {
-    return velox::serializer::presto::PrestoVectorSerde::
-                estimateColumnarChannels(outputType) >=
-            session_.options().minColumnarChannelsForCompactRow
-        ? velox::serializer::CompactRowVectorSerde::name()
-        : velox::serializer::presto::PrestoVectorSerde::name();
+    if (options_.shuffleOptions.has_value()) {
+      return *options_.shuffleOptions;
+    }
+    return {
+        .serdeKind = velox::serializer::presto::PrestoVectorSerde::
+                         estimateColumnarChannels(outputType) >=
+                session_.options().minColumnarChannelsForCompactRow
+            ? velox::serializer::CompactRowVectorSerde::name()
+            : velox::serializer::presto::PrestoVectorSerde::name(),
+    };
   }
 
   // Emits 'exchange's input as a producer fragment ending in a
   // `PartitionedOutput`, and returns the consumer-side `ExchangeNode` for the
   // current fragment, wiring the `StageInput` between them.
   velox::core::PlanNodePtr emitExchange(const Exchange& exchange);
+
   // Dispatches writes to the operation-specific emission path.
   velox::core::PlanNodePtr emitTableWrite(const TableWrite& tableWrite);
+
   // The connector a write goes through: its ID, its metadata, and this query's
   // session for it.
   struct WriteConnector {
@@ -560,12 +569,9 @@ class Emitter {
   velox::core::PlanNodePtr makeSingleOutput(
       const velox::RowTypePtr& outputType,
       const velox::core::PlanNodePtr& sourcePlan,
-      const std::string& serdeKind) {
+      velox::core::ShuffleOptions shuffleOptions) {
     return velox::core::PartitionedOutputNode::single(
-        nextId(),
-        outputType,
-        velox::core::ShuffleOptions{.serdeKind = serdeKind},
-        sourcePlan);
+        nextId(), outputType, std::move(shuffleOptions), sourcePlan);
   }
 
   // Builds the query result boundary in the client-compatible wire format.
@@ -574,7 +580,7 @@ class Emitter {
     return makeSingleOutput(
         sourcePlan->outputType(),
         sourcePlan,
-        velox::serializer::presto::PrestoVectorSerde::name());
+        {.serdeKind = velox::serializer::presto::PrestoVectorSerde::name()});
   }
 
   // Builds the consumer-side exchange node for 'partitioning' — a
@@ -2541,13 +2547,9 @@ void Emitter::emitGatheredOutput(
         });
   fragmentState_.fragment = &top;
 
-  const auto& serdeKind = chooseExchangeSerdeKind(*sourcePlan->outputType());
-  source.plan =
-      makeSingleOutput(sourcePlan->outputType(), sourcePlan, serdeKind);
-  auto gather = std::make_shared<velox::core::ExchangeNode>(
-      nextId(),
-      sourcePlan->outputType(),
-      velox::core::ShuffleOptions{.serdeKind = serdeKind});
+  const auto partitioning = Partitioning::gather(PropertyScope::kGlobal);
+  source.plan = makeExchangeProducer(partitioning, sourcePlan);
+  auto gather = makeExchangeConsumer(partitioning, sourcePlan->outputType());
   top.inputs.emplace_back(gather->id(), source.id);
   stages_.push_back(std::move(source));
 
@@ -2565,23 +2567,20 @@ velox::core::PlanNodePtr Emitter::makeExchangeProducer(
     const Partitioning& partitioning,
     const velox::core::PlanNodePtr& sourcePlan) {
   const auto& outputType = sourcePlan->outputType();
-  const auto& serdeKind = chooseExchangeSerdeKind(*outputType);
+  const auto shuffleOptions = exchangeShuffleOptions(*outputType);
   switch (partitioning.kind) {
     case PartitionKind::kBroadcast:
       return velox::core::PartitionedOutputNode::broadcast(
           nextId(),
           /*numPartitions=*/1,
           outputType,
-          velox::core::ShuffleOptions{.serdeKind = serdeKind},
+          shuffleOptions,
           sourcePlan);
     case PartitionKind::kGather:
-      return makeSingleOutput(outputType, sourcePlan, serdeKind);
+      return makeSingleOutput(outputType, sourcePlan, shuffleOptions);
     case PartitionKind::kArbitrary:
       return velox::core::PartitionedOutputNode::arbitrary(
-          nextId(),
-          outputType,
-          velox::core::ShuffleOptions{.serdeKind = serdeKind},
-          sourcePlan);
+          nextId(), outputType, shuffleOptions, sourcePlan);
     case PartitionKind::kPartitioned: {
       auto fields =
           toFieldAccessList(partitioning.keys, "Exchange partition key");
@@ -2608,7 +2607,7 @@ velox::core::PlanNodePtr Emitter::makeExchangeProducer(
       if (numPartitions == 1) {
         // A connector partitioning that scales to one destination (e.g. a
         // single-bucket table) needs no partition function: gather to one task.
-        return makeSingleOutput(outputType, sourcePlan, serdeKind);
+        return makeSingleOutput(outputType, sourcePlan, shuffleOptions);
       }
 
       std::vector<velox::core::TypedExprPtr> keys(fields.begin(), fields.end());
@@ -2620,7 +2619,7 @@ velox::core::PlanNodePtr Emitter::makeExchangeProducer(
           partitioning.replicateNullsAndAny,
           std::move(spec),
           outputType,
-          velox::core::ShuffleOptions{.serdeKind = serdeKind},
+          shuffleOptions,
           sourcePlan);
     }
     case PartitionKind::kUnspecified:
@@ -2631,23 +2630,17 @@ velox::core::PlanNodePtr Emitter::makeExchangeProducer(
 velox::core::PlanNodePtr Emitter::makeExchangeConsumer(
     const Partitioning& partitioning,
     const velox::RowTypePtr& outputType) {
-  const auto& serdeKind = chooseExchangeSerdeKind(*outputType);
+  const auto shuffleOptions = exchangeShuffleOptions(*outputType);
   if (partitioning.kind == PartitionKind::kGather &&
       !partitioning.orderKeys.empty()) {
     // Order-preserving gather: the consumer merges the sorted per-task streams.
     auto [sortingKeys, sortingOrders] = toSortingKeys(
         partitioning.orderKeys, partitioning.orderTypes, "Merge exchange key");
     return std::make_shared<velox::core::MergeExchangeNode>(
-        nextId(),
-        outputType,
-        sortingKeys,
-        sortingOrders,
-        velox::core::ShuffleOptions{.serdeKind = serdeKind});
+        nextId(), outputType, sortingKeys, sortingOrders, shuffleOptions);
   }
   return std::make_shared<velox::core::ExchangeNode>(
-      nextId(),
-      outputType,
-      velox::core::ShuffleOptions{.serdeKind = serdeKind});
+      nextId(), outputType, shuffleOptions);
 }
 
 velox::core::PlanNodePtr Emitter::emitStepExchange(const Exchange& exchange) {
@@ -2815,17 +2808,13 @@ velox::core::PlanNodePtr Emitter::closeWriterFragment(
     state.fragment.numRemotePartitions = partitionType->numPartitions();
   }
   finalizeGroupedScans(state.fragment);
-  const auto& serdeKind = chooseExchangeSerdeKind(*result->outputType());
-  state.fragment.plan =
-      makeSingleOutput(result->outputType(), result, serdeKind);
+  const auto partitioning = Partitioning::gather(PropertyScope::kGlobal);
+  state.fragment.plan = makeExchangeProducer(partitioning, result);
   fragmentState_ = std::move(*state.rootState);
   VELOX_CHECK_NOT_NULL(
       fragmentState_.fragment,
       "Restored writer fragment state has no enclosing fragment");
-  auto gather = std::make_shared<velox::core::ExchangeNode>(
-      nextId(),
-      result->outputType(),
-      velox::core::ShuffleOptions{.serdeKind = serdeKind});
+  auto gather = makeExchangeConsumer(partitioning, result->outputType());
   fragmentState_.addInputStage(gather->id(), state.fragment.id);
   stages_.push_back(std::move(state.fragment));
   return gather;

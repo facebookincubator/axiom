@@ -24,34 +24,14 @@ using namespace velox;
 
 class ExchangeSerdeTest : public test::QueryTestBase {
  protected:
-  void SetUp() override {
-    test::QueryTestBase::SetUp();
+  void configureTestConnector() override {
     testConnector_->addTable("t", ROW({"c", "v"}, {VARCHAR(), BIGINT()}));
-  }
-
-  // Plans 'sql' with two workers and the requested exchange settings.
-  PlanAndStats planWithThreshold(
-      std::string_view sql,
-      int32_t minChannels,
-      bool remoteOutput) {
-    const auto optimizerOptions = OptimizerOptions::from({{
-        std::string(OptimizerOptions::kMinColumnarChannelsForCompactRow),
-        std::to_string(minChannels),
-    }});
-    return planVelox(
-        parseSelect(sql),
-        {
-            .maxRemotePartitions = 2,
-            .maxLocalPartitions = 2,
-            .remoteOutput = remoteOutput,
-        },
-        optimizerOptions);
   }
 };
 
 // The threshold selects zero, one, or two CompactRow exchanges. A
 // client-facing result always uses Presto.
-TEST_F(ExchangeSerdeTest, selection) {
+TEST_F(ExchangeSerdeTest, compactRowThreshold) {
   struct TestCase {
     int32_t minChannels;
     std::string aggregationSerde;
@@ -63,28 +43,72 @@ TEST_F(ExchangeSerdeTest, selection) {
       {5, "CompactRow", "Presto"},
       {2, "CompactRow", "CompactRow"},
   };
-  constexpr std::string_view kSql =
+  const auto logicalPlan = parseSelect(
       "SELECT sum(subtotal) "
-      "FROM (SELECT c, sum(v) AS subtotal FROM t GROUP BY c)";
+      "FROM (SELECT c, sum(v) AS subtotal FROM t GROUP BY c)");
 
   for (const auto& testCase : cases) {
     SCOPED_TRACE(testCase.minChannels);
+    const auto optimizerOptions = OptimizerOptions::from({{
+        std::string(OptimizerOptions::kMinColumnarChannelsForCompactRow),
+        std::to_string(testCase.minChannels),
+    }});
     for (const bool remoteOutput : {false, true}) {
       SCOPED_TRACE(remoteOutput ? "remote output" : "local output");
-      const auto plan =
-          planWithThreshold(kSql, testCase.minChannels, remoteOutput);
-      auto matcher = matchScan("t")
-                         .partialAggregation({"c"}, {"sum(v) as subtotal"})
-                         .shuffle({"c"}, testCase.aggregationSerde)
-                         .localPartition({"c"})
-                         .finalAggregation({"c"}, {"sum(subtotal) as subtotal"})
-                         .partialAggregation({}, {"sum(subtotal) as total"})
-                         .gather(testCase.gatherSerde)
-                         .localGather()
-                         .finalAggregation({}, {"sum(total)"})
-                         .partitionedOutputSingleIf(remoteOutput, "Presto");
+      const auto plan = planVelox(
+          logicalPlan,
+          {
+              .maxRemotePartitions = 2,
+              .maxLocalPartitions = 2,
+              .remoteOutput = remoteOutput,
+          },
+          optimizerOptions);
+      auto matcher =
+          matchScan("t")
+              .distributedAggregation(
+                  {"c"},
+                  {"sum(v) as subtotal"},
+                  velox::core::ShuffleOptions{
+                      .serdeKind = testCase.aggregationSerde})
+              .distributedAggregation(
+                  {},
+                  {"sum(subtotal)"},
+                  velox::core::ShuffleOptions{
+                      .serdeKind = testCase.gatherSerde})
+              .partitionedOutputSingleIf(remoteOutput, {.serdeKind = "Presto"});
       AXIOM_ASSERT_DISTRIBUTED_PLAN(plan.plan, matcher.build());
     }
+  }
+}
+
+// The plan's shuffle options apply to every exchange between stages, whatever
+// the row type. A client-facing result keeps the in-memory transport and the
+// Presto serde.
+TEST_F(ExchangeSerdeTest, shuffleOptions) {
+  const velox::core::ShuffleOptions durable{
+      .transportKind = std::string(velox::core::TransportKind::kMaterialized),
+      .serdeKind = "CompactRow",
+  };
+  const auto logicalPlan = parseSelect(
+      "SELECT sum(subtotal) "
+      "FROM (SELECT c, sum(v) AS subtotal FROM t GROUP BY c)");
+
+  for (const bool remoteOutput : {false, true}) {
+    SCOPED_TRACE(remoteOutput ? "remote output" : "local output");
+    const auto plan = planVelox(
+        logicalPlan,
+        {
+            .maxRemotePartitions = 2,
+            .maxLocalPartitions = 2,
+            .remoteOutput = remoteOutput,
+            .shuffleOptions = durable,
+        });
+    auto matcher =
+        matchScan("t")
+            .distributedAggregation({"c"}, {"sum(v) as subtotal"}, durable)
+            .distributedAggregation({}, {"sum(subtotal)"}, durable)
+            .partitionedOutputSingleIf(remoteOutput, {.serdeKind = "Presto"});
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(plan.plan, matcher.build());
   }
 }
 
