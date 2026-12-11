@@ -1728,13 +1728,13 @@ class ShuffleBoundaryMatcher : public PlanMatcher {
       std::vector<std::string> keys = {},
       std::optional<bool> replicateNullsAndAny = std::nullopt,
       std::optional<StageType> producerType = std::nullopt,
-      std::optional<std::string> serdeKind = std::nullopt)
+      std::optional<ShuffleOptions> shuffleOptions = std::nullopt)
       : producerMatcher_(std::move(producerMatcher)),
         type_(type),
         keys_(std::move(keys)),
         replicateNullsAndAny_(replicateNullsAndAny),
         producerType_(producerType),
-        serdeKind_(std::move(serdeKind)) {
+        shuffleOptions_(std::move(shuffleOptions)) {
     VELOX_CHECK(
         keys_.empty() || type == ShuffleType::kPartitioned ||
             type == ShuffleType::kOrdered,
@@ -1765,8 +1765,9 @@ class ShuffleBoundaryMatcher : public PlanMatcher {
   const std::optional<bool> replicateNullsAndAny_;
   // When set, the expected type of the producer fragment this boundary closes.
   const std::optional<StageType> producerType_;
-  // When set, the serialization format on both sides of the boundary.
-  const std::optional<std::string> serdeKind_;
+  // When set, the transport and serialization format on both sides of the
+  // boundary.
+  const std::optional<ShuffleOptions> shuffleOptions_;
 };
 
 // Returns the producer fragment for the given Exchange node, or nullptr if not
@@ -1786,12 +1787,21 @@ const Stage* findProducerFragment(
   return nullptr;
 }
 
+// Verifies that a shuffle node's options equal 'expected'.
+void verifyShuffleOptions(
+    const ShuffleOptions& actual,
+    const ShuffleOptions& expected) {
+  EXPECT_EQ(actual.transportKind, expected.transportKind);
+  EXPECT_EQ(actual.transportOptions, expected.transportOptions);
+  EXPECT_EQ(actual.serdeKind, expected.serdeKind);
+}
+
 // Verifies the consumer node at a shuffle boundary: a MergeExchange for an
 // ordered shuffle, a plain Exchange otherwise.
 void verifyShuffleConsumer(
     const PlanNodePtr& plan,
     std::optional<ShuffleType> type,
-    const std::optional<std::string>& serdeKind) {
+    const std::optional<ShuffleOptions>& shuffleOptions) {
   if (type == ShuffleType::kOrdered) {
     EXPECT_TRUE(plan->is<MergeExchangeNode>())
         << "Expected MergeExchange at shuffle boundary, but got "
@@ -1803,8 +1813,9 @@ void verifyShuffleConsumer(
   }
   AXIOM_TEST_RETURN_IF_FAILURE_VOID
 
-  if (serdeKind.has_value()) {
-    EXPECT_EQ(plan->as<ExchangeNode>()->serdeKind(), *serdeKind);
+  if (shuffleOptions.has_value()) {
+    verifyShuffleOptions(
+        plan->as<ExchangeNode>()->shuffleOptions(), *shuffleOptions);
   }
 }
 
@@ -1814,7 +1825,7 @@ void verifyShuffleProducer(
     const PartitionedOutputNode& producer,
     std::optional<ShuffleType> type,
     std::optional<bool> replicateNullsAndAny,
-    const std::optional<std::string>& serdeKind) {
+    const std::optional<ShuffleOptions>& shuffleOptions) {
   if (type.has_value()) {
     switch (type.value()) {
       case ShuffleType::kBroadcast:
@@ -1848,8 +1859,8 @@ void verifyShuffleProducer(
   if (replicateNullsAndAny.has_value()) {
     EXPECT_EQ(producer.isReplicateNullsAndAny(), replicateNullsAndAny.value());
   }
-  if (serdeKind.has_value()) {
-    EXPECT_EQ(producer.serdeKind(), *serdeKind);
+  if (shuffleOptions.has_value()) {
+    verifyShuffleOptions(producer.shuffleOptions(), *shuffleOptions);
   }
 }
 
@@ -1893,7 +1904,7 @@ PlanMatcher::MatchResult ShuffleBoundaryMatcher::match(
       "Cannot match PlanMatcher with shuffle boundaries against a single "
       "PlanNodePtr. Use match(MultiFragmentPlan) for distributed plans.");
 
-  verifyShuffleConsumer(plan, type_, serdeKind_);
+  verifyShuffleConsumer(plan, type_, shuffleOptions_);
   AXIOM_TEST_RETURN_IF_FAILURE
 
   const auto* producerFragment = findProducerFragment(plan->id(), *context);
@@ -1917,7 +1928,7 @@ PlanMatcher::MatchResult ShuffleBoundaryMatcher::match(
   AXIOM_TEST_RETURN_IF_FAILURE
 
   verifyShuffleProducer(
-      *partitionedOutput, type_, replicateNullsAndAny_, serdeKind_);
+      *partitionedOutput, type_, replicateNullsAndAny_, shuffleOptions_);
   AXIOM_TEST_RETURN_IF_FAILURE
 
   // Match the producer first so its symbols are available for the key lookups
@@ -2003,11 +2014,11 @@ class PartitionedOutputMatcher : public PlanMatcherImpl<PartitionedOutputNode> {
       std::shared_ptr<PlanMatcher> matcher,
       PartitionedOutputNode::Kind kind,
       int32_t numPartitions,
-      std::optional<std::string> serdeKind = std::nullopt)
+      std::optional<ShuffleOptions> shuffleOptions = std::nullopt)
       : PlanMatcherImpl<PartitionedOutputNode>({std::move(matcher)}),
         kind_(kind),
         numPartitions_(numPartitions),
-        serdeKind_(std::move(serdeKind)) {}
+        shuffleOptions_(std::move(shuffleOptions)) {}
 
   MatchResult matchDetails(
       const PartitionedOutputNode& node,
@@ -2018,8 +2029,8 @@ class PartitionedOutputMatcher : public PlanMatcherImpl<PartitionedOutputNode> {
     AXIOM_TEST_RETURN_IF_FAILURE
     EXPECT_EQ(node.numPartitions(), numPartitions_);
     AXIOM_TEST_RETURN_IF_FAILURE
-    if (serdeKind_.has_value()) {
-      EXPECT_EQ(node.serdeKind(), *serdeKind_);
+    if (shuffleOptions_.has_value()) {
+      verifyShuffleOptions(node.shuffleOptions(), *shuffleOptions_);
       AXIOM_TEST_RETURN_IF_FAILURE
     }
     return MatchResult::success(symbols);
@@ -2028,7 +2039,7 @@ class PartitionedOutputMatcher : public PlanMatcherImpl<PartitionedOutputNode> {
  private:
   const PartitionedOutputNode::Kind kind_;
   const int32_t numPartitions_;
-  const std::optional<std::string> serdeKind_;
+  const std::optional<ShuffleOptions> shuffleOptions_;
 };
 
 class AssignUniqueIdMatcher : public PlanMatcherImpl<AssignUniqueIdNode> {
@@ -3284,10 +3295,10 @@ PlanMatcherBuilder& PlanMatcherBuilder::partitionedOutputSingle() {
 }
 
 PlanMatcherBuilder& PlanMatcherBuilder::partitionedOutputSingle(
-    const std::string& serdeKind) {
+    const ShuffleOptions& shuffleOptions) {
   VELOX_USER_CHECK_NOT_NULL(matcher_);
   matcher_ = std::make_shared<PartitionedOutputMatcher>(
-      matcher_, PartitionedOutputNode::Kind::kPartitioned, 1, serdeKind);
+      matcher_, PartitionedOutputNode::Kind::kPartitioned, 1, shuffleOptions);
   return *this;
 }
 
@@ -3302,7 +3313,7 @@ PlanMatcherBuilder& PlanMatcherBuilder::shuffle(
 
 PlanMatcherBuilder& PlanMatcherBuilder::shuffle(
     const std::vector<std::string>& keys,
-    const std::string& serdeKind,
+    const ShuffleOptions& shuffleOptions,
     bool replicateNullsAndAny) {
   VELOX_USER_CHECK_NOT_NULL(matcher_);
   matcher_ = std::make_shared<ShuffleBoundaryMatcher>(
@@ -3311,7 +3322,7 @@ PlanMatcherBuilder& PlanMatcherBuilder::shuffle(
       keys,
       replicateNullsAndAny,
       std::nullopt,
-      serdeKind);
+      shuffleOptions);
   return *this;
 }
 
@@ -3390,7 +3401,8 @@ PlanMatcherBuilder& PlanMatcherBuilder::gather(
   return *this;
 }
 
-PlanMatcherBuilder& PlanMatcherBuilder::gather(const std::string& serdeKind) {
+PlanMatcherBuilder& PlanMatcherBuilder::gather(
+    const ShuffleOptions& shuffleOptions) {
   VELOX_USER_CHECK_NOT_NULL(matcher_);
   matcher_ = std::make_shared<ShuffleBoundaryMatcher>(
       matcher_,
@@ -3398,7 +3410,7 @@ PlanMatcherBuilder& PlanMatcherBuilder::gather(const std::string& serdeKind) {
       std::vector<std::string>{},
       std::nullopt,
       std::nullopt,
-      serdeKind);
+      shuffleOptions);
   return *this;
 }
 
@@ -3690,15 +3702,21 @@ PlanMatcherBuilder& PlanMatcherBuilder::localAggregation(
 
 PlanMatcherBuilder& PlanMatcherBuilder::distributedAggregation(
     const std::vector<std::string>& groupingKeys,
-    const std::vector<std::string>& aggregates) {
+    const std::vector<std::string>& aggregates,
+    const std::optional<ShuffleOptions>& shuffleOptions) {
   partialAggregation(groupingKeys, aggregates);
+  matcher_ = std::make_shared<ShuffleBoundaryMatcher>(
+      matcher_,
+      groupingKeys.empty() ? ShuffleType::kGather : ShuffleType::kPartitioned,
+      groupingKeys,
+      groupingKeys.empty() ? std::nullopt : std::optional<bool>(false),
+      std::nullopt,
+      shuffleOptions);
   if (groupingKeys.empty()) {
-    gather();
     if (localExchanges_) {
       localGather();
     }
   } else {
-    shuffle(groupingKeys);
     if (localExchanges_) {
       localPartition(groupingKeys);
     }
