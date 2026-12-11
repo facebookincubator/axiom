@@ -74,6 +74,8 @@ SyntaxParser::SyntaxParser(std::string_view sql, uint32_t maxDepth)
 SyntaxParser::~SyntaxParser() = default;
 
 PrestoSqlParser::StatementContext* SyntaxParser::parse() {
+  impl_->depthListener.checkBrackets(impl_->tokens);
+
   // Try SLL mode first (fast path).
   try {
     auto ctx = impl_->parser.singleStatement();

@@ -205,6 +205,7 @@ struct ParserState {
     parser.removeErrorListeners();
     parser.addErrorListener(&errors);
     parser.addParseListener(&depthLimit);
+    depthLimit.checkBrackets(tokens);
   }
 
   // Fails on the first syntax error, naming its position.

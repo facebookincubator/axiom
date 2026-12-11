@@ -166,7 +166,7 @@ TEST_F(SparkSqlParserTest, errors) {
       parse("a IN (SELECT 1)"), "Spark SQL IN subquery is not supported yet");
   VELOX_ASSERT_USER_THROW(
       parse(std::string(2'000, '(') + "1" + std::string(2'000, ')')),
-      "Expression exceeds maximum nesting depth");
+      "Expression exceeds maximum nesting depth at line 1, position 1025");
   VELOX_ASSERT_USER_THROW(
       parse("DATE '2025-13-01'"), "Date literal is not valid");
 }

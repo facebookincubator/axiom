@@ -20,10 +20,36 @@
 
 namespace axiom::sql {
 
+namespace {
+
+[[noreturn]] void failAt(
+    const std::function<void(const antlr4::Token& start)>& fail,
+    const antlr4::Token& token) {
+  fail(token);
+  VELOX_UNREACHABLE("DepthLimitListener's fail callback must throw");
+}
+
+} // namespace
+
+void DepthLimitListener::checkBrackets(
+    antlr4::CommonTokenStream& tokens) const {
+  tokens.fill();
+  uint32_t depth{0};
+  for (const auto* token : tokens.getTokens()) {
+    const auto text = token->getText();
+    if (text == "(" || text == "[") {
+      if (++depth > maxDepth_) {
+        failAt(fail_, *token);
+      }
+    } else if ((text == ")" || text == "]") && depth > 0) {
+      --depth;
+    }
+  }
+}
+
 void DepthLimitListener::enterEveryRule(antlr4::ParserRuleContext* context) {
   if (++depth_ > maxDepth_) {
-    fail_(*context->getStart());
-    VELOX_UNREACHABLE("DepthLimitListener's fail callback must throw");
+    failAt(fail_, *context->getStart());
   }
 }
 
