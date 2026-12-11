@@ -627,7 +627,7 @@ int main(int argc, char** argv) {
   registerQueryFile<"connectorPushdown">();
   registerQueryFile<"cte">();
   registerQueryFile<"datetime">();
-  registerQueryFile<"distinctAggregation">();
+  registerQueryFile<"distinctAggregation">(/*singleNodeAndDistributed=*/true);
   registerQueryFile<"filterPushdown">();
   registerQueryFile<"fixedPoint">();
   registerQueryFile<"graphTable">(/*singleNodeAndDistributed=*/true);

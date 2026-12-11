@@ -139,21 +139,17 @@ bool separatesJoins(
       join->filter().empty();
 }
 
-// Appends each non-literal column reference in 'args' to 'keys' if not already
-// present, building a MarkDistinct key set as `groupingKeys U
-// aggregate.args()`. Literals contribute nothing.
+// Appends each column argument in 'args' to 'keys' if not already present,
+// building a key set as `groupingKeys U aggregate.args()`. Every argument is a
+// column argument except a literal, which has the same value in every row, and
+// a lambda, which reads no column: `AggregateExpr` rejects lambda captures.
+// Before precompute a column argument may be an expression.
 ExprVector unionColumnArgs(const ExprVector& keys, const ExprVector& args) {
   ExprVector merged = keys;
   PlanObjectSet seen = PlanObjectSet::fromObjects(keys);
   for (ExprCP arg : args) {
-    if (arg->is(PlanType::kLiteralExpr)) {
-      continue;
-    }
-    VELOX_CHECK(
-        arg->is(PlanType::kColumnExpr),
-        "Expected column or literal aggregate arg: {}",
-        arg->toString());
-    if (seen.contains(arg)) {
+    if (arg->is(PlanType::kLiteralExpr) || arg->is(PlanType::kLambdaExpr) ||
+        seen.contains(arg)) {
       continue;
     }
     seen.add(arg);
@@ -162,30 +158,70 @@ ExprVector unionColumnArgs(const ExprVector& keys, const ExprVector& args) {
   return merged;
 }
 
-// True when every aggregate shares a single distinct signature: all DISTINCT,
-// no FILTER, no ORDER BY, and the same column arguments. Velox then dedups them
-// in one native distinct aggregation pass (aggregates keep `distinct=true`).
-// Any other mix needs MarkDistinct.
-bool canUseNativeDistinct(const AggregateCallVector& aggregates) {
+// The DISTINCT aggregates of an aggregation grouped by key set: the grouping
+// keys with the aggregate's column arguments. Groups the aggregation's own
+// expressions, so the choice of plan reads it before precompute and the
+// lowering reuses it after: precompute gives each expression one column, so the
+// groups hold for the columns too.
+struct DistinctKeySets {
+  DistinctKeySets(
+      const ExprVector& groupingKeys,
+      const AggregateCallVector& aggregates);
+
+  // True when Velox dedups every aggregate natively: they share one signature
+  // and none is ordered, since Velox cannot sort unique values.
+  bool native() const {
+    return sharedSignature && !ordered;
+  }
+
+  // True when an inner aggregation on the one key set can dedup every
+  // aggregate: they share one signature, with a column argument outside the
+  // grouping keys.
+  bool twoLevel() const {
+    return sharedSignature && numKeySets == 1;
+  }
+
+  // Per aggregate, the index of its key set, or -1 when the aggregate is not
+  // DISTINCT or its key set is the grouping keys. Key sets are numbered in the
+  // order their first aggregate appears.
+  std::vector<int32_t> keySetOf;
+  // The number of key sets 'keySetOf' refers to.
+  int32_t numKeySets{0};
+  // True when every aggregate is DISTINCT with no FILTER and all have the same
+  // column arguments.
+  bool sharedSignature{true};
+  // True when an aggregate has an ORDER BY.
+  bool ordered{false};
+};
+
+DistinctKeySets::DistinctKeySets(
+    const ExprVector& groupingKeys,
+    const AggregateCallVector& aggregates) {
+  const PlanObjectSet groupingKeySet = PlanObjectSet::fromObjects(groupingKeys);
+  folly::F14FastMap<PlanObjectSet, int32_t> indices;
   std::optional<PlanObjectSet> commonArgs;
+  keySetOf.reserve(aggregates.size());
   for (const auto* aggregate : aggregates) {
+    ordered = ordered || !aggregate->orderKeys().empty();
+    const PlanObjectSet columnArgs =
+        PlanObjectSet::fromObjects(unionColumnArgs({}, aggregate->args()));
     if (!aggregate->isDistinct() || aggregate->condition() != nullptr ||
-        !aggregate->orderKeys().empty()) {
-      return false;
-    }
-    PlanObjectSet columnArgs;
-    for (ExprCP arg : aggregate->args()) {
-      if (!arg->is(PlanType::kLiteralExpr)) {
-        columnArgs.add(arg);
-      }
+        (commonArgs.has_value() && columnArgs != *commonArgs)) {
+      sharedSignature = false;
     }
     if (!commonArgs.has_value()) {
-      commonArgs = std::move(columnArgs);
-    } else if (columnArgs != *commonArgs) {
-      return false;
+      commonArgs = columnArgs;
     }
+    PlanObjectSet keySet = groupingKeySet;
+    keySet.unionSet(columnArgs);
+    if (!aggregate->isDistinct() || keySet == groupingKeySet) {
+      keySetOf.push_back(-1);
+      continue;
+    }
+    keySetOf.push_back(
+        indices.try_emplace(std::move(keySet), numKeySets).first->second);
+    numKeySets = static_cast<int32_t>(indices.size());
   }
-  return true;
 }
 
 // One MarkDistinct group: all distinct aggregates whose key set
@@ -244,13 +280,13 @@ AggregateCallVector precomputeAggregateArgs(
   return result;
 }
 
-// Lowers DISTINCT aggregates. When they share a single distinct signature (see
-// `canUseNativeDistinct`) the aggregates are left as-is for Velox's native
-// distinct aggregation. Otherwise each unique `(groupingKeys U args)` set gets
-// a `MarkDistinct` and its aggregates are rewritten as non-distinct with the
-// marker as their FILTER. Distinct aggregates whose args are all grouping keys
-// are redundant (GROUP BY already dedups) and keep a native distinct flag
-// without a marker.
+// Lowers DISTINCT aggregates. When Velox can dedup them natively (see
+// `DistinctKeySets::native`) the aggregates are left as-is. Otherwise each key
+// set in 'keySets' gets a `MarkDistinct` and its aggregates are rewritten as
+// non-distinct with the marker as their FILTER. Distinct aggregates whose args
+// are all grouping keys are redundant (GROUP BY already dedups) and keep a
+// native distinct flag without a marker. 'aggregates' are the calls 'keySets'
+// was built from, with their arguments computed into columns.
 //
 // Grouping-set lowering already ran in translate, so the group-id column (if
 // any) is one of the grouping keys and dedup is per grouping set.
@@ -258,33 +294,24 @@ DistinctExpansion expandDistinct(
     NodeCP input,
     const ExprVector& groupingKeys,
     const AggregateCallVector& aggregates,
+    const DistinctKeySets& keySets,
     Builder& builder,
     int32_t numDrivers) {
-  if (aggregates.empty() || canUseNativeDistinct(aggregates)) {
+  if (keySets.native() || keySets.numKeySets == 0) {
     return {input, aggregates};
   }
 
-  PlanObjectSet groupingKeySet = PlanObjectSet::fromObjects(groupingKeys);
-  folly::F14VectorMap<PlanObjectSet, MarkDistinctGroup> groups;
+  std::vector<MarkDistinctGroup> groups(keySets.numKeySets);
   folly::F14FastMap<const optimizer::Aggregate*, ColumnCP> aggregateToMarker;
 
-  bool anyDistinct = false;
-  for (const auto* aggregate : aggregates) {
-    if (!aggregate->isDistinct()) {
+  for (size_t i = 0; i < aggregates.size(); ++i) {
+    if (keySets.keySetOf[i] < 0) {
       continue;
     }
-    anyDistinct = true;
-
-    ExprVector keys = unionColumnArgs(groupingKeys, aggregate->args());
-    PlanObjectSet keySet = PlanObjectSet::fromObjects(keys);
-    if (keySet == groupingKeySet) {
-      continue;
-    }
-
-    auto [groupIt, isNewGroup] = groups.try_emplace(keySet);
-    auto& group = groupIt->second;
-    if (isNewGroup) {
-      group.keys = std::move(keys);
+    const auto* aggregate = aggregates[i];
+    auto& group = groups[keySets.keySetOf[i]];
+    if (group.markers.empty()) {
+      group.keys = unionColumnArgs(groupingKeys, aggregate->args());
       group.markers.push_back(Column::createBoolean("mark"));
       group.filterToMarker[nullptr] = group.markers.back();
     }
@@ -306,15 +333,9 @@ DistinctExpansion expandDistinct(
     aggregateToMarker[aggregate] = filterIt->second;
   }
 
-  if (!anyDistinct) {
-    return {input, aggregates};
-  }
-
   NodeCP currentInput = input;
-  // F14VectorMap iterates in LIFO; reverse to keep insertion order so the
-  // first encountered key set sits closest to the original input.
-  for (auto it = groups.rbegin(); it != groups.rend(); ++it) {
-    auto& group = it->second;
+  // The first key set sits closest to the original input.
+  for (auto& group : groups) {
     // Each distinct key must reach one driver so it receives exactly one
     // first-row marker.
     if (numDrivers > 1 &&
@@ -2663,14 +2684,20 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
              PropertyScope::kDriver, orderKeys, orderTypes)});
   }
 
+  // True when rows of 'input' that agree on 'keys' may be on different drivers
+  // of a task.
+  bool needsDriverExchange(NodeCP input, const ExprVector& keys) const {
+    return numDrivers_ > 1 &&
+        !input->physicalProperties().coLocates(PropertyScope::kDriver, keys);
+  }
+
   // Co-locates rows on one driver and returns any materialized key columns.
   // Existing placement proofs pass through; empty keys otherwise gather.
   std::pair<NodeCP, ExprVector> ensureDriverCoLocated(
       NodeCP input,
       const ExprVector& keys,
       const ColumnVector& keyAliases = {}) {
-    if (numDrivers_ == 1 ||
-        input->physicalProperties().coLocates(PropertyScope::kDriver, keys)) {
+    if (!needsDriverExchange(input, keys)) {
       return {input, keys};
     }
     if (keys.empty()) {
@@ -2770,9 +2797,9 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
 
   // Ensures every group of equal 'keys' is co-located on one task so a grouping
   // / partition / per-key-assertion consumer can run per group on one task:
-  // reuse when 'input' is already gathered (one task co-locates any keys) or
-  // already co-located on 'keys', else a remote hash exchange. Empty 'keys' is
-  // one global group, satisfied by a gather. A no-op at a single worker.
+  // reuse when 'input' already keeps each group on one task or can be read
+  // grouped to do so, else a remote hash exchange. Empty 'keys' is one global
+  // group, satisfied by a gather. A no-op at a single worker.
   // Returns the co-located input and the keys it is co-located on: a shuffle
   // needs column keys, so an expression key is computed into one here, and the
   // consumer reads that column rather than computing the value again.
@@ -2782,22 +2809,13 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       NodeCP input,
       const ExprVector& keys,
       const ColumnVector& keyAliases = {}) {
-    if (numWorkers_ == 1 || holdsAllRows(input)) {
-      return {input, keys};
+    auto [placed, needsExchange] = coLocateByGroupedRead(input, keys);
+    if (!needsExchange) {
+      return {placed, keys};
     }
 
     if (keys.empty()) {
       return {gather(input), keys};
-    }
-
-    if (input->physicalProperties().coLocates(PropertyScope::kGlobal, keys)) {
-      return {input, keys};
-    }
-
-    // Reading the input by its storage bucketing co-locates the keys without
-    // moving a row, so it beats a shuffle whenever it is available.
-    if (NodeCP grouped = groupedRead(input, keys, Alignment::kCoLocated)) {
-      return {grouped, keys};
     }
 
     auto [keyed, columnKeys] = PrecomputeProjections::materializeKeys(
@@ -2873,45 +2891,57 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     return distributeAggregate(aggregate, rewrite(logicalInput, context));
   }
 
+  // True when co-locating 'keys' across tasks moves rows of 'input': rows that
+  // agree on 'keys' may be on different tasks, and reading 'input' grouped
+  // would not put them on one.
+  bool needsRemoteExchange(NodeCP input, const ExprVector& keys) {
+    return numWorkers_ > 1 && needsShuffle(input, keys) &&
+        !readsGrouped(input, keys, Alignment::kCoLocated);
+  }
+
   // Returns 'input' read grouped when that co-locates 'keys' across tasks, and
   // whether a remote exchange must still co-locate them.
   std::pair<NodeCP, bool> coLocateByGroupedRead(
       NodeCP input,
       const ExprVector& keys) {
-    if (numWorkers_ == 1 || !needsShuffle(input, keys)) {
-      return {input, false};
+    if (needsRemoteExchange(input, keys)) {
+      return {input, true};
     }
-    if (NodeCP grouped = groupedRead(input, keys, Alignment::kCoLocated)) {
-      return {grouped, false};
+    // Reading the input by its storage bucketing co-locates the keys without
+    // moving a row, so it beats a shuffle whenever it is available.
+    if (numWorkers_ > 1 && needsShuffle(input, keys)) {
+      return {GroupedRead::rewrite(input, numWorkers_, builder()), false};
     }
-    return {input, true};
+    return {input, false};
   }
 
   // Distributes 'node' over 'input', its physically planned input.
   NodeCP distributeAggregate(const Aggregation* node, NodeCP input) {
-    if (isSplittableAggregate(node) && shouldSplitAggregate(node)) {
-      // Remote two-stage: the input must shuffle across workers to co-locate
-      // its groups, so the partial reduces rows before that remote exchange.
-      bool needsRemoteExchange{false};
-      std::tie(input, needsRemoteExchange) =
-          coLocateByGroupedRead(input, node->groupingKeys());
-      if (needsRemoteExchange) {
-        return rewriteAggregateSplit(node, input, /*remoteExchange=*/true);
-      }
-      // A single stage is safe when input properties already prove each group
-      // stays on one driver.
-      if (numDrivers_ > 1 &&
-          !input->physicalProperties().coLocates(
-              PropertyScope::kDriver, node->groupingKeys())) {
-        return rewriteAggregateSplit(node, input, /*remoteExchange=*/false);
-      }
-    }
+    const DistinctKeySets keySets{node->groupingKeys(), node->aggregates()};
     // A global () grouping set emits a default row over empty input; a
     // single-stage aggregate must gather (empty keys) so that row is produced
     // once, not once per worker.
     const ExprVector keys = node->globalGroupingSets().empty()
         ? node->groupingKeys()
         : ExprVector{};
+    if (keySets.twoLevel() && dedupsFirst(node, input, keys)) {
+      return distributeTwoLevel(node, input);
+    }
+    if (isSplittableAggregate(node) && shouldSplitAggregate(node)) {
+      // Remote two-stage: the input must shuffle across workers to co-locate
+      // its groups, so the partial reduces rows before that remote exchange.
+      bool needsExchange{false};
+      std::tie(input, needsExchange) =
+          coLocateByGroupedRead(input, node->groupingKeys());
+      if (needsExchange) {
+        return rewriteAggregateSplit(node, input, /*remoteExchange=*/true);
+      }
+      // A single stage is safe when input properties already prove each group
+      // stays on one driver.
+      if (needsDriverExchange(input, node->groupingKeys())) {
+        return rewriteAggregateSplit(node, input, /*remoteExchange=*/false);
+      }
+    }
     // A grouping key is published under `outputColumns`, positionally, and
     // consumers read it by that column. Materializing it under a fresh name
     // would leave them referencing a column the aggregate no longer outputs.
@@ -2956,6 +2986,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
         coLocatedInput,
         groupingKeys,
         precomputedAggregates,
+        keySets,
         builder(),
         numDrivers_);
     const ColumnVector groupingAliases{
@@ -2972,6 +3003,97 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
          .step = node->step(),
          .groupId = node->groupId(),
          .globalGroupingSets = node->globalGroupingSets()});
+  }
+
+  // True when 'node' dedups its DISTINCT aggregates on every driver before it
+  // aggregates: bringing each group together over 'input' would move rows, and
+  // either a single step would put every row on one task or the groups are too
+  // few to occupy the plan's drivers. 'keys' are the keys a single-step 'node'
+  // co-locates across tasks. A fixed heuristic, not a cost: an unknown group
+  // estimate counts as enough groups.
+  bool
+  dedupsFirst(const Aggregation* node, NodeCP input, const ExprVector& keys) {
+    if (!needsRemoteExchange(input, keys) &&
+        !needsDriverExchange(input, node->groupingKeys())) {
+      return false;
+    }
+    // Without keys, or with a global grouping set, a single step puts every
+    // row on one task.
+    if (node->producesRowOnEmptyInput()) {
+      return true;
+    }
+    const auto& numGroups = estimateProvider_.estimate(node).maxCardinality;
+    return numGroups.has_value() &&
+        *numGroups < static_cast<float>(numWorkers_ * numDrivers_);
+  }
+
+  // Plans 'node', whose aggregates are DISTINCT over the same column arguments,
+  // as two aggregations over 'input'. The inner groups by the grouping keys and
+  // those arguments, so it emits each distinct tuple once. The outer computes
+  // the aggregates without DISTINCT over the inner's rows. Only the outer
+  // carries the grouping sets: the inner groups by a column argument outside
+  // the grouping keys, so it emits no row on empty input. Each is distributed
+  // as any aggregation.
+  NodeCP distributeTwoLevel(const Aggregation* node, NodeCP input) {
+    const auto& groupingKeys = node->groupingKeys();
+    const auto& outputColumns = node->outputColumns();
+    const ExprVector innerKeys =
+        unionColumnArgs(groupingKeys, node->aggregates().front()->args());
+    // The inner publishes a column as itself, a computed grouping key as the
+    // node's output for it, and a computed argument as a new column.
+    ColumnVector innerColumns;
+    innerColumns.reserve(innerKeys.size());
+    ExprFactory::ExprSubstitution innerColumnOf;
+    // Arguments keep literal keys: a lambda or a constant parameter needs them.
+    ExprFactory::ExprSubstitution argColumnOf;
+    for (size_t i = 0; i < innerKeys.size(); ++i) {
+      ExprCP key = innerKeys[i];
+      if (key->isColumn()) {
+        innerColumns.push_back(key->as<Column>());
+        continue;
+      }
+      ColumnCP column = i < groupingKeys.size()
+          ? outputColumns[i]
+          : Column::create("__p", key->value());
+      innerColumns.push_back(column);
+      innerColumnOf.emplace(key, column);
+      if (!key->is(PlanType::kLiteralExpr)) {
+        argColumnOf.emplace(key, column);
+      }
+    }
+
+    const auto* inner = builder()
+                            .make<Aggregation>({
+                                .input = node->input(),
+                                .groupingKeys = innerKeys,
+                                .outputColumns = std::move(innerColumns),
+                            })
+                            ->as<Aggregation>();
+
+    AggregateCallVector outerAggregates;
+    outerAggregates.reserve(node->aggregates().size());
+    for (const auto* aggregate : node->aggregates()) {
+      outerAggregates.push_back(
+          builder().rebuildAggregate(
+              aggregate,
+              exprFactory_.replace(aggregate->args(), argColumnOf),
+              /*isDistinct=*/false,
+              /*condition=*/nullptr,
+              exprFactory_.replace(aggregate->orderKeys(), argColumnOf)));
+    }
+    const auto* outer =
+        builder()
+            .make<Aggregation>({
+                .input = inner,
+                .groupingKeys =
+                    exprFactory_.replace(groupingKeys, innerColumnOf),
+                .aggregates = std::move(outerAggregates),
+                .outputColumns = outputColumns,
+                .groupId = node->groupId(),
+                .globalGroupingSets = node->globalGroupingSets(),
+            })
+            ->as<Aggregation>();
+    return distributeAggregate(outer, distributeAggregate(inner, input));
   }
 
   // True when 'node' is a DISTINCT: an aggregate with grouping keys only.
@@ -3024,16 +3146,20 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   // subtree is rebuilt only when the answer is yes.
   NodeCP
   groupedRead(NodeCP input, const ExprVector& keys, Alignment alignment) {
-    if (numWorkers_ == 1 || keys.empty()) {
-      return nullptr;
-    }
-    if (!satisfies(
-            GroupedRead::partitioning(input, numWorkers_, builder()),
-            keys,
-            alignment)) {
+    if (!readsGrouped(input, keys, alignment)) {
       return nullptr;
     }
     return GroupedRead::rewrite(input, numWorkers_, builder());
+  }
+
+  // True when reading every scan under 'input' one bucket-group at a time makes
+  // it meet 'alignment' on 'keys'. Builds no nodes.
+  bool readsGrouped(NodeCP input, const ExprVector& keys, Alignment alignment) {
+    return numWorkers_ > 1 && !keys.empty() &&
+        satisfies(
+               GroupedRead::partitioning(input, numWorkers_, builder()),
+               keys,
+               alignment);
   }
 
   // True when 'input' is not already arranged so that rows agreeing on 'keys'
@@ -3196,11 +3322,9 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       const TopNRowNumber* node,
       PhysicalContext& context) override {
     const auto& keys = node->partitionKeys();
-    auto [input, needsRemoteExchange] =
+    auto [input, needsExchange] =
         coLocateByGroupedRead(rewrite(node->input(), context), keys);
-    const bool needsDriverExchange = numDrivers_ > 1 &&
-        !input->physicalProperties().coLocates(PropertyScope::kDriver, keys);
-    if (needsRemoteExchange || needsDriverExchange) {
+    if (needsExchange || needsDriverExchange(input, keys)) {
       input = builder().make<TopNRowNumber>(
           {input,
            node->rankFunction(),
