@@ -250,6 +250,13 @@ class MultiFragmentPlan {
     /// additional nodes are added.
     bool remoteOutput{false};
 
+    /// The shuffle options of every exchange between stages. When unset, an
+    /// exchange
+    /// uses the in-memory transport and a serde chosen from its row type. The
+    /// output that carries query results to the client (see 'remoteOutput')
+    /// uses the in-memory transport and the Presto serde either way.
+    std::optional<velox::core::ShuffleOptions> shuffleOptions;
+
     /// The id of the plan's first node. The plan numbers its nodes from it.
     int32_t firstPlanNodeId{0};
 
