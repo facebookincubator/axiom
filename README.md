@@ -72,6 +72,17 @@ make release                        # optimized build
 make unittest                       # build and run tests
 ```
 
+### Build the Iceberg Library
+
+Use the same C++23 compiler (GCC 14+ or Clang 18+) to build Iceberg C++ and
+Axiom. After installing the standard dependencies, run these commands from the
+repository root:
+
+```sh
+scripts/setup-iceberg-cpp.sh
+EXTRA_CMAKE_FLAGS="-DCMAKE_PREFIX_PATH=$(pwd)/deps-install -DAXIOM_ENABLE_ICEBERG_CPP=ON" make debug
+```
+
 ### Running Tests
 
 ```

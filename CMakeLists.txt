@@ -54,6 +54,11 @@ option(AXIOM_ENABLE_CCACHE "Use ccache if installed." ON)
 option(AXIOM_ENABLE_COLLAGEN "Build Collagen (Spark Connect server)." OFF)
 option(AXIOM_BUILD_TESTING "Enable Axiom tests." ON)
 option(AXIOM_BUILD_TEST_UTILS "Build Axiom test-support libraries." OFF)
+option(
+  AXIOM_ENABLE_ICEBERG_CPP
+  "Resolve Apache Iceberg C++ REST/catalog dependency for the Iceberg connector."
+  OFF
+)
 
 # Collagen runs Velox's Spark SQL functions and Python UDFs.
 if(AXIOM_ENABLE_COLLAGEN)
