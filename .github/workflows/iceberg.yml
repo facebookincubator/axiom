@@ -1,0 +1,62 @@
+# Copyright (c) Meta Platforms, Inc. and its affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+name: Iceberg Build
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - axiom/connectors/iceberg/**
+      - CMake/resolve_dependency_modules/iceberg-cpp.cmake
+      - scripts/setup-iceberg-cpp.sh
+      - .github/workflows/iceberg.yml
+  pull_request:
+    paths:
+      - axiom/connectors/iceberg/**
+      - CMake/resolve_dependency_modules/iceberg-cpp.cmake
+      - scripts/setup-iceberg-cpp.sh
+      - .github/workflows/iceberg.yml
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.repository }}-${{ github.head_ref || github.sha }}
+  cancel-in-progress: true
+jobs:
+  iceberg-bundle-off:
+    name: Iceberg Avro reader with bundle disabled
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-14
+      CXX: g++-14
+      CMAKE_GENERATOR: Ninja
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++-14 libcurl4-openssl-dev libgtest-dev \
+            libsnappy-dev libssl-dev libzstd-dev ninja-build perl pkg-config zlib1g-dev
+
+      - name: Install Iceberg C++ with the bundle disabled
+        run: scripts/setup-iceberg-cpp.sh
+
+      - name: Build and test the Axiom Avro reader
+        run: |
+          cmake -S axiom/connectors/iceberg/tests -B _build/iceberg -DCMAKE_BUILD_TYPE=Release
+          cmake --build _build/iceberg
+          ctest --test-dir _build/iceberg --output-on-failure --no-tests=error

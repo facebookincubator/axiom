@@ -16,15 +16,15 @@ include(iceberg-cpp)
 
 # Keep exactly one Iceberg reader registry for the connector and its consumers.
 add_library(axiom_iceberg_cpp SHARED IcebergAvroReader.cpp)
-target_include_directories(axiom_iceberg_cpp PRIVATE "${PROJECT_SOURCE_DIR}")
+target_include_directories(axiom_iceberg_cpp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
 target_compile_features(axiom_iceberg_cpp PRIVATE cxx_std_20)
-# The Iceberg static target also links the installed nanoarrow package.
+# Put both dependents before core so CMake links the whole core archive once.
 target_link_libraries(
   axiom_iceberg_cpp
   PRIVATE
-    iceberg::iceberg_static
     iceberg::iceberg_data_static
     iceberg::iceberg_rest_static
+    iceberg::iceberg_static
     avrocpp_s
   INTERFACE
     "$<COMPILE_ONLY:iceberg::iceberg_rest_static>"
@@ -37,3 +37,7 @@ foreach(
 )
   set_property(TARGET axiom_iceberg_cpp PROPERTY LINK_LIBRARY_OVERRIDE_${_target} WHOLE_ARCHIVE)
 endforeach()
+
+if(AXIOM_BUILD_TESTING)
+  add_subdirectory(tests)
+endif()

@@ -181,7 +181,10 @@ bool acceptsPrimitive(TypeId type, const avro::Node& node) {
     case TypeId::kDouble:
       return physical == avro::AVRO_FLOAT || physical == avro::AVRO_DOUBLE;
     case TypeId::kDate:
-      return physical == avro::AVRO_INT && logical == avro::LogicalType::DATE;
+      // Iceberg day partitions can also be encoded as plain Avro integers.
+      return physical == avro::AVRO_INT &&
+          (logical == avro::LogicalType::DATE ||
+           logical == avro::LogicalType::NONE);
     case TypeId::kTime:
       return physical == avro::AVRO_LONG &&
           logical == avro::LogicalType::TIME_MICROS;
@@ -205,6 +208,8 @@ bool acceptsPrimitive(TypeId type, const avro::Node& node) {
     case TypeId::kDecimal:
       return (physical == avro::AVRO_FIXED || physical == avro::AVRO_BYTES) &&
           logical == avro::LogicalType::DECIMAL;
+    case TypeId::kUnknown:
+      return true;
     default:
       return false;
   }
@@ -554,7 +559,8 @@ Status appendDatum(
     ArrowArray* array,
     const Projection& projection,
     const avro::GenericDatum& datum) {
-  if (datum.type() == avro::AVRO_NULL) {
+  // A historical partition can still contain a value for a dropped column.
+  if (projection.type == TypeId::kUnknown || datum.type() == avro::AVRO_NULL) {
     return arrowStatus(ArrowArrayAppendNull(array, 1), "Appending Avro null");
   }
   switch (projection.type) {
