@@ -36,6 +36,10 @@ The expansion happens in `GroupByPlanner::expandGroupingSets()`, which
 delegates to `expandRollup()`, `expandCube()`, and
 `crossProductGroupingSets()`.
 
+A GROUP BY may expand to at most 65,535 grouping sets. The parser counts the
+sets before building them and rejects a larger GROUP BY. The count includes the
+duplicates that `GROUP BY DISTINCT` later removes.
+
 ## GroupId Operator
 
 After expansion, the optimizer needs to produce all subtotals in a single
