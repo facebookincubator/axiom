@@ -46,7 +46,6 @@ buck run axiom/cli:presto_sql -- \
 
 ### EXPLAIN variants
 
-The CLI uses the v2 optimizer by default; `--v1` selects v1.
 [EXPLAIN](../../docs/Explain.md) describes each EXPLAIN type. To debug the
 optimizer, `EXPLAIN (TYPE OPTIMIZED WITH (last_pass = '<pass>')) <query>`
 shows its Node IR after the named pass.
@@ -60,17 +59,12 @@ The v2 passes, in the order `Optimizer::planTo` (`Optimize.cpp`) runs them:
 5. `FOLD_METADATA_AGGREGATE`
 6. `CONNECTOR_PUSHDOWN`
 7. `ESTIMATE_LEAF_STATS` — estimates appear from here on.
-8. `PLAN_PHYSICAL`
+8. `LOWER_REPEAT`
+9. `PLAN_PHYSICAL`
 
 To find the pass that introduced a node or rewrite, compare the IR after
 adjacent passes. [Optimizer v2 Pass Cheat Sheet](OptimizerPasses.md) describes
 what each pass does.
-
-Under v1:
-
-- `TYPE OPTIMIZED` prints the output of `Optimization::bestPlan`.
-- `TYPE GRAPH` prints the query graph `ToGraph` builds. v2 rejects it.
-- `last_pass` is not supported.
 
 ### Plan summary
 
@@ -280,27 +274,6 @@ buck test axiom/optimizer/tests:tpch_plan -- q05
 
 # Results.
 buck test axiom/optimizer/tests:tpch_result
-```
-
-### v1 plan tests and snapshots
-
-`axiom/optimizer/v1/tests:tpch_plan` asserts the v1 plan shapes. Its
-`DISABLED_makePlans` regenerates the v1 plan snapshots in the `tpch/plans`
-directory, which are for reviewing plan shapes and are not used by the tests.
-Each `.plans` file contains:
-
-- **Query graph** — `DerivedTable::toString()` output showing the parsed query structure with tables, joins, filters, and aggregations
-- **Optimized plan (oneline)** — `RelationOp::toOneline()` output, a compact one-liner showing the join tree structure
-- **Optimized plan** — `RelationOp::toString()` output, the full optimized logical plan with all operators
-- **Executable Velox plan** — `MultiFragmentPlan::toString()` output, the distributed execution plan with Velox operators
-
-To regenerate them, run from the `fbcode` directory:
-
-```bash
-cd fbcode
-buck run axiom/optimizer/v1/tests:tpch_plan -- \
-  --gtest_filter="TpchPlanTest.DISABLED_makePlans" \
-  --gtest_also_run_disabled_tests
 ```
 
 ## 4. Using the CLI with Custom Tables

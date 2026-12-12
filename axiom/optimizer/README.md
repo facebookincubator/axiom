@@ -13,7 +13,7 @@ documented under [docs/v1](docs/v1/Overview.md).
 
 ## Documentation
 
-Marks: [proposal] describes a design that is not built; [needs v2 update] still describes parts of the legacy v1 optimizer.
+Marks: [proposal] describes a design that is not built.
 
 Passes and IR:
 - [Optimizer Passes](docs/OptimizerPasses.md) - Pipeline, pass order, and what each pass owns
@@ -28,22 +28,21 @@ Passes and IR:
 - [Function Properties](docs/FunctionRegistry.md) - What the optimizer reads about a dialect's functions, and how to declare it
 
 Estimation:
-- [needs v2 update] [Cardinality Estimation](docs/CardinalityEstimation.md) - How output cardinality is estimated for each operator
-- [needs v2 update] [Filter Selectivity](docs/FilterSelectivity.md) - How filter selectivity is estimated
-- [needs v2 update] [Join Estimation](docs/JoinEstimation.md) and its [quick reference](docs/JoinEstimationQuickRef.md) - Join cardinality estimation
-- [Payload NDV Scaling](docs/PayloadNdvScaling.md) - Estimating how many distinct values survive a row filter
-- [needs v2 update] [Filtered Table Stats](docs/FilteredTableStats.md) - Connector-level statistics after filters
+- [Cardinality Estimation](docs/CardinalityEstimation.md) - How output cardinality is estimated for each operator
+- [Filter Selectivity](docs/FilterSelectivity.md) - How filter selectivity is estimated
+- [Join Estimation](docs/JoinEstimation.md) and its [quick reference](docs/JoinEstimationQuickRef.md) - Join cardinality estimation
+- [Filtered Table Stats](docs/FilteredTableStats.md) - Connector-level statistics after filters
 
 Join enumeration and distributed execution:
 - [Join Enumeration Scaling](docs/JoinEnumerationScaling.md) - How join enumeration scales on same-key join chains, and its greedy fallback
 - [Key-Shipping Join](docs/KeyShippingJoin.md) - A distributed join that sends each worker's distinct keys to the build side and leaves the probe in place
-- [needs v2 update] [Distributed Execution](docs/DistributedExecution.md) - How plans are split into fragments, scheduled, and wired
-  - [needs v2 update] [UNION ALL Planning](docs/UnionAllPlanning.md) - Fragment placement for UNION ALL legs
+- [Distributed Execution](docs/DistributedExecution.md) - How plans are split into fragments, scheduled, and wired
+  - [UNION ALL Planning](docs/UnionAllPlanning.md) - Fragment placement for UNION ALL legs
   - [proposal] [Distributed Dynamic Filters](docs/DistributedDynamicFilters.md) - Dynamic filters across fragments
 
 Testing and debugging:
 - [Testing](docs/Testing.md) - PlanMatcher for plan shape, SqlTest for correctness, test coverage guidelines
-- [needs v2 update] [Debugging Tips](docs/DebuggingTips.md) - Using the CLI, generating TPC-H data, speeding up test runs, adding debug logging
+- [Debugging Tips](docs/DebuggingTips.md) - Using the CLI, generating TPC-H data, speeding up test runs, adding debug logging
 - [Visualization CLI](docs/QueryGraphviz.md) - Diagrams of logical and distributed plans from SQL
 - [TPC-H Plan Comparison](docs/TpchV1V2PlanComparison.md) - How v2's TPC-H plans compare with v1's best plans, and how to measure a plan change
 

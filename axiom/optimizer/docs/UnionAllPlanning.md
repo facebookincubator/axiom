@@ -24,16 +24,17 @@ on K wants hash(K) input.
 UNION ALL planning reconciles these by choosing:
 1. **Which legs are co-located** (live in the same fragment as the
    UNION ALL operator). The choice is a tree decision: a leg with no
-   `Repartition` between it and the UNION ALL operator is co-located.
-2. **What kind of `Repartition`** to insert above each non-co-located
-   leg — `arbitrary`, `gather`, or `hash(K)`. (Broadcast is never an
-   option — it replicates each row to every consumer task, which would
-   multiply UNION ALL counts.)
+   `Exchange` between it and the UNION ALL operator is co-located.
+2. **What kind of `Exchange`** to insert above each non-co-located
+   leg — `arbitrary`, `gather`, or `hash(K)`. Broadcast replicates each row
+   to every consumer task, which would multiply UNION ALL counts, so it is
+   used only in the one case where every consumer task must see every row:
+   see [Legs replicated on every worker](#legs-replicated-on-every-worker).
 
 The parent's desired output distribution is treated as a hint: it is
 honored per-leg only when at least one leg already produces it
-natively; otherwise the parent inserts its own `Repartition` above the
-union. UNION ALL planning does not insert a `Repartition` above the
+natively; otherwise the parent inserts its own `Exchange` above the
+union. UNION ALL planning does not insert a `Exchange` above the
 union itself.
 
 The fragment type of the UNION ALL operator's host fragment is *not* an
@@ -46,7 +47,7 @@ input to planning — it's a *consequence* of the co-location choice.
 Some combinations cannot co-locate — for example, a kSingle leg with
 any parallel leg, or two kFixed legs with different widths. The
 compatibility rules below define which combinations are allowed;
-planning must wrap any incompatible leg in a `Repartition` so the
+planning must wrap any incompatible leg in a `Exchange` so the
 remaining co-located legs share a single fragment type.
 
 ## The fragment-compatibility invariant
@@ -87,7 +88,7 @@ Compatibility rules for co-locating legs in one fragment:
 - **All kSingle legs** → kSingle.
 - **kSingle + any parallel leg** → CANNOT co-locate (correctness
   violation: the single-row leg would be multiplied across the parallel
-  tasks). The kSingle leg must be wrapped in `Repartition(arbitrary)`.
+  tasks). The kSingle leg must be wrapped in an arbitrary `Exchange`.
 - **kFixed N1 + kFixed N2** with N1 ≠ N2 → cannot co-locate (a fragment
   has one numRemotePartitions). One leg must be wrapped. Not produced by the
   optimizer today — every parallel leg ends up at `maxRemotePartitions`;
@@ -116,11 +117,30 @@ A kSource UNION ALL fragment can absolutely produce hash(K) output for a
 downstream GROUP BY — the fragment runs connector-driven, locally merges its
 legs, and shuffles via a hash PartitionedOutput at the end.
 
-In code, a producer fragment's type is derived from its contents at lowering
-time by walking the RelationOp sub-tree down to (but not including) any
-inner Repartition or leaf, merging contributions per the compatibility rules
-above. The Repartition that caps the fragment carries the wire output via
-its `distribution()`; the two are independent.
+In code, `EmitPass` derives a fragment's type from its contents by walking
+the node tree down to, but not across, any inner `Exchange`, merging the
+contributions per the compatibility rules above. An inner `Exchange`
+contributes its consumer side: a partitioned exchange kFixed, a gather
+kSingle, a broadcast or arbitrary exchange nothing. The `Exchange` that caps
+the fragment carries the output distribution; the two are independent.
+
+## Cases outside the leg-type classification
+
+Physical planning (`PlanPhysicalPass::rewriteUnionAll`) handles two cases
+before it classifies legs as single-task or parallel.
+
+### Co-bucketed legs
+
+When every leg is bucketed on columns that map to the same output columns,
+with types that can be co-partitioned, the union's output is bucketed the same
+way. All legs then share one grouped fragment and no leg is shuffled.
+
+### Legs replicated on every worker
+
+A leg whose rows are on every worker, such as a loop over replicated state,
+can union with the other legs only where those are on every worker too. The
+other legs are broadcast, and a loop over a replicated state checks that each
+broadcast fits.
 
 ## Reference examples
 
@@ -160,7 +180,7 @@ For section B, each example is the canonical case where any kFixed leg
 already produces the parent's required key. Three orthogonal variants
 apply on top:
 - **Wrong key:** kFixed leg produces hash(K') ≠ parent's hash(K) — add
-  `Repartition(hash K)` on top of that leg.
+  a hash(K) `Exchange` on top of that leg.
 - **Mixed match:** some kFixed legs match parent's K, others don't —
   apply the per-leg decision independently.
 - **Join instead of GROUP BY:** same plan shape, parent fragment is a
@@ -176,7 +196,7 @@ examples.
 
 1. **If any parallel leg exists, group all kSingle legs into one
    kSingle sub-fragment and wrap that sub-fragment in
-   `Repartition(arbitrary)`.** One arbitrary exchange total, regardless
+   an arbitrary `Exchange`.** One arbitrary exchange total, regardless
    of how many kSingle legs there are. Correctness — prevents row
    multiplication.
 2. **Co-locate all remaining legs** (the wrapped-kSingle sub-union
@@ -391,7 +411,7 @@ scan rows in, so add hash(k) shuffle above. **2 new hash exchanges.**
 
 - **Different parent key (B1-style legs, parent wants hash(k1) instead
   of hash(k))**: existing leg partitioning is useless; each leg gets
-  `Repartition(hash k1)`. Same shape as the corresponding base B
+  a hash(k1) `Exchange`. Same shape as the corresponding base B
   example but with extra shuffles where leg-output partitioning was
   wasted.
 - **Join instead of GROUP BY (B1-style legs, parent is a hash join
@@ -561,7 +581,7 @@ honors. Plans below are correct but include unnecessary shuffles.
 - **ORDER BY / LIMIT / global aggregation above UNION ALL.** These
   planners don't propagate the gather preference to UNION ALL
   planning. UNION ALL falls back to A's rule and wraps kSingle legs in
-  `Repartition(arbitrary)` into the parallel sub-union, instead of
+  an arbitrary `Exchange` into the parallel sub-union, instead of
   C's optimal layout (kSingle legs as local sources in the kSingle
   final fragment). Affects mixed-leg cases C4, C5, C7 — one extra
   arbitrary exchange per kSingle leg.
