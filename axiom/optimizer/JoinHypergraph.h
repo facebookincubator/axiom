@@ -138,6 +138,23 @@ class JoinHypergraph {
   /// relations already in `relations()`. Throws if this invariant is violated.
   void addEdge(JoinEdge edge);
 
+  /// A join as the query writes it: the relations of its left and right
+  /// operands.
+  struct WrittenJoin {
+    RelationSet left;
+    RelationSet right;
+  };
+
+  /// Appends a written join. Joins are added children before parents.
+  void addWrittenJoin(WrittenJoin join) {
+    writtenJoins_.push_back(join);
+  }
+
+  /// The joins as the query writes them, children before parents.
+  const std::vector<WrittenJoin>& writtenJoins() const {
+    return writtenJoins_;
+  }
+
   /// Throws unless `appliedEdges` — the edges a finished plan applies, indexed
   /// into `edges()` — enforce every edge's equalities. A plan that drops one
   /// returns rows the query excludes.
@@ -285,6 +302,7 @@ class JoinHypergraph {
   // Indexed by relation id.
   std::vector<Relation> relations_;
   std::vector<JoinEdge> edges_;
+  std::vector<WrittenJoin> writtenJoins_;
   std::vector<FilterConjunct> filterConjuncts_;
   std::vector<Equality> equalities_;
   std::vector<DefinedColumn> definedColumns_;

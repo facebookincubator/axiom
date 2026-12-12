@@ -81,10 +81,12 @@ class DPhyp {
   std::vector<MemoOpCP> enumerate(const std::vector<RelationSet>& components);
 
   /// Returns a plan for each connected component in `components` without
-  /// costing, for when missing statistics leave `enumerate` without one. Joins
-  /// the first connected pair of subplans in relation order until one remains.
-  /// Leaves are numbered in written order, so the plan keeps that order except
-  /// where an edge requires otherwise, such as to avoid a cross join.
+  /// costing, for when missing statistics leave `enumerate` without one.
+  /// Follows the written join tree: each step joins the operands of the lowest
+  /// written join it can, with the written left operand as the join's left
+  /// input. Where no
+  /// written join is valid, such as one that would be a cross join, joins the
+  /// first connected pair of subplans in relation order.
   /// Plans are single-fragment: the caller distributes each join. Returns an
   /// empty vector when a component cannot be assembled.
   std::vector<MemoOpCP> joinInWrittenOrder(

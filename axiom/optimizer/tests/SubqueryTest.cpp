@@ -3195,9 +3195,9 @@ TEST_P(SubqueryTest, inSubqueryWithCorrelatedNotExists) {
       "WHERE NOT EXISTS (SELECT 1 FROM v WHERE v.y = t.a)";
 
   auto matcher =
-      matchScan("t")
-          .hashJoinInner(matchScan("u"))
+      matchScan("u")
           .hashJoinLeftSemiProject(matchScan("v"), {.nullAware = true})
+          .hashJoinInner(matchScan("t"))
           .hashJoinAnti(matchScan("v"), {.nullAware = false})
           .project()
           .build();
