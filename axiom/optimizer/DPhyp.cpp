@@ -297,6 +297,39 @@ class Enumerator {
     return std::nullopt;
   }
 
+  // The lowest written join whose operands are each covered by one fragment,
+  // when a valid join connects those fragments. The written left operand is
+  // the pair's left, so the join filed first, which uncosted planning keeps,
+  // has it as the left input.
+  std::optional<FragmentPair> writtenJoinablePair(
+      const std::vector<RelationSet>& fragments) {
+    const auto coveringFragment =
+        [&](RelationSet relations) -> std::optional<size_t> {
+      relations.except(graph_.expandedRelationIds());
+      if (relations.empty()) {
+        return std::nullopt;
+      }
+      for (size_t i = 0; i < fragments.size(); ++i) {
+        if (relations.isSubset(fragments[i])) {
+          return i;
+        }
+      }
+      return std::nullopt;
+    };
+    for (const auto& join : graph_.writtenJoins()) {
+      const auto left = coveringFragment(join.left);
+      const auto right = coveringFragment(join.right);
+      if (!left.has_value() || !right.has_value() || *left == *right) {
+        continue;
+      }
+      const auto [pair, plans] = joinFragments(fragments, *left, *right);
+      if (plans != nullptr) {
+        return pair;
+      }
+    }
+    return std::nullopt;
+  }
+
   // The pair of fragments whose join has the smallest output cardinality.
   std::optional<FragmentPair> smallestJoinablePair(
       const std::vector<RelationSet>& fragments) {
@@ -332,8 +365,8 @@ class Enumerator {
   // subplans already in the memo (all memoized subplans are valid), so a
   // partially-filled memo from an overflowed `solveComponent` is fine.
   //
-  // Uncosted, it merges the first connected pair in relation order instead and
-  // needs no cardinality.
+  // Uncosted, it merges the fragments of the lowest written join it can, else
+  // the first connected pair in relation order, and needs no cardinality.
   MemoOpCP greedy(RelationSet component) {
     budget_.disable();
     initLeaves(component);
@@ -353,8 +386,11 @@ class Enumerator {
       }
     });
     while (fragments.size() > 1) {
-      const auto pair = uncosted_ ? firstJoinablePair(fragments)
-                                  : smallestJoinablePair(fragments);
+      auto pair = uncosted_ ? writtenJoinablePair(fragments)
+                            : smallestJoinablePair(fragments);
+      if (uncosted_ && !pair.has_value()) {
+        pair = firstJoinablePair(fragments);
+      }
       if (!pair.has_value()) {
         // An edge may read columns an Unnest has yet to produce, and until it
         // does nothing connects across it. Expand one fragment and retry.

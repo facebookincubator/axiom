@@ -104,17 +104,18 @@ struct SubtreeRelations {
 
 // Returns the leaf relations and all hypergraph relations below `node`,
 // records the normalized operands of every Join reached during the walk in
-// `inputs`, and records in `unnestSubtrees` what each Unnest's input subtree
-// contributes. That set excludes the Unnest's own relation id, so testing a
-// join's relations against it asks whether the join lies below the Unnest.
-// Every Unnest of the cluster gets an entry, an Unnest of a constant an empty
-// one: the cluster holds no part of its input.
+// `inputs` and its written operands in `graph`, and records in `unnestSubtrees`
+// what each Unnest's input subtree contributes. That set excludes the Unnest's
+// own relation id, so testing a join's relations against it asks whether the
+// join lies below the Unnest. Every Unnest of the cluster gets an entry, an
+// Unnest of a constant an empty one: the cluster holds no part of its input.
 SubtreeRelations populateJoinInputs(
     NodeCP node,
     const folly::F14FastMap<NodeCP, int8_t>& leafIds,
     const folly::F14FastMap<UnnestCP, int8_t>& unnestIds,
     folly::F14FastMap<JoinCP, JoinInputs>& inputs,
-    folly::F14FastMap<int8_t, RelationSet>& unnestSubtrees) {
+    folly::F14FastMap<int8_t, RelationSet>& unnestSubtrees,
+    JoinHypergraph& graph) {
   const auto it = leafIds.find(node);
   if (it != leafIds.end()) {
     const RelationSet relation = RelationSet::singleton(it->second);
@@ -130,7 +131,7 @@ SubtreeRelations populateJoinInputs(
         return {};
       }
       return populateJoinInputs(
-          input, leafIds, unnestIds, inputs, unnestSubtrees);
+          input, leafIds, unnestIds, inputs, unnestSubtrees, graph);
     }
     const int8_t unnestId = unnestIdIt->second;
     // The cluster does not contain the input of an Unnest of a constant, so
@@ -140,8 +141,8 @@ SubtreeRelations populateJoinInputs(
       const RelationSet relation = RelationSet::singleton(unnestId);
       return {relation, relation};
     }
-    SubtreeRelations subtree =
-        populateJoinInputs(input, leafIds, unnestIds, inputs, unnestSubtrees);
+    SubtreeRelations subtree = populateJoinInputs(
+        input, leafIds, unnestIds, inputs, unnestSubtrees, graph);
     unnestSubtrees[unnestId] = subtree.allRelations;
     subtree.allRelations.add(unnestId);
     return subtree;
@@ -155,14 +156,16 @@ SubtreeRelations populateJoinInputs(
         leafIds,
         unnestIds,
         inputs,
-        unnestSubtrees);
+        unnestSubtrees,
+        graph);
   }
 
   const auto* join = node->as<Join>();
   const SubtreeRelations left = populateJoinInputs(
-      join->left(), leafIds, unnestIds, inputs, unnestSubtrees);
+      join->left(), leafIds, unnestIds, inputs, unnestSubtrees, graph);
   const SubtreeRelations right = populateJoinInputs(
-      join->right(), leafIds, unnestIds, inputs, unnestSubtrees);
+      join->right(), leafIds, unnestIds, inputs, unnestSubtrees, graph);
+  graph.addWrittenJoin({left.allRelations, right.allRelations});
 
   // Normalize right-form joins to their left form by swapping operands.
   // kRight, kRightSemiFilter and kRightSemiProject each map to the
@@ -1038,7 +1041,7 @@ JoinHypergraph HypergraphBuilder::build(
   folly::F14FastMap<JoinCP, JoinInputs> joinInputs;
   folly::F14FastMap<int8_t, RelationSet> unnestSubtrees;
   populateJoinInputs(
-      cluster.root, leafIds, unnestIds, joinInputs, unnestSubtrees);
+      cluster.root, leafIds, unnestIds, joinInputs, unnestSubtrees, graph);
 
   const KeyColumns keyColumns = defineKeyColumns(cluster);
   ExprFactory exprs{builder};

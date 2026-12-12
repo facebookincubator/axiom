@@ -610,10 +610,10 @@ TEST_P(JoinTest, computedKeyUnderCrossProduct) {
           .build());
 }
 
-// Without statistics, a join graph written with a cross join first is reordered
-// to join connected relations, and those joins compute each key once. Left
-// joins keep their written order and compute each key once too.
-TEST_P(JoinTest, computedKeyWithoutStats) {
+// Without statistics, joins follow the written join tree and compute each key
+// once. A join graph written with a cross join first is reordered to join
+// connected relations. A nested join runs before the join above it.
+TEST_P(JoinTest, joinOrderWithoutStats) {
   testConnector_->addTable("t", ROW({"a"}, BIGINT()));
   testConnector_->addTable("u", ROW({"b"}, BIGINT()));
   testConnector_->addTable("v", ROW({"c", "d"}, BIGINT()));
@@ -644,6 +644,17 @@ TEST_P(JoinTest, computedKeyWithoutStats) {
           .project({"a + 1 as k"})
           .hashJoinLeft(matchScan("u"), {.keys = {{"k = b"}}})
           .hashJoinLeft(matchScan("w"), {.keys = {{"k = e"}}})
+          .singleAggregation({}, {"count(*)"})
+          .build());
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT count(*) FROM t JOIN (u RIGHT JOIN w ON b = e) ON a = e"),
+      matchScan("t")
+          .hashJoinInner(
+              matchScan("u").hashJoinRight(
+                  matchScan("w"), {.keys = {{"b = e"}}}),
+              {.keys = {{"a = e"}}})
           .singleAggregation({}, {"count(*)"})
           .build());
 }
