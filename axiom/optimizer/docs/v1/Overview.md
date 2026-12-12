@@ -465,3 +465,24 @@ When a nested DT is needed, there are two patterns:
 - **`finalizeDt`**: Completes `currentDt_` by setting its output columns, nests it inside an outer DT, and updates `currentDt_` to point to the outer DT. Called from `wrapInDt`, but also called directly in cases like adding an aggregation when one already exists, adding a sort when a limit already exists, or when `processSubqueries` detects that the DT has non-inner joins, aggregation, or unnest tables before adding new subquery joins.
 
 See `ToGraph::makeQueryGraph` in `v1/ToGraph.cpp` for the full implementation.
+
+# Plan Tests and Snapshots
+
+`axiom/optimizer/v1/tests:tpch_plan` asserts the v1 plan shapes. Its
+`DISABLED_makePlans` regenerates the v1 plan snapshots in the `tpch/plans`
+directory, which are for reviewing plan shapes and are not used by the tests.
+Each `.plans` file contains:
+
+- **Query graph** — `DerivedTable::toString()` output showing the parsed query structure with tables, joins, filters, and aggregations
+- **Optimized plan (oneline)** — `RelationOp::toOneline()` output, a compact one-liner showing the join tree structure
+- **Optimized plan** — `RelationOp::toString()` output, the full optimized logical plan with all operators
+- **Executable Velox plan** — `MultiFragmentPlan::toString()` output, the distributed execution plan with Velox operators
+
+To regenerate them, run from the `fbcode` directory:
+
+```bash
+cd fbcode
+buck run axiom/optimizer/v1/tests:tpch_plan -- \
+  --gtest_filter="TpchPlanTest.DISABLED_makePlans" \
+  --gtest_also_run_disabled_tests
+```

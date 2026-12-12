@@ -6,17 +6,15 @@ Queries on large Hive-partitioned tables typically filter on partition keys
 (`ds`, etc.) to access a few partitions out of thousands. The optimizer needs
 accurate cardinality estimates for filtered tables to produce good join plans.
 
-The optimizer estimates `filterSelectivity` via two mechanisms:
+The optimizer estimates the selectivity of a filter from column statistics:
+NDV, min/max and null fraction from the connector's `ColumnStatistics`
+(`conjunctsSelectivity`). That works when the connector provides per-column
+statistics for the whole table, but a filter on partition keys selects a few
+partitions whose statistics can differ widely from the table's.
 
-1. **Column statistics** (`conjunctsSelectivity`) -- uses NDV, min/max, null
-   fraction from the connector's `ColumnStatistics`. Works when the connector
-   provides per-column stats, but not all connectors do.
-2. **Sampling** (`TableLayout::sample()`) -- reads actual data to measure what
-   fraction of rows pass filters. Expensive when data is remote.
-
-For connectors with access to partition-level metadata (e.g., Hive Metastore),
-there is a better option: resolve which partitions match a filter and aggregate
-their stats -- without touching any data.
+A connector with access to partition-level metadata, such as the Hive
+Metastore, can do better: resolve which partitions match the filter and
+aggregate their statistics, without reading any data.
 
 ## Contract: one accept/reject point
 
@@ -42,6 +40,8 @@ struct FilteredTableStats {
   bool isKnownEmpty{false};
   uint64_t numRows{0};
   std::optional<uint64_t> numRawInputRows;
+  std::optional<float> numRawInputBytesPerRow;
+  std::optional<uint64_t> numSplits;
   std::vector<ColumnStatistics> columnStats;
 };
 
@@ -72,11 +72,13 @@ not imply emptiness.
   connector may use it or estimate with its own logic.
 
 **Return value:**
-- `std::nullopt` -- connector does not support stats estimation; optimizer
-  falls back to column-stats-based estimation and optional sampling.
+- `std::nullopt` -- connector does not support stats estimation (see
+  [Without connector statistics](#without-connector-statistics)).
 - `FilteredTableStats` -- `numRows` is the estimated row count after applying
-  the filters the connector accepted into the handle. `columnStats` maps 1:1 to
-  `columns` (or is empty).
+  the filters the connector accepted into the handle. `numRawInputRows` is the
+  count the scan reads to produce them, after metadata pruning;
+  `numRawInputBytesPerRow` and `numSplits` size the scan. `columnStats` maps
+  1:1 to `columns` (or is empty). `ConnectorMetadata.h` documents each field.
 
 ## `FilterSelectivityEstimator`
 
@@ -102,75 +104,56 @@ another thread, e.g. its executor.
 
 ## Optimizer Integration
 
-### Three-Pass `initializePlans`
+### Filters reach the connector before estimation
 
-`DerivedTable::initializePlans()` uses three passes over the DT tree to
-separate filter pushdown from stats estimation, enabling batch async requests.
+`PushdownAndPrunePass` offers each scan's conjuncts to the connector as they
+reach it (`TableAccessHandle::buildScan`). The connector's table handle holds
+the conjuncts it accepted; the ones it rejected become a `Filter` above the
+scan, which the optimizer estimates like any other filter. The scan's
+`TableAccessHandle` keeps the table handle, the accepted conjuncts as
+`acceptedFilters`, and a column handle per column it reads.
 
-```
-initializePlans():
-  // Pass 1 (top-down): push filters down the entire DT tree.
-  distributeAllConjuncts()
+### `EstimateLeafStatsPass`
 
-  // Pass 2 (batch): estimate stats for all base tables concurrently.
-  estimateAllBaseTableSelectivity()
+The `ESTIMATE_LEAF_STATS` pass runs after filter pushdown and before physical
+planning, when the `useFilteredTableStats` optimizer option is set (the
+default). It calls `co_estimateStats` for every scan in the plan with the
+scan's table handle, all concurrently through `folly::coro::collectAllRange`,
+and passes one shared `StatsFilterSelectivityEstimator`.
 
-  // Pass 3 (bottom-up): finalize joins and build plans.
-  finalizeJoinsAndMakePlans()
-```
+For each scan whose connector returns statistics, it records on the scan's
+base table:
 
-**Pass 2** (`Optimization::estimateAllBaseTableSelectivity`) collects all base
-tables, prepares table handles via `ToVelox::filterUpdated`, constructs one
-`StatsFilterSelectivityEstimator`, and launches all `co_estimateStats`
-coroutines concurrently via `folly::coro::collectAllRange`, passing the
-estimator. Gated by the `useFilteredTableStats` optimizer option
-(default: true).
+- `numRows` as the post-filter row count, at least 1;
+- `numRawInputRows`, `numRawInputBytesPerRow` and `numSplits`, with the row and
+  split counts scaled by a `TABLESAMPLE SYSTEM` rate;
+- the column statistics, as each column's NDV, min, max and null fraction.
 
-### Applying Connector Stats
+When `isKnownEmpty` is set, it removes the scan and propagates the empty result
+upward, replacing the subtree with an empty `Values` where the empty result
+can propagate no farther.
 
-`Optimization::applyFilteredStats` processes the connector response:
+Physical planning reads these through `EstimateProvider`.
 
-1. If `stats` is `std::nullopt`, falls back to `History::estimateLeafSelectivity`
-   (column-stats-based estimation + optional sampling).
-2. If column stats are present, applies them positionally to the base table's
-   columns (NDV, min, max, null fraction).
-3. Post-applies selectivity for the filters `createTableHandle` rejected, held
-   as `ExprCP` in `LeafTableData::rejectedExprs`: when empty (the common Hive
-   case, where the connector accepts everything), `filteredCardinality =
-   numRows`; otherwise `conjunctsSelectivity` estimates the rejected subset and
-   `filteredCardinality = numRows * selectivity`, plus the rejected filters'
-   column constraints.
+### Without connector statistics
 
-The v2 path differs in step 3. `PushdownAndPrunePass` negotiates with the
-connector as the conjuncts reach the scan and turns the rejected ones into a
-`Filter` above it, so there is nothing to post-apply: `filteredCardinality =
-numRows` always, and the rejected conjuncts are estimated at that `Filter` like
-any other. The conjuncts the connector accepted are inside its table handle and
-are not visible to the optimizer.
+When the connector returns `std::nullopt`, or the pass does not run, the scan's
+estimate depends on what the connector accepted:
 
-### `ToVelox::LeafTableData` (v1) / `ScanHandle` (v2)
-
-v1's per-leaf-table data stores:
-- `handle` -- table handle with filters pushed into the connector.
-- `extraFilters` -- filters rejected by `createTableHandle`, evaluated
-  post-scan (execution).
-- `rejectedExprs` -- the same `createTableHandle`-rejected filters as `ExprCP`,
-  for the optimizer to post-apply selectivity. Built by mapping each rejected
-  index back to the aligned `ExprCP` conjunct.
-
-v2's `ScanHandle` stores only `tableHandle` and a per-column `columnHandles`
-map. It has no rejected-filter fields: `ScanHandle::build` hands the rejected
-conjuncts back to the pushdown pass, which puts them in the plan.
+- It accepted filters: the rows they keep are unknown, so the scan's
+  cardinality is unknown.
+- It accepted none: the scan's cardinality is the table's row count.
+- The table has no row count: the cardinality is unknown.
 
 ## Hive-family Implementation
 
-`LocalHiveTableLayout::co_estimateStats` (and `PrismTableLayout`, which also
-extends `HiveTableLayout`) reads the accepted filters from the `HiveTableHandle`
-and estimates in two parts:
+`LocalHiveTableLayout::co_estimateStats` reads the accepted filters from the
+`HiveTableHandle` and estimates in two parts:
 
 1. **Partition-key subfield filters** drive the base estimate. LocalHive matches
-   them against per-partition metadata (row counts and column stats); Prism
-   fetches matching-partition stats from the Metastore.
+   them against per-partition metadata (row counts and column stats); a
+   connector backed by a metastore fetches the matching partitions' statistics
+   from it.
 2. **The remaining accepted filters** -- non-partition single-column
    `common::Filter`s and the `TypedExpr` remaining filter -- are folded into the
    base estimate by the shared `HiveTableLayout::foldNonPartitionFilterStats`,
@@ -181,9 +164,8 @@ and estimates in two parts:
 `connector::applyFilterEstimates` is connector-agnostic (it takes column-name
 -keyed filters, an optional remaining `TypedExpr`, and the table's `Column`s,
 whose authoritative types let the estimator interpret bounds and filter values
-as the right type), so a non-Hive connector such as Impulse -- which has no
-partitions and reads its filters from an `ImpulseTableHandle` -- reuses the same
-fold.
+as the right type), so a connector without partitions, which reads its filters from its own table
+handle, reuses the same fold.
 
 ## Testing
 
@@ -197,6 +179,3 @@ fold.
   `partitionAndDataFilter`), exact-empty plan rewrites, and timing metrics.
 - **`partitionFold.sql`** (`axiom/optimizer/tests/sql/partitionFold.sql`):
   end-to-end result checks for exact-empty partition filters.
-- **Prism partition-stat tests**
-  (`fb_axiom/connectors/prism/tests/`): exact-empty results from unsatisfiable
-  filters and partition listings with no matches.

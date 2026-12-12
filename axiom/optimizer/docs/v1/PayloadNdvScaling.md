@@ -1,5 +1,7 @@
 # Payload NDV Scaling: Coupon Collector vs Linear
 
+> **Legacy.** This document describes the v1 optimizer, which scales payload NDVs with this formula. The current optimizer caps each column's NDV at a node's row count instead; see [CardinalityEstimation.md](../CardinalityEstimation.md).
+
 This document explains why the coupon collector formula is preferred over
 linear scaling for estimating the number of distinct values (NDV) surviving
 a row-level filter. The same formula applies wherever a subset of rows is
@@ -160,9 +162,6 @@ For join payloads, `s` is the selectivity for the relevant side:
 | Left Semi Filter | sampledNdv(c, leftSelectivity) | — |
 | Anti | sampledNdv(c, antiSelectivity) | — |
 
-See [JoinEstimation.md](JoinEstimation.md) for the complete set of
-formulas across all join types.
-
 ## Application: Partial Aggregations
 
 A partial aggregation processes a fraction of the input rows (e.g., one
@@ -183,12 +182,3 @@ aggregation.
 The same formula applies when estimating the output cardinality of a
 partial aggregation that receives a fraction of the rows after a filter
 or join.
-
-## Related Documentation
-
-- [JoinEstimation.md](JoinEstimation.md) — full derivations of join
-  cardinality and constraint propagation using `sampledNdv`
-- [JoinEstimationQuickRef.md](JoinEstimationQuickRef.md) — compact
-  cheat-sheet of all join cardinality and constraint formulas
-- [CardinalityEstimation.md](CardinalityEstimation.md) — cardinality
-  estimation for all operators (not just joins)

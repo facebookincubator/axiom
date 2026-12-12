@@ -6,10 +6,7 @@ This document describes how Axiom's optimizer plans distributed execution: how p
 
 The optimizer's role is to decide where exchanges go, what partitioning each exchange uses, and how many tasks each fragment should run with. The runtime takes the resulting `MultiFragmentPlan` and: creates tasks, enumerates and distributes splits to them, and wires producer/consumer exchanges between them.
 
-**Implementation status.** Sections 1 and 2 describe the fragment and exchange model that is in place today, with two exceptions called out where they appear:
-
-- **`kCoordinator` fragments and SystemConnector isolation** are not yet implemented. Section 1 (UNION ALL with single-task inputs) and Section 2 (`StageType::kCoordinator`) describe the intended behavior.
-- **Grouped execution** (Section 3) is partially implemented. The shuffle-avoidance path is in place: the `PartitionType` API, the grouped scan records of `FragmentScans`, split-level `remotePartition` tagging, and `scaleDown` to a `kFixed` fragment whose tasks are routed by `remotePartition`. The full per-group-processing path — `GroupedSplitSource` (complete groups in order) and the `groupedExecution` flag that clears hash tables between groups — is not yet implemented.
+**Implementation status.** Sections 1 and 2 describe the fragment and exchange model in place. **Grouped execution** (Section 3) is partially implemented. The shuffle-avoidance path is in place: the `PartitionType` API, the grouped scan records of `FragmentScans`, split-level `remotePartition` tagging, and `scaleDown` to a `kFixed` fragment whose tasks are routed by `remotePartition`. The full per-group-processing path — `GroupedSplitSource` (complete groups in order) and the `groupedExecution` flag that clears hash tables between groups — is not yet implemented.
 
 ### 1. Fragment Structure and Scheduling Constraints
 
@@ -60,12 +57,10 @@ Exchanges are needed for:
    stays wherever it is (no shuffle), and each task gets a full copy of
    the build side.
 
-   > **Note.** The current optimizer chooses broadcast *structurally*, not by
-   > cost: a build is broadcast whenever it is eligible — its estimated size
-   > (rows × row width) is at most `broadcast_size_limit` (default 100MB) — and
-   > hash-partitioned otherwise. The broadcast cost (replication × number of
-   > workers) therefore feeds join-order ranking, not the broadcast-vs-partition
-   > choice itself. Making that choice cost-based is future work.
+   > **Note.** A build is a broadcast candidate when its estimated size
+   > (rows × row width) is at most `broadcast_size_limit` (default 100MB).
+   > Join planning then costs the broadcast and the hash-partitioned join, with
+   > the broadcast's replication across workers, and keeps the cheaper.
 
 4. **Combining independently computed inputs (UNION ALL)** — each UNION
    ALL input may involve its own joins, aggregations, or other operations
@@ -186,9 +181,9 @@ Some UNION ALL inputs require exactly 1 task:
 
 When all UNION ALL inputs are single-task, no isolation is needed — the union fragment simply runs as 1 task.
 
-When a UNION ALL mixes single-task inputs with parallel inputs (scans, exchanges), the single-task inputs must be moved into a separate upstream fragment behind an exchange. Otherwise the single-task constraint would pin the entire union fragment to 1 task, defeating the parallelism of the other inputs. Multiple single-task inputs can share that upstream fragment since they are mutually compatible. The exchange type matches what the union's consumer needs — hash-partitioned if a downstream operator requires it (e.g., GROUP BY on the union output), arbitrary otherwise.
+When a UNION ALL mixes single-task inputs with parallel inputs (scans, exchanges), the single-task inputs must be moved into a separate upstream fragment behind an exchange. Otherwise the single-task constraint would pin the entire union fragment to 1 task, defeating the parallelism of the other inputs. Multiple single-task inputs can share that upstream fragment since they are mutually compatible. The exchange is arbitrary: the union only concatenates, and a downstream operator that needs a partitioning, such as a GROUP BY on the union's output, establishes it on the union's output.
 
-For the full UNION ALL fragment-placement rules — co-location decisions, per-leg `Repartition` choices, and how the parent's desired distribution is reconciled with leg distributions — see [UnionAllPlanning.md](UnionAllPlanning.md).
+For the full UNION ALL fragment-placement rules — co-location decisions, per-leg `Exchange` choices, and how the parent's desired distribution is reconciled with leg distributions — see [UnionAllPlanning.md](UnionAllPlanning.md).
 
 ### 2. Runtime Contract: Task Creation and Data Wiring
 
@@ -245,9 +240,10 @@ The runtime determines task count based on `StageType`:
   but is not bound by it — it may adjust based on actual split count
   and available workers.
 
-> **Future work: cardinality-based width selection.** Today the
-> optimizer typically sets `numRemotePartitions = maxRemotePartitions` for
-> kFixed fragments and leaves kSource numRemotePartitions unset. This wastes
+> **Future work: cardinality-based width selection.** The optimizer sets a
+> kFixed fragment's `numRemotePartitions` to the number of workers, capped by
+> the `hash_partition_count` option when set, and leaves a kSource fragment's
+> unset. This wastes
 > resources on small queries — a global aggregation over a few thousand rows
 > should not fan out to 100 workers. The optimizer should use cardinality
 > estimates to pick a smaller `numRemotePartitions` when the data is small
@@ -371,9 +367,9 @@ scans of the stage. The `MultiFragmentPlan` constructor checks that:
 - The grouped scans of a stage share `numPartitions()`, which is the stage's
   `numRemotePartitions`.
 
-For fragments without scans (kSingle, kCoordinator), there are no
-connector splits. Data arrives through exchanges or is embedded in the
-plan (e.g., Values). kFixed fragments typically have no scans, but may have them in grouped execution (see Section 3) or when a scan leg is co-located in a kFixed UNION ALL fragment (see [UnionAllPlanning.md](UnionAllPlanning.md)).
+A kSingle fragment has no scans: its data arrives through exchanges or is
+embedded in the plan (e.g., Values). A kCoordinator fragment runs the scans of
+coordinator-only connectors, such as SystemConnector. kFixed fragments typically have no scans, but may have them in grouped execution (see Section 3) or when a scan leg is co-located in a kFixed UNION ALL fragment (see [UnionAllPlanning.md](UnionAllPlanning.md)).
 
 In single-node mode (`maxRemotePartitions == 1`), the entire plan runs in a
 single kSingle fragment with no exchanges.

@@ -35,8 +35,9 @@ class EstimateLeafStatsPass {
   /// join-order planning then reads these via `EstimateProvider`. Runs after
   /// filter pushdown and before join-order planning. The caller gates this on
   /// the `useFilteredTableStats` option; when it does not run, or a connector
-  /// returns no stats for a table, that table's `filteredCardinality` stays 0
-  /// and `EstimateProvider` falls back to constraint-based selectivity.
+  /// returns no stats for a table, that table's `filteredCardinality` stays 0.
+  /// `EstimateProvider` then estimates the scan as the table's row count, or as
+  /// unknown when the connector accepted filters.
   /// When connector metadata proves that a scan is empty, propagates that fact
   /// upward and materializes Values where the fact cannot propagate farther or
   /// at the root. 'session' supplies connector sessions.

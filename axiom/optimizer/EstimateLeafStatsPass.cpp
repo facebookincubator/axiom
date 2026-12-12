@@ -79,8 +79,8 @@ std::optional<uint64_t> sampled(
 
 // Applies one base table's connector stats result. Sets filteredCardinality to
 // the connector's post-filter row count. A nullopt result (the connector does
-// not support stats) leaves filteredCardinality at 0 so downstream estimation
-// falls back to constraint-based selectivity.
+// not support stats) leaves filteredCardinality at 0 (see
+// EstimateProvider::compute).
 bool applyFilteredStats(
     const Scan& scan,
     const std::vector<ColumnCP>& statColumns,
