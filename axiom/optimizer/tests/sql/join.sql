@@ -286,6 +286,34 @@ FROM t_no_stats x
 LEFT JOIN t_no_stats y ON x.a + 1 = y.a
 LEFT JOIN t_no_stats z ON x.a + 1 = z.a
 ----
+-- A join nested under an inner join over tables without statistics, where the
+-- outer table's key equals the keys of both nested operands.
+SELECT count(*), sum(x.b), sum(p.b)
+FROM t_no_stats x
+JOIN (
+  SELECT y.a, z.b
+  FROM t_no_stats y
+  JOIN t_no_stats z ON y.a = z.a
+) p ON x.a = p.a
+----
+-- A right join nested under an inner join over tables without statistics.
+SELECT count(*), sum(x.b), count(p.ya)
+FROM t_no_stats x
+JOIN (
+  SELECT y.a AS ya, z.a
+  FROM t_no_stats y
+  RIGHT JOIN t_no_stats z ON y.a = z.a
+) p ON x.a = p.a
+----
+-- An inner join nested under a right join over tables without statistics.
+SELECT count(*), sum(x.b), sum(p.b)
+FROM t_no_stats x
+RIGHT JOIN (
+  SELECT y.a, z.b
+  FROM t_no_stats y
+  JOIN t_no_stats z ON y.a = z.a
+) p ON x.a = p.a
+----
 -- A computed key over an unnested value, equated with a computed key of the
 -- relation joined below the expansion, and joined on again above it.
 SELECT count(*), sum(v.v), sum(u.b)

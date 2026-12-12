@@ -612,7 +612,8 @@ TEST_P(JoinTest, computedKeyUnderCrossProduct) {
 
 // Without statistics, joins follow the written join tree and compute each key
 // once. A join graph written with a cross join first is reordered to join
-// connected relations. A nested join runs before the join above it.
+// connected relations. A nested join runs before the join above it, also when
+// the outer relation shares a key with both of the nested join's operands.
 TEST_P(JoinTest, joinOrderWithoutStats) {
   testConnector_->addTable("t", ROW({"a"}, BIGINT()));
   testConnector_->addTable("u", ROW({"b"}, BIGINT()));
@@ -655,6 +656,28 @@ TEST_P(JoinTest, joinOrderWithoutStats) {
               matchScan("u").hashJoinRight(
                   matchScan("w"), {.keys = {{"b = e"}}}),
               {.keys = {{"a = e"}}})
+          .singleAggregation({}, {"count(*)"})
+          .build());
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT count(*) FROM t JOIN (u JOIN w ON b = e) ON a = e"),
+      matchScan("t")
+          .hashJoinInner(
+              matchScan("u").hashJoinInner(
+                  matchScan("w"), {.keys = {{"b = e"}}}),
+              {.keys = {{"a = b"}}})
+          .singleAggregation({}, {"count(*)"})
+          .build());
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(
+          "SELECT count(*) FROM t RIGHT JOIN (u JOIN w ON b = e) ON a = e"),
+      matchScan("t")
+          .hashJoinRight(
+              matchScan("u").hashJoinInner(
+                  matchScan("w"), {.keys = {{"b = e"}}}),
+              {.keys = {{"a = b"}}})
           .singleAggregation({}, {"count(*)"})
           .build());
 }
