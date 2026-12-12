@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <functional>
 #include <optional>
 
 #include <folly/coro/AsyncScope.h>
@@ -27,6 +28,7 @@
 #include "velox/common/base/SpillConfig.h"
 #include "velox/connectors/Connector.h"
 #include "velox/exec/Cursor.h"
+#include "velox/exec/fixedpoint/FixedPointVerdicts.h"
 
 namespace folly {
 class CPUThreadPoolExecutor;
@@ -211,7 +213,15 @@ class LocalRunner : public Runner,
   velox::RowVectorPtr makeWriteResult(std::optional<int64_t> rows);
 
   // Creates coordinator hooks when any fragment contains a fixed point.
-  const velox::exec::FixedPointOptions* prepareFixedPointOptions();
+  // True when a fragment holds a FixedPointNode.
+  // Returns the fixed-point hooks for the 'numWorkers' tasks of one stage,
+  // which run 'plan' and whose worker d has the task id 'workerTaskId(d)', or
+  // null when 'plan' holds no fixed point. The runner keeps them for its
+  // lifetime.
+  const velox::exec::FixedPointOptions* makeFixedPointOptions(
+      int32_t numWorkers,
+      std::function<std::string(int32_t worker)> workerTaskId,
+      const velox::core::PlanNodePtr& plan);
 
   // Returns the tasks' onObserved callback, which keeps copies of the partial
   // rows in observedPartials_.
@@ -244,8 +254,13 @@ class LocalRunner : public Runner,
   // Runs a fixed point's orchestration separately from the executor used by
   // its iteration tasks. Created only for a plan containing a fixed point.
   std::unique_ptr<folly::CPUThreadPoolExecutor> fixedPointExecutor_;
-  // Keeps the tasks' fixed-point hooks valid for the runner's lifetime.
-  std::unique_ptr<velox::exec::FixedPointOptions> fixedPointOptions_;
+  // Carries each loop's verdict from worker 0 to its peers.
+  const std::shared_ptr<velox::exec::FixedPointVerdicts> fixedPointVerdicts_{
+      std::make_shared<velox::exec::FixedPointVerdicts>()};
+  // Keeps the tasks' fixed-point hooks, one per stage, valid for the runner's
+  // lifetime.
+  std::vector<std::unique_ptr<velox::exec::FixedPointOptions>>
+      fixedPointOptions_;
   velox::exec::CursorParameters params_;
   std::shared_ptr<velox::memory::MemoryPool> splitExpressionPool_;
   std::unique_ptr<velox::core::ExpressionEvaluator> splitExpressionEvaluator_;
