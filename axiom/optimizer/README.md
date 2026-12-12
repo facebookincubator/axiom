@@ -25,6 +25,7 @@ Passes and IR:
   - [Repeated patterns](docs/GraphTable-repetition.md) - Planned as loops
 - [Maps and Arrays as Tables](docs/MapsAndArraysAsTables.md) - Map and array functions as relational operators; map key pruning
 - [Grouping Sets](docs/GroupingSets.md) - Grouping sets, GroupId, and GROUPING()
+- [Function Properties](docs/FunctionRegistry.md) - What the optimizer reads about a dialect's functions, and how to declare it
 
 Estimation:
 - [needs v2 update] [Cardinality Estimation](docs/CardinalityEstimation.md) - How output cardinality is estimated for each operator
