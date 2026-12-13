@@ -34,9 +34,8 @@
 #include "velox/exec/ExchangeWiring.h"
 #include "velox/exec/PlanNodeStats.h"
 #include "velox/exec/fixedpoint/FixedPointOptions.h"
-#include "velox/exec/fixedpoint/FixedPointSplit.h"
 #include "velox/exec/fixedpoint/FixedPointVerdicts.h"
-#include "velox/exec/tests/utils/LocalExchangeSource.h"
+#include "velox/exec/tests/utils/LocalFixedPoint.h"
 #include "velox/expression/Expr.h"
 
 namespace facebook::axiom::runner {
@@ -485,25 +484,6 @@ velox::RowVectorPtr LocalRunner::makeWriteResult(std::optional<int64_t> rows) {
       std::vector<velox::VectorPtr>{std::move(child)});
 }
 
-namespace {
-
-// Returns the in-process task id of 'producer'.
-std::string producerTaskId(
-    const velox::exec::FixedPointOptions::ProducerAddress& producer) {
-  std::string nesting;
-  for (const auto& step : producer.loop.nesting) {
-    nesting += fmt::format("/{}.{}", step.planNodeId, step.iteration);
-  }
-  return fmt::format(
-      "{}{}.it{}.{}",
-      producer.loop.worker,
-      nesting,
-      producer.iteration,
-      producer.planNodeId);
-}
-
-} // namespace
-
 velox::exec::Task::ObservedCallback LocalRunner::observedCallback() {
   if (plan_->observations().empty()) {
     return nullptr;
@@ -570,56 +550,50 @@ Runner::ObservedValues LocalRunner::observedValues() const {
   return result;
 }
 
-const velox::exec::FixedPointOptions* LocalRunner::prepareFixedPointOptions() {
-  if (std::none_of(
-          fragments_.begin(), fragments_.end(), [](const auto& fragment) {
-            return velox::core::PlanNode::findFirstNode<
-                       velox::core::FixedPointNode>(fragment.plan.get()) !=
-                nullptr;
-          })) {
+const velox::exec::FixedPointOptions* LocalRunner::makeFixedPointOptions(
+    int32_t numWorkers,
+    std::function<std::string(int32_t worker)> workerTaskId,
+    const velox::core::PlanNodePtr& plan) {
+  if (velox::core::PlanNode::findFirstNode<velox::core::FixedPointNode>(
+          plan.get()) == nullptr) {
     return nullptr;
   }
 
-  fixedPointOptions_ = std::make_unique<velox::exec::FixedPointOptions>();
+  // Producers and their splits in the in-process scheme the cursor's and the
+  // stages' tasks read.
+  auto options = std::make_unique<velox::exec::FixedPointOptions>(
+      velox::exec::test::LocalFixedPoint::options(
+          velox::exec::test::LocalFixedPoint::loopWorkers(numWorkers, plan),
+          workerTaskId));
   if (!params_.serialExecution) {
-    fixedPointOptions_->iterationMaxDrivers =
-        plan_->options().maxLocalPartitions;
-    fixedPointExecutor_ =
-        std::make_unique<folly::CPUThreadPoolExecutor>(/*numThreads=*/1);
-    fixedPointOptions_->orchestrationExecutor = fixedPointExecutor_.get();
+    options->iterationMaxDrivers = plan_->options().maxLocalPartitions;
+    if (fixedPointExecutor_ == nullptr) {
+      fixedPointExecutor_ =
+          std::make_unique<folly::CPUThreadPoolExecutor>(/*numThreads=*/1);
+    }
+    options->orchestrationExecutor = fixedPointExecutor_.get();
 
-    auto verdicts = std::make_shared<velox::exec::FixedPointVerdicts>();
-    fixedPointOptions_->publishVerdict =
-        [verdicts](
+    options->publishVerdict =
+        [verdicts = fixedPointVerdicts_, workerTaskId](
             const velox::exec::FixedPointOptions::LoopAddress& workerZero,
             int32_t iteration,
             bool converged) {
-          verdicts->publish(workerZero, iteration, converged);
+          verdicts->publish(
+              workerTaskId(workerZero.worker),
+              workerZero.nesting,
+              iteration,
+              converged);
         };
-    fixedPointOptions_->awaitVerdict =
-        [verdicts](
+    options->awaitVerdict =
+        [verdicts = fixedPointVerdicts_, workerTaskId](
             const velox::exec::FixedPointOptions::LoopAddress& workerZero,
             int32_t iteration,
             folly::CancellationToken /*cancel*/) {
-          return verdicts->get(workerZero, iteration);
+          return verdicts->get(
+              workerTaskId(workerZero.worker), workerZero.nesting, iteration);
         };
   }
-  fixedPointOptions_->producerTaskId = producerTaskId;
-  fixedPointOptions_->producerSplits =
-      [](const velox::exec::FixedPointOptions::ProducerAddress& producer,
-         const velox::core::PartitionedOutputNode& /*output*/,
-         int32_t /*consumer*/,
-         const folly::CancellationToken& /*cancel*/) {
-        return folly::makeSemiFuture(
-            velox::exec::FixedPointOptions::ProducerSplits{remoteSplit(
-                velox::exec::test::LocalExchangeSource::subTaskLocation(
-                    producerTaskId(producer), producer.loop.worker))});
-      };
-  fixedPointOptions_->subTaskId = [](const std::string& workerTaskId,
-                                     int64_t counter) {
-    return fmt::format("{}.sub{}", workerTaskId, counter);
-  };
-  return fixedPointOptions_.get();
+  return fixedPointOptions_.emplace_back(std::move(options)).get();
 }
 
 void LocalRunner::start() {
@@ -641,7 +615,14 @@ void LocalRunner::start() {
   params_.planNode = fragments_.back().plan;
   params_.serialExecution = !params_.queryCtx->isExecutorSupplied();
 
-  params_.fixedPointOptions = prepareFixedPointOptions();
+  // The root runs as one task, which the cursor names.
+  params_.fixedPointOptions = makeFixedPointOptions(
+      /*numWorkers=*/1,
+      [this](int32_t worker) {
+        return fmt::format(
+            "local://{}/root.{}", params_.queryCtx->queryId(), worker);
+      },
+      params_.planNode);
   params_.onObserved = observedCallback();
   auto cursor = velox::exec::TaskCursor::create(params_);
   makeStages(cursor->task());
@@ -822,33 +803,7 @@ folly::coro::Task<void> LocalRunner::co_cleanupImpl() {
   closed_ = true;
 }
 
-namespace {
-// The tasks of a partitioned loop's stage are its workers, each reading the
-// others' shuffles every iteration: names them, by their task ids, with a
-// FixedPointSplit on each task's FixedPointNode.
-void addFixedPointSplits(
-    const velox::core::PlanNode& plan,
-    const std::vector<std::shared_ptr<velox::exec::Task>>& stage) {
-  const auto* fixedPoint =
-      velox::core::PlanNode::findFirstNode<velox::core::FixedPointNode>(&plan);
-  if (fixedPoint == nullptr || !fixedPoint->readsPeers()) {
-    return;
-  }
-  std::vector<std::string> workers;
-  workers.reserve(stage.size());
-  for (const auto& task : stage) {
-    workers.push_back(task->taskId());
-  }
-  for (const auto& task : stage) {
-    task->addSplit(
-        fixedPoint->id(),
-        velox::exec::Split(
-            std::make_shared<velox::exec::FixedPointSplit>(workers)));
-    task->noMoreSplits(fixedPoint->id());
-  }
-}
-
-} // namespace
+namespace {} // namespace
 
 void LocalRunner::makeStages(
     const std::shared_ptr<velox::exec::Task>& lastStageTask) {
@@ -895,12 +850,14 @@ void LocalRunner::makeStages(
 
     const auto numTasks =
         fragment.numTasks(plan_->options().maxRemotePartitions);
+    auto stageTaskId = [queryId = params_.queryCtx->queryId(),
+                        fragmentId = fragment.id](int32_t i) {
+      return fmt::format("local://{}/fragment{}.{}", queryId, fragmentId, i);
+    };
+    const auto* fixedPointOptions =
+        makeFixedPointOptions(numTasks, stageTaskId, fragment.plan);
     for (auto i = 0; i < numTasks; ++i) {
-      auto taskId = fmt::format(
-          "local://{}/fragment{}.{}",
-          params_.queryCtx->queryId(),
-          fragment.id,
-          i);
+      auto taskId = stageTaskId(i);
       // Each task in the stage gets a distinct taskUniqueId so AssignUniqueId
       // operators across tasks produce non-overlapping ids.
       velox::core::PlanFragment taskFragment{fragment.plan};
@@ -916,7 +873,7 @@ void LocalRunner::makeStages(
           makeSpillDiskOptions(baseSpillDirectory_, taskId),
           onError,
           observedCallback(),
-          fixedPointOptions_.get());
+          fixedPointOptions);
       {
         std::lock_guard<std::mutex> lock(mutex_);
         stages_.back().push_back(task);
@@ -976,8 +933,6 @@ void LocalRunner::makeStages(
                   stages_[stageMap.at(producerStageId)][producer]->taskId()));
             });
       }
-
-      addFixedPointSplits(*fragment.plan, stage);
     }
   } catch (const std::exception&) {
     onError(std::current_exception());
