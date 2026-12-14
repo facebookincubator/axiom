@@ -219,7 +219,8 @@ void LocalTableBuilder::build(const std::string& tablePath) {
   for (auto& info : files) {
     auto dataIoStats = std::make_shared<velox::io::IoStatistics>();
     auto metadataIoStats = std::make_shared<velox::io::IoStatistics>();
-    velox::dwio::common::ReaderOptions readerOptions{pool_};
+    velox::dwio::common::ReaderOptions readerOptions{
+        pool_, /*scanSpec=*/nullptr};
     readerOptions.setDataIoStats(dataIoStats);
     readerOptions.setMetadataIoStats(metadataIoStats);
     readerOptions.setFileFormat(fileFormat_);
