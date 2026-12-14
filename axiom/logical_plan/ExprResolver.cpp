@@ -319,7 +319,8 @@ ExprPtr resolveDereference(const std::vector<ExprPtr>& resolvedInputs) {
   const auto& fieldExpr = resolvedInputs.at(1);
   VELOX_USER_CHECK(
       fieldExpr->isConstant(),
-      "ROW subscript index must be an integer constant");
+      "ROW subscript index must be an integer constant: {}",
+      fieldExpr->toString());
 
   const auto index = toIntegerValue(*fieldExpr->as<ConstantExpr>());
   VELOX_USER_CHECK_GE(index, 1, "Subscript index must be 1-based");
@@ -1247,9 +1248,9 @@ ExprPtr ExprResolver::resolveScalarTypes(
 
     VELOX_USER_CHECK(
         input->type()->isRow(),
-        "Cannot access a field of a non-ROW type: {}. Field: {}",
-        input->type()->toString(),
-        name);
+        "Cannot access a field of a non-ROW type: '{}' {}",
+        name,
+        input->type()->toString());
 
     const auto& inputRowType = input->type()->asRow();
 

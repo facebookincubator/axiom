@@ -507,7 +507,9 @@ TEST_F(PlanBuilderTest, qualifiedNameAfterAggregate) {
 
   // 'as day' renames the column, so 'e.ds' no longer names it.
   builder.project({"e.ds as day"});
-  VELOX_ASSERT_THROW(builder.project({"e.ds"}), "Cannot resolve column");
+  VELOX_ASSERT_THROW(
+      builder.project({"e.ds"}),
+      "Cannot resolve column: e. Input columns: day");
 }
 
 TEST_F(PlanBuilderTest, duplicateAliasThrows) {
@@ -682,6 +684,23 @@ TEST_F(PlanBuilderTest, setOperationTypeCoercion) {
             .build(),
         "Set operation inputs have incompatible column types: c0 (column 1): INTEGER, BIGINT");
   }
+
+  // Inputs with different numbers of columns fail, with and without
+  // coercions.
+  for (bool coerce : {true, false}) {
+    PlanBuilder::Context context;
+    context.coercer = coerce ? &velox::TypeCoercer::defaults() : nullptr;
+    VELOX_ASSERT_THROW(
+        PlanBuilder(context)
+            .setOperation(
+                SetOperation::kUnionAll,
+                {
+                    makeEmptyValues(context, {INTEGER(), INTEGER()}),
+                    makeEmptyValues(context, {INTEGER()}),
+                })
+            .build(),
+        "Set operation inputs have different numbers of columns: 2, 1");
+  }
 }
 
 // A vector search rejects a join type other than inner and left, a condition
@@ -696,8 +715,10 @@ TEST_F(PlanBuilderTest, vectorSearchErrors) {
       .scoreName = "score"};
   auto searchWith = [](const PlanBuilder::VectorSearch& search,
                        const std::string& condition = "c = d",
-                       JoinType joinType = JoinType::kInner) {
+                       JoinType joinType = JoinType::kInner,
+                       bool columnsById = false) {
     PlanBuilder::Context context;
+    context.columnsById = columnsById;
     PlanBuilder(context)
         .emptyValues(
             ROW({{"a", BIGINT()}, {"b", ARRAY(REAL())}, {"c", VARCHAR()}}))
@@ -717,7 +738,8 @@ TEST_F(PlanBuilderTest, vectorSearchErrors) {
       searchWith(valid, "a"),
       "Vector search condition must be boolean: BIGINT");
   VELOX_ASSERT_THROW(
-      searchWith(valid, "c = x"), "Cannot resolve column in join input: x");
+      searchWith(valid, "c = x"),
+      "Cannot resolve column in join input: x. Input columns: a, b, c, d, e");
 
   auto search = valid;
   search.probeEmbedding = "a";
@@ -750,7 +772,15 @@ TEST_F(PlanBuilderTest, vectorSearchErrors) {
   search.probeEmbedding = "e";
   VELOX_ASSERT_THROW(
       searchWith(search),
-      "Cannot resolve column in vector search probe input: e");
+      "Cannot resolve column in vector search probe input: e. Input columns: a, b, c");
+
+  // By ID, the input columns are listed by their IDs.
+  VELOX_ASSERT_THROW(
+      searchWith(valid, "c = x", JoinType::kInner, /*columnsById=*/true),
+      "Cannot resolve column: x. Input columns: a, b, c, d, e");
+  VELOX_ASSERT_THROW(
+      searchWith(search, "c = d", JoinType::kInner, /*columnsById=*/true),
+      "Cannot resolve column in vector search probe input: e. Input columns: a, b, c");
 }
 
 // A join hint has a known name and value, appears once, and asks to ship
