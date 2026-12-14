@@ -175,6 +175,11 @@ would-I-say-this-aloud test to each):
   classes after the concept they represent. Use a class with static methods to
   group related operations, and shorten method names since the class name
   provides context.
+- Names a reader sees together must differ in their main word. Names that
+  differ only in tense, case or an affix get mixed up.
+- Give each concept one term, and don't reuse an existing term for a new
+  meaning. A few generic words, such as "input", already carry several
+  meanings; qualify them wherever more than one meaning could apply.
 - Type aliases defined elsewhere (e.g., `ExprCP`, `ColumnCP`) should be used as-is.
 
 ### Asserts and CHECKs
@@ -267,6 +272,12 @@ contract permits. Implementation behavior alone does not establish a contract.
 - Avoid default arguments when all callers can pass values explicitly.
 - Never use `friend`, `FRIEND_TEST`, or any friend declarations. If a test needs access to private members, redesign the API or test through public methods instead.
 - Never declare a free function in a header. A helper that more than one translation unit needs goes on the class that owns the concept, as a static method — `Join::preservedSides(joinType)`, not `preservedSides(joinType)` at namespace scope. A free function already sitting in a header is not license to add another.
+- A class represents one concept, which its doc states in one sentence. Every
+  public method is an operation that sentence implies. A method that doesn't
+  follow from it belongs with the concept it does follow from: a property of
+  an expression belongs on the expression.
+- A class holds state only when its callers need it across calls. Otherwise
+  its methods are static.
 
 ### IR shape
 
