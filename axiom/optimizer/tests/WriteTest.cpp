@@ -22,6 +22,7 @@
 #include "axiom/optimizer/ConstantExprEvaluator.h"
 #include "axiom/optimizer/tests/HiveQueriesTestBase.h"
 #include "velox/common/base/tests/GTestUtils.h"
+#include "velox/exec/PartitionFunction.h"
 
 #include <folly/coro/BlockingWait.h>
 
@@ -60,6 +61,7 @@ class WriteTest : public test::HiveQueriesTestBase {
     velox::core::ITypedExpr::registerSerDe();
     velox::core::PlanNode::registerSerDe();
     velox::connector::hive::HiveConnector::registerSerDe();
+    velox::exec::registerPartitionFunctionSerDe();
     createTpchTables(
         {velox::tpch::Table::TBL_NATION, velox::tpch::Table::TBL_LINEITEM});
   }
@@ -898,24 +900,124 @@ void verifyCollocatedWrite(
   AXIOM_ASSERT_DISTRIBUTED_PLAN(&plan, matcher);
 }
 
-// Verifies that CTAS with a Values input (single-fragment, single-threaded
-// pipeline) does not produce LocalGather + TableWriteMerge nodes even when
-// numWorkers > 1 and numDrivers > 1.
-TEST_F(WriteTest, ctasValuesNoMerge) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
+// A single-fragment write over Values merges its per-driver stats only when it
+// runs on more than one driver. A write over Values alone, or over a join that
+// probes with Values, runs in the single-threaded Values pipeline. A GROUP BY
+// repartitions locally, and a join that builds from Values probes with a
+// multi-driver scan, so the write runs on every driver. Each join probes with
+// the side that has more rows. Partitioned targets follow the same rule, and
+// their stored stats count each written row once.
+TEST_F(WriteTest, ctasValuesMerge) {
+  struct TestCase {
+    std::string sql;
+    int32_t maxRemotePartitions;
+    int64_t writtenRows;
+    std::shared_ptr<core::PlanMatcher> matcher;
   };
 
-  runCtas(
-      "CREATE TABLE test(a, b, c) AS SELECT 1, 0.123, 'foo'",
-      1,
-      [](const auto& plan) {
-        ASSERT_EQ(1, plan.stages().size());
+  const std::vector<TestCase> testCases = {
+      {"CREATE TABLE test(a, b, c) AS SELECT 1, 0.123, 'foo'",
+       4,
+       1,
+       matchValues().tableWrite({"a", "b", "c"}).build()},
+      {"CREATE TABLE test AS "
+       "SELECT x, n_name "
+       "FROM (VALUES 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, "
+       "18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30) AS t(x), nation "
+       "WHERE x = n_nationkey AND n_regionkey = 1",
+       1,
+       5,
+       matchValues()
+           .aliases({"x"})
+           .project({"x", "cast(x as bigint) as k"})
+           .hashJoinInner(
+               core::PlanMatcherBuilder().tableScan("nation"),
+               {.keys = {{"k = n_nationkey"}}})
+           .tableWrite({"x", "n_name"})
+           .build()},
+      {"CREATE TABLE test AS "
+       "SELECT x, count(*) AS c FROM (VALUES 1, 2, 3) AS t(x) GROUP BY x",
+       1,
+       3,
+       matchValues()
+           .aliases({"x"})
+           .localAggregation({"x"}, {"count(*) as c"})
+           .tableWrite({"x", "c"})
+           .localGather()
+           .tableWriteMerge()
+           .build()},
+      {"CREATE TABLE test AS "
+       "SELECT x, n_name FROM (VALUES 1, 2) AS t(x), nation "
+       "WHERE x = n_nationkey",
+       1,
+       2,
+       core::PlanMatcherBuilder()
+           .tableScan("nation")
+           .hashJoinInner(
+               matchValues().aliases({"x"}).project(
+                   {"x", "cast(x as bigint) as k"}),
+               {.keys = {{"n_nationkey = k"}}})
+           .tableWrite({"x", "n_name"})
+           .localGather()
+           .tableWriteMerge()
+           .build()},
+      {"CREATE TABLE test WITH (partitioned_by = ARRAY['pk']) AS "
+       "SELECT x, n_name, x % 2 AS pk "
+       "FROM (VALUES 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, "
+       "18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30) AS t(x), nation "
+       "WHERE x = n_nationkey AND n_regionkey = 1",
+       1,
+       5,
+       matchValues()
+           .aliases({"x"})
+           .project({"x", "cast(x as bigint) as k"})
+           .hashJoinInner(
+               core::PlanMatcherBuilder().tableScan("nation"),
+               {.keys = {{"k = n_nationkey"}}})
+           .project({"x", "n_name", "x % 2 as pk"})
+           .tableWrite({"x", "n_name", "pk"})
+           .build()},
+      {"CREATE TABLE test WITH (partitioned_by = ARRAY['pk']) AS "
+       "SELECT x, count(*) AS c, x % 2 AS pk "
+       "FROM (VALUES 1, 2, 3) AS t(x) GROUP BY x",
+       1,
+       3,
+       matchValues()
+           .aliases({"x"})
+           .localAggregation({"x"}, {"count(*) as c"})
+           .project({"x", "c", "x % 2 as pk"})
+           .tableWrite({"x", "c", "pk"})
+           .localGather()
+           .tableWriteMerge()
+           .build()},
+  };
 
-        auto matcher = matchValues().tableWrite().build();
-        AXIOM_ASSERT_PLAN(nodeAt(plan, 0), matcher);
-      },
-      {.maxRemotePartitions = 4, .maxLocalPartitions = 4});
+  for (const auto& testCase : testCases) {
+    SCOPED_TRACE(testCase.sql);
+    SCOPE_EXIT {
+      dropTableIfExists("test");
+    };
+
+    runCtas(
+        testCase.sql,
+        testCase.writtenRows,
+        [&](const auto& plan) {
+          ASSERT_EQ(1, plan.stages().size());
+          AXIOM_ASSERT_PLAN(nodeAt(plan, 0), testCase.matcher);
+        },
+        {.maxRemotePartitions = testCase.maxRemotePartitions,
+         .maxLocalPartitions = 4});
+    // Once the test has failed, runCtas may skip execution and leave no table.
+    if (HasFailure()) {
+      continue;
+    }
+
+    // A partitioned table's row count is the sum of its stored per-partition
+    // stats.
+    auto table = hiveMetadata().findTable({kDefaultSchema, "test"});
+    ASSERT_NE(table, nullptr);
+    EXPECT_EQ(testCase.writtenRows, table->numRows());
+  }
 }
 
 // One source value written into two target columns.
