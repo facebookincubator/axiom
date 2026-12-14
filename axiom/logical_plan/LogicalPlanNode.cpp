@@ -1404,6 +1404,31 @@ const auto& setOperationNames() {
 AXIOM_DEFINE_ENUM_NAME(SetOperation, setOperationNames)
 
 // static
+void SetNode::checkNumColumns(
+    const velox::RowType& first,
+    const velox::RowType& other) {
+  VELOX_USER_CHECK(
+      first.size() == other.size(),
+      "Set operation inputs have different numbers of columns: {}, {}",
+      first.size(),
+      other.size());
+}
+
+// static
+void SetNode::failIncompatibleTypes(
+    std::string_view name,
+    uint32_t index,
+    const velox::Type& firstType,
+    const velox::Type& otherType) {
+  VELOX_USER_FAIL(
+      "Set operation inputs have incompatible column types: {} (column {}): {}, {}",
+      name,
+      index + 1,
+      firstType.toString(),
+      otherType.toString());
+}
+
+// static
 velox::RowTypePtr SetNode::makeOutputType(
     const std::vector<LogicalPlanNodePtr>& inputs) {
   VELOX_USER_CHECK_GE(
@@ -1413,21 +1438,17 @@ velox::RowTypePtr SetNode::makeOutputType(
 
   for (size_t i = 1; i < inputs.size(); ++i) {
     const auto& rowType = inputs[i]->outputType();
-
-    VELOX_USER_CHECK_EQ(
-        firstRowType->size(),
-        rowType->size(),
-        "Output schemas of all inputs to a Set operation must have same number of columns");
+    checkNumColumns(*firstRowType, *rowType);
 
     // The names may differ, but column types must match exactly.
     for (uint32_t j = 0; j < firstRowType->size(); ++j) {
-      VELOX_USER_CHECK(
-          *firstRowType->childAt(j) == *rowType->childAt(j),
-          "Set operation inputs have incompatible column types: {} (column {}): {}, {}",
-          firstRowType->nameOf(j),
-          j + 1,
-          firstRowType->childAt(j)->toString(),
-          rowType->childAt(j)->toString());
+      if (*firstRowType->childAt(j) != *rowType->childAt(j)) {
+        failIncompatibleTypes(
+            firstRowType->nameOf(j),
+            j,
+            *firstRowType->childAt(j),
+            *rowType->childAt(j));
+      }
     }
   }
 

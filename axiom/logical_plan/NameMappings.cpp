@@ -16,6 +16,7 @@
 #include "axiom/logical_plan/NameMappings.h"
 #include <folly/container/F14Map.h>
 #include <velox/common/base/Exceptions.h>
+#include <algorithm>
 
 namespace facebook::axiom::logical_plan {
 
@@ -140,6 +141,35 @@ std::vector<NameMappings::QualifiedName> NameMappings::reverseLookup(
     VELOX_CHECK_NE(names[0].alias.has_value(), names[1].alias.has_value());
   }
   return names;
+}
+
+std::vector<NameMappings::QualifiedName> NameMappings::names(
+    std::span<const std::string> ids) const {
+  std::vector<QualifiedName> result;
+  for (const auto& id : ids) {
+    auto it = reverseIndex_.find(id);
+    if (it == reverseIndex_.end() || it->second.empty() ||
+        hiddenIds_.contains(id)) {
+      continue;
+    }
+    const auto& names = it->second;
+    auto unqualified = std::ranges::find_if(
+        names, [](const auto& name) { return !name.alias.has_value(); });
+    result.push_back(unqualified != names.end() ? *unqualified : names.front());
+  }
+  return result;
+}
+
+// static
+std::string NameMappings::join(std::span<const QualifiedName> names) {
+  std::string result;
+  for (const auto& name : names) {
+    if (!result.empty()) {
+      result += ", ";
+    }
+    result += name.toString();
+  }
+  return result;
 }
 
 void NameMappings::clearAliases() {
