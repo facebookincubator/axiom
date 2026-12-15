@@ -75,8 +75,6 @@ namespace facebook::axiom::optimizer {
 ///    will serve, is recorded first with `addSubtree`.
 class ColumnAccess {
  public:
-  ColumnAccess();
-
   /// Records the paths 'expr' reads.
   void add(ExprCP expr);
 
@@ -169,11 +167,6 @@ class ColumnAccess {
 
   // Records that every column 'expr' reads is read whole.
   void addWhole(ExprCP expr);
-
-  // Interned names of the calls that decompose into a path step. Null when the
-  // dialect in force registers no such function.
-  const Name subscript_;
-  const Name elementAt_;
 
   // Paths read from each column, before reduction. A column absent here is
   // read whole.

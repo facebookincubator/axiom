@@ -94,7 +94,6 @@ add_library(
   JoinCluster.cpp
   JoinCondition.cpp
   JoinFanout.cpp
-  JoinInputRewriter.cpp
   JoinHypergraph.cpp
   JoinPartitioning.cpp
   JoinPredicatePlacement.cpp
@@ -117,6 +116,8 @@ add_library(
   PlanSet.cpp
   PlanSubstitutions.cpp
   PrecomputeProjections.cpp
+  ProjectionPlacement.cpp
+  ProjectionPushdown.cpp
   PushdownAndPrunePass.cpp
   RedundantKeys.cpp
   RelationalProperties.cpp

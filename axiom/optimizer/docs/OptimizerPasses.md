@@ -131,6 +131,9 @@ Pruning and simplification work:
   preserved-side plan.
 - Specializes eligible ranking windows to `RowNumber` or `TopNRowNumber` and
   consumes compatible rank bounds.
+- Computes narrow values below buffering nodes, such as a Window or a Sort,
+  and other nodes that carry columns through, so they carry less data. See
+  [ProjectionPlacement.md](ProjectionPlacement.md).
 - Replaces an `Unnest` with a non-empty-input test when duplicate rows and
   unnested outputs are irrelevant to the consumer.
 - Rewrites expressions using equi-join semantics. An inner join replaces its

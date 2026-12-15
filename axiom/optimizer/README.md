@@ -18,6 +18,7 @@ Marks: [proposal] describes a design that is not built.
 Passes and IR:
 - [Optimizer Passes](docs/OptimizerPasses.md) - Pipeline, pass order, and what each pass owns
 - [Expression Evaluation](docs/ExpressionEvaluation.md) - Where the optimizer may evaluate an expression, and what moving one preserves
+  - [Projection Placement](docs/ProjectionPlacement.md) - Computing narrow values below buffering nodes, so they carry less data
 - [Decorrelate](docs/Decorrelate.md) - Removing correlated subqueries; links the rule-specific documents
 - [Fixed Point](docs/FixedPoint.md) - Loops: recursive queries and repeated graph paths, from the logical plan to Velox; why patterns and loops are separate nodes
 - [Graph Queries](docs/GraphTable.md) - GRAPH_TABLE pattern matching: the logical plan node and how optimizer v2 plans it

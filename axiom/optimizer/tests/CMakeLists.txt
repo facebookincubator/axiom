@@ -144,6 +144,7 @@ if(AXIOM_BUILD_TESTING)
     PlaceholderTest.cpp
     PlanTest.cpp
     ObserveTest.cpp
+    ProjectionPushdownTest.cpp
     PythonCallTest.cpp
     RemoteOutputTest.cpp
     QueryGraphContextTest.cpp

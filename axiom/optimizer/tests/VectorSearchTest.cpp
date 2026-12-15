@@ -14,8 +14,10 @@
  * limitations under the License.
  */
 
+#include <folly/ScopeGuard.h>
 #include <folly/String.h>
 #include <gtest/gtest.h>
+
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
 #include "axiom/optimizer/tests/QueryTestBase.h"
@@ -344,6 +346,16 @@ TEST_F(VectorSearchTest, placement) {
             ? fmt::format("SELECT * FROM products WHERE ds = '{}'", *ds)
             : "SELECT * FROM products",
         {{"num_probes", "3"}}));
+    // Each search reports its expressions on the input that supplies them,
+    // whichever side physical planning puts the indexes on.
+    afterPass_ = [](Optimizer::Pass pass, NodeCP root) {
+      if (pass == Optimizer::Pass::kPlanPhysical) {
+        root->checkExpressionInputs();
+      }
+    };
+    SCOPE_EXIT {
+      afterPass_ = nullptr;
+    };
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(plan),
         matchSearch(/*queryFilter=*/std::nullopt, ds, 3)

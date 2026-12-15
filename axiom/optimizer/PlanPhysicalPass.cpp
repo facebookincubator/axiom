@@ -39,7 +39,6 @@
 #include "axiom/optimizer/JoinCluster.h"
 #include "axiom/optimizer/JoinFanout.h"
 #include "axiom/optimizer/JoinHypergraph.h"
-#include "axiom/optimizer/JoinInputRewriter.h"
 #include "axiom/optimizer/JoinPartitioning.h"
 #include "axiom/optimizer/JoinTreeEmitter.h"
 #include "axiom/optimizer/NodeRewriter.h"
@@ -47,6 +46,7 @@
 #include "axiom/optimizer/PhysicalJoin.h"
 #include "axiom/optimizer/PlanUtils.h"
 #include "axiom/optimizer/PrecomputeProjections.h"
+#include "axiom/optimizer/ProjectionPushdown.h"
 #include "axiom/optimizer/VeloxExprImporter.h"
 
 namespace facebook::axiom::optimizer {
@@ -885,7 +885,7 @@ bool hasFewerRows(
 // Project over a relation leaves every join in place, so join planning orders
 // the same relations as before. Only relations that every join above
 // preserves, and whose columns it passes on unchanged, take parts: their
-// columns reach the consumer as they produce them. `JoinInputRewriter` decides
+// columns reach the consumer as they produce them. `ProjectionPushdown` decides
 // which parts move, and moves only those that do not widen the data.
 class SmallRelationExpressions {
  public:
@@ -924,10 +924,10 @@ class SmallRelationExpressions {
       return input;
     }
 
-    // An F14NodeMap keeps each value in place, so the rewriter's pointers into
-    // it stay valid.
+    // An F14NodeMap keeps each value in place, so the pointers 'inputs' holds
+    // into it stay valid.
     Precomputes precomputes;
-    std::vector<JoinInputRewriter::Input> inputs;
+    std::vector<ProjectionPushdown::Input> inputs;
     for (NodeCP relation : small) {
       auto& precompute =
           precomputes
@@ -942,17 +942,18 @@ class SmallRelationExpressions {
               .first->second;
       inputs.push_back({&precompute.projections, &precompute.columns});
     }
-    JoinInputRewriter rewriter{
-        std::move(inputs), builder_, /*onlyNarrowing=*/true};
-    const ExprVector rewritten = rewriter.rewrite(exprs);
-    if (rewriter.moved().empty()) {
+    // A moved part runs once per row of its relation instead of once per row
+    // of the join, so a result somewhat wider than its inputs is accepted.
+    auto rewritten = ProjectionPushdown::rewrite(
+        exprs, inputs, builder_, ProjectionPushdown::WidthRule::kNoMoreNested);
+    if (rewritten.moved.empty()) {
       return input;
     }
 
     PlanObjectSet needed;
-    needed.unionColumns(rewritten);
-    moved = rewriter.moved();
-    return rebuild(input, needed, precomputes, rewriter);
+    needed.unionColumns(rewritten.exprs);
+    moved = std::move(rewritten.moved);
+    return rebuild(input, needed, precomputes);
   }
 
  private:
@@ -1028,15 +1029,12 @@ class SmallRelationExpressions {
   // Returns 'node' outputting the columns in 'needed' that it produces, each
   // small relation under it replaced by its projection. A small relation keeps
   // the columns 'needed' reads from it.
-  NodeCP rebuild(
-      NodeCP node,
-      const PlanObjectSet& needed,
-      Precomputes& precomputes,
-      JoinInputRewriter& rewriter) {
+  NodeCP
+  rebuild(NodeCP node, const PlanObjectSet& needed, Precomputes& precomputes) {
     if (const auto it = precomputes.find(node); it != precomputes.end()) {
       for (ColumnCP column : node->outputColumns()) {
         if (needed.contains(column)) {
-          rewriter.keep(column);
+          it->second.projections.toColumn(column);
         }
       }
       return std::move(it->second.projections).node();
@@ -1045,17 +1043,16 @@ class SmallRelationExpressions {
       return node;
     }
     if (node->is(NodeType::kJoin)) {
-      return rebuildJoin(node->as<Join>(), needed, precomputes, rewriter);
+      return rebuildJoin(node->as<Join>(), needed, precomputes);
     }
     if (node->is(NodeType::kFilter)) {
       const auto* filter = node->as<Filter>();
       PlanObjectSet inputNeeded = needed;
       inputNeeded.unionColumns(filter->predicates());
-      NodeCP input =
-          rebuild(filter->input(), inputNeeded, precomputes, rewriter);
+      NodeCP input = rebuild(filter->input(), inputNeeded, precomputes);
       return builder_.make<Filter>({input, filter->predicates()});
     }
-    return rebuildUnnest(node->as<Unnest>(), needed, precomputes, rewriter);
+    return rebuildUnnest(node->as<Unnest>(), needed, precomputes);
   }
 
   // Returns 'join' over its sides rebuilt for the columns it reads and the
@@ -1064,8 +1061,7 @@ class SmallRelationExpressions {
   NodeCP rebuildJoin(
       const Join* join,
       const PlanObjectSet& needed,
-      Precomputes& precomputes,
-      JoinInputRewriter& rewriter) {
+      Precomputes& precomputes) {
     PlanObjectSet inputNeeded = needed;
     inputNeeded.unionColumns(join->leftKeys());
     inputNeeded.unionColumns(join->rightKeys());
@@ -1084,7 +1080,7 @@ class SmallRelationExpressions {
     }
     std::array<NodeCP, 2> sides{join->left(), join->right()};
     for (NodeCP& side : sides) {
-      side = rebuild(side, inputNeeded, precomputes, rewriter);
+      side = rebuild(side, inputNeeded, precomputes);
     }
     // The parts computed below reach the consumer through this join.
     const auto outputs = PlanObjectSet::fromObjects(outputColumns);
@@ -1122,11 +1118,10 @@ class SmallRelationExpressions {
   NodeCP rebuildUnnest(
       const Unnest* unnest,
       const PlanObjectSet& needed,
-      Precomputes& precomputes,
-      JoinInputRewriter& rewriter) {
+      Precomputes& precomputes) {
     PlanObjectSet inputNeeded = needed;
     inputNeeded.unionColumns(unnest->unnestExpressions());
-    NodeCP input = rebuild(unnest->input(), inputNeeded, precomputes, rewriter);
+    NodeCP input = rebuild(unnest->input(), inputNeeded, precomputes);
     const auto replicated =
         PlanObjectSet::fromObjects(unnest->replicatedColumns());
     ColumnVector replicatedColumns;

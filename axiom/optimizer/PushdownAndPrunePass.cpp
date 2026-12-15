@@ -17,6 +17,7 @@
 #include "axiom/optimizer/PushdownAndPrunePass.h"
 
 #include "axiom/optimizer/PrecomputeProjections.h"
+#include "axiom/optimizer/ProjectionPlacement.h"
 
 #include "axiom/optimizer/ColumnAccess.h"
 #include "axiom/optimizer/JoinPredicatePlacement.h"
@@ -100,6 +101,12 @@ struct PushdownContext {
   // Parents apply these while rebuilding. Each replacement must be evaluable
   // from the rewritten subtree's output columns.
   PlanSubstitutions outputSubstitutions;
+
+  // Columns computed below this node for a consumer above, minted here
+  // because the node keeps its rows. Each is computed from the node's input
+  // columns, so reading one reads the node's rows. Set by the rewrite wrapper
+  // for the node this context is handed to.
+  PlanObjectSet mintedColumns;
 };
 
 // Applies a column-to-column substitution. Other substitutions cannot appear
@@ -401,14 +408,49 @@ class Pushdown : public NodeRewriter<PushdownContext> {
 
   // Records what each node reads on the way down, so that a node producing a
   // column is reached after the consumers whose paths it extends, and a Scan
-  // sees the finished access when it negotiates with its connector.
+  // sees the finished access when it negotiates with its connector. Moves the
+  // computation of expressions down as candidates.
   NodeCP rewrite(NodeCP node, PushdownContext& context) override {
     if (context.collectingFilters) {
       collectFilters(node, context);
       return node;
     }
     access_.add(*node);
-    return narrowed(NodeRewriter::rewrite(node, context), context);
+    // A Filter dissolves into the pending conjuncts, so what reaches it
+    // reaches its input.
+    if (node->is(NodeType::kFilter)) {
+      placement_.forwardToInput(node, context.required);
+      return narrowed(NodeRewriter::rewrite(node, context), context);
+    }
+    // 'context' is also the parent's view of this edge; the changes below are
+    // for this node's own rewrite.
+    const PlanObjectSet parentRequired = context.required;
+    const PlanObjectSet parentRequiredAbove = context.requiredAbove;
+    ProjectionPlacement::Placement placed = placement_.place(
+        node, passThroughOf(node, context), rewriteContext(context));
+    context.mintedColumns = placed.minted;
+    NodeCP rewritten = NodeRewriter::rewrite(node, context);
+    // A rewrite that does not choose its outputs leaves what moved below the
+    // node unread.
+    placement_.takeMovedBelow(node);
+    const auto outputs = placed.movedForConsumers.empty()
+        ? PlanObjectSet{}
+        : PlanObjectSet::fromObjects(rewritten->outputColumns());
+    for (ExprCP expr : placed.movedForConsumers) {
+      ExprCP rewrittenExpr = context.outputSubstitutions.apply(expr, exprs_);
+      VELOX_CHECK(
+          outputs.containsColumns(rewrittenExpr),
+          "A node must output the columns an expression that moved below it reads: {}",
+          rewrittenExpr->toString());
+      placed.exposed.unionColumns(rewrittenExpr);
+    }
+    // What the parent reads of 'node' once its candidates are placed.
+    context.required = parentRequired;
+    context.requiredAbove = parentRequiredAbove;
+    rewriteContext(context).require(placed.dropped, placed.exposed);
+    NodeCP result = materializeStopping(
+        rewritten, placed.stopping, context.required, context);
+    return narrowed(result, context);
   }
 
  protected:
@@ -1023,15 +1065,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
   // non-deterministic output are blocked above the Project.
   NodeCP rewriteProject(const Project* node, PushdownContext& context)
       override {
-    PlanObjectSet blockedOutputs;
-    for (size_t i = 0; i < node->exprs().size(); ++i) {
-      if (node->exprs()[i]->functions().contains(
-              FunctionSet::kNonDeterministic)) {
-        blockedOutputs.add(node->outputColumns()[i]);
-      }
-    }
-
-    auto [substitutable, blocked] = partition(context.pending, blockedOutputs);
+    auto [substitutable, blocked] = splitAtProject(*node, context.pending);
     ExprVector substituted;
     substituted.reserve(substitutable.size());
     for (ExprCP conjunct : substitutable) {
@@ -1104,12 +1138,94 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       }
     }
     NodeCP newInput = rewrite(node->input(), childContext);
+    const PlanSubstitutions settledExpressions = settleMovedBelow(
+        node,
+        childContext.outputSubstitutions,
+        blocked,
+        survivingExprs,
+        survivingOutputs);
     auto simplified = nodeSimplifier_.make(
         Project::Key{
             newInput, std::move(survivingExprs), std::move(survivingOutputs)},
         {newInput, std::move(childContext.outputSubstitutions)});
+    simplified.substitutions.setAll(settledExpressions);
     return finishSimplifiedNode(
         std::move(simplified), std::move(blocked), context);
+  }
+
+  // True when 'rewritten', an expression that moved below a node once the
+  // node's input is rewritten, reads a column minted below. Only then does
+  // the expression count as rewritten; otherwise it reads what it read.
+  bool readsMinted(ExprCP rewritten) const {
+    return rewritten->columns().hasIntersection(placement_.minted());
+  }
+
+  // An expression that moved below 'project' may have been rewritten below
+  // it, as the column it was computed as, or with its parts replaced by
+  // theirs. Maps each, as the node above reads it, to what it became, and
+  // passes through the columns that reads. Keeps the outputs something above
+  // still reads: directly, through a conjunct that stays above, or through an
+  // expression that moved below it and was not rewritten. An expression counts
+  // as rewritten only when it reads a column minted below; it then reads what
+  // the Project computes and passes through the rest of what it reads. Returns
+  // the mappings.
+  PlanSubstitutions settleMovedBelow(
+      const Project* project,
+      const PlanSubstitutions& inputSubstitutions,
+      const ExprVector& blocked,
+      ExprVector& exprs,
+      ColumnVector& outputs) {
+    PlanSubstitutions settled;
+    const auto moved = placement_.takeMovedBelow(project);
+    if (!moved.has_value()) {
+      return settled;
+    }
+    // Maps each expression the Project computes, over its rewritten input, to
+    // its output.
+    PlanSubstitutions computed;
+    for (size_t i = 0; i < exprs.size(); ++i) {
+      ExprCP expr = inputSubstitutions.apply(exprs[i], exprs_);
+      if (!expr->isColumn()) {
+        computed.addIfAbsent(expr, outputs[i]);
+      }
+    }
+    const auto projectOutputs = PlanObjectSet::fromObjects(outputs);
+    PlanObjectSet read = moved->readAbove;
+    PlanObjectSet passed;
+    for (const auto& expression : moved->expressions) {
+      const ExprCP above = expression.above;
+      const ExprCP below = expression.below.front();
+      ExprCP rewritten = inputSubstitutions.apply(below, exprs_);
+      rewritten =
+          readsMinted(rewritten) ? computed.apply(rewritten, exprs_) : below;
+      if (rewritten == below || rewritten == above) {
+        read.unionColumns(above);
+        continue;
+      }
+      settled.set(above, rewritten);
+      rewritten->columns().forEach<Column>([&](ColumnCP column) {
+        if (projectOutputs.contains(column)) {
+          read.add(column);
+        } else {
+          passed.add(column);
+        }
+      });
+    }
+    read.unionColumns(settled.apply(blocked, exprs_));
+    for (size_t i = 0; i < exprs.size();) {
+      if (read.contains(outputs[i])) {
+        passed.erase(outputs[i]);
+        ++i;
+      } else {
+        exprs.erase(exprs.begin() + i);
+        outputs.erase(outputs.begin() + i);
+      }
+    }
+    passed.forEach<Column>([&](ColumnCP column) {
+      exprs.push_back(column);
+      outputs.push_back(column);
+    });
+    return settled;
   }
 
   // Aggregate: pushes the conjuncts Aggregation::canFilterBelow admits,
@@ -2286,7 +2402,8 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     // With no column of this node read above, its rows are indistinguishable
     // and their order cannot be observed: `SELECT 1 FROM t ORDER BY x` is
     // `SELECT 1 FROM t`. Dropping the Sort also frees its keys to be pruned.
-    if (!context.requiredAbove.containsAny(node->outputColumns())) {
+    if (!context.requiredAbove.containsAny(node->outputColumns()) &&
+        !context.requiredAbove.hasIntersection(context.mintedColumns)) {
       return rewrite(node->input(), context);
     }
     context.required.unionColumns(node->orderKeys());
@@ -2400,24 +2517,51 @@ class Pushdown : public NodeRewriter<PushdownContext> {
 
   // GroupId is a barrier: a conjunct on a key GroupId NULLs for some set can't
   // push below it. The input must supply the key expressions GroupId replicates
-  // on and the columns the aggregates read (passed through).
+  // on and the aggregation inputs read above, which GroupId passes through.
+  // When expressions moved below the GroupId, it also passes through what each
+  // reads once rewritten below.
   NodeCP rewriteGroupId(const GroupId* node, PushdownContext& context)
       override {
+    const auto moved = placement_.takeMovedBelow(node);
+    PlanObjectSet readAbove =
+        moved.has_value() ? moved->readAbove : context.requiredAbove;
+    readAbove.unionColumns(context.pending);
     return blockAt(context, [&](PushdownContext& empty) -> NodeCP {
+      ExprVector aggregationInputs;
+      for (ExprCP input : node->aggregationInputs()) {
+        if (readAbove.contains(input)) {
+          aggregationInputs.push_back(input);
+        }
+      }
       empty.required.unionColumns(node->groupingKeys());
-      empty.required.unionColumns(node->aggregationInputs());
+      empty.required.unionColumns(aggregationInputs);
       empty.requiredAbove.unionColumns(node->groupingKeys());
-      empty.requiredAbove.unionColumns(node->aggregationInputs());
+      empty.requiredAbove.unionColumns(aggregationInputs);
       NodeCP newInput = rewrite(node->input(), empty);
+      if (moved.has_value()) {
+        const auto passedThrough =
+            PlanObjectSet::fromObjects(aggregationInputs);
+        movedReads(*moved, empty.outputSubstitutions)
+            .forEach<Column>([&](ColumnCP column) {
+              if (!passedThrough.contains(column)) {
+                aggregationInputs.push_back(column);
+              }
+            });
+      }
+      ColumnVector outputColumns = node->groupingKeyColumns();
+      for (ExprCP input : aggregationInputs) {
+        outputColumns.push_back(input->as<Column>());
+      }
+      outputColumns.push_back(node->groupId());
       auto simplified = nodeSimplifier_.make(
           GroupId::Key{
               newInput,
               node->groupingKeys(),
-              node->aggregationInputs(),
+              std::move(aggregationInputs),
               node->groupingSets(),
               node->groupingKeyColumns(),
               node->groupId(),
-              node->outputColumns()},
+              std::move(outputColumns)},
           {newInput, std::move(empty.outputSubstitutions)});
       empty.outputSubstitutions = std::move(simplified.substitutions);
       return nodeSimplifier_.materialize(simplified);
@@ -2435,24 +2579,19 @@ class Pushdown : public NodeRewriter<PushdownContext> {
   // ordinality column stay above — those don't exist on the input. So do
   // nondeterministic conjuncts, since one input row yields many output rows.
   NodeCP rewriteUnnest(const Unnest* node, PushdownContext& context) override {
-    PlanObjectSet outputOnlyColumns;
-    for (const ColumnVector& perExpression : node->unnestColumns()) {
-      outputOnlyColumns.unionObjects(perExpression);
-    }
-    if (node->ordinalityColumn() != nullptr) {
-      outputOnlyColumns.add(node->ordinalityColumn());
-    }
-    if (node->isOuter()) {
-      outputOnlyColumns.add(node->markerColumn());
-    }
-    auto [pushable, blocked] = partition(context.pending, outputOnlyColumns);
-    blockNondeterministic(pushable, blocked);
+    const PlanObjectSet outputOnlyColumns = unnestProducedColumns(*node);
+    auto [pushable, blocked] = splitAtUnnest(*node, context.pending);
 
     // Columns this Unnest must still produce: those the consumer requires plus
-    // the columns read by conjuncts that stay above. The marker keeps the rows
-    // of an empty unnested value rather than carrying a value of its own, so
-    // dropping it would drop those rows; keep it whether or not it is read.
-    PlanObjectSet outputsKept = context.requiredAbove;
+    // the columns read by conjuncts that stay above. When expressions moved
+    // below the Unnest, the consumer requires what is read above other than
+    // through them, and what each reads once rewritten below. The marker keeps
+    // the rows of an empty unnested value rather than carrying a value of its
+    // own, so dropping it would drop those rows; keep it whether or not it is
+    // read.
+    const auto moved = placement_.takeMovedBelow(node);
+    PlanObjectSet outputsKept =
+        moved.has_value() ? moved->readAbove : context.requiredAbove;
     outputsKept.unionColumns(blocked);
     if (node->isOuter()) {
       outputsKept.add(node->markerColumn());
@@ -2463,13 +2602,17 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     // fields and the output set together: Unnest requires both to appear in
     // outputColumns. Columns still read by pushed-down conjuncts remain
     // required of the input via 'pushable'.
-    ColumnVector survivingReplicated;
-    survivingReplicated.reserve(node->replicatedColumns().size());
-    for (ColumnCP column : node->replicatedColumns()) {
-      if (outputsKept.contains(column)) {
-        survivingReplicated.push_back(column);
+    const auto replicatedKept = [&]() {
+      ColumnVector kept;
+      kept.reserve(node->replicatedColumns().size());
+      for (ColumnCP column : node->replicatedColumns()) {
+        if (outputsKept.contains(column)) {
+          kept.push_back(column);
+        }
       }
-    }
+      return kept;
+    };
+    ColumnVector survivingReplicated = replicatedKept();
     ColumnCP survivingOrdinality = node->ordinalityColumn() != nullptr &&
             outputsKept.contains(node->ordinalityColumn())
         ? node->ordinalityColumn()
@@ -2501,6 +2644,26 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     }
     NodeCP newInput = rewrite(node->input(), childContext);
     ExprVector unnestExpressions = node->unnestExpressions();
+    if (moved.has_value()) {
+      outputsKept.unionSet(
+          movedReads(*moved, childContext.outputSubstitutions));
+      survivingReplicated = replicatedKept();
+    }
+
+    // A column computed below this Unnest for a consumer above, which it
+    // repeats in place of the columns the computation reads.
+    ColumnVector computedBelow;
+    {
+      const auto replicated =
+          PlanObjectSet::fromObjects(node->replicatedColumns());
+      for (ColumnCP column : newInput->outputColumns()) {
+        if (outputsKept.contains(column) && !replicated.contains(column) &&
+            !outputOnlyColumns.contains(column)) {
+          computedBelow.push_back(column);
+        }
+      }
+    }
+    appendAll(survivingReplicated, computedBelow);
 
     if (collapseDuplicates) {
       applyOutputSubstitutions(childContext, unnestExpressions, blocked);
@@ -2533,6 +2696,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
         survivingOutputs.push_back(column);
       }
     }
+    appendAll(survivingOutputs, computedBelow);
     auto simplified = nodeSimplifier_.make(
         Unnest::Key{
             newInput,
@@ -2547,62 +2711,192 @@ class Pushdown : public NodeRewriter<PushdownContext> {
         std::move(simplified), std::move(blocked), context);
   }
 
-  // UnionAll: each leg receives the same conjuncts rewritten in terms
-  // of that leg's input columns.
+  // The positions of the columns in 'columns' that 'set' contains.
+  static std::vector<size_t> positionsIn(
+      const ColumnVector& columns,
+      const PlanObjectSet& set) {
+    std::vector<size_t> positions;
+    for (size_t i = 0; i < columns.size(); ++i) {
+      if (set.contains(columns[i])) {
+        positions.push_back(i);
+      }
+    }
+    return positions;
+  }
+
+  // The columns at 'positions' in 'columns'.
+  static ColumnVector columnsAt(
+      const ColumnVector& columns,
+      const std::vector<size_t>& positions) {
+    ColumnVector selected;
+    selected.reserve(positions.size());
+    for (size_t i : positions) {
+      selected.push_back(columns[i]);
+    }
+    return selected;
+  }
+
+  // UnionAll: each leg receives the same conjuncts rewritten in terms of that
+  // leg's input columns. The UnionAll produces the columns its consumers read
+  // for the expressions that moved into its legs; see 'settleIntoLegs'.
   NodeCP rewriteUnionAll(const UnionAll* node, PushdownContext& context)
       override {
-    // Positions to keep: outputColumns[i] required by the consumer.
-    std::vector<size_t> keptPositions;
-    keptPositions.reserve(node->outputColumns().size());
-    for (size_t i = 0; i < node->outputColumns().size(); ++i) {
-      if (context.required.contains(node->outputColumns()[i])) {
-        keptPositions.push_back(i);
-      }
-    }
-    ColumnVector newOutputColumns;
-    newOutputColumns.reserve(keptPositions.size());
-    for (size_t i : keptPositions) {
-      newOutputColumns.push_back(node->outputColumns()[i]);
-    }
+    const auto moved = placement_.takeMovedBelow(node);
+    std::vector<NodeSimplifier::SimplifiedNode> legs =
+        rewriteLegs(node, moved, context);
+    UnionAllSettled settled = settleIntoLegs(
+        moved, moved.has_value() ? moved->readAbove : context.required, legs);
 
+    const std::vector<size_t> positions =
+        positionsIn(node->outputColumns(), settled.keptOutputs);
+    ColumnVector outputColumns = columnsAt(node->outputColumns(), positions);
+    appendAll(outputColumns, settled.newOutputs);
     NodeVector newInputs;
-    newInputs.reserve(node->inputs().size());
     QGVector<ColumnVector> newLegColumns;
-    newLegColumns.reserve(node->inputs().size());
-    std::vector<NodeSimplifier::SimplifiedNode> simplifiedLegs;
-    simplifiedLegs.reserve(node->inputs().size());
-    for (size_t legIndex = 0; legIndex < node->inputs().size(); ++legIndex) {
-      const ColumnVector& legColumns = node->legColumns()[legIndex];
-      const ExprVector legAsExprs = toExprs(legColumns);
-      ExprVector legPending =
-          exprs_.substitute(context.pending, node->outputColumns(), legAsExprs);
-      ColumnVector newLegCols;
-      newLegCols.reserve(keptPositions.size());
-      for (size_t i : keptPositions) {
-        newLegCols.push_back(legColumns[i]);
-      }
-
-      PushdownContext legContext;
-      legContext.pending = std::move(legPending);
-      legContext.required.unionObjects(newLegCols);
-      legContext.required.unionColumns(legContext.pending);
-      legContext.requiredAbove = legContext.required;
-      legContext.nonNullColumns = context.nonNullColumns;
-      NodeCP newLeg = rewrite(node->inputs()[legIndex], legContext);
-      newInputs.push_back(newLeg);
-      newLegColumns.push_back(std::move(newLegCols));
-      simplifiedLegs.push_back(
-          {newLeg, std::move(legContext.outputSubstitutions)});
+    for (size_t legIndex = 0; legIndex < legs.size(); ++legIndex) {
+      newLegColumns.push_back(feedLeg(
+          legs[legIndex],
+          columnsAt(node->legColumns()[legIndex], positions),
+          settled.legFeeds[legIndex]));
+      newInputs.push_back(legs[legIndex].node);
     }
-    context.pending.clear();
     auto simplified = nodeSimplifier_.make(
         UnionAll::Key{
             std::move(newInputs),
             std::move(newLegColumns),
-            std::move(newOutputColumns)},
-        std::move(simplifiedLegs));
+            std::move(outputColumns)},
+        std::move(legs));
+    simplified.substitutions.setAll(settled.substitutions);
     context.outputSubstitutions = std::move(simplified.substitutions);
     return nodeSimplifier_.materialize(simplified);
+  }
+
+  // Rewrites each leg of 'node' with the pending conjuncts in terms of its
+  // columns. Each leg outputs the columns for the outputs 'context' requires,
+  // and the columns each expression in 'moved' reads in it, which the
+  // UnionAll may compute the expression from.
+  std::vector<NodeSimplifier::SimplifiedNode> rewriteLegs(
+      const UnionAll* node,
+      const std::optional<ProjectionPlacement::MovedBelow>& moved,
+      PushdownContext& context) {
+    PlanObjectSet required = context.required;
+    if (moved.has_value()) {
+      for (const auto& expression : moved->expressions) {
+        required.unionColumns(expression.above);
+      }
+    }
+    const std::vector<size_t> requiredPositions =
+        positionsIn(node->outputColumns(), required);
+    std::vector<NodeSimplifier::SimplifiedNode> legs;
+    legs.reserve(node->inputs().size());
+    for (size_t legIndex = 0; legIndex < node->inputs().size(); ++legIndex) {
+      const ColumnVector& legColumns = node->legColumns()[legIndex];
+      PushdownContext legContext;
+      legContext.pending = exprs_.substitute(
+          context.pending, node->outputColumns(), toExprs(legColumns));
+      legContext.required.unionObjects(
+          columnsAt(legColumns, requiredPositions));
+      legContext.required.unionColumns(legContext.pending);
+      legContext.requiredAbove = legContext.required;
+      legContext.nonNullColumns = context.nonNullColumns;
+      NodeCP newLeg = rewrite(node->inputs()[legIndex], legContext);
+      legs.push_back({newLeg, std::move(legContext.outputSubstitutions)});
+    }
+    context.pending.clear();
+    return legs;
+  }
+
+  // What a UnionAll outputs once the expressions that moved into its legs are
+  // settled.
+  struct UnionAllSettled {
+    // The UnionAll's existing outputs to keep.
+    PlanObjectSet keptOutputs;
+    // The column the UnionAll produces for each expression its consumers read
+    // through a column.
+    ColumnVector newOutputs;
+    // Per leg, the expression that feeds each of 'newOutputs'.
+    std::vector<ExprVector> legFeeds;
+    // Maps each such expression, as the node above reads it, to its column.
+    PlanSubstitutions substitutions;
+  };
+
+  // Settles the expressions in 'moved' over the rewritten 'legs' of a
+  // UnionAll. 'readAbove' are the outputs read other than through them. The
+  // UnionAll produces a column for an expression:
+  // - minted above it: the expression's column;
+  // - that a leg rewrites to read a column minted in at least one leg: a new
+  // minted
+  //   column.
+  // Each leg feeds that column with the expression as it rewrote it. Any other
+  // expression keeps the outputs it reads.
+  UnionAllSettled settleIntoLegs(
+      const std::optional<ProjectionPlacement::MovedBelow>& moved,
+      PlanObjectSet readAbove,
+      const std::vector<NodeSimplifier::SimplifiedNode>& legs) {
+    UnionAllSettled settled{
+        .keptOutputs = std::move(readAbove),
+        .legFeeds = std::vector<ExprVector>(legs.size())};
+    if (!moved.has_value()) {
+      return settled;
+    }
+    for (const auto& expression : moved->expressions) {
+      ExprVector feeds;
+      bool minted = false;
+      for (size_t legIndex = 0; legIndex < legs.size(); ++legIndex) {
+        ExprCP feed = legs[legIndex].substitutions.apply(
+            expression.below[legIndex], exprs_);
+        minted |= readsMinted(feed);
+        feeds.push_back(feed);
+      }
+      if (expression.column == nullptr && !minted) {
+        settled.keptOutputs.unionColumns(expression.above);
+        continue;
+      }
+      ColumnCP output = expression.column != nullptr
+          ? expression.column
+          : placement_.newMintedColumn(expression.above);
+      settled.newOutputs.push_back(output);
+      for (size_t legIndex = 0; legIndex < legs.size(); ++legIndex) {
+        settled.legFeeds[legIndex].push_back(feeds[legIndex]);
+      }
+      settled.substitutions.set(expression.above, output);
+    }
+    return settled;
+  }
+
+  // Returns 'legColumns' followed by a column of 'leg' for each of 'feeds'. A
+  // feed that is not a column of the leg is computed in a Project over it,
+  // once however many of 'feeds' it is.
+  ColumnVector feedLeg(
+      NodeSimplifier::SimplifiedNode& leg,
+      ColumnVector legColumns,
+      const ExprVector& feeds) {
+    PlanObjectSet passed = PlanObjectSet::fromObjects(legColumns);
+    ExprVector computed;
+    ColumnVector computedColumns;
+    folly::F14FastMap<ExprCP, ColumnCP> computedAs;
+    for (ExprCP feed : feeds) {
+      if (feed->isColumn()) {
+        legColumns.push_back(feed->as<Column>());
+        passed.add(feed->as<Column>());
+        continue;
+      }
+      auto [it, inserted] = computedAs.emplace(feed, nullptr);
+      if (inserted) {
+        it->second = Column::create("__p", feed->value());
+        computed.push_back(feed);
+        computedColumns.push_back(it->second);
+      }
+      legColumns.push_back(it->second);
+    }
+    if (!computed.empty()) {
+      leg = projectOver(
+          std::move(leg),
+          passed.toObjects<Column>(),
+          std::move(computed),
+          std::move(computedColumns));
+    }
+    return legColumns;
   }
 
   // Inference: conjuncts that read the call's result stay above; the others,
@@ -2614,18 +2908,20 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     callColumns.unionColumns(node->call());
     return rewritePerRowNode(
         node->input(),
-        PlanObjectSet::single(node->result()),
+        perRowProducedColumns(node),
         callColumns,
         context,
         [&](NodeCP newInput,
             PlanSubstitutions substitutions,
             bool /*producedColumnsRead*/) {
+          ColumnVector outputColumns = newInput->outputColumns();
+          outputColumns.push_back(node->result());
           return nodeSimplifier_.make(
               Inference::Key{
                   newInput,
                   node->call(),
                   node->result(),
-                  node->outputColumns()},
+                  std::move(outputColumns)},
               {newInput, std::move(substitutions)});
         });
   }
@@ -2636,10 +2932,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
   // reads its result; with none kept, the node is dropped.
   NodeCP rewritePythonCall(const PythonCall* node, PushdownContext& context)
       override {
-    PlanObjectSet results;
-    for (const auto& call : node->calls()) {
-      results.add(call.result);
-    }
+    const PlanObjectSet results = perRowProducedColumns(node);
     PlanObjectSet readAbove = context.requiredAbove;
     readAbove.unionColumns(context.pending);
 
@@ -2653,9 +2946,6 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     }
     std::ranges::reverse(kept);
 
-    // The output keeps only the input columns and results read above.
-    ColumnVector outputColumns =
-        PythonCall::outputColumnsIn(node->input(), kept, readAbove);
     PlanObjectSet readColumns;
     for (const auto& call : kept) {
       readColumns.unionColumns(call.args);
@@ -2673,10 +2963,69 @@ class Pushdown : public NodeRewriter<PushdownContext> {
           if (kept.empty()) {
             return {newInput, std::move(substitutions)};
           }
+          // The output keeps only the input columns and results read above,
+          // including a column computed below for a consumer above.
           return nodeSimplifier_.make(
-              PythonCall::Key{newInput, kept, std::move(outputColumns)},
+              PythonCall::Key{
+                  newInput,
+                  kept,
+                  PythonCall::outputColumnsIn(newInput, kept, readAbove)},
               {newInput, std::move(substitutions)});
         });
+  }
+
+  // How 'node' treats the conjuncts pending above it: the node a ranking
+  // Window specializes into, and the conjuncts that push below it and that
+  // stay above.
+  struct WindowSplit {
+    std::optional<RankFusion> fusion;
+    ExprVector pushable;
+    ExprVector blocked;
+    // The partition keys that are columns. A conjunct reading only these
+    // pushes below.
+    PlanObjectSet partitionKeyColumns;
+  };
+
+  // Conjuncts referencing only partition keys push below; the rest stay above
+  // (or, for a bound the ranking node absorbs, are consumed).
+  WindowSplit splitAtWindow(
+      const Window* node,
+      const ExprVector& pending,
+      std::optional<int32_t> rankLimit) {
+    WindowSplit split{
+        .fusion = detectRankFusion(
+            node, pending, rankLimit, builder().functionNames(), exprs_)};
+    for (ExprCP key : node->partitionKeys()) {
+      if (key->is(PlanType::kColumnExpr)) {
+        split.partitionKeyColumns.add(key->as<Column>());
+      }
+    }
+
+    const ColumnCP constantRank =
+        constantRankColumn(node, builder().functionNames());
+    for (ExprCP conjunct : pending) {
+      if (split.fusion && conjunct == split.fusion->consumedPredicate) {
+        if (split.fusion->remainingPredicate != nullptr) {
+          split.blocked.push_back(split.fusion->remainingPredicate);
+        }
+        continue;
+      }
+      // A predicate that every row satisfies selects nothing away.
+      if (constantRank != nullptr &&
+          holdsAtRankOne(conjunct, constantRank, builder().functionNames())) {
+        continue;
+      }
+      const auto& columns = conjunct->columns();
+      // Exclude constant predicates: `isSubset` is vacuously true on an
+      // empty set, so without `!empty()` a constant would push.
+      if (!columns.empty() && columns.isSubset(split.partitionKeyColumns)) {
+        split.pushable.push_back(conjunct);
+      } else {
+        split.blocked.push_back(conjunct);
+      }
+    }
+    blockNondeterministic(split.pushable, split.blocked);
+    return split;
   }
 
   // Window: conjuncts whose columns are all direct partition-key
@@ -2689,48 +3038,8 @@ class Pushdown : public NodeRewriter<PushdownContext> {
   // that computes it; anything else stays a Window with unread functions
   // pruned.
   NodeCP rewriteWindow(const Window* node, PushdownContext& context) override {
-    const std::optional<RankFusion> fusion = detectRankFusion(
-        node,
-        context.pending,
-        context.rankLimit,
-        builder().functionNames(),
-        exprs_);
-
-    PlanObjectSet partitionKeyColumns;
-    for (ExprCP key : node->partitionKeys()) {
-      if (key->is(PlanType::kColumnExpr)) {
-        partitionKeyColumns.add(key->as<Column>());
-      }
-    }
-
-    // Conjuncts referencing only partition keys push below; the rest stay above
-    // (or, for a bound the ranking node absorbs, are consumed).
-    const ColumnCP constantRank =
-        constantRankColumn(node, builder().functionNames());
-    ExprVector pushable;
-    ExprVector blocked;
-    for (ExprCP conjunct : context.pending) {
-      if (fusion && conjunct == fusion->consumedPredicate) {
-        if (fusion->remainingPredicate != nullptr) {
-          blocked.push_back(fusion->remainingPredicate);
-        }
-        continue;
-      }
-      // A predicate that every row satisfies selects nothing away.
-      if (constantRank != nullptr &&
-          holdsAtRankOne(conjunct, constantRank, builder().functionNames())) {
-        continue;
-      }
-      const auto& columns = conjunct->columns();
-      // Exclude constant predicates: `isSubset` is vacuously true on an
-      // empty set, so without `!empty()` a constant would push.
-      if (!columns.empty() && columns.isSubset(partitionKeyColumns)) {
-        pushable.push_back(conjunct);
-      } else {
-        blocked.push_back(conjunct);
-      }
-    }
-    blockNondeterministic(pushable, blocked);
+    auto [fusion, pushable, blocked, partitionKeyColumns] =
+        splitAtWindow(node, context.pending, context.rankLimit);
 
     PlanObjectSet outputsKept = context.requiredAbove;
     outputsKept.unionColumns(blocked);
@@ -2933,6 +3242,14 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     });
   }
 
+  NodeCP rewriteRowNumber(
+      const RowNumber* /*node*/,
+      PushdownContext& /*context*/) override {
+    // This pass specializes a Window into a RowNumber; the passes before it
+    // create none.
+    VELOX_UNREACHABLE("A RowNumber cannot reach this pass");
+  }
+
   // AssignUniqueId: conjuncts on input columns push freely — the id
   // sequence regenerates over the surviving rows. Conjuncts on the id
   // column stay above. If no consumer reads the id, drop the node.
@@ -2941,7 +3258,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       PushdownContext& context) override {
     return rewritePerRowNode(
         node->input(),
-        PlanObjectSet::single(node->idColumn()),
+        perRowProducedColumns(node),
         PlanObjectSet{},
         context,
         [&](NodeCP newInput,
@@ -2976,11 +3293,29 @@ class Pushdown : public NodeRewriter<PushdownContext> {
         std::move(simplified), std::move(pending), context);
   }
 
+  // The columns the expressions in 'moved' read once the node's input is
+  // rewritten with 'substitutions'.
+  PlanObjectSet movedReads(
+      const ProjectionPlacement::MovedBelow& moved,
+      const PlanSubstitutions& substitutions) {
+    PlanObjectSet columns;
+    for (const auto& expression : moved.expressions) {
+      columns.unionColumns(
+          substitutions.apply(expression.below.front(), exprs_));
+    }
+    return columns;
+  }
+
   // Conditions above stay above: the observation sees every row its input
   // produces. The output keeps only the columns read above.
   NodeCP rewriteObserve(const Observe* node, PushdownContext& context)
       override {
-    PlanObjectSet readAbove = context.requiredAbove;
+    // When expressions moved below the Observe, the consumer reads what is
+    // read above other than through them, and what each reads once rewritten
+    // below.
+    const auto moved = placement_.takeMovedBelow(node);
+    PlanObjectSet readAbove =
+        moved.has_value() ? moved->readAbove : context.requiredAbove;
     readAbove.unionColumns(context.pending);
 
     PushdownContext childContext;
@@ -2991,10 +3326,13 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     childContext.requiredAbove = childContext.required;
     NodeCP newInput = rewrite(node->input(), childContext);
     ExprVector pending = std::move(context.pending);
+    if (moved.has_value()) {
+      readAbove.unionSet(movedReads(*moved, childContext.outputSubstitutions));
+    }
 
     auto key = node->key();
     key.outputColumns.clear();
-    for (ColumnCP column : node->outputColumns()) {
+    for (ColumnCP column : newInput->outputColumns()) {
       if (readAbove.contains(column)) {
         key.outputColumns.push_back(column);
       }
@@ -3296,6 +3634,248 @@ class Pushdown : public NodeRewriter<PushdownContext> {
   }
 
  private:
+  // The columns 'node' produces: its unnested values, ordinality and marker.
+  static PlanObjectSet unnestProducedColumns(const Unnest& node) {
+    PlanObjectSet produced;
+    for (const ColumnVector& perExpression : node.unnestColumns()) {
+      produced.unionObjects(perExpression);
+    }
+    if (node.ordinalityColumn() != nullptr) {
+      produced.add(node.ordinalityColumn());
+    }
+    if (node.isOuter()) {
+      produced.add(node.markerColumn());
+    }
+    return produced;
+  }
+
+  // Splits 'pending' at 'node' into the conjuncts that push below it and
+  // those that stay above. A conjunct reading a column the Unnest produces
+  // stays, as does a nondeterministic one, since one input row yields many
+  // output rows.
+  static std::pair<ExprVector, ExprVector> splitAtUnnest(
+      const Unnest& node,
+      const ExprVector& pending) {
+    auto [pushable, blocked] = partition(pending, unnestProducedColumns(node));
+    blockNondeterministic(pushable, blocked);
+    return {std::move(pushable), std::move(blocked)};
+  }
+
+  // The columns 'node' adds to its input's, for a node that evaluates once
+  // per input row: an AssignUniqueId's id, the results of an Inference's or a
+  // PythonCall's calls. A conjunct that reads one stays above the node.
+  static PlanObjectSet perRowProducedColumns(NodeCP node) {
+    switch (node->nodeType()) {
+      case NodeType::kAssignUniqueId:
+        return PlanObjectSet::single(node->as<AssignUniqueId>()->idColumn());
+      case NodeType::kInference:
+        return PlanObjectSet::single(node->as<Inference>()->result());
+      case NodeType::kPythonCall: {
+        PlanObjectSet results;
+        for (const auto& call : node->as<PythonCall>()->calls()) {
+          results.add(call.result);
+        }
+        return results;
+      }
+      default:
+        VELOX_UNREACHABLE("Not a per-row node: {}", node->nodeTypeName());
+    }
+  }
+
+  // The outputs of 'project' computed by non-deterministic expressions.
+  static PlanObjectSet nondeterministicOutputs(const Project& project) {
+    PlanObjectSet outputs;
+    for (size_t i = 0; i < project.exprs().size(); ++i) {
+      if (project.exprs()[i]->functions().contains(
+              FunctionSet::kNonDeterministic)) {
+        outputs.add(project.outputColumns()[i]);
+      }
+    }
+    return outputs;
+  }
+
+  // Splits 'pending' at 'project' into the conjuncts that substitute through
+  // it and those that stay above: a conjunct reading a non-deterministic
+  // output reads the value computed for its row.
+  static std::pair<ExprVector, ExprVector> splitAtProject(
+      const Project& project,
+      const ExprVector& pending) {
+    return partition(pending, nondeterministicOutputs(project));
+  }
+
+  // The parts of 'context' that placing candidates reads and updates.
+  static ProjectionPlacement::RewriteContext rewriteContext(
+      PushdownContext& context) {
+    return {
+        .required = context.required,
+        .requiredAbove = context.requiredAbove,
+        .pending = context.pending};
+  }
+
+  // Returns what 'node' passes through, or nullopt when nothing moves below
+  // it: an expression computed below it may run more often than above
+  // it, or the node changes a column a candidate may read.
+  //
+  // Candidates move below an Unnest because an expression over the columns it
+  // repeats runs below it once per input row instead of once per output row.
+  // Without OUTER, it also drops a row whose arrays are all empty, and such an
+  // expression runs on that row too. That is a move across an operator, which
+  // keeps only deterministic expressions (see docs/ExpressionEvaluation.md);
+  // one that can fail may fail on that row.
+  //
+  // Candidates move below a GroupId for the same reason: an expression over
+  // its aggregation inputs runs below it once per input row instead of once
+  // per grouping set, so only deterministic expressions move.
+  std::optional<ProjectionPlacement::PassThrough> passThroughOf(
+      NodeCP node,
+      const PushdownContext& context) {
+    const auto inputColumns = [&]() {
+      return PlanObjectSet::fromObjects(node->inputs()[0]->outputColumns());
+    };
+    switch (node->nodeType()) {
+      case NodeType::kSort:
+        return ProjectionPlacement::PassThrough{
+            .columns = inputColumns(), .holds = true};
+      case NodeType::kWindow: {
+        auto split = splitAtWindow(
+            node->as<Window>(), context.pending, context.rankLimit);
+        // A TopNRowNumber keeps the top rows of each partition only.
+        if (split.fusion && split.fusion->limit.has_value()) {
+          return std::nullopt;
+        }
+        // A Window buffers its partitions; a RowNumber streams its rows.
+        return ProjectionPlacement::PassThrough{
+            .columns = inputColumns(),
+            .holds = !split.fusion.has_value(),
+            .stoppedConjuncts = std::move(split.blocked)};
+      }
+      case NodeType::kUnnest: {
+        const auto* unnest = node->as<Unnest>();
+        auto [pushable, blocked] = splitAtUnnest(*unnest, context.pending);
+        return ProjectionPlacement::PassThrough{
+            .columns = PlanObjectSet::fromObjects(unnest->replicatedColumns()),
+            .holds = true,
+            .stoppedConjuncts = std::move(blocked)};
+      }
+      case NodeType::kGroupId:
+        // A GroupId keeps its input batch while it emits a row per grouping
+        // set, and every conjunct stays above it.
+        return ProjectionPlacement::PassThrough{
+            .columns = PlanObjectSet::fromObjects(
+                node->as<GroupId>()->aggregationInputs()),
+            .holds = true,
+            .stoppedConjuncts = context.pending};
+      case NodeType::kAssignUniqueId:
+      case NodeType::kInference:
+      case NodeType::kPythonCall:
+        return ProjectionPlacement::PassThrough{
+            .columns = inputColumns(),
+            // Inference and PythonCall hold each input batch while their
+            // calls run; an AssignUniqueId streams.
+            .holds = !node->is(NodeType::kAssignUniqueId),
+            .stoppedConjuncts =
+                partition(context.pending, perRowProducedColumns(node)).second};
+      case NodeType::kObserve:
+        // An Observe streams its rows, and its observation covers the rows
+        // that reach it, so every conjunct stays above it.
+        return ProjectionPlacement::PassThrough{
+            .columns = PlanObjectSet::fromObjects(node->outputColumns()),
+            .holds = false,
+            .stoppedConjuncts = context.pending};
+      case NodeType::kEnforceDistinct:
+        // An EnforceDistinct streams its rows. The exchange that physical
+        // planning adds below it on several workers is costed separately.
+        return ProjectionPlacement::PassThrough{
+            .columns = inputColumns(),
+            .holds = false,
+            .stoppedConjuncts = context.pending};
+      case NodeType::kProject: {
+        const auto* project = node->as<Project>();
+        PlanObjectSet columns =
+            PlanObjectSet::fromObjects(project->outputColumns());
+        columns.except(nondeterministicOutputs(*project));
+        return ProjectionPlacement::PassThrough{
+            .columns = std::move(columns),
+            .holds = false,
+            .stoppedConjuncts =
+                splitAtProject(*project, context.pending).second,
+            .outputs = project->outputColumns(),
+            .inputExprs = {project->exprs()}};
+      }
+      case NodeType::kUnionAll: {
+        // A UnionAll streams its legs' rows, and every conjunct moves into
+        // each leg.
+        const auto* unionAll = node->as<UnionAll>();
+        std::vector<ExprVector> inputExprs;
+        for (const ColumnVector& legColumns : unionAll->legColumns()) {
+          inputExprs.push_back(toExprs(legColumns));
+        }
+        return ProjectionPlacement::PassThrough{
+            .columns = PlanObjectSet::fromObjects(unionAll->outputColumns()),
+            .holds = false,
+            .outputs = unionAll->outputColumns(),
+            .inputExprs = std::move(inputExprs)};
+      }
+      default:
+        return std::nullopt;
+    }
+  }
+
+  // A Project over 'input' that passes 'passed' through and computes 'exprs'
+  // as 'columns'.
+  NodeSimplifier::SimplifiedNode projectOver(
+      NodeSimplifier::SimplifiedNode input,
+      ColumnVector passed,
+      ExprVector exprs,
+      ColumnVector columns) {
+    ExprVector projectExprs = toExprs(passed);
+    appendAll(projectExprs, exprs);
+    appendAll(passed, columns);
+    NodeCP inputNode = input.node;
+    return nodeSimplifier_.make(
+        Project::Key{inputNode, std::move(projectExprs), std::move(passed)},
+        std::move(input));
+  }
+
+  // Computes the minted candidates that stopped at 'node' in a Project over
+  // 'result', its rewrite, and returns that Project. It outputs the columns
+  // in 'parentRequired', what the parent reads of 'node', and the minted
+  // columns. The node above reads each through the substitution of its column
+  // for the expression.
+  NodeCP materializeStopping(
+      NodeCP result,
+      const std::vector<ProjectionPlacement::Candidate>& stopping,
+      const PlanObjectSet& parentRequired,
+      PushdownContext& context) {
+    if (stopping.empty()) {
+      return result;
+    }
+    ColumnVector passed;
+    for (ColumnCP column : result->outputColumns()) {
+      if (parentRequired.contains(column)) {
+        passed.push_back(column);
+      }
+    }
+    ExprVector exprs;
+    ColumnVector columns;
+    for (const ProjectionPlacement::Candidate& candidate : stopping) {
+      exprs.push_back(candidate.expr);
+      columns.push_back(candidate.column);
+    }
+    auto simplified = projectOver(
+        {result, std::move(context.outputSubstitutions)},
+        std::move(passed),
+        std::move(exprs),
+        std::move(columns));
+    NodeCP project = nodeSimplifier_.materialize(simplified);
+    for (const ProjectionPlacement::Candidate& candidate : stopping) {
+      simplified.substitutions.set(candidate.original, candidate.column);
+    }
+    simplified.substitutions.retainVisible(project->outputColumns(), exprs_);
+    context.outputSubstitutions = std::move(simplified.substitutions);
+    return project;
+  }
+
   // Rewrites a read of stored rows, 'node', to keep the output columns that
   // consumers above it and the pending conjuncts read. The conjuncts land
   // above it. 'withColumns' builds the read of the kept columns, given their
@@ -3307,12 +3887,8 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       const WithColumns& withColumns) {
     PlanObjectSet required = context.requiredAbove;
     required.unionColumns(context.pending);
-    std::vector<size_t> kept;
-    for (size_t i = 0; i < node->outputColumns().size(); ++i) {
-      if (required.contains(node->outputColumns()[i])) {
-        kept.push_back(i);
-      }
-    }
+    const std::vector<size_t> kept =
+        positionsIn(node->outputColumns(), required);
     NodeCP read =
         kept.size() == node->outputColumns().size() ? node : withColumns(kept);
     return maybeWrapFilter(read, std::move(context.pending));
@@ -3544,6 +4120,8 @@ class Pushdown : public NodeRewriter<PushdownContext> {
 
   const Schema& schema_;
   ExprFactory exprs_;
+  // Carries each node's per-row expressions down to where they are computed.
+  ProjectionPlacement placement_{builder(), exprs_};
   velox::core::ExpressionEvaluator& evaluator_;
   const OptimizerSession& session_;
   const PushdownAndPrunePass::ConnectorPushdown connectorPushdown_;

@@ -33,7 +33,6 @@
 #include "axiom/optimizer/FunctionRegistry.h"
 #include "axiom/optimizer/JoinCondition.h"
 #include "axiom/optimizer/MultiFragmentPlan.h"
-#include "axiom/optimizer/NodeExpressions.h"
 #include "axiom/optimizer/NodeSimplifier.h"
 #include "axiom/optimizer/OptimizerMetrics.h"
 #include "axiom/optimizer/OptimizerSession.h"
@@ -3321,9 +3320,10 @@ bool readsAny(NodeCP node, const PlanObjectSet& columns) {
     if (found) {
       return;
     }
-    forEachExpressionInNode(current, [&](ExprCP expr) {
-      found = found || columns.hasIntersection(expr->columns());
-    });
+    current->forEachExpression(
+        [&](ExprCP expr, std::optional<size_t> /*inputIndex*/) {
+          found = found || columns.hasIntersection(expr->columns());
+        });
     if (found) {
       return;
     }

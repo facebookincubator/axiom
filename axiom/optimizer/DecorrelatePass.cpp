@@ -26,7 +26,6 @@
 #include "axiom/optimizer/ExprSimplifier.h"
 #include "axiom/optimizer/FunctionRegistry.h"
 #include "axiom/optimizer/JoinCondition.h"
-#include "axiom/optimizer/NodeExpressions.h"
 #include "axiom/optimizer/NodeRewriter.h"
 #include "axiom/optimizer/NodeSimplifier.h"
 #include "axiom/optimizer/PrecomputeProjections.h"
@@ -57,13 +56,14 @@ ColumnVector recomputeCorrelations(
   PlanObjectSet found;
 
   auto walk = [&](auto& self, NodeCP node) -> void {
-    forEachExpressionInNode(node, [&](ExprCP expr) {
-      expr->columns().forEach<Column>([&](const Column* column) {
-        if (inputSet.contains(column)) {
-          found.add(column);
-        }
-      });
-    });
+    node->forEachExpression(
+        [&](ExprCP expr, std::optional<size_t> /*inputIndex*/) {
+          expr->columns().forEach<Column>([&](const Column* column) {
+            if (inputSet.contains(column)) {
+              found.add(column);
+            }
+          });
+        });
     for (NodeCP child : node->inputs()) {
       self(self, child);
     }
@@ -2947,10 +2947,11 @@ class Decorrelator : public NodeRewriter<> {
   // arguments, FILTER mask and order keys.
   static bool readsOuter(NodeCP node, const ColumnVector& outerColumns) {
     bool readsOuterColumn = false;
-    forEachExpressionInNode(node, [&](ExprCP expression) {
-      readsOuterColumn =
-          readsOuterColumn || expression->columns().containsAny(outerColumns);
-    });
+    node->forEachExpression(
+        [&](ExprCP expression, std::optional<size_t> /*inputIndex*/) {
+          readsOuterColumn = readsOuterColumn ||
+              expression->columns().containsAny(outerColumns);
+        });
     return readsOuterColumn;
   }
 

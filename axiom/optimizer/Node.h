@@ -248,6 +248,35 @@ class Node : public PlanObject {
   /// lifetime.
   virtual std::span<const NodeCP> inputs() const = 0;
 
+  /// Calls 'visit' for each expression this node holds: predicates, projected
+  /// expressions, keys, the arguments of aggregate and window function calls,
+  /// and the columns it passes through by name, such as an Unnest's repeated
+  /// columns and a UnionAll's columns per leg. Does not descend into the
+  /// inputs. For an Apply, visits the expressions at its boundary: `filter`,
+  /// `inLhs` and `inBodyKey`; the outer columns its body reads are reached
+  /// through its input.
+  ///
+  /// 'inputIndex' is the position in `inputs()` of the input whose every row
+  /// the node evaluates the expression on once: a predicate, a projected
+  /// expression, a grouping key, an aggregate's or a window function's
+  /// argument, a sort key, a join key. Computing such an expression in that
+  /// input evaluates it on the same rows, so it can move there (see
+  /// `ProjectionPushdown`). It is nullopt for an expression evaluated
+  /// otherwise, such as a join's filter, which runs once per pair of rows, and
+  /// for one that reads a column the node itself produces, such as a
+  /// PythonCall argument that reads an earlier call's result. A
+  /// column the node copies to its output, such as an Unnest's repeated
+  /// columns or a join's source columns, has the index of the input it
+  /// copies from.
+  void forEachExpression(
+      folly::FunctionRef<void(ExprCP, std::optional<size_t> inputIndex)> visit)
+      const;
+
+  /// Checks, for this node and every node below it, that each expression
+  /// `forEachExpression` reports with an input reads only columns that input
+  /// outputs.
+  void checkExpressionInputs() const;
+
   /// Returns the only input. Throws if there is not exactly one.
   NodeCP onlyInput() const {
     const auto nodeInputs = inputs();

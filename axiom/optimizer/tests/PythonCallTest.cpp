@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include <folly/ScopeGuard.h>
+
 #include "axiom/optimizer/tests/QueryTestBase.h"
 #include "velox/common/base/tests/GTestUtils.h"
 
@@ -133,9 +135,38 @@ TEST_F(PythonCallTest, singleCall) {
           .build());
 }
 
+// The call keeps its input batches while it runs, so a narrowing expression
+// over a column it passes through is computed below it, and it carries the
+// BIGINT instead of the string.
+TEST_F(PythonCallTest, computedBelow) {
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(makeBuilder("nation")
+                           .project({"score(n_name)", "length(n_comment)"})
+                           .build()),
+      matchScan("nation")
+          .project({"n_name", "length(n_comment) AS p"})
+          .pythonCall(
+              {"score(n_name) as s"},
+              {.environmentUri = std::string{kEnvironment},
+               .pythonVersion = "3.12",
+               .functions = pickles({"score"})})
+          .project({"s", "p"})
+          .build());
+}
+
 // A call reading another call's result shares its node. With a SQL
 // expression in between, the outer call runs in a node above.
 TEST_F(PythonCallTest, nestedCalls) {
+  // The argument of the outer call reads the inner call's result, which the
+  // node's input does not supply.
+  afterPass_ = [](Optimizer::Pass pass, NodeCP root) {
+    if (pass == Optimizer::Pass::kPushdownAndPrune) {
+      root->checkExpressionInputs();
+    }
+  };
+  SCOPE_EXIT {
+    afterPass_ = nullptr;
+  };
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(
           makeBuilder("nation").project({"label(score(n_name))"}).build()),

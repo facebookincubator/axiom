@@ -554,6 +554,11 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
   key.outputColumns = std::move(outputColumns);
 
   NodeCP output = builder_.make<GroupId>(std::move(key));
+  // The grouping keys come out as new columns and the aggregation inputs pass
+  // through unchanged, so the input's substitutions hold above. The GroupId's
+  // own substitutions replace the input's for the same expression.
+  input.substitutions.setAll(outputSubstitutions);
+  outputSubstitutions = std::move(input.substitutions);
   outputSubstitutions.retainVisible(output->outputColumns(), exprs_);
   return {output, std::move(outputSubstitutions)};
 }

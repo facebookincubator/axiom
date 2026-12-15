@@ -134,18 +134,19 @@ TEST_F(InferenceTest, emptyInput) {
       "  SELECT a "
       "  FROM (SELECT 'x' AS a UNION ALL SELECT 'y') AS u "
       "  WHERE a = 'z')";
-  const auto noRows =
-      makeRowVector(ROW({{"a", VARCHAR()}, {"b", ARRAY(REAL())}}), 0);
+  const auto noRows = makeRowVector(ROW("b", ARRAY(REAL())), 0);
   {
     SCOPED_TRACE("no filter above");
-    AXIOM_ASSERT_PLAN(
-        toSingleNodePlan(query), matchValues(noRows).project({"b"}).build());
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matchValues(noRows).build());
   }
   {
+    // The call's result reaches the output through a rename.
     SCOPED_TRACE("filter above");
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(query + " WHERE test_inference(a)[1] > 0.5"),
-        matchValues(noRows).project({"b"}).build());
+        matchValues(makeRowVector(ROW("e", ARRAY(REAL())), 0))
+            .project({"e"})
+            .build());
   }
 }
 
@@ -271,13 +272,44 @@ TEST_F(InferenceTest, repeatedNonDeterministicCall) {
       "SELECT test_sample(n_name)[1] AS a, test_sample(n_name)[2] AS b "
       "FROM nation");
 
-  auto matcher =
-      matchScan("nation")
-          .inference("test_sample(n_name) as e1")
-          .inference("test_sample(n_name) as e2")
-          .project({"subscript(e1, 1) as a", "subscript(e2, 2) as b"})
-          .build();
+  auto matcher = matchScan("nation")
+                     .inference("test_sample(n_name) as e1")
+                     .project({"n_name", "subscript(e1, 1) as a"})
+                     .inference("test_sample(n_name) as e2")
+                     .project({"a", "subscript(e2, 2) as b"})
+                     .build();
   AXIOM_ASSERT_PLAN(plan, matcher);
+}
+
+// The call keeps its input batches while it runs, so a narrowing expression
+// over a column it passes through is computed below it, and it carries the
+// BIGINT instead of the string. An expression that reads the call's result
+// splits: its part over the string is computed below the call.
+TEST_F(InferenceTest, computedBelow) {
+  {
+    auto plan = toSingleNodePlan(
+        "SELECT test_inference(n_name) AS e, length(n_comment) AS l "
+        "FROM nation");
+
+    auto matcher = matchScan("nation")
+                       .project({"n_name", "length(n_comment) AS p"})
+                       .inference("test_inference(n_name) as e")
+                       .project({"e", "p"})
+                       .build();
+    AXIOM_ASSERT_PLAN(plan, matcher);
+  }
+  {
+    auto plan = toSingleNodePlan(
+        "SELECT cardinality(test_inference(n_name)) + length(n_comment) "
+        "FROM nation");
+
+    auto matcher = matchScan("nation")
+                       .project({"n_name", "length(n_comment) AS p"})
+                       .inference("test_inference(n_name) as e")
+                       .project({"cardinality(e) + p"})
+                       .build();
+    AXIOM_ASSERT_PLAN(plan, matcher);
+  }
 }
 
 // The call is evaluated below the Window that partitions by it.

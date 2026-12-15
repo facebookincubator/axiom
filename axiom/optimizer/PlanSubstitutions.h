@@ -72,8 +72,8 @@ class PlanSubstitutions {
     return substitutions_.empty();
   }
 
-  /// Removes all substitutions. Callers use this at plan boundaries that do
-  /// not preserve expression equivalence, such as grouping sets and unions.
+  /// Removes all substitutions. Callers use this when the rewritten subtree
+  /// produces no rows.
   void clear() {
     substitutions_.clear();
   }

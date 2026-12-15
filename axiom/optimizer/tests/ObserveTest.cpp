@@ -222,6 +222,39 @@ TEST_F(ObserveTest, outputColumns) {
   EXPECT_EQ(result.observation<int64_t>("stats", "t"), 30);
 }
 
+// The Observe streams its rows, so an expression above it moves below it, to
+// the Window under it, which then holds the narrow value instead of the map.
+TEST_F(ObserveTest, expressionMovesBelow) {
+  auto plan = lp::PlanBuilder()
+                  .values(makeNamedRowVector({
+                      {"a", makeFlatVector<int64_t>({1, 2})},
+                      {"m",
+                       makeMapVectorFromJson<int64_t, int64_t>(
+                           {"{1: 10, 2: 20}", "{1: 30}"})},
+                  }))
+                  .project({"a", "m", "row_number() OVER (ORDER BY a) AS r"})
+                  .observe("stats", {"count(1) AS n"}, {"n AS rows"})
+                  .project({"element_at(m, 1) AS x", "r"})
+                  .build();
+
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(plan),
+      matchValues()
+          .project({"a", "element_at(m, 1) AS p"})
+          .window({"row_number() OVER (ORDER BY a) AS r"})
+          .project({"p", "r"})
+          .observe({"count(1)"})
+          .project({"p", "r"})
+          .build());
+
+  auto result = runVelox(plan);
+  result.assertResults(makeRowVector({
+      makeFlatVector<int64_t>({10, 30}),
+      makeFlatVector<int64_t>({1, 2}),
+  }));
+  EXPECT_EQ(result.observation<int64_t>("stats", "rows"), 2);
+}
+
 TEST_F(ObserveTest, emptyInput) {
   auto plan = lp::PlanBuilder()
                   .values(data())

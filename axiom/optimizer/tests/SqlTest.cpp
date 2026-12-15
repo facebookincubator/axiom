@@ -641,6 +641,7 @@ int main(int argc, char** argv) {
   registerQueryFile<"nondeterministic">();
   registerQueryFile<"nullif">();
   registerQueryFile<"partitionFold">();
+  registerQueryFile<"projectionPushdown">();
   registerQueryFile<"rowId">();
   registerQueryFile<"set">();
   registerQueryFile<"sort">();

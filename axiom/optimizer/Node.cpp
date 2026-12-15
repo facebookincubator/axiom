@@ -6453,4 +6453,247 @@ V2_DEFINE_ACCEPT(VectorSearch)
 
 #undef V2_DEFINE_ACCEPT
 
+void Node::forEachExpression(
+    folly::FunctionRef<void(ExprCP, std::optional<size_t>)> visit) const {
+  const auto visitAll = [&](const auto& expressions,
+                            std::optional<size_t> inputIndex) {
+    for (ExprCP expression : expressions) {
+      visit(expression, inputIndex);
+    }
+  };
+
+  // Visits the columns a node copies from its inputs to its output, each with
+  // the input it comes from; a column of a looked-up table has none.
+  const auto visitSources = [&](const ColumnVector& sources) {
+    std::vector<PlanObjectSet> inputColumns;
+    for (NodeCP input : inputs()) {
+      inputColumns.push_back(
+          PlanObjectSet::fromObjects(input->outputColumns()));
+    }
+    for (ColumnCP column : sources) {
+      std::optional<size_t> inputIndex;
+      for (size_t i = 0; i < inputColumns.size(); ++i) {
+        if (inputColumns[i].contains(column)) {
+          inputIndex = i;
+          break;
+        }
+      }
+      visit(column, inputIndex);
+    }
+  };
+
+  const auto visitAggregateCall = [&](const auto* aggregateCall,
+                                      std::optional<size_t> inputIndex) {
+    visitAll(aggregateCall->args(), inputIndex);
+    if (aggregateCall->condition() != nullptr) {
+      visit(aggregateCall->condition(), inputIndex);
+    }
+    visitAll(aggregateCall->orderKeys(), inputIndex);
+  };
+
+  switch (nodeType_) {
+    case NodeType::kFilter:
+      visitAll(as<Filter>()->predicates(), 0);
+      break;
+    case NodeType::kProject:
+      visitAll(as<Project>()->exprs(), 0);
+      break;
+    case NodeType::kAggregate: {
+      const Aggregation* aggregate = as<Aggregation>();
+      visitAll(aggregate->groupingKeys(), 0);
+      for (const auto* aggregateCall : aggregate->aggregates()) {
+        visitAggregateCall(aggregateCall, 0);
+      }
+      break;
+    }
+    case NodeType::kSort:
+      visitAll(as<Sort>()->orderKeys(), 0);
+      break;
+    case NodeType::kTopN:
+      visitAll(as<TopN>()->orderKeys(), 0);
+      break;
+    case NodeType::kJoin: {
+      const Join* join = as<Join>();
+      visitAll(join->leftKeys(), 0);
+      visitAll(join->rightKeys(), 1);
+      // Evaluated once per pair of rows.
+      visitAll(join->filter(), std::nullopt);
+      visitSources(join->sourceColumns());
+      break;
+    }
+    case NodeType::kRepeat: {
+      // A walk matches its keys once per hop, not once per row.
+      const Repeat* repeat = as<Repeat>();
+      for (const auto* keys :
+           {&repeat->startKeys(),
+            &repeat->hopSourceKeys(),
+            &repeat->hopDestinationKeys(),
+            &repeat->endKeys()}) {
+        visitAll(*keys, std::nullopt);
+      }
+      visitSources(repeat->effectiveSourceColumns());
+      break;
+    }
+    case NodeType::kVectorSearch: {
+      const VectorSearch* search = as<VectorSearch>();
+      visitAll(search->leftKeys(), 0);
+      visitAll(search->rightKeys(), 1);
+      const size_t indexInput =
+          search->indexSide() == VectorSearch::IndexSide::kBuild ? 1 : 0;
+      visit(search->embedding(), 1 - indexInput);
+      visit(search->index(), indexInput);
+      visitSources(search->sourceColumns());
+      break;
+    }
+    case NodeType::kIndexLookupJoin: {
+      const IndexLookupJoin* join = as<IndexLookupJoin>();
+      visitAll(join->probeKeys(), 0);
+      // Columns of the indexed table.
+      visitAll(join->lookupKeys(), std::nullopt);
+      visitAll(join->filter(), std::nullopt);
+      visitSources(join->sourceColumns());
+      break;
+    }
+    case NodeType::kInvariantHashJoin: {
+      const auto* join = as<InvariantHashJoin>();
+      visitAll(join->probeKeys(), 0);
+      // Columns of the invariant table.
+      visitAll(join->buildKeys(), std::nullopt);
+      visitAll(join->filter(), std::nullopt);
+      visitSources(join->sourceColumns());
+      break;
+    }
+    case NodeType::kApply: {
+      const Apply* apply = as<Apply>();
+      visitAll(apply->filter(), std::nullopt);
+      if (apply->inLhs() != nullptr) {
+        visit(apply->inLhs(), std::nullopt);
+      }
+      if (apply->inBodyKey() != nullptr) {
+        visit(apply->inBodyKey(), std::nullopt);
+      }
+      // correlationColumns: nested-Apply boundary refs (to nested
+      // input cols), not refs from the outer caller's perspective.
+      // Refs to outer cols inside the nested body reach the caller via
+      // input-tree recursion.
+      break;
+    }
+    case NodeType::kEnforceDistinct:
+      visitAll(as<EnforceDistinct>()->distinctKeys(), 0);
+      break;
+    case NodeType::kObserve:
+      for (const auto* aggregateCall : as<Observe>()->aggregates()) {
+        visitAggregateCall(aggregateCall, 0);
+      }
+      break;
+    case NodeType::kExchange:
+      visitAll(as<Exchange>()->partitioning().keys, 0);
+      break;
+    case NodeType::kInference:
+      visitAll(as<Inference>()->call()->as<Call>()->args(), 0);
+      break;
+    case NodeType::kPythonCall: {
+      // An argument that reads an earlier call's result is evaluated in this
+      // node, not on its input.
+      const auto& calls = as<PythonCall>()->calls();
+      PlanObjectSet results;
+      for (const auto& call : calls) {
+        results.add(call.result);
+      }
+      for (const auto& call : calls) {
+        for (ExprCP arg : call.args) {
+          visit(
+              arg,
+              arg->columns().hasIntersection(results)
+                  ? std::nullopt
+                  : std::optional<size_t>{0});
+        }
+      }
+      break;
+    }
+    case NodeType::kWindow: {
+      const Window* window = as<Window>();
+      visitAll(window->partitionKeys(), 0);
+      visitAll(window->orderKeys(), 0);
+      for (const auto& windowFunction : window->functions()) {
+        visitAll(windowFunction.call->as<Call>()->args(), 0);
+        if (windowFunction.frame.startValue != nullptr) {
+          visit(windowFunction.frame.startValue, 0);
+        }
+        if (windowFunction.frame.endValue != nullptr) {
+          visit(windowFunction.frame.endValue, 0);
+        }
+      }
+      break;
+    }
+    case NodeType::kRowNumber:
+      visitAll(as<RowNumber>()->partitionKeys(), 0);
+      break;
+    case NodeType::kTopNRowNumber: {
+      const TopNRowNumber* topN = as<TopNRowNumber>();
+      visitAll(topN->partitionKeys(), 0);
+      visitAll(topN->orderKeys(), 0);
+      break;
+    }
+    case NodeType::kUnnest: {
+      const Unnest* unnest = as<Unnest>();
+      visitAll(unnest->unnestExpressions(), 0);
+      visitAll(unnest->replicatedColumns(), 0);
+      break;
+    }
+    case NodeType::kUnionAll: {
+      const UnionAll* unionAll = as<UnionAll>();
+      for (size_t i = 0; i < unionAll->legColumns().size(); ++i) {
+        visitAll(unionAll->legColumns()[i], i);
+      }
+      break;
+    }
+    case NodeType::kGroupId: {
+      const GroupId* groupId = as<GroupId>();
+      visitAll(groupId->groupingKeys(), 0);
+      visitAll(groupId->aggregationInputs(), 0);
+      break;
+    }
+    case NodeType::kMarkDistinct: {
+      const MarkDistinct* markDistinct = as<MarkDistinct>();
+      visitAll(markDistinct->distinctKeys(), 0);
+      visitAll(markDistinct->masks(), 0);
+      break;
+    }
+    case NodeType::kTableWrite:
+      visitAll(as<TableWrite>()->columnExprs(), 0);
+      break;
+    case NodeType::kFixedPoint:
+      visitSources(as<FixedPoint>()->sourceColumns());
+      break;
+    case NodeType::kScan:
+    case NodeType::kValues:
+    case NodeType::kLimit:
+    case NodeType::kEnforceSingleRow:
+    case NodeType::kAssignUniqueId:
+    case NodeType::kWorkingTable:
+    case NodeType::kInvariantTable:
+      // No expressions on these nodes.
+      break;
+  }
+}
+
+void Node::checkExpressionInputs() const {
+  forEachExpression([&](ExprCP expr, std::optional<size_t> inputIndex) {
+    if (!inputIndex.has_value()) {
+      return;
+    }
+    VELOX_CHECK(
+        PlanObjectSet::fromObjects(inputs()[*inputIndex]->outputColumns())
+            .containsColumns(expr),
+        "Input {} does not supply {} in {}",
+        *inputIndex,
+        expr->toString(),
+        toString());
+  });
+  for (NodeCP input : inputs()) {
+    input->checkExpressionInputs();
+  }
+}
+
 } // namespace facebook::axiom::optimizer

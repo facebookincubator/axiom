@@ -2225,8 +2225,8 @@ TEST_P(JoinTest, coalescePropagation) {
         plan,
         matchScan("t")
             .hashJoinLeft(matchScan("u"), {.keys = {{"t_k = u_k"}}})
-            .project({"t_k", "u_k", "array[t_k] as arr"})
-            .unnest({"t_k", "u_k"}, {"arr"})
+            .project({"t_k", "array[t_k] as arr"})
+            .unnest({"t_k"}, {"arr"})
             .project({"t_k"})
             .build());
   }

@@ -17,8 +17,8 @@
 #include "axiom/optimizer/PhysicalJoin.h"
 
 #include "axiom/optimizer/ExprFactory.h"
-#include "axiom/optimizer/JoinInputRewriter.h"
 #include "axiom/optimizer/PrecomputeProjections.h"
+#include "axiom/optimizer/ProjectionPushdown.h"
 
 namespace facebook::axiom::optimizer {
 
@@ -45,8 +45,8 @@ class JoinInputProjection {
             simplifier,
             /*projectAllInputs=*/false} {}
 
-  // Lets a `JoinInputRewriter` move expressions into the projection.
-  JoinInputRewriter::Input rewriterInput() {
+  // Lets `ProjectionPushdown::rewrite` move expressions into the projection.
+  ProjectionPushdown::Input rewriterInput() {
     return {&precompute_, &columns_};
   }
 
@@ -98,7 +98,7 @@ ExprVector moveFilterParts(
     JoinInputProjection& left,
     JoinInputProjection& right,
     Builder& builder) {
-  std::vector<JoinInputRewriter::Input> inputs;
+  std::vector<ProjectionPushdown::Input> inputs;
   if (filterInputs.left) {
     inputs.push_back(left.rewriterInput());
   }
@@ -108,9 +108,9 @@ ExprVector moveFilterParts(
   if (inputs.empty()) {
     return filter;
   }
-  JoinInputRewriter rewriter{
-      std::move(inputs), builder, /*onlyNarrowing=*/false};
-  return rewriter.rewrite(filter);
+  return ProjectionPushdown::rewrite(
+             filter, inputs, builder, ProjectionPushdown::WidthRule::kAny)
+      .exprs;
 }
 
 // Replaces each expression key of 'key' with a column its side computes, and
