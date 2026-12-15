@@ -78,6 +78,15 @@ class Expr : public PlanObject {
     return containsFunction(FunctionSet::kNonDeterministic);
   }
 
+  /// If this is a subfield of a column, returns the column. A subfield is a
+  /// field or an element, possibly nested:
+  /// - m for m['k'] and m['k'][1].f;
+  /// - a for a[1];
+  /// - r for r.f.
+  ///
+  /// Returns null for any other expression.
+  ColumnCP subfieldOf() const;
+
   /// True if 'this' contains a function that does not return NULL for every
   /// NULL input, such as coalesce or IS NULL.
   bool containsNonDefaultNullBehavior() const {
@@ -410,6 +419,10 @@ class Call : public Expr {
   const ExprVector& args() const {
     return args_;
   }
+
+  /// True when this call takes one step into its first argument: a field
+  /// (dereference) or an element (subscript, element_at).
+  bool isSubfieldStep() const;
 
   ExprCP argAt(size_t index) const {
     return args_[index];

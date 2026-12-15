@@ -1,4 +1,12 @@
 -- setup_file: common_setup.sql
+-- setup
+CREATE TABLE u AS
+SELECT
+  a AS k,
+  b AS x,
+  CAST(ROW(CAST(b AS VARCHAR), CAST(c AS VARCHAR)) AS ROW(f VARCHAR, g VARCHAR)) AS r
+FROM t
+-- end_setup
 
 -- Table t(a BIGINT, b BIGINT, c DOUBLE) with 15 rows across 3 splits:
 --   a |   b |    c
@@ -136,3 +144,10 @@ SELECT count(DISTINCT a), count(*) FROM (SELECT DISTINCT a FROM t LIMIT 2)
 ----
 -- Same, with OFFSET.
 SELECT count(DISTINCT a), count(*) FROM (SELECT DISTINCT a FROM t OFFSET 1 LIMIT 5)
+----
+-- ORDER BY with LIMIT over values computed from a ROW.
+-- ordered
+SELECT k, a, b
+FROM (SELECT k, x, length(r.f) AS a, r.f AS b FROM u)
+ORDER BY x DESC
+LIMIT 3

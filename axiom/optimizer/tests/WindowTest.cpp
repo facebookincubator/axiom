@@ -324,6 +324,202 @@ TEST_F(WindowTest, expressionInputs) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
+// A window stores its input rows, and on several workers a shuffle sends them
+// to it. A fixed-width value or a subfield of a variable-width column, computed
+// below the window, stays computed below it, so the shuffle and the window
+// carry the value. Any other value is computed above the window, which carries
+// the columns it reads.
+TEST_F(WindowTest, narrowInputs) {
+  testConnector_->addTable(
+      "t",
+      ROW({
+          {"k", BIGINT()},
+          {"x", BIGINT()},
+          {"m", MAP(BIGINT(), ARRAY(BIGINT()))},
+      }));
+
+  // A fixed-width value and a subfield: the window carries 'a' and 'b'.
+  {
+    const auto query =
+        "SELECT a, b, lead(x) OVER (PARTITION BY k ORDER BY x) AS y "
+        "FROM (SELECT k, x, cardinality(m) AS a, m[1] AS b FROM t)";
+    SCOPED_TRACE(query);
+
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(query),
+        matchScan("t")
+            .project({"k", "x", "cardinality(m) as a", "m[1] as b"})
+            .window({"lead(x) OVER (PARTITION BY k ORDER BY x) as y"})
+            .project({"a", "b", "y"})
+            .build());
+
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(query),
+        matchScan("t")
+            .project({"k", "x", "cardinality(m) as a", "m[1] as b"})
+            .shuffle({"k"})
+            .localPartition({"k"})
+            .window({"lead(x) OVER (PARTITION BY k ORDER BY x) as y"})
+            .project({"a", "b", "y"})
+            .gather()
+            .build());
+  }
+
+  // Values computed above the window, which carries 'm' and 'x':
+  // - 'a' can be wider than 'm';
+  // - 'b' reads only fixed-width columns;
+  // - 'c' is narrow, but 'a' still reads 'm'.
+  {
+    const auto query =
+        "SELECT a, b, c, lead(x) OVER (PARTITION BY k ORDER BY x) AS y "
+        "FROM (SELECT k, x, repeat(m, 3) AS a, x + 1 AS b, cardinality(m) AS c FROM t)";
+    SCOPED_TRACE(query);
+
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(query),
+        matchScan("t")
+            .window({"lead(x) OVER (PARTITION BY k ORDER BY x) as y"})
+            .project(
+                {"repeat(m, 3) as a", "x + 1 as b", "cardinality(m) as c", "y"})
+            .build());
+
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(query),
+        matchScan("t")
+            .shuffle({"k"})
+            .localPartition({"k"})
+            .window({"lead(x) OVER (PARTITION BY k ORDER BY x) as y"})
+            .project(
+                {"repeat(m, 3) as a", "x + 1 as b", "cardinality(m) as c", "y"})
+            .gather()
+            .build());
+  }
+
+  // 'a' is narrow and is also the window's order key: the window carries
+  // 'a' in place of 'm'.
+  {
+    const auto query =
+        "SELECT a, lead(x) OVER (PARTITION BY k ORDER BY a) AS y "
+        "FROM (SELECT k, x, cardinality(m) AS a FROM t)";
+    SCOPED_TRACE(query);
+
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(query),
+        matchScan("t")
+            .project({"k", "x", "cardinality(m) as a"})
+            .window({"lead(x) OVER (PARTITION BY k ORDER BY a) as y"})
+            .project({"a", "y"})
+            .build());
+  }
+
+  // The window's order key 's' is computed from 'm'. The window computes it
+  // below and stores its value, so 'm' drops and the window carries 'a' and
+  // 's'.
+  {
+    const auto query =
+        "SELECT a, lead(x) OVER (PARTITION BY k ORDER BY s) AS y "
+        "FROM ("
+        "  SELECT k, x, cardinality(m) AS a, array_join(map_keys(m), ',') AS s "
+        "  FROM t"
+        ")";
+    SCOPED_TRACE(query);
+
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(query),
+        matchScan("t")
+            .project(
+                {"k",
+                 "x",
+                 "cardinality(m) as a",
+                 "array_join(map_keys(m), ',') as s"})
+            .window({"lead(x) OVER (PARTITION BY k ORDER BY s) as y"})
+            .project({"a", "y"})
+            .build());
+  }
+
+  // 'a' is narrow, but the window function reads 'm', so the window carries
+  // 'm' and 'a' is computed above it.
+  {
+    const auto query =
+        "SELECT a, f "
+        "FROM ("
+        "  SELECT a, first_value(m) OVER (PARTITION BY k ORDER BY x) AS f "
+        "  FROM (SELECT k, x, m, cardinality(m) AS a FROM t)"
+        ")";
+    SCOPED_TRACE(query);
+
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(query),
+        matchScan("t")
+            .window({"first_value(m) OVER (PARTITION BY k ORDER BY x) as f"})
+            .project({"cardinality(m) as a", "f"})
+            .build());
+  }
+}
+
+// A filter on a rank keeps up to a number of rows per partition, which can be
+// most of the rows. A narrow value computed below the filter stays below it,
+// so the filter and its shuffle carry the value in place of the wide column.
+TEST_F(WindowTest, rankFilterOverNarrowValues) {
+  testConnector_->addTable(
+      "t",
+      ROW({
+          {"k", BIGINT()},
+          {"x", BIGINT()},
+          {"m", MAP(BIGINT(), ARRAY(BIGINT()))},
+      }));
+
+  {
+    const auto query =
+        "SELECT a, r "
+        "FROM ("
+        "  SELECT a, row_number() OVER (PARTITION BY k ORDER BY x) AS r "
+        "  FROM (SELECT k, x, cardinality(m) AS a FROM t)"
+        ") "
+        "WHERE r <= 2";
+    SCOPED_TRACE(query);
+
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(query),
+        matchScan("t")
+            .project({"k", "x", "cardinality(m) as a"})
+            .topNRowNumber({"k"}, {"x"}, 2)
+            .project({"a", "r"})
+            .build());
+
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(query),
+        matchScan("t")
+            .project({"k", "x", "cardinality(m) as a"})
+            .partialTopNRowNumber({"k"}, {"x"}, 2)
+            .shuffle({"k"})
+            .localPartition({"k"})
+            .topNRowNumber({"k"}, {"x"}, 2)
+            .project({"a", "r"})
+            .gather()
+            .build());
+  }
+
+  {
+    const auto query =
+        "SELECT a, r "
+        "FROM ("
+        "  SELECT a, row_number() OVER (PARTITION BY k) AS r "
+        "  FROM (SELECT k, cardinality(m) AS a FROM t)"
+        ") "
+        "WHERE r <= 2";
+    SCOPED_TRACE(query);
+
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(query),
+        matchScan("t")
+            .project({"k", "cardinality(m) as a"})
+            .rowNumber({"k"}, 2)
+            .project({"a", "r"})
+            .build());
+  }
+}
+
 TEST_F(WindowTest, windowAfterFilter) {
   auto plan = toSingleNodePlan(
       "SELECT n_name, "

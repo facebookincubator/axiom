@@ -724,4 +724,27 @@ bool BaseTable::addFilter(ExprCP expr) {
   return true;
 }
 
+ColumnCP Expr::subfieldOf() const {
+  ExprCP container;
+  if (is(PlanType::kFieldExpr)) {
+    container = as<Field>()->base();
+  } else if (is(PlanType::kCallExpr) && as<Call>()->isSubfieldStep()) {
+    container = as<Call>()->argAt(0);
+  } else {
+    return nullptr;
+  }
+  return container->isColumn() ? container->as<Column>()
+                               : container->subfieldOf();
+}
+
+bool Call::isSubfieldStep() const {
+  if (args_.size() != 2 || name_ == nullptr) {
+    return false;
+  }
+  const auto& names = queryCtx()->functionNames();
+  return name_ == SpecialFormCallNames::kDereference ||
+      (names.subscript != nullptr && name_ == names.subscript) ||
+      (names.elementAt != nullptr && name_ == names.elementAt);
+}
+
 } // namespace facebook::axiom::optimizer

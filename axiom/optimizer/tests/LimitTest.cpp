@@ -334,6 +334,47 @@ TEST_F(LimitTest, limitBeforeProject) {
       matchScan("t").finalLimit(0, 10'000).project({"a + b as c"}).build());
 }
 
+// A TopN goes below a deterministic projection that computes values and
+// passes its sort keys through, so no more than 'limit' rows are projected. A
+// projection that computes a sort key stays below the TopN; see
+// limitAfterOrderBy.
+TEST_F(LimitTest, topNBeforeProject) {
+  testConnector_->addTable(
+      "t", ROW({{"k", BIGINT()}, {"m", MAP(BIGINT(), ARRAY(BIGINT()))}}));
+
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(
+          "SELECT k, a "
+          "FROM (SELECT k, cardinality(m) AS a FROM t) "
+          "ORDER BY k "
+          "LIMIT 10"),
+      matchScan("t").topN(10).project({"k", "cardinality(m) as a"}).build());
+
+  // The sort key is computed, and the projection also computes a value. The
+  // TopN computes the key below itself, and the value is computed on the kept
+  // rows.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(
+          "SELECT a "
+          "FROM (SELECT k, cardinality(m) AS a FROM t) "
+          "ORDER BY k + 1 "
+          "LIMIT 10"),
+      matchScan("t")
+          .project({"m", "k + 1 as p"})
+          .topN(10)
+          .project({"cardinality(m) as a"})
+          .build());
+
+  // A non-deterministic projection stays below the TopN.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(
+          "SELECT k, a "
+          "FROM (SELECT k, rand() AS a FROM t) "
+          "ORDER BY k "
+          "LIMIT 10"),
+      matchScan("t").project({"k", "rand() as a"}).topN(10).build());
+}
+
 TEST_F(LimitTest, limitAfterOrderBy) {
   testConnector_->addTable("t", ROW({"a", "b"}, INTEGER()));
 

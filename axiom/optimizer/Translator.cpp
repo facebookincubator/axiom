@@ -1131,7 +1131,6 @@ Translated Translator::translateProject(
     }
   }
 
-  // maybeWrapInWindow only needs the kept window-function exprs.
   std::vector<lp::ExprPtr> keptExprs;
   std::vector<std::string> keptNames;
   keptExprs.reserve(keptIndices.size());
@@ -1140,9 +1139,12 @@ Translated Translator::translateProject(
     keptExprs.push_back(exprs[idx]);
     keptNames.push_back(names[idx]);
   }
-  Scope windowScope = input.scope;
-  NodeCP currentInput = maybeWrapInWindow(
-      input.node, input.scope, keptExprs, keptNames, windowScope);
+
+  auto [currentInput, windowScope] = maybeWrapInWindow(
+      std::move(input),
+      *project.onlyInput()->outputType(),
+      keptExprs,
+      keptNames);
 
   Scope newScope;
   for (size_t idx : keptIndices) {
@@ -1367,21 +1369,29 @@ const optimizer::Aggregate* Translator::toAggregateCall(
       std::move(orderTypes));
 }
 
-NodeCP Translator::maybeWrapInWindow(
-    NodeCP input,
-    const Scope& inputScope,
+Translator::Translated Translator::maybeWrapInWindow(
+    Translated translatedInput,
+    const velox::RowType& inputType,
     const std::vector<lp::ExprPtr>& projectExprs,
-    const std::vector<std::string>& projectNames,
-    Scope& windowScope) {
+    const std::vector<std::string>& projectNames) {
   std::vector<size_t> windowIndices;
+  LpNameSet passedThrough;
+  LpNameSet windowNames;
   for (size_t i = 0; i < projectExprs.size(); ++i) {
     if (projectExprs[i]->isWindow()) {
       windowIndices.push_back(i);
+      collectUsedNames(*projectExprs[i], windowNames);
+    } else {
+      collectUsedNames(*projectExprs[i], passedThrough);
     }
   }
   if (windowIndices.empty()) {
-    return input;
+    return translatedInput;
   }
+  materializeNarrow(translatedInput, inputType, passedThrough, windowNames);
+  NodeCP input = translatedInput.node;
+  const Scope& inputScope = translatedInput.scope;
+  Scope windowScope = translatedInput.scope;
 
   // Pre-translate each lp WindowExpr into its effective spec: its partition
   // and order keys without those that change no result.
@@ -1533,7 +1543,7 @@ NodeCP Translator::maybeWrapInWindow(
     applySubstitutions(simplified.substitutions, windowScope);
     current = nodeSimplifier_.materialize(simplified);
   }
-  return current;
+  return {current, std::move(windowScope)};
 }
 
 Translated Translator::translateLimit(
@@ -1594,6 +1604,83 @@ ColumnCP Translator::materializeColumn(
   *node = std::move(precompute).node();
   materialized_.insert_or_assign(expr, column);
   return column;
+}
+
+namespace {
+
+// True if 'expr' reads a variable-width column that 'columns' contains, or any
+// variable-width column when 'columns' is null.
+bool readsVariableWidth(const Expr& expr, const PlanObjectSet* columns) {
+  bool result = false;
+  expr.columns().forEach<Column>([&](ColumnCP column) {
+    result |= !column->value().type->isFixedWidth() &&
+        (columns == nullptr || columns->contains(column));
+  });
+  return result;
+}
+
+// True if 'expr' is a subfield of a column, or a fixed-width value computed
+// from a variable-width column. Either is smaller than the variable-width
+// column it reads.
+bool isNarrow(const Expr& expr) {
+  return expr.subfieldOf() != nullptr ||
+      (expr.value().type->isFixedWidth() &&
+       readsVariableWidth(expr, /*columns=*/nullptr));
+}
+
+} // namespace
+
+void Translator::materializeNarrow(
+    Translated& input,
+    const velox::RowType& inputType,
+    const LpNameSet& names,
+    const LpNameSet& nodeNames) {
+  // A name the node reads as a column keeps that column. The node computes a
+  // name it reads as a computed value below itself, as a key or a function
+  // argument, so that name keeps nothing.
+  enum class Read { kKept, kComputed, kNarrow };
+  std::vector<std::string> readNames;
+  std::vector<Read> reads;
+  for (const auto& name : inputType.names()) {
+    const bool readByNode = nodeNames.contains(name);
+    if (!readByNode && !names.contains(name)) {
+      continue;
+    }
+    const ExprCP expr = input.scope.at(name);
+    readNames.push_back(name);
+    if (readByNode) {
+      reads.push_back(expr->isColumn() ? Read::kKept : Read::kComputed);
+    } else {
+      reads.push_back(isNarrow(*expr) ? Read::kNarrow : Read::kKept);
+    }
+  }
+
+  // A narrow value pays only when the variable-width columns it reads drop.
+  // Keeping one value unchanged keeps the columns it reads, which can stop
+  // another from paying, so this repeats until every narrow value pays.
+  for (bool changed = true; changed;) {
+    changed = false;
+    PlanObjectSet kept;
+    for (size_t i = 0; i < readNames.size(); ++i) {
+      if (reads[i] == Read::kKept) {
+        kept.unionSet(input.scope.at(readNames[i])->columns());
+      }
+    }
+    for (size_t i = 0; i < readNames.size(); ++i) {
+      if (reads[i] == Read::kNarrow &&
+          readsVariableWidth(*input.scope.at(readNames[i]), &kept)) {
+        reads[i] = Read::kKept;
+        changed = true;
+      }
+    }
+  }
+
+  for (size_t i = 0; i < readNames.size(); ++i) {
+    if (reads[i] == Read::kNarrow) {
+      ExprCP& expr = input.scope.at(readNames[i]);
+      expr = materializeColumn(&input.node, expr, readNames[i]);
+    }
+  }
 }
 
 void Translator::applySubstitutions(
@@ -1731,6 +1818,12 @@ Translated Translator::translateSort(
     collectUsedNames(*field.expression, childRequired);
   }
   Translated input = translateNode(*sort.onlyInput(), childRequired);
+  LpNameSet orderNames;
+  for (const auto& field : sort.ordering()) {
+    collectUsedNames(*field.expression, orderNames);
+  }
+  materializeNarrow(
+      input, *sort.onlyInput()->outputType(), required, orderNames);
 
   NodeCP currentInput = input.node;
   ExprVector orderKeys;
