@@ -25,6 +25,109 @@ Both options are optional; the default is TYPE EXECUTABLE in FORMAT TEXT.
 | `VALIDATE` | One row with `result = true` for a query that parses and resolves; any other query fails with its error | Ignored | |
 | `GRAPH` | The v1 optimizer's query graph; only with the CLI's `--v1` | `TEXT`, `GRAPHVIZ` | |
 
+## TYPE EXECUTABLE
+
+TYPE EXECUTABLE prints the Velox plan of each fragment, one fragment after
+another. With `detail = 'summary'` it prints a digest instead: one tree of the
+plan's control nodes, such as scans, joins, aggregations and exchanges. A
+join, aggregation or window shows how many keys it has, not which columns. At
+an exchange the tree continues into the fragment the
+exchange reads. The exchange line says how rows move: Shuffle for hash
+partitioning, otherwise Gather, Broadcast or Arbitrary. It also names the
+fragment it reads, with the fragment's type and, unless it is a SOURCE
+fragment, the number of workers that run it. A node the optimizer has an
+estimate for has it on the line below.
+
+With 4 workers,
+
+```
+SQL> explain (type executable with (detail = 'summary'))
+     select n_regionkey, count(*) from nation group by 1;
+```
+
+prints:
+
+```
+Gather F2 (FIXED, 4 workers) → F1
+  Agg (FINAL) 1 key
+    Shuffle F3 (SOURCE) → F2
+      Agg (PARTIAL) 1 key
+        Scan tiny.nation
+            Estimate: 25 rows
+```
+
+`estimates = 'false'` prints the same tree without the Estimate lines.
+
+In FORMAT JSON the summary lists the fragments, each with its tree of control
+nodes and the fragment that reads its output. Each node has the same details as
+in the text and, when the optimizer has one, an `estimate` with the rows and
+bytes per row it expects. [MultiFragmentPlanPrinter.h](../optimizer/MultiFragmentPlanPrinter.h)
+lists the fields for each kind of node. For the same query, FORMAT JSON prints:
+
+```json
+{
+  "fragments": [
+    {
+      "id": 3,
+      "output": {"consumerFragmentId": 2, "nodeId": "2"},
+      "tree": [
+        {
+          "children": [
+            {
+              "estimate": {"outputBytesPerRow": 8, "outputRows": 25},
+              "kind": "Scan",
+              "nodeId": "0",
+              "table": "tiny.nation"
+            }
+          ],
+          "kind": "Agg",
+          "nodeId": "1",
+          "numGroupingKeys": 1,
+          "step": "PARTIAL"
+        }
+      ],
+      "type": "SOURCE"
+    },
+    {
+      "id": 2,
+      "numRemotePartitions": 4,
+      "output": {"consumerFragmentId": 1, "nodeId": "5"},
+      "tree": [
+        {
+          "children": [
+            {
+              "distribution": "hash",
+              "kind": "Exchange",
+              "nodeId": "3",
+              "producerFragmentId": 3
+            }
+          ],
+          "kind": "Agg",
+          "nodeId": "4",
+          "numGroupingKeys": 1,
+          "step": "FINAL"
+        }
+      ],
+      "type": "FIXED"
+    },
+    {
+      "id": 1,
+      "tree": [
+        {
+          "distribution": "gather",
+          "kind": "Exchange",
+          "nodeId": "6",
+          "producerFragmentId": 2
+        }
+      ],
+      "type": "SINGLE"
+    }
+  ]
+}
+```
+
+The final fragment has no `output` because its results are read in process.
+
 ## TYPE IO
 
 TYPE IO lists each table the query reads, with the constraints its filters put
