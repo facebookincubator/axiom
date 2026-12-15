@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <string>
 
 #include <folly/String.h>
 #include "velox/common/base/Exceptions.h"
@@ -39,7 +40,7 @@ folly::F14FastMap<std::string, std::string> parsePropertiesFile(
   size_t lineNumber{0};
   while (std::getline(input, line)) {
     ++lineNumber;
-    auto trimmedLine = folly::trimWhitespace(line).str();
+    std::string trimmedLine = std::string(folly::trimWhitespace(line));
     if (trimmedLine.empty() || trimmedLine.starts_with('#')) {
       continue;
     }
@@ -51,10 +52,10 @@ folly::F14FastMap<std::string, std::string> parsePropertiesFile(
         filePath.string(),
         lineNumber);
 
-    auto key =
-        folly::trimWhitespace(trimmedLine.substr(0, separatorPosition)).str();
-    auto value =
-        folly::trimWhitespace(trimmedLine.substr(separatorPosition + 1)).str();
+    std::string key = std::string(
+        folly::trimWhitespace(trimmedLine.substr(0, separatorPosition)));
+    std::string value = std::string(
+        folly::trimWhitespace(trimmedLine.substr(separatorPosition + 1)));
     VELOX_USER_CHECK(
         !key.empty(),
         "Catalog config key is empty: {}:{}",
