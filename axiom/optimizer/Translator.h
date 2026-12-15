@@ -552,6 +552,16 @@ class Translator {
       const Scope& scope,
       LiftTarget* liftTarget,
       Name symbol);
+
+  // Builds the call of 'name' over 'args', whose result is 'value', as the row
+  // of map values 'declaration' describes. Returns nullptr when the call breaks
+  // a condition of FunctionMetadata::RowOfMapValues, to build it as is.
+  ExprCP translateRowOfMapValues(
+      const FunctionMetadata::RowOfMapValues& declaration,
+      Name name,
+      const Value& value,
+      const ExprVector& args);
+
   ExprCP translateSpecialForm(
       const logical_plan::SpecialFormExpr& expr,
       const Scope& scope,

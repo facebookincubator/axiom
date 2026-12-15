@@ -18,6 +18,7 @@
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/FunctionRegistry.h"
 #include "axiom/optimizer/QueryGraph.h"
+#include "velox/functions/lib/MakeRowFromMap.h"
 
 namespace facebook::axiom::optimizer::test {
 namespace {
@@ -228,6 +229,11 @@ void registerDfFunctions(FunctionRegistry& registry) {
     auto metadata = std::make_unique<FunctionMetadata>();
     metadata->explode = makeRowFromMapExplode;
     metadata->valuePathToArgPath = makeRowFromMapSubfield;
+    metadata->rowOfMapValues = FunctionMetadata::RowOfMapValues{
+        .mapArg = 0,
+        .keysArg = 1,
+        .namesArg = 2,
+    };
     registry.registerFunction(kMakeRowFromMap, std::move(metadata));
   }
 
@@ -237,6 +243,12 @@ void registerDfFunctions(FunctionRegistry& registry) {
     auto metadata = std::make_unique<FunctionMetadata>();
     metadata->explode = paddedMakeRowFromMapExplode;
     metadata->valuePathToArgPath = makeRowFromMapSubfield;
+    metadata->rowOfMapValues = FunctionMetadata::RowOfMapValues{
+        .mapArg = 0,
+        .keysArg = 1,
+        .namesArg = 2,
+        .fill = velox::functions::MakeRowFromMapDefaults::createVariant,
+    };
     registry.registerFunction(kPaddedMakeRowFromMap, std::move(metadata));
   }
 

@@ -147,11 +147,10 @@ TEST_P(PlanTest, rejectedFilters) {
 
     auto matcher = matchScan("t", ROW("c", mapType))
                        .filter()
-                       .project() // project top-level columns c.x, c.y, c.z
                        .project() // project c.x + 1, c.y + 2, c.z + 3
                        .build();
 
-    AXIOM_ASSERT_PLAN_V1(plan, matcher);
+    AXIOM_ASSERT_PLAN_V2(plan, matcher);
   }
 
   // SELECT 1 FROM t WHERE c.x > 10.
@@ -168,11 +167,11 @@ TEST_P(PlanTest, rejectedFilters) {
     auto plan = toSingleNodePlan(logicalPlan);
 
     auto matcher = matchScan("t", ROW("c", mapType))
-                       .filter("c[1] > 10.0")
+                       .filter("element_at(c, 1) > 10.0")
                        .project({"1"})
                        .build();
 
-    AXIOM_ASSERT_PLAN_V1(plan, matcher);
+    AXIOM_ASSERT_PLAN_V2(plan, matcher);
   }
 
   // SELECT c.y + 1 FROM t WHERE c.x > 10.
@@ -189,12 +188,11 @@ TEST_P(PlanTest, rejectedFilters) {
     auto plan = toSingleNodePlan(logicalPlan);
 
     auto matcher = matchScan("t", ROW("c", mapType))
-                       .filter("c[1] > 10.0")
-                       .project() // project top-level column c.y
+                       .filter("element_at(c, 1) > 10.0")
                        .project() // project c.y + 1
                        .build();
 
-    AXIOM_ASSERT_PLAN_V1(plan, matcher);
+    AXIOM_ASSERT_PLAN_V2(plan, matcher);
   }
 }
 

@@ -382,6 +382,59 @@ struct FunctionMetadata {
   /// Set for a function that reads from its maps only the keys its result
   /// needs.
   std::optional<MapOperator> mapOperator;
+
+  /// Describes a function whose result is a row of one map's values at
+  /// constant keys: field i is element_at(map, keys[i]). Translation builds a
+  /// call as that row, so a query reads only the keys it uses (see
+  /// axiom/optimizer/docs/MapsAndArraysAsTables.md).
+  ///
+  /// For example, make_row_from_map(m, ARRAY[1, 2], ARRAY['a', 'b']) is
+  ///
+  ///   {
+  ///     .mapArg = 0,
+  ///     .keysArg = 1,
+  ///     .namesArg = 2,
+  ///   }
+  ///
+  /// and is built as ROW(element_at(m, 1) AS a, element_at(m, 2) AS b).
+  ///
+  /// A call is built as the row only when:
+  ///  - The dialect registers element_at.
+  ///  - Every argument but the map is a literal. The keys and the names are
+  ///    non-null arrays.
+  ///  - The keys are non-empty and as many as the names. None is null, all
+  ///    are distinct, and each is within the range of the map's key type.
+  ///  - The map's key type and the keys' type are each exactly SMALLINT,
+  ///    INTEGER or BIGINT. A key selects the map key of equal value.
+  ///  - The names have no null, no empty name and no duplicate.
+  ///  - The map holds no nondeterministic call.
+  ///  - 'fill', when set, returns a value for the map's value type.
+  ///
+  /// Any other call is built as is.
+  ///
+  /// Invariants:
+  ///  - The call has the arguments at the three ordinals.
+  ///  - The result is a ROW whose field names are the names and whose fields
+  ///    have the map's value type.
+  struct RowOfMapValues {
+    /// Ordinal of the map.
+    int32_t mapArg;
+
+    /// Ordinal of the keys, an array with one key per field.
+    int32_t keysArg;
+
+    /// Ordinal of the field names, an array with one name per field.
+    int32_t namesArg;
+
+    /// Returns the value of a field that would be null: where the map is null,
+    /// lacks the key or holds a null value. Returns std::nullopt for a value
+    /// type the function does not support. Unset: such a field is null.
+    std::function<std::optional<velox::Variant>(const velox::Type& valueType)>
+        fill;
+  };
+
+  /// Set for a function whose result is a row of one map's values.
+  std::optional<RowOfMapValues> rowOfMapValues;
 };
 
 using FunctionMetadataCP = const FunctionMetadata*;

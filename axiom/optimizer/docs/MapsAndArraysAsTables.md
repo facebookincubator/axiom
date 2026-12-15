@@ -128,7 +128,8 @@ pieces are already in the catalog.
 A path `.a.x` on the result therefore resolves the way any constructor
 dereference does — to argument 0, which is `m[1]`, and then to field `x`. The
 key domain is the constant array. `padded_make_row_from_map` differs only in
-what fills an absent key, which `element_at` already yields as null.
+the value of a field that would be null: where the map is null, lacks the key
+or holds a null value, the field holds the value type's default.
 
 Koski's implementation declines to push down when a column feeds two such
 calls. Read as two constructors over one mini-table, the union of their key
@@ -233,6 +234,17 @@ of `m`. The keys a lambda accepts come from `Domain::valuesAccepted`, the
 predicate analysis the optimizer uses for filters on columns, so `=`, `IN`,
 `NOT`, `AND`, `OR` and ranges that narrow to single keys all bound a filter.
 The optimizer names no map function, and a new function needs one declaration.
+
+A function whose result is a row of one map's values at constant keys, such as
+`make_row_from_map`, declares `FunctionMetadata::RowOfMapValues`. It names the
+map, the keys and the field names, and, for `padded_make_row_from_map`, the
+value that fills a field that would be null. Translation builds such a call as
+`ROW(element_at(m, k1) AS n1, ...)`, with `coalesce(element_at(m, k), fill)`
+for a padded field. The rules above then read only the keys the query uses,
+for field reads, whole rows and filters alike. A call that misses one of the
+conditions on `FunctionMetadata::RowOfMapValues` stays a call and reads its map
+whole. Examples are a key outside the range of the map's key type and a
+nondeterministic map.
 
 ### Follow-up
 

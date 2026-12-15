@@ -3618,6 +3618,196 @@ ExprCP Translator::translateConstant(const lp::ConstantExpr& expr) {
   return builder_.makeLiteral(value, variant);
 }
 
+namespace {
+
+// True if 'type' is exactly SMALLINT, INTEGER or BIGINT, and not a type such as
+// DATE that has one of their kinds.
+bool isIntegerKeyType(const velox::Type& type) {
+  return type == *velox::SMALLINT() || type == *velox::INTEGER() ||
+      type == *velox::BIGINT();
+}
+
+// Returns 'key' as a T, or std::nullopt when T cannot hold it.
+template <typename T>
+std::optional<velox::Variant> narrowKey(int64_t key) {
+  if (!std::in_range<T>(key)) {
+    return std::nullopt;
+  }
+  return velox::Variant(static_cast<T>(key));
+}
+
+// Returns 'key' as a value of 'kind', SMALLINT, INTEGER or BIGINT, or
+// std::nullopt when 'kind' cannot hold it.
+std::optional<velox::Variant> toMapKey(int64_t key, velox::TypeKind kind) {
+  switch (kind) {
+    case velox::TypeKind::SMALLINT:
+      return narrowKey<int16_t>(key);
+    case velox::TypeKind::INTEGER:
+      return narrowKey<int32_t>(key);
+    case velox::TypeKind::BIGINT:
+      return velox::Variant(key);
+    default:
+      VELOX_UNREACHABLE();
+  }
+}
+
+// Returns the keys of a row of map values as values of 'mapKeyType', or
+// std::nullopt when they break a condition of FunctionMetadata::RowOfMapValues.
+std::optional<std::vector<velox::Variant>> rowOfMapValuesKeys(
+    const Literal& keys,
+    const velox::Type& mapKeyType) {
+  const TypeCP keysType = keys.value().type;
+  if (!keysType->isArray() || keys.literal().isNull() ||
+      !isIntegerKeyType(*keysType->childAt(0)) ||
+      !isIntegerKeyType(mapKeyType) || keys.literal().array().empty()) {
+    return std::nullopt;
+  }
+
+  folly::F14FastSet<int64_t> distinct;
+  std::vector<velox::Variant> result;
+  result.reserve(keys.literal().array().size());
+  for (const auto& element : keys.literal().array()) {
+    if (element.isNull()) {
+      return std::nullopt;
+    }
+    const int64_t key = integerValue(&element);
+    if (!distinct.insert(key).second) {
+      return std::nullopt;
+    }
+    auto converted = toMapKey(key, mapKeyType.kind());
+    if (!converted.has_value()) {
+      return std::nullopt;
+    }
+    result.push_back(std::move(*converted));
+  }
+  return result;
+}
+
+// Returns the field names of a row of map values, or std::nullopt when they
+// break a condition of FunctionMetadata::RowOfMapValues.
+std::optional<std::vector<std::string_view>> rowOfMapValuesNames(
+    const Literal& names) {
+  const TypeCP namesType = names.value().type;
+  if (!namesType->isArray() || names.literal().isNull() ||
+      namesType->childAt(0)->kind() != velox::TypeKind::VARCHAR) {
+    return std::nullopt;
+  }
+
+  folly::F14FastSet<std::string_view> distinct;
+  std::vector<std::string_view> result;
+  result.reserve(names.literal().array().size());
+  for (const auto& element : names.literal().array()) {
+    if (element.isNull()) {
+      return std::nullopt;
+    }
+    const std::string_view name = element.value<velox::TypeKind::VARCHAR>();
+    if (name.empty() || !distinct.insert(name).second) {
+      return std::nullopt;
+    }
+    result.push_back(name);
+  }
+  return result;
+}
+
+} // namespace
+
+ExprCP Translator::translateRowOfMapValues(
+    const FunctionMetadata::RowOfMapValues& declaration,
+    Name name,
+    const Value& value,
+    const ExprVector& args) {
+  for (const int32_t ordinal :
+       {declaration.mapArg, declaration.keysArg, declaration.namesArg}) {
+    VELOX_CHECK_LT(
+        static_cast<size_t>(ordinal),
+        args.size(),
+        "RowOfMapValues must name arguments of the call: {}",
+        name);
+  }
+  VELOX_CHECK(
+      value.type->isRow(), "RowOfMapValues must return a ROW: {}", name);
+
+  const Name elementAt = builder_.functionNames().elementAt;
+  if (elementAt == nullptr) {
+    return nullptr;
+  }
+  for (int32_t i = 0; i < static_cast<int32_t>(args.size()); ++i) {
+    if (i != declaration.mapArg && args[i]->isNot(PlanType::kLiteralExpr)) {
+      return nullptr;
+    }
+  }
+
+  ExprCP map = args[declaration.mapArg];
+  if (!map->value().type->isMap()) {
+    return nullptr;
+  }
+  const auto& mapType = map->value().type->asMap();
+  auto keys = rowOfMapValuesKeys(
+      *args[declaration.keysArg]->as<Literal>(), *mapType.keyType());
+  const auto names =
+      rowOfMapValuesNames(*args[declaration.namesArg]->as<Literal>());
+  if (!keys.has_value() || !names.has_value() ||
+      keys->size() != names->size()) {
+    return nullptr;
+  }
+
+  // Each field reads the map, so a nondeterministic map could give the fields
+  // values from different evaluations.
+  if (map->containsNonDeterministic()) {
+    return nullptr;
+  }
+
+  const TypeCP valueType = toType(mapType.valueType());
+  std::optional<velox::Variant> fill;
+  if (declaration.fill) {
+    fill = declaration.fill(*valueType);
+    if (!fill.has_value()) {
+      return nullptr;
+    }
+  }
+
+  const auto& rowType = value.type->asRow();
+  VELOX_CHECK_EQ(
+      rowType.size(),
+      names->size(),
+      "RowOfMapValues must return a field per name: {}",
+      name);
+  for (uint32_t i = 0; i < rowType.size(); ++i) {
+    VELOX_CHECK_EQ(
+        rowType.nameOf(i),
+        (*names)[i],
+        "RowOfMapValues must name the fields by the names: {}",
+        name);
+    VELOX_CHECK(
+        *rowType.childAt(i) == *valueType,
+        "RowOfMapValues fields must have the map's value type: {}",
+        name);
+  }
+
+  const TypeCP keyType = toType(mapType.keyType());
+  ExprCP fillLiteral = fill.has_value()
+      ? builder_.makeLiteral(std::move(*fill), valueType)
+      : nullptr;
+  ExprVector fields;
+  fields.reserve(keys->size());
+  for (auto& key : *keys) {
+    ExprVector elementAtArgs{
+        map, builder_.makeLiteral(std::move(key), keyType)};
+    const Value fieldValue =
+        clampCardinality(Value{valueType, maxCardinality(elementAtArgs)});
+    ExprCP field = exprFactory_.makeCall(
+        elementAt, fieldValue, std::move(elementAtArgs), /*specialForm=*/false);
+    fields.push_back(
+        fillLiteral != nullptr ? exprFactory_.makeCoalesce(field, fillLiteral)
+                               : field);
+  }
+  return simplifier_.simplify(exprFactory_.makeCall(
+      SpecialFormCallNames::kRowConstructor,
+      value,
+      std::move(fields),
+      /*specialForm=*/true));
+}
+
 ExprCP Translator::translateCall(
     const lp::CallExpr& expr,
     const Scope& scope,
@@ -3627,6 +3817,13 @@ ExprCP Translator::translateCall(
   Value value =
       clampCardinality(Value{toType(expr.type()), maxCardinality(args)});
   Name name = toName(expr.name());
+  if (const auto* metadata = functionMetadata(name);
+      metadata != nullptr && metadata->rowOfMapValues.has_value()) {
+    if (ExprCP row = translateRowOfMapValues(
+            *metadata->rowOfMapValues, name, value, args)) {
+      return row;
+    }
+  }
   FunctionSet ownFunctions = functionBits(name, /*specialForm=*/false);
   FunctionSet funcs = Call::unionArgFunctions(ownFunctions, args);
   auto* call = builder_.makeCall(name, value, std::move(args), funcs);

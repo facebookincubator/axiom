@@ -275,38 +275,82 @@ class SubfieldTest : public HiveQueriesTestBase,
         /*constantEvaluator=*/nullptr,
         resolveDfFunction);
     ctx.connectorContext = connector::makeTestContext("test");
-    auto logicalPlan =
-        lp::PlanBuilder(ctx)
-            .tableScan("features")
-            .unionAll(lp::PlanBuilder(ctx).tableScan("features"))
-            .project({"float_features as float_features_1"})
-            .project({"float_features_1 as float_features_2"})
-            .project(
-                {"make_row_from_map(float_features_2, array[10010, 10020, 10030], array['f1', 'f2', 'f3']) as r"})
-            .project({"r as r1"})
-            .project({"r1 as r2"})
-            .project(
-                {"make_named_row('f1b', r2.f1 + 1::REAL, 'f2b', r2.f2 + 2::REAL) as named"})
-            .project({"named as named1"})
-            .project(
-                {"make_named_row('f1b', named1.f1b, 'f2b', named1.f2b + 3::REAL) as named3"})
-            .project({"named3 as named2"})
-            .filter("named2.f1b < 10000::REAL")
-            .project({"make_named_row('rf2', named2.f2b * 2::REAL) as fin"})
-            .build();
 
-    const auto plan = toSingleNodePlan(logicalPlan);
+    {
+      SCOPED_TRACE("Fields through a union");
+      auto logicalPlan =
+          lp::PlanBuilder(ctx)
+              .tableScan("features")
+              .unionAll(lp::PlanBuilder(ctx).tableScan("features"))
+              .project({"float_features as float_features_1"})
+              .project({"float_features_1 as float_features_2"})
+              .project(
+                  {"make_row_from_map(float_features_2, array[10100, 10020, 10030], array['f1', 'f2', 'f3']) as r"})
+              .project({"r as r1"})
+              .project({"r1 as r2"})
+              .project(
+                  {"make_named_row('f1b', r2.f1 + 1::REAL, 'f2b', r2.f2 + 2::REAL) as named"})
+              .project({"named as named1"})
+              .project(
+                  {"make_named_row('f1b', named1.f1b, 'f2b', named1.f2b + 3::REAL) as named3"})
+              .project({"named3 as named2"})
+              .filter("named2.f1b < 10000::REAL")
+              .project({"make_named_row('rf2', named2.f2b * 2::REAL) as fin"})
+              .build();
 
-    auto scan = [this] {
-      return matchHiveScanWithFilter(
-          "features",
-          {{"float_features", {subfield("10010"), subfield("10020")}}},
-          "float_features[10010] + 1 < 10000");
-    };
+      const auto plan = toSingleNodePlan(logicalPlan);
 
-    auto matcher = scan().localPartition(scan().project()).project().build();
+      auto scan = [this] {
+        return matchHiveScanWithFilter(
+            "features",
+            {{"float_features", {subfield("10100"), subfield("10020")}}},
+            "element_at(float_features, 10100) + 1 < 10000");
+      };
 
-    ASSERT_TRUE(matcher->match(plan));
+      auto matcher = scan().localPartition(scan().project()).project().build();
+
+      AXIOM_ASSERT_PLAN_V2(plan, matcher);
+
+      // Under mapAsStruct, v1 asks the reader for float_features.10100, a
+      // struct field of a map column, which the reader rejects.
+      if (!optimizerOptions_.mapAsStruct.empty()) {
+        return;
+      }
+
+      // Every map holds key 10100 and none holds key 10020, so every row
+      // passes the filter and its field is null.
+      checkSame(
+          logicalPlan,
+          {makeRowVector(
+              {makeRowVector({makeAllNullFlatVector<float>(200)})})});
+    }
+
+    {
+      SCOPED_TRACE("Padded array and map values");
+      auto logicalPlan =
+          lp::PlanBuilder(ctx)
+              .tableScan("features")
+              .project(
+                  {"padded_make_row_from_map(id_list_features, array[1], array['a'])",
+                   "padded_make_row_from_map(id_score_list_features, array[1], array['b'])"})
+              .build();
+
+      // v1 leaves a padded call whose row is read whole, which nothing can
+      // evaluate.
+      if (!useV2_) {
+        return;
+      }
+
+      // No map holds key 1, so the fields are an empty array and an empty map.
+      checkSame(
+          logicalPlan,
+          {makeRowVector({
+              makeRowVector({makeArrayVector<int64_t>(
+                  std::vector<std::vector<int64_t>>(100))}),
+              makeRowVector({makeMapVectorFromJson<int64_t, float>(
+                  std::vector<std::string>(100, "{}"))}),
+          })});
+    }
   }
 
   void createTable(
@@ -754,11 +798,7 @@ TEST_P(SubfieldTest, genie) {
 TEST_P(SubfieldTest, maps) {
   auto vectors = createFeaturesTable();
 
-  if (!useV2_) {
-    // make_row_from_map has no Velox implementation; only v1 removes it
-    // before execution.
-    testMakeRowFromMap();
-  }
+  testMakeRowFromMap();
 
   {
     auto ctx = makeContext();
@@ -1694,34 +1734,242 @@ TEST_P(SubfieldTest, overAggregation) {
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
 }
 
+// make_row_from_map(m, keys, names) is a row of m's values at constant keys,
+// and reads only those keys of m. A field is null where m is null, lacks the
+// key or holds a null value; padded_make_row_from_map gives the value type's
+// default there instead. The optimizer keeps a call as is when it does not
+// accept the call's arguments, such as a key out of range.
 TEST_P(SubfieldTest, blackbox) {
+  // At keys 1 and 2: both present, both absent, a null map, a null value at 1.
   auto data = makeRowVector(
       {"id", "m"},
       {
-          makeFlatVector<int64_t>({1, 2}),
+          makeFlatVector<int64_t>({1, 2, 3, 4}),
           makeMapVectorFromJson<int32_t, float>(
-              {"{1: 0.1, 2: 0.2}", "{3: 0.3, 4: 0.4}"}),
+              {"{1: 0.1, 2: 0.2}",
+               "{3: 0.3, 4: 0.4}",
+               "null",
+               "{1: null, 2: 0.5}"}),
       });
 
   createTable("t", {data});
 
-  lp::PlanBuilder::Context ctx(
-      kHiveConnectorId,
-      kDefaultSchema,
-      /*constantEvaluator=*/nullptr,
-      resolveDfFunction);
-  ctx.connectorContext = connector::makeTestContext("test");
+  // A context per plan, so that a plan's column names do not depend on the
+  // plans built before it.
+  const auto context = [] {
+    lp::PlanBuilder::Context ctx(
+        kHiveConnectorId,
+        kDefaultSchema,
+        /*constantEvaluator=*/nullptr,
+        resolveDfFunction);
+    ctx.connectorContext = connector::makeTestContext("test");
+    return ctx;
+  };
 
-  auto logicalPlan =
-      lp::PlanBuilder(ctx)
-          .tableScan("t")
-          .project(
-              {"make_row_from_map(m, array[1, 2, 3], array['f1', 'f2', 'f3']) as m"})
-          .project({"make_named_row('x', m.f1, 'y', m.f2) as m"})
-          .project({"m.x", "m.y"})
-          .build();
+  const auto project = [&](const std::vector<std::string>& projections) {
+    return lp::PlanBuilder(context())
+        .tableScan("t")
+        .project(projections)
+        .build();
+  };
 
-  ASSERT_NO_THROW(toSingleNodePlan(logicalPlan));
+  {
+    SCOPED_TRACE("Fields");
+    auto logicalPlan =
+        lp::PlanBuilder(context())
+            .tableScan("t")
+            .project(
+                {"make_row_from_map(m, array[1, 2, 3], array['f1', 'f2', 'f3']) as m"})
+            .project({"make_named_row('x', m.f1, 'y', m.f2) as m"})
+            .project({"m.x", "m.y"})
+            .build();
+
+    // The BIGINT keys select the map's INTEGER keys. Key 3 is not read.
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan),
+        matchHiveScan("t", {{"m", {"[1]", "[2]"}}})
+            .project({"element_at(m, 1)", "element_at(m, 2)"})
+            .build());
+
+    checkSame(
+        logicalPlan,
+        {makeRowVector({
+            makeNullableFlatVector<float>(
+                {0.1f, std::nullopt, std::nullopt, std::nullopt}),
+            makeNullableFlatVector<float>(
+                {0.2f, std::nullopt, std::nullopt, 0.5f}),
+        })});
+  }
+
+  {
+    SCOPED_TRACE("Aggregate input");
+    auto logicalPlan =
+        lp::PlanBuilder(context())
+            .tableScan("t")
+            .aggregate(
+                {}, {"sum((make_row_from_map(m, array[1], array['a'])).a)"})
+            .build();
+
+    checkSame(logicalPlan, {makeRowVector({makeFlatVector<float>({0.1f})})});
+  }
+
+  {
+    SCOPED_TRACE("Lambda body");
+    auto logicalPlan = project(
+        {"transform(array[m], x -> (make_row_from_map(x, array[1], array['a'])).a)"});
+
+    checkSame(
+        logicalPlan,
+        {makeRowVector({makeNullableArrayVector<float>(
+            {{0.1f}, {std::nullopt}, {std::nullopt}, {std::nullopt}})})});
+  }
+
+  {
+    SCOPED_TRACE("Map that fails under TRY");
+    auto logicalPlan = project(
+        {"try((make_row_from_map(map(array[1], array[10 / (id - 1)]), array[1], array['a'])).a)"});
+
+    // The map fails for id 1.
+    checkSame(
+        logicalPlan,
+        {makeRowVector(
+            {makeNullableFlatVector<int64_t>({std::nullopt, 10, 5, 3})})});
+  }
+
+  {
+    SCOPED_TRACE("Keys that are not literals");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(
+            project({"make_row_from_map(m, array[id, 2], array['a', 'b'])"})),
+        matchHiveScan("t", {{"id", {}}, {"m", {}}})
+            .project({"make_row_from_map(m, \"any\"(), \"any\"())"})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("Key out of range");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(project(
+            {"make_row_from_map(m, array[3000000000], array['a'])",
+             "padded_make_row_from_map(m, array[3000000000], array['a'])"})),
+        matchHiveScan("t", {{"m", {}}})
+            .project(
+                {"make_row_from_map(m, \"any\"(), \"any\"())",
+                 "padded_make_row_from_map(m, \"any\"(), \"any\"())"})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("Map keys of type DATE");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(project(
+            {"make_row_from_map(map(array[DATE '2026-01-01'], array[id]), array[DATE '2026-01-01'], array['a'])"})),
+        matchHiveScan("t", {{"id", {}}})
+            .project({"make_row_from_map(\"any\"(), \"any\"(), \"any\"())"})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("Duplicate names");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(
+            project({"make_row_from_map(m, array[1, 2], array['a', 'a'])"})),
+        matchHiveScan("t", {{"m", {}}})
+            .project({"make_row_from_map(m, \"any\"(), \"any\"())"})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("Invalid keys and names");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(project(
+            {"make_row_from_map(m, array[1, null], array['a', 'b'])",
+             "make_row_from_map(m, array[1, 1], array['a', 'b'])",
+             "make_row_from_map(m, 5, array['a'])",
+             "make_row_from_map(m, array[1], array[''])",
+             "make_row_from_map(m, array[1, 2], array['a'])"})),
+        matchHiveScan("t", {{"m", {}}})
+            .project(
+                {"make_row_from_map(m, \"any\"(), \"any\"())",
+                 "make_row_from_map(m, \"any\"(), \"any\"())",
+                 "make_row_from_map(m, \"any\"(), \"any\"())",
+                 "make_row_from_map(m, \"any\"(), \"any\"())",
+                 "make_row_from_map(m, \"any\"(), \"any\"())"})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("Nondeterministic map");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(project(
+            {"make_row_from_map(map(array[1, 2], shuffle(array[id, id])), array[1, 2], array['a', 'b'])"})),
+        matchHiveScan("t", {{"id", {}}})
+            .project({"make_row_from_map(\"any\"(), \"any\"(), \"any\"())"})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("Padded value of type UNKNOWN");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(project(
+            {"padded_make_row_from_map(map(array[1], array[null]), array[1], array['a'])"})),
+        matchHiveScan("t")
+            .project(
+                {"padded_make_row_from_map(\"any\"(), \"any\"(), \"any\"())"})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("Two calls over one map");
+    auto logicalPlan =
+        lp::PlanBuilder(context())
+            .tableScan("t")
+            .project(
+                {"make_row_from_map(m, array[2], array['a']) as r1",
+                 "padded_make_row_from_map(m, array[1::SMALLINT], array['b']) as r2"})
+            .project({"r1.a", "r2"})
+            .build();
+
+    // The scan reads the keys of both calls. The SMALLINT key selects an
+    // INTEGER key.
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan),
+        matchHiveScan("t", {{"m", {"[1]", "[2]"}}})
+            .project(
+                {"element_at(m, 2)",
+                 "row_constructor(coalesce(element_at(m, 1), \"any\"()))"})
+            .build());
+
+    // v1 leaves a padded call whose row is read whole, which nothing can
+    // evaluate, and returns a NULL row for a NULL map.
+    if (!useV2_) {
+      return;
+    }
+
+    // The padded field is 0 where the plain one would be null.
+    checkSame(
+        logicalPlan,
+        {makeRowVector({
+            makeNullableFlatVector<float>(
+                {0.2f, std::nullopt, std::nullopt, 0.5f}),
+            makeRowVector({makeFlatVector<float>({0.1f, 0.0f, 0.0f, 0.0f})}),
+        })});
+  }
+
+  {
+    SCOPED_TRACE("Null map literal");
+    auto logicalPlan = project(
+        {"make_row_from_map(cast(null as map(integer, real)), array[1], array['a'])",
+         "padded_make_row_from_map(cast(null as map(integer, real)), array[1], array['a'])"});
+
+    // The rows are not null.
+    checkSame(
+        logicalPlan,
+        {makeRowVector({
+            makeRowVector({makeAllNullFlatVector<float>(4)}),
+            makeRowVector({makeFlatVector<float>({0.0f, 0.0f, 0.0f, 0.0f})}),
+        })});
+  }
 }
 
 // A struct column crosses a DT boundary (the inner aggregation triggers
