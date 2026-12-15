@@ -124,7 +124,8 @@ class LimitAndOrderRewriter : public NodeRewriter<LimitContext> {
   // order is not observed (orderPreserved == false) is dropped — this covers a
   // Sort feeding an order-non-preserving operator and Sort-over-Sort. An
   // unbounded bound (pure OFFSET) keeps the Sort (the offset selects specific
-  // sorted rows) under a materialized Limit. Nothing pushes below a Sort.
+  // sorted rows) under a materialized Limit. A bounded Sort becomes a TopN;
+  // see makeTopN.
   NodeCP rewriteSort(const Sort* node, LimitContext& context) override {
     const auto pending = std::exchange(context.pending, std::nullopt);
     const bool dropSort = !pending && !context.orderPreserved;
@@ -132,12 +133,12 @@ class LimitAndOrderRewriter : public NodeRewriter<LimitContext> {
     context.orderPreserved = false;
     const NodeCP newInput = rewrite(node->input(), context);
     if (pending && pending->count != kNoCount) {
-      return builder().make<TopN>(
-          {newInput,
-           node->orderKeys(),
-           node->orderTypes(),
-           pending->offset,
-           pending->count});
+      return makeTopN(
+          newInput,
+          node->orderKeys(),
+          node->orderTypes(),
+          pending->offset,
+          pending->count);
     }
     if (dropSort) {
       return newInput;
@@ -151,7 +152,8 @@ class LimitAndOrderRewriter : public NodeRewriter<LimitContext> {
     return materialize(pending, sort);
   }
 
-  // A pending bound folds into the TopN's bound; nothing pushes below a TopN.
+  // A pending bound folds into the TopN's bound. The TopN moves below a
+  // Project; see makeTopN.
   NodeCP rewriteTopN(const TopN* node, LimitContext& context) override {
     const auto pending = std::exchange(context.pending, std::nullopt);
     // A TopN establishes its own order, so its input's order is not preserved.
@@ -163,22 +165,19 @@ class LimitAndOrderRewriter : public NodeRewriter<LimitContext> {
       if (folded.count == 0) {
         return builder().makeEmptyValues(node->outputColumns());
       }
-      return builder().make<TopN>(
-          {newInput,
-           node->orderKeys(),
-           node->orderTypes(),
-           folded.offset,
-           folded.count});
+      return makeTopN(
+          newInput,
+          node->orderKeys(),
+          node->orderTypes(),
+          folded.offset,
+          folded.count);
     }
-    if (newInput == node->input()) {
-      return node;
-    }
-    return builder().make<TopN>(
-        {newInput,
-         node->orderKeys(),
-         node->orderTypes(),
-         node->offset(),
-         node->count()});
+    return makeTopN(
+        newInput,
+        node->orderKeys(),
+        node->orderTypes(),
+        node->offset(),
+        node->count());
   }
 
   // UnionAll: copy a bounded bound into every leg (each leg needs at most
@@ -325,6 +324,73 @@ class LimitAndOrderRewriter : public NodeRewriter<LimitContext> {
   // bound below them unchanged.
 
  private:
+  // Makes a TopN over 'input'. A TopN keeps a bounded number of rows, so it
+  // moves below a deterministic Project that computes a value other than its
+  // sort keys, and the Project computes its values only on the kept rows. A
+  // sort key the Project computes is computed below the TopN instead, under
+  // the same column.
+  NodeCP makeTopN(
+      NodeCP input,
+      const ExprVector& orderKeys,
+      const OrderTypeVector& orderTypes,
+      int64_t offset,
+      int64_t count) {
+    if (!input->is(NodeType::kProject)) {
+      return builder().make<TopN>(
+          {input, orderKeys, orderTypes, offset, count});
+    }
+    const auto* project = input->as<Project>();
+    if (!project->isDeterministic() ||
+        !computesBesideKeys(*project, orderKeys)) {
+      return builder().make<TopN>(
+          {input, orderKeys, orderTypes, offset, count});
+    }
+
+    const auto& columns = project->outputColumns();
+    ExprVector aboveExprs = project->exprs();
+    ExprVector inputKeys;
+    ExprVector keyExprs;
+    ColumnVector keyColumns = project->input()->outputColumns();
+    keyExprs.assign(keyColumns.begin(), keyColumns.end());
+    for (ExprCP key : orderKeys) {
+      const auto index = std::ranges::find(columns, key) - columns.begin();
+      ExprCP expr = aboveExprs[index];
+      if (expr->isColumn()) {
+        inputKeys.push_back(expr);
+        continue;
+      }
+      keyExprs.push_back(expr);
+      keyColumns.push_back(columns[index]);
+      inputKeys.push_back(columns[index]);
+      aboveExprs[index] = columns[index];
+    }
+
+    NodeCP topNInput = project->input();
+    if (keyColumns.size() > topNInput->outputColumns().size()) {
+      topNInput = builder().make<Project>(
+          {topNInput, std::move(keyExprs), std::move(keyColumns)});
+    }
+    return builder().make<Project>(
+        {makeTopN(topNInput, inputKeys, orderTypes, offset, count),
+         std::move(aboveExprs),
+         columns});
+  }
+
+  // True if 'project' computes a value that is not one of 'orderKeys'.
+  static bool computesBesideKeys(
+      const Project& project,
+      const ExprVector& orderKeys) {
+    const auto& exprs = project.exprs();
+    const auto& columns = project.outputColumns();
+    for (size_t i = 0; i < exprs.size(); ++i) {
+      if (!exprs[i]->isColumn() &&
+          std::ranges::find(orderKeys, columns[i]) == orderKeys.end()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // Wraps 'node' in a Limit carrying the bound, or returns it unchanged when
   // there is no bound or the bound keeps every row.
   NodeCP materialize(const std::optional<LimitBound>& pending, NodeCP node) {

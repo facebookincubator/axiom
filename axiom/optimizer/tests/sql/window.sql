@@ -1,4 +1,12 @@
 -- setup_file: common_setup.sql
+-- setup
+CREATE TABLE u AS
+SELECT
+  a AS k,
+  b AS x,
+  CAST(ROW(CAST(b AS VARCHAR), CAST(c AS VARCHAR)) AS ROW(f VARCHAR, g VARCHAR)) AS r
+FROM t
+-- end_setup
 
 -- Table t(a BIGINT, b BIGINT, c DOUBLE) with 15 rows across 3 splits:
 --   a |   b |    c
@@ -650,3 +658,23 @@ FROM (
 )
 GROUP BY y
 ----
+-- Values computed from a ROW below a window: a fixed-width value, a field, and
+-- a value that can be wider than the field.
+-- ordered
+SELECT k, x, a, b, c, lead(x) OVER (PARTITION BY k ORDER BY x) AS y
+FROM (
+  SELECT k, x, length(r.f) AS a, r.f AS b, concat(r.f, r.g) AS c
+  FROM u
+)
+ORDER BY k, x
+----
+-- A filter on a rank over values computed from a ROW keeps the top rows of
+-- each partition.
+-- ordered
+SELECT k, x, a, b
+FROM (
+  SELECT k, x, a, b, row_number() OVER (PARTITION BY k ORDER BY x DESC) AS rn
+  FROM (SELECT k, x, length(r.f) AS a, r.f AS b FROM u)
+)
+WHERE rn <= 2
+ORDER BY k, x

@@ -59,6 +59,10 @@ simplification:
 - Normalizes `IN` lists, including duplicate constants and single-value lists.
 - Removes duplicate ordering keys that cannot refine an order.
 - Lifts subqueries into `Apply` nodes for decorrelation.
+- Computes, below a `Window` or a `Sort`, each value the query computes below
+  it when the value is narrow and its variable-width input then drops: a
+  subfield, or a fixed-width value computed from a variable-width column. The
+  node stores the value in place of the column.
 - Folds supported uncorrelated scalar subqueries whose result can be computed
   from constants or enumerated discrete-predicate values.
 
@@ -87,6 +91,9 @@ the query still observes an input order.
 
 - Collapses nested `Limit` and `TopN` bounds, including offsets.
 - Fuses a bounded `Limit` over `Sort` into `TopN`.
+- Moves a `TopN` below a deterministic `Project` that computes a value other
+  than its sort keys, so the `Project` computes its values only on the kept
+  rows.
 - Pushes limits through one-to-one operators such as `Project`,
   `AssignUniqueId`, and `MarkDistinct`.
 - Gives each `UnionAll` leg a local `offset + count` bound while retaining the

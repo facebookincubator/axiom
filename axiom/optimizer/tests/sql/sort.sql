@@ -1,4 +1,12 @@
 -- setup_file: common_setup.sql
+-- setup
+CREATE TABLE u AS
+SELECT
+  a AS k,
+  b AS x,
+  CAST(ROW(CAST(b AS VARCHAR), CAST(c AS VARCHAR)) AS ROW(f VARCHAR, g VARCHAR)) AS r
+FROM t
+-- end_setup
 
 -- A constant ordering key does not affect the rows or their multiplicity.
 SELECT count(*)
@@ -102,3 +110,12 @@ LEFT JOIN (SELECT a AS x FROM t WHERE false) AS v ON t.a = v.x
 ORDER BY v.x, t.b
 LIMIT 3
 ----
+-- Values computed from a ROW below a sort: a fixed-width value, a field, and a
+-- value that can be wider than the field.
+-- ordered
+SELECT k, a, b, c
+FROM (
+  SELECT k, x, length(r.f) AS a, r.f AS b, concat(r.f, r.g) AS c
+  FROM u
+)
+ORDER BY x

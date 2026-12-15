@@ -94,15 +94,7 @@ bool isPositionalField(const Step& step) {
   return step.kind == StepKind::kField && step.field == nullptr;
 }
 
-Name registeredName(const std::optional<std::string>& name) {
-  return name.has_value() ? toName(name.value()) : nullptr;
-}
-
 } // namespace
-
-ColumnAccess::ColumnAccess()
-    : subscript_(registeredName(queryCtx()->functionRegistry().subscript())),
-      elementAt_(registeredName(queryCtx()->functionRegistry().elementAt())) {}
 
 void ColumnAccess::add(ExprCP expr) {
   std::vector<Step> steps;
@@ -282,17 +274,12 @@ bool ColumnAccess::addPathStep(
     const Call* call,
     std::vector<Step>& steps,
     const PathSet& tail) {
-  if (call->args().size() != 2) {
+  if (!call->isSubfieldStep()) {
     return false;
   }
-  const Name name = call->name();
   // element_at reads the same entries as a subscript, so both record a
   // subscript step.
-  const bool isSubscript = name == subscript_ || name == elementAt_;
-  const bool isDereference = name == SpecialFormCallNames::kDereference;
-  if (!isSubscript && !isDereference) {
-    return false;
-  }
+  const bool isDereference = call->name() == SpecialFormCallNames::kDereference;
 
   ExprCP operand = call->args()[0];
 
@@ -314,7 +301,7 @@ bool ColumnAccess::addPathStep(
         step.id = 0;
       }
     }
-  } else if (isSubscript) {
+  } else if (!isDereference) {
     // A key computed at run time selects no entry, so every entry at this
     // level is read; anything below it still prunes. The key expression is a
     // read of its own.

@@ -23,9 +23,9 @@ namespace {
 using namespace velox;
 namespace lp = facebook::axiom::logical_plan;
 
-// Verifies which ORDER BYs survive optimization. The plans are built with
-// PlanBuilder rather than SQL so that the operator sequence under test reaches
-// the optimizer unchanged.
+// Verifies which ORDER BYs survive optimization and which values they sort.
+// Most plans are built with PlanBuilder so that the operator sequence under
+// test reaches the optimizer unchanged.
 class OrderByTest : public test::QueryTestBase {
  protected:
   lp::PlanBuilder scan(const std::string& tableName) {
@@ -86,6 +86,37 @@ TEST_F(OrderByTest, unreadTopN) {
       matchScan("nation")
           .finalLimit(0, 3)
           .singleAggregation({}, {"count(1)"})
+          .build());
+}
+
+// A sort stores its input rows. A subfield, or a fixed-width value computed
+// from a variable-width column, stays computed below the sort when the column
+// then drops, so the sort carries the value. Any other value is computed above
+// the sort, which carries the columns it reads.
+TEST_F(OrderByTest, narrowInputs) {
+  testConnector_->addTable(
+      "t", ROW({{"k", BIGINT()}, {"m", MAP(BIGINT(), ARRAY(BIGINT()))}}));
+
+  // The sort carries 'a' and 'b'.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(parseSelect(
+          "SELECT k, a, b "
+          "FROM (SELECT k, cardinality(m) AS a, m[1] AS b FROM t) "
+          "ORDER BY k")),
+      matchScan("t")
+          .project({"k", "cardinality(m) as a", "m[1] as b"})
+          .orderBy({"k"})
+          .build());
+
+  // 'c' can be wider than 'm' and keeps 'm', so the sort carries 'm'.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(parseSelect(
+          "SELECT k, a, c "
+          "FROM (SELECT k, cardinality(m) AS a, repeat(m, 3) AS c FROM t) "
+          "ORDER BY k")),
+      matchScan("t")
+          .orderBy({"k"})
+          .project({"k", "cardinality(m) as a", "repeat(m, 3) as c"})
           .build());
 }
 

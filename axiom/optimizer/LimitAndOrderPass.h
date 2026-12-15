@@ -26,6 +26,8 @@ namespace facebook::axiom::optimizer {
 /// applying these rewrites:
 ///
 ///  - fuses a `Limit` over a `Sort` into a `TopN`;
+///  - moves a `TopN` below a deterministic `Project` that computes a value
+///    other than its sort keys, so the `Project` runs on the kept rows;
 ///  - collapses a `Limit` over a `Limit` or `TopN` into a single bound;
 ///  - pushes a `Limit` through row-preserving nodes (`Project`,
 ///    `AssignUniqueId`, `MarkDistinct`) and copies it into each `UnionAll` leg;

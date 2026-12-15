@@ -240,6 +240,20 @@ class Translator {
   // See the definitions below.
   ColumnCP materializeColumn(NodeCP* node, ExprCP expr, std::string_view name);
 
+  // Computes in 'input' each of 'names' bound to a narrow value: a subfield
+  // of a column, or a fixed-width value computed from a variable-width column.
+  // 'input' feeds a node that stores its rows. A value is computed only when
+  // the variable-width columns it reads then drop, so the node stores the
+  // value in their place. 'names' are the names the expressions above the
+  // node read, and 'nodeNames' the names the node itself reads, such as its
+  // keys and its functions' arguments. 'inputType' is the logical input's
+  // type; it orders the computed columns.
+  void materializeNarrow(
+      Translated& input,
+      const velox::RowType& inputType,
+      const LpNameSet& names,
+      const LpNameSet& nodeNames);
+
   // Applies node simplification facts to every expression published by a
   // translated scope.
   void applySubstitutions(const PlanSubstitutions& substitutions, Scope& scope);
@@ -458,12 +472,16 @@ class Translator {
       QGVector<PythonCall::Call> calls,
       LiftTarget& liftTarget);
 
-  NodeCP maybeWrapInWindow(
-      NodeCP input,
-      const Scope& inputScope,
+  // Builds a Window for the window functions among 'projectExprs' over
+  // 'input', and returns it with a scope that binds their names as well as the
+  // input's names. Before the Window, computes the narrow values the other
+  // expressions read; see materializeNarrow. Returns 'input' unchanged when
+  // 'projectExprs' has no window function.
+  Translated maybeWrapInWindow(
+      Translated input,
+      const velox::RowType& inputType,
       const std::vector<logical_plan::ExprPtr>& projectExprs,
-      const std::vector<std::string>& projectNames,
-      Scope& windowScope);
+      const std::vector<std::string>& projectNames);
 
   // Flattens nested UNION ALL inputs and UNION inputs whose duplicate removal
   // is provided by an ancestor.
