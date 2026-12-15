@@ -733,7 +733,7 @@ const TestTable& findTestTableForHandle(
 folly::coro::Task<std::vector<PartitionHandlePtr>>
 TestSplitManager::co_listPartitions(
     const ConnectorSessionPtr& session,
-    const velox::connector::ConnectorTableHandlePtr& tableHandle,
+    const ConnectorReadHandlePtr& readHandle,
     velox::core::ExpressionEvaluator& /*evaluator*/) {
   VELOX_CHECK_NOT_NULL(session);
   if (auto error = session->property(TestConfigProvider::kListPartitionsError);
@@ -741,7 +741,8 @@ TestSplitManager::co_listPartitions(
     VELOX_USER_FAIL("{}", *error);
   }
 
-  const auto& testTable = findTestTableForHandle(metadata_, tableHandle);
+  const auto& testTable =
+      findTestTableForHandle(metadata_, readHandle->veloxHandle());
   auto* testConnector =
       dynamic_cast<TestConnector*>(testTable.layouts().front()->connector());
   VELOX_CHECK_NOT_NULL(testConnector);
@@ -763,12 +764,13 @@ TestSplitManager::co_listPartitions(
 
 std::shared_ptr<SplitSource> TestSplitManager::getSplitSource(
     const ConnectorSessionPtr& session,
-    const velox::connector::ConnectorTableHandlePtr& tableHandle,
+    const ConnectorReadHandlePtr& readHandle,
     const std::vector<PartitionHandlePtr>& partitions,
     const std::shared_ptr<PartitionType>& partitionType,
     std::optional<double> samplePercentage) {
   VELOX_CHECK_NOT_NULL(session);
-  const auto& testTable = findTestTableForHandle(metadata_, tableHandle);
+  const auto& veloxHandle = readHandle->veloxHandle();
+  const auto& testTable = findTestTableForHandle(metadata_, veloxHandle);
 
   std::vector<size_t> dataIndices;
   std::vector<int32_t> dataBucketIds;
@@ -818,7 +820,7 @@ std::shared_ptr<SplitSource> TestSplitManager::getSplitSource(
   }
 
   return std::make_shared<TestSplitSource>(
-      tableHandle->connectorId(),
+      veloxHandle->connectorId(),
       std::move(dataIndices),
       std::move(dataBucketIds),
       partitionType);
@@ -1086,14 +1088,13 @@ std::span<const Column* const> TestTableLayout::discretePredicateColumns()
 std::unique_ptr<DiscretePredicates> TestTableLayout::discretePredicates(
     [[maybe_unused]] const ConnectorSessionPtr& session,
     [[maybe_unused]] const std::vector<const Column*>& columns,
-    [[maybe_unused]] velox::connector::ConnectorTableHandlePtr tableHandle)
-    const {
+    [[maybe_unused]] ConnectorReadHandlePtr readHandle) const {
   if (discreteValueColumns_.empty()) {
     return nullptr;
   }
 
   // TODO: Prune 'discreteValues_' by 'columns' and by the filters in
-  // 'tableHandle'. For now, list all recorded values; the caller re-applies its
+  // 'readHandle'. For now, list all recorded values; the caller re-applies its
   // filters over them.
   return std::make_unique<TestDiscretePredicates>(
       discreteValueColumns_, discreteValues_);
@@ -1101,7 +1102,7 @@ std::unique_ptr<DiscretePredicates> TestTableLayout::discretePredicates(
 
 folly::coro::Task<void> TestTableLayout::co_checkVectorIndexCoverage(
     ConnectorSessionPtr /*session*/,
-    velox::connector::ConnectorTableHandlePtr /*tableHandle*/,
+    ConnectorReadHandlePtr /*readHandle*/,
     velox::core::ExpressionEvaluator& /*evaluator*/,
     VectorIndexPtr index) const {
   auto* testConnector = dynamic_cast<TestConnector*>(connector());
@@ -1176,7 +1177,7 @@ velox::connector::ColumnHandlePtr TestTableLayout::createColumnHandle(
       columnName, castToType.value_or(column->type()));
 }
 
-velox::connector::ConnectorTableHandlePtr TestTableLayout::createTableHandle(
+ConnectorReadHandlePtr TestTableLayout::createReadHandle(
     const ConnectorSessionPtr& session,
     int32_t tableReferenceId,
     std::vector<velox::connector::ColumnHandlePtr> columnHandles,
@@ -1198,16 +1199,17 @@ velox::connector::ConnectorTableHandlePtr TestTableLayout::createTableHandle(
   }
   auto* testConnector = dynamic_cast<TestConnector*>(connector());
   VELOX_CHECK_NOT_NULL(testConnector);
-  if (const auto& inspector = testConnector->onCreateTableHandle()) {
+  if (const auto& inspector = testConnector->onCreateReadHandle()) {
     inspector(filters);
   }
   rejectedFilterIndices.resize(filters.size());
   std::iota(rejectedFilterIndices.begin(), rejectedFilterIndices.end(), 0);
-  return std::make_shared<TestTableHandle>(
-      *this,
-      tableReferenceId,
-      std::move(columnHandles),
-      lookupKeys.has_value());
+  return std::make_shared<ConnectorReadHandle>(
+      std::make_shared<TestTableHandle>(
+          *this,
+          tableReferenceId,
+          std::move(columnHandles),
+          lookupKeys.has_value()));
 }
 
 std::shared_ptr<TestTable> TestConnectorMetadata::addLookupTable(
@@ -1414,9 +1416,10 @@ ConnectorWriteHandlePtr TestConnectorMetadata::beginWrite(
 
 DeleteLayout TestConnectorMetadata::deleteLayout(
     const ConnectorSessionPtr& /*session*/,
-    const velox::connector::ConnectorTableHandlePtr& scanHandle,
+    const ConnectorReadHandlePtr& readHandle,
     bool /*exact*/) {
-  const auto* testHandle = scanHandle->asChecked<TestTableHandle>();
+  const auto* testHandle =
+      readHandle->veloxHandle()->asChecked<TestTableHandle>();
   const auto table = findTableInternal(testHandle->schemaTableName());
   VELOX_CHECK_NOT_NULL(
       table,
@@ -1427,11 +1430,12 @@ DeleteLayout TestConnectorMetadata::deleteLayout(
 
 ConnectorDeleteHandlePtr TestConnectorMetadata::beginDelete(
     const ConnectorSessionPtr& /*session*/,
-    const velox::connector::ConnectorTableHandlePtr& scanHandle,
+    const ConnectorReadHandlePtr& readHandle,
     const DeleteLayout& layout,
     bool /*explain*/) {
   VELOX_CHECK(layout.hasWriter());
-  const auto* testHandle = scanHandle->asChecked<TestTableHandle>();
+  const auto* testHandle =
+      readHandle->veloxHandle()->asChecked<TestTableHandle>();
   return std::make_shared<ConnectorDeleteHandle>(
       std::make_shared<TestDeleteTableHandle>(testHandle->schemaTableName()),
       velox::exec::TableWriteTraits::outputType(std::nullopt));

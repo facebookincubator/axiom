@@ -93,14 +93,16 @@ ConnectorSplitSourceFactory::splitSourceForScan(
     velox::core::ExpressionEvaluator& evaluator) {
   VELOX_CHECK_NOT_NULL(session);
 
-  const auto& handle = scan.tableHandle;
-  auto metadata = session->connectorMetadata(handle->connectorId());
+  const auto& readHandle = scan.readHandle;
+  auto metadata =
+      session->connectorMetadata(readHandle->veloxHandle()->connectorId());
   auto splitManager = metadata->splitManager();
-  auto connectorSession = session->context()->sessionFor(handle->connectorId());
+  auto connectorSession =
+      session->context()->sessionFor(readHandle->veloxHandle()->connectorId());
 
   auto listStart = std::chrono::steady_clock::now();
   auto partitions = folly::coro::blockingWait(
-      splitManager->co_listPartitions(connectorSession, handle, evaluator));
+      splitManager->co_listPartitions(connectorSession, readHandle, evaluator));
   auto& runnerWriter = session->statsWriter();
   runnerWriter.addTiming(
       LocalRunner::kListPartitionsWallNanos,
@@ -109,7 +111,7 @@ ConnectorSplitSourceFactory::splitSourceForScan(
 
   return splitManager->getSplitSource(
       connectorSession,
-      handle,
+      readHandle,
       partitions,
       scan.groupedPartitionType,
       scan.samplePercentage);

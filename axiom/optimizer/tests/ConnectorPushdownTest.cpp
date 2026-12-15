@@ -30,8 +30,8 @@ using namespace facebook::velox;
 namespace lp = facebook::axiom::logical_plan;
 
 // Verifies the canonical form of the filter expressions the optimizer hands to
-// a connector's createTableHandle for pushdown. This shape is the contract
-// documented on ConnectorMetadata::createTableHandle; connector authors rely on
+// a connector's createReadHandle for pushdown. This shape is the contract
+// documented on ConnectorMetadata::createReadHandle; connector authors rely on
 // it.
 class ConnectorPushdownTest : public QueryTestBase {
  protected:
@@ -42,17 +42,17 @@ class ConnectorPushdownTest : public QueryTestBase {
         ROW({"a", "b", "c", "s"}, {BIGINT(), BIGINT(), BIGINT(), VARCHAR()}));
   }
 
-  // Optimizes 'logicalPlan' and returns the conjuncts createTableHandle
+  // Optimizes 'logicalPlan' and returns the conjuncts createReadHandle
   // received.
   std::vector<core::TypedExprPtr> pushedFilters(
       const lp::LogicalPlanNodePtr& logicalPlan) {
     std::vector<core::TypedExprPtr> createHandle;
-    testConnector_->setOnCreateTableHandle(
+    testConnector_->setOnCreateReadHandle(
         [&](const std::vector<core::TypedExprPtr>& filters) {
           createHandle = filters;
         });
     SCOPE_EXIT {
-      testConnector_->setOnCreateTableHandle(nullptr);
+      testConnector_->setOnCreateReadHandle(nullptr);
     };
 
     toSingleNodePlan(logicalPlan);

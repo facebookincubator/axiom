@@ -79,7 +79,7 @@ double getScaleFactor(const std::string& schema) {
 folly::coro::Task<std::vector<PartitionHandlePtr>>
 TpchSplitManager::co_listPartitions(
     const connector::ConnectorSessionPtr& /*session*/,
-    const velox::connector::ConnectorTableHandlePtr& /*tableHandle*/,
+    const connector::ConnectorReadHandlePtr& /*readHandle*/,
     velox::core::ExpressionEvaluator& /*evaluator*/) {
   co_return std::vector<PartitionHandlePtr>{
       std::make_shared<connector::PartitionHandle>()};
@@ -87,7 +87,7 @@ TpchSplitManager::co_listPartitions(
 
 std::shared_ptr<SplitSource> TpchSplitManager::getSplitSource(
     const connector::ConnectorSessionPtr& /*session*/,
-    const velox::connector::ConnectorTableHandlePtr& tableHandle,
+    const connector::ConnectorReadHandlePtr& readHandle,
     const std::vector<PartitionHandlePtr>& /*partitions*/,
     const std::shared_ptr<PartitionType>& /*partitionType*/,
     std::optional<double> samplePercentage) {
@@ -95,7 +95,8 @@ std::shared_ptr<SplitSource> TpchSplitManager::getSplitSource(
       !samplePercentage.has_value(),
       "SYSTEM sampling is not supported by this connector");
   const auto* tpchTableHandle =
-      tableHandle->asChecked<velox::connector::tpch::TpchTableHandle>();
+      readHandle->veloxHandle()
+          ->asChecked<velox::connector::tpch::TpchTableHandle>();
 
   return std::make_shared<TpchSplitSource>(
       tpchTableHandle->getTable(),
@@ -143,7 +144,7 @@ velox::connector::ColumnHandlePtr TpchTableLayout::createColumnHandle(
   return std::make_shared<velox::connector::tpch::TpchColumnHandle>(columnName);
 }
 
-velox::connector::ConnectorTableHandlePtr TpchTableLayout::createTableHandle(
+ConnectorReadHandlePtr TpchTableLayout::createReadHandle(
     const ConnectorSessionPtr& /*session*/,
     int32_t /*tableReferenceId*/,
     std::vector<velox::connector::ColumnHandlePtr> /*columnHandles*/,
@@ -165,11 +166,12 @@ velox::connector::ConnectorTableHandlePtr TpchTableLayout::createTableHandle(
     }
   }
 
-  return std::make_shared<velox::connector::tpch::TpchTableHandle>(
-      connector()->connectorId(),
-      getTpchTable(),
-      getScaleFactor(),
-      std::move(filterExpression));
+  return std::make_shared<ConnectorReadHandle>(
+      std::make_shared<velox::connector::tpch::TpchTableHandle>(
+          connector()->connectorId(),
+          getTpchTable(),
+          getScaleFactor(),
+          std::move(filterExpression)));
 }
 
 void TpchTable::makeDefaultLayout(TpchConnectorMetadata& metadata) {

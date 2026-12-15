@@ -45,7 +45,7 @@ namespace facebook::axiom::connector::hive {
 folly::coro::Task<std::vector<PartitionHandlePtr>>
 LocalHiveSplitManager::co_listPartitions(
     const ConnectorSessionPtr& /*session*/,
-    const velox::connector::ConnectorTableHandlePtr& /*tableHandle*/,
+    const ConnectorReadHandlePtr& /*readHandle*/,
     velox::core::ExpressionEvaluator& /*evaluator*/) {
   // All tables are unpartitioned.
   folly::F14FastMap<std::string, std::optional<std::string>> empty;
@@ -302,23 +302,24 @@ class HiveDiscretePredicates : public DiscretePredicates {
 
 std::shared_ptr<SplitSource> LocalHiveSplitManager::getSplitSource(
     const ConnectorSessionPtr& /*session*/,
-    const velox::connector::ConnectorTableHandlePtr& tableHandle,
+    const ConnectorReadHandlePtr& readHandle,
     const std::vector<PartitionHandlePtr>& /*partitions*/,
     const std::shared_ptr<PartitionType>& partitionType,
     std::optional<double> samplePercentage) {
   VELOX_USER_CHECK(
       !samplePercentage.has_value(),
       "SYSTEM sampling is not supported by this connector");
+  const auto& veloxHandle = readHandle->veloxHandle();
   auto table = metadata_->findTable(
       {std::string(LocalHiveConnectorMetadata::kDefaultSchema),
-       tableHandle->name()});
+       veloxHandle->name()});
   VELOX_CHECK_NOT_NULL(
-      table, "Could not find {} in its ConnectorMetadata", tableHandle->name());
+      table, "Could not find {} in its ConnectorMetadata", veloxHandle->name());
   const auto* layout =
       table->primaryLayout()->asChecked<LocalHiveTableLayout>();
 
   const auto* hiveTableHandle =
-      tableHandle->asChecked<velox::connector::hive::HiveTableHandle>();
+      veloxHandle->asChecked<velox::connector::hive::HiveTableHandle>();
 
   auto selectedFiles =
       filterFilesByTableHandle(layout->files(), *hiveTableHandle);
@@ -327,7 +328,7 @@ std::shared_ptr<SplitSource> LocalHiveSplitManager::getSplitSource(
       std::move(selectedFiles),
       layout->fileFormat(),
       layout->connector()->connectorId(),
-      tableHandle->name(),
+      veloxHandle->name(),
       layout->serdeParameters(),
       partitionType);
 }
@@ -541,9 +542,9 @@ LocalHiveTableLayout::LocalHiveTableLayout(
       serdeParameters_(std::move(serdeParameters)) {}
 
 SampleResult LocalHiveTableLayout::sample(
-    const velox::connector::ConnectorTableHandlePtr& handle) const {
+    const ConnectorReadHandlePtr& readHandle) const {
   std::vector<std::unique_ptr<StatisticsBuilder>> builders;
-  auto result = sample(handle, 1, {}, nullptr, &builders);
+  auto result = sample(readHandle->veloxHandle(), 1, {}, nullptr, &builders);
   return SampleResult{result.first, result.second};
 }
 
@@ -634,12 +635,13 @@ std::pair<int64_t, int64_t> LocalHiveTableLayout::sample(
 folly::coro::Task<std::optional<FilteredTableStats>>
 LocalHiveTableLayout::co_estimateStats(
     ConnectorSessionPtr /*session*/,
-    velox::connector::ConnectorTableHandlePtr tableHandle,
+    ConnectorReadHandlePtr readHandle,
     velox::core::ExpressionEvaluator& /*evaluator*/,
     std::vector<std::string> columns,
     const FilterSelectivityEstimator& estimator) const {
   const auto* hiveHandle =
-      tableHandle->asChecked<velox::connector::hive::HiveTableHandle>();
+      readHandle->veloxHandle()
+          ->asChecked<velox::connector::hive::HiveTableHandle>();
 
   folly::F14FastMap<std::string, const Column*> partitionColumnsByName;
   for (const auto* column : hivePartitionColumns()) {
@@ -724,12 +726,13 @@ LocalHiveTableLayout::co_estimateStats(
 folly::coro::Task<std::optional<std::vector<MetadataCountGroup>>>
 LocalHiveTableLayout::co_metadataCounts(
     ConnectorSessionPtr /*session*/,
-    velox::connector::ConnectorTableHandlePtr tableHandle,
+    ConnectorReadHandlePtr readHandle,
     velox::core::ExpressionEvaluator& /*evaluator*/,
     std::vector<std::string> groupingColumns,
     std::vector<std::string> columns) const {
   const auto* hiveHandle =
-      tableHandle->asChecked<velox::connector::hive::HiveTableHandle>();
+      readHandle->veloxHandle()
+          ->asChecked<velox::connector::hive::HiveTableHandle>();
 
   folly::F14FastMap<std::string, const Column*> partitionColumnsByName;
   for (const auto* column : hivePartitionColumns()) {
@@ -857,7 +860,7 @@ std::span<const Column* const> LocalHiveTableLayout::discretePredicateColumns()
 std::unique_ptr<DiscretePredicates> LocalHiveTableLayout::discretePredicates(
     const ConnectorSessionPtr& session,
     const std::vector<const Column*>& columns,
-    velox::connector::ConnectorTableHandlePtr tableHandle) const {
+    ConnectorReadHandlePtr readHandle) const {
   if (hivePartitionColumns().empty()) {
     return nullptr;
   }
@@ -871,7 +874,8 @@ std::unique_ptr<DiscretePredicates> LocalHiveTableLayout::discretePredicates(
   }
 
   const auto* hiveHandle =
-      tableHandle->asChecked<velox::connector::hive::HiveTableHandle>();
+      readHandle->veloxHandle()
+          ->asChecked<velox::connector::hive::HiveTableHandle>();
   const auto& subfieldFilters = hiveHandle->subfieldFilters();
 
   folly::F14FastMap<std::string_view, const Column*> partitionColumnsByName;
@@ -953,12 +957,12 @@ std::vector<std::optional<std::string>> partitionOf(
 } // namespace
 
 // A partition of the table is one with data files.
-// TODO: Prune by the filters createTableHandle rejected too. A filter on
+// TODO: Prune by the filters createReadHandle rejected too. A filter on
 // partition columns it rejects can fail a search for a partition the search
 // does not read.
 folly::coro::Task<void> LocalHiveTableLayout::co_checkVectorIndexCoverage(
     ConnectorSessionPtr /*session*/,
-    velox::connector::ConnectorTableHandlePtr tableHandle,
+    ConnectorReadHandlePtr readHandle,
     velox::core::ExpressionEvaluator& /*evaluator*/,
     VectorIndexPtr index) const {
   const auto& partitionColumns = *index->partitionColumns;
@@ -976,7 +980,8 @@ folly::coro::Task<void> LocalHiveTableLayout::co_checkVectorIndexCoverage(
   }
 
   const auto& handle =
-      *tableHandle->asChecked<velox::connector::hive::HiveTableHandle>();
+      *readHandle->veloxHandle()
+           ->asChecked<velox::connector::hive::HiveTableHandle>();
   const auto selected =
       [&](const std::vector<std::optional<std::string>>& partition) {
         for (const auto& [subfield, filter] : handle.subfieldFilters()) {

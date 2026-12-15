@@ -18,6 +18,7 @@
 
 #include <folly/container/F14Map.h>
 
+#include "axiom/connectors/ConnectorReadHandle.h"
 #include "axiom/optimizer/OptimizerSession.h"
 #include "axiom/optimizer/QueryGraph.h"
 #include "velox/connectors/Connector.h"
@@ -60,8 +61,8 @@ struct TableAccessHandle {
       velox::core::ExpressionEvaluator& evaluator,
       ExprVector& rejected);
 
-  /// Table handle with the accepted filters pushed into the connector.
-  velox::connector::ConnectorTableHandlePtr tableHandle;
+  /// Read handle with the accepted filters pushed into the connector.
+  connector::ConnectorReadHandlePtr readHandle;
 
   /// The filters the connector accepted, which the read applies.
   ExprVector acceptedFilters;

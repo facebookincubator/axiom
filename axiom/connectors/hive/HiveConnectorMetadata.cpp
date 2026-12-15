@@ -543,7 +543,7 @@ velox::connector::ColumnHandlePtr HiveTableLayout::createColumnHandle(
       std::move(subfields));
 }
 
-velox::connector::ConnectorTableHandlePtr HiveTableLayout::createTableHandle(
+ConnectorReadHandlePtr HiveTableLayout::createReadHandle(
     const ConnectorSessionPtr& session,
     int32_t /*tableReferenceId*/,
     std::vector<velox::connector::ColumnHandlePtr> /*columnHandles*/,
@@ -589,19 +589,20 @@ velox::connector::ConnectorTableHandlePtr HiveTableLayout::createTableHandle(
   }
 
   const auto& tableName = table().name();
-  return std::make_shared<velox::connector::hive::HiveTableHandle>(
-      connector()->connectorId(),
-      tableName.table,
-      std::move(subfieldFilters),
-      remainingFilter,
-      dataColumns ? dataColumns : rowType(),
-      /*indexColumns=*/std::vector<std::string>{},
-      serdeParameters(),
-      filterColumnHandles,
-      sampleRate,
-      tableName.schema,
-      /*dataColumnFieldIds=*/std::vector<int32_t>{},
-      bucketProperty_);
+  return std::make_shared<ConnectorReadHandle>(
+      std::make_shared<velox::connector::hive::HiveTableHandle>(
+          connector()->connectorId(),
+          tableName.table,
+          std::move(subfieldFilters),
+          remainingFilter,
+          dataColumns ? dataColumns : rowType(),
+          /*indexColumns=*/std::vector<std::string>{},
+          serdeParameters(),
+          filterColumnHandles,
+          sampleRate,
+          tableName.schema,
+          /*dataColumnFieldIds=*/std::vector<int32_t>{},
+          bucketProperty_));
 }
 
 std::vector<const Column*> HiveTableLayout::nonPartitionFilterColumns(
@@ -917,28 +918,29 @@ ConnectorDeleteHandlePtr HiveConnectorMetadata::makeDeleteWriteHandle(
   return std::make_shared<HiveDeleteWriteHandle>(table, std::move(filters));
 }
 
-TablePtr HiveConnectorMetadata::tableFromScanHandle(
-    const velox::connector::ConnectorTableHandlePtr& scanHandle) {
+TablePtr HiveConnectorMetadata::tableFromReadHandle(
+    const ConnectorReadHandle& readHandle) {
   const auto* hiveScan =
-      scanHandle->asChecked<velox::connector::hive::HiveTableHandle>();
+      readHandle.veloxHandle()
+          ->asChecked<velox::connector::hive::HiveTableHandle>();
   return findTable({hiveScan->dbName(), hiveScan->tableName()});
 }
 
 DeleteLayout HiveConnectorMetadata::deleteLayout(
     const ConnectorSessionPtr& session,
-    const velox::connector::ConnectorTableHandlePtr& scanHandle,
+    const ConnectorReadHandlePtr& readHandle,
     bool exact) {
   ensureInitialized();
-  VELOX_USER_CHECK_NOT_NULL(scanHandle, "DELETE requires a scan of the table");
-  auto table = tableFromScanHandle(scanHandle);
+  VELOX_USER_CHECK_NOT_NULL(readHandle, "DELETE requires a scan of the table");
+  auto table = tableFromReadHandle(*readHandle);
   VELOX_CHECK_NOT_NULL(table, "DELETE scan identifies an unknown table");
   checkTableWritable(*table);
-  auto filters = partitionDeleteFilters(*table, scanHandle);
+  auto filters = partitionDeleteFilters(*table, readHandle->veloxHandle());
   if (exact && filters.hasValue()) {
     return DeleteLayout::metadata();
   }
   if (!table->rowIdColumns(WriteKind::kDelete).empty()) {
-    if (auto layout = makeRowLevelDeleteLayout(session, table, scanHandle)) {
+    if (auto layout = makeRowLevelDeleteLayout(session, table, *readHandle)) {
       return std::move(*layout);
     }
   }
@@ -950,19 +952,19 @@ DeleteLayout HiveConnectorMetadata::deleteLayout(
 
 ConnectorDeleteHandlePtr HiveConnectorMetadata::beginDelete(
     const ConnectorSessionPtr& session,
-    const velox::connector::ConnectorTableHandlePtr& scanHandle,
+    const ConnectorReadHandlePtr& readHandle,
     const DeleteLayout& layout,
     bool explain) {
   ensureInitialized();
-  auto table = tableFromScanHandle(scanHandle);
+  auto table = tableFromReadHandle(*readHandle);
   VELOX_CHECK_NOT_NULL(table, "DELETE scan identifies an unknown table");
   if (!layout.hasWriter()) {
-    auto filters = partitionDeleteFilters(*table, scanHandle);
+    auto filters = partitionDeleteFilters(*table, readHandle->veloxHandle());
     VELOX_CHECK(filters.hasValue());
     return makeDeleteWriteHandle(table, std::move(filters.value()));
   }
   auto handle =
-      makeRowLevelDeleteWriteHandle(session, table, scanHandle, explain);
+      makeRowLevelDeleteWriteHandle(session, table, *readHandle, explain);
   VELOX_CHECK_NOT_NULL(
       handle, "DELETE layout requests unsupported row-level DELETE");
   return handle;

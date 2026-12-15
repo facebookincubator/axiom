@@ -302,8 +302,10 @@ walks a stage's plan to find its scans or to derive an order:
 ```cpp
 /// One scan of a stage.
 struct FragmentScan {
-    /// The Velox table handle the scan's split source is made from.
-    velox::connector::ConnectorTableHandlePtr tableHandle;
+    /// The read handle the scan's split source is made from. It
+    /// wraps the Velox handle the scan node carries and stays in the
+    /// coordinator: it is never serialized with the plan.
+    ConnectorReadHandlePtr readHandle;
 
     /// The partitioning a grouped scan is read by (Section 3). Null when
     /// the scan is not grouped.
@@ -338,7 +340,7 @@ class MultiFragmentPlan {
 ```
 
 For each scan `listScansInDependencyOrder` lists, in order, the runtime makes a
-split source from the scan's record — its `tableHandle`,
+split source from the scan's record — its `readHandle`,
 `groupedPartitionType` and `samplePercentage` go to
 `ConnectorSplitManager::getSplitSource` — and schedules the source's splits to
 that scan.
@@ -362,8 +364,8 @@ an index lookup join and the scans of a fixed point's initial plans. A fixed
 point's body reads only the loop's state, so the scan nodes in it are not
 scans of the stage. The `MultiFragmentPlan` constructor checks that:
 
-- Every scan of a stage has a record whose `tableHandle` is the scan node's
-  handle, and every record names a scan of its stage.
+- Every scan of a stage has a record whose `readHandle` wraps the scan node's
+  Velox handle, and every record names a scan of its stage.
 - The grouped scans of a stage share `numPartitions()`, which is the stage's
   `numRemotePartitions`.
 
@@ -669,7 +671,7 @@ class GroupedSplitSource {
 /// for Iceberg, using the transform encoded in the PartitionType).
 virtual std::shared_ptr<GroupedSplitSource> getGroupedSplitSource(
     const ConnectorSessionPtr& session,
-    const ConnectorTableHandlePtr& tableHandle,
+    const ConnectorReadHandlePtr& readHandle,
     const std::vector<PartitionHandlePtr>& partitions,
     const std::shared_ptr<PartitionType>& partitionType) = 0;
 ```
@@ -756,7 +758,7 @@ an optional `PartitionType` parameter:
 ```cpp
 virtual std::shared_ptr<SplitSource> getSplitSource(
     const ConnectorSessionPtr& session,
-    const ConnectorTableHandlePtr& tableHandle,
+    const ConnectorReadHandlePtr& readHandle,
     const std::vector<PartitionHandlePtr>& partitions,
     const std::shared_ptr<PartitionType>& partitionType = nullptr) = 0;
 ```

@@ -80,12 +80,12 @@ class LocalHiveSplitManager : public ConnectorSplitManager {
 
   folly::coro::Task<std::vector<PartitionHandlePtr>> co_listPartitions(
       const ConnectorSessionPtr& session,
-      const velox::connector::ConnectorTableHandlePtr& tableHandle,
+      const ConnectorReadHandlePtr& readHandle,
       velox::core::ExpressionEvaluator& evaluator) override;
 
   std::shared_ptr<SplitSource> getSplitSource(
       const ConnectorSessionPtr& session,
-      const velox::connector::ConnectorTableHandlePtr& tableHandle,
+      const ConnectorReadHandlePtr& readHandle,
       const std::vector<PartitionHandlePtr>& partitions,
       const std::shared_ptr<PartitionType>& partitionType,
       std::optional<double> samplePercentage) override;
@@ -132,8 +132,7 @@ class LocalHiveTableLayout : public HiveTableLayout {
     return true;
   }
 
-  SampleResult sample(
-      const velox::connector::ConnectorTableHandlePtr& handle) const override;
+  SampleResult sample(const ConnectorReadHandlePtr& readHandle) const override;
 
   const std::vector<std::unique_ptr<const FileInfo>>& files() const {
     return files_;
@@ -162,11 +161,11 @@ class LocalHiveTableLayout : public HiveTableLayout {
       std::vector<std::unique_ptr<StatisticsBuilder>>* statsBuilders) const;
 
   /// Returns estimated statistics by pruning files using the partition key and
-  /// hidden column filters pushed into 'tableHandle', then aggregating per-file
+  /// hidden column filters pushed into 'readHandle', then aggregating per-file
   /// stats.
   folly::coro::Task<std::optional<FilteredTableStats>> co_estimateStats(
       ConnectorSessionPtr session,
-      velox::connector::ConnectorTableHandlePtr tableHandle,
+      ConnectorReadHandlePtr readHandle,
       velox::core::ExpressionEvaluator& evaluator,
       std::vector<std::string> columns,
       const FilterSelectivityEstimator& estimator) const override;
@@ -174,13 +173,13 @@ class LocalHiveTableLayout : public HiveTableLayout {
   /// Returns exact per-group row counts and per-column null counts from
   /// persisted partition stats, one group per distinct tuple of
   /// 'groupingColumns' values. Declines (nullopt) if a grouping column is not a
-  /// partition column, if any filter pushed into 'tableHandle' is not
-  /// partition-only, if 'tableHandle' is sampled, or if a grouping column's
+  /// partition column, if any filter pushed into 'readHandle' is not
+  /// partition-only, if 'readHandle' is sampled, or if a grouping column's
   /// value is not available in the partition metadata.
   folly::coro::Task<std::optional<std::vector<MetadataCountGroup>>>
   co_metadataCounts(
       ConnectorSessionPtr session,
-      velox::connector::ConnectorTableHandlePtr tableHandle,
+      ConnectorReadHandlePtr readHandle,
       velox::core::ExpressionEvaluator& evaluator,
       std::vector<std::string> groupingColumns,
       std::vector<std::string> columns) const override;
@@ -189,7 +188,7 @@ class LocalHiveTableLayout : public HiveTableLayout {
   /// files.
   folly::coro::Task<void> co_checkVectorIndexCoverage(
       ConnectorSessionPtr session,
-      velox::connector::ConnectorTableHandlePtr tableHandle,
+      ConnectorReadHandlePtr readHandle,
       velox::core::ExpressionEvaluator& evaluator,
       VectorIndexPtr index) const override;
 
@@ -197,11 +196,11 @@ class LocalHiveTableLayout : public HiveTableLayout {
 
   /// Enumerates the partition-key tuples of 'columns' from persisted partition
   /// metadata, keeping partitions that match the filters pushed into
-  /// 'tableHandle'.
+  /// 'readHandle'.
   std::unique_ptr<DiscretePredicates> discretePredicates(
       const ConnectorSessionPtr& session,
       const std::vector<const Column*>& columns,
-      velox::connector::ConnectorTableHandlePtr tableHandle) const override;
+      ConnectorReadHandlePtr readHandle) const override;
 
  private:
   // The metadata that owns this layout's table.

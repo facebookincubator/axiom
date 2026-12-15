@@ -45,7 +45,7 @@ class VeloxHistory : public History {
   /// is available, samples the table to refine the selectivity estimate.
   void estimateLeafSelectivity(
       BaseTable& table,
-      const velox::connector::ConnectorTableHandlePtr& tableHandle) override;
+      const connector::ConnectorReadHandlePtr& readHandle) override;
 
   /// Stores observed costs and cardinalities from a query execution. If 'op' is
   /// non-null, non-leaf costs from non-leaf levels are recorded. Otherwise only

@@ -100,7 +100,7 @@ velox::connector::ColumnHandlePtr SystemTableLayout::createColumnHandle(
   return std::make_shared<SystemColumnHandle>(columnName);
 }
 
-velox::connector::ConnectorTableHandlePtr SystemTableLayout::createTableHandle(
+ConnectorReadHandlePtr SystemTableLayout::createReadHandle(
     const ConnectorSessionPtr& /*session*/,
     int32_t /*tableReferenceId*/,
     std::vector<velox::connector::ColumnHandlePtr> columnHandles,
@@ -112,8 +112,9 @@ velox::connector::ConnectorTableHandlePtr SystemTableLayout::createTableHandle(
   // System connector does not support filter pushdown.
   rejectedFilterIndices.resize(filters.size());
   std::iota(rejectedFilterIndices.begin(), rejectedFilterIndices.end(), 0);
-  return std::make_shared<SystemTableHandle>(
-      connectorId(), table().name(), std::move(columnHandles));
+  return std::make_shared<ConnectorReadHandle>(
+      std::make_shared<SystemTableHandle>(
+          connectorId(), table().name(), std::move(columnHandles)));
 }
 
 // ===================== SystemTable =====================
@@ -145,7 +146,7 @@ folly::coro::Task<SplitBatch> SystemSplitSource::co_getSplits(
 folly::coro::Task<std::vector<PartitionHandlePtr>>
 SystemSplitManager::co_listPartitions(
     const ConnectorSessionPtr& /*session*/,
-    const velox::connector::ConnectorTableHandlePtr& /*tableHandle*/,
+    const ConnectorReadHandlePtr& /*readHandle*/,
     velox::core::ExpressionEvaluator& /*evaluator*/) {
   co_return std::vector<PartitionHandlePtr>{
       std::make_shared<PartitionHandle>()};
@@ -153,14 +154,15 @@ SystemSplitManager::co_listPartitions(
 
 std::shared_ptr<SplitSource> SystemSplitManager::getSplitSource(
     const ConnectorSessionPtr& /*session*/,
-    const velox::connector::ConnectorTableHandlePtr& tableHandle,
+    const ConnectorReadHandlePtr& readHandle,
     const std::vector<PartitionHandlePtr>& /*partitions*/,
     const std::shared_ptr<PartitionType>& /*partitionType*/,
     std::optional<double> samplePercentage) {
   VELOX_USER_CHECK(
       !samplePercentage.has_value(),
       "SYSTEM sampling is not supported by this connector");
-  return std::make_shared<SystemSplitSource>(tableHandle->connectorId());
+  return std::make_shared<SystemSplitSource>(
+      readHandle->veloxHandle()->connectorId());
 }
 
 // ===================== SystemConnectorMetadata =====================

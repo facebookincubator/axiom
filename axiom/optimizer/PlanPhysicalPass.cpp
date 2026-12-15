@@ -3757,7 +3757,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
 
     return metadata->deleteLayout(
         connectorContext->sessionFor(connectorId),
-        scan.scanHandle()->tableHandle,
+        scan.scanHandle()->readHandle,
         exact);
   }
 

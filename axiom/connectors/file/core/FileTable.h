@@ -143,7 +143,7 @@ class FileTableLayout : public TableLayout {
       std::optional<velox::TypePtr> castToType,
       SubfieldMapping subfieldMapping) const override;
 
-  velox::connector::ConnectorTableHandlePtr createTableHandle(
+  ConnectorReadHandlePtr createReadHandle(
       const ConnectorSessionPtr& session,
       int32_t tableReferenceId,
       std::vector<velox::connector::ColumnHandlePtr> columnHandles,

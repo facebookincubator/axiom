@@ -263,7 +263,8 @@ void addScans(
     const velox::core::PlanNode& node,
     optimizer::FragmentScans& scans) {
   if (const auto* scan = node.as<velox::core::TableScanNode>()) {
-    scans.scans[scan->id()].tableHandle = scan->tableHandle();
+    scans.scans[scan->id()].readHandle =
+        std::make_shared<connector::ConnectorReadHandle>(scan->tableHandle());
     return;
   }
   for (const auto& source : node.sources()) {
@@ -271,7 +272,9 @@ void addScans(
   }
 }
 
-// Returns the scan records of 'stages', deserialized from a Presto plan.
+// Returns the scan records of 'stages', deserialized from a Presto plan. Its
+// scans carry only Velox handles, with no read handle to find, so each record
+// wraps its scan's Velox handle.
 folly::F14FastMap<int32_t, optimizer::FragmentScans> scanRecords(
     const std::vector<velox::core::Stage>& stages) {
   folly::F14FastMap<int32_t, optimizer::FragmentScans> scans;

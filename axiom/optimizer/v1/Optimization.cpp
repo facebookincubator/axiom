@@ -122,8 +122,8 @@ void Optimization::estimateLeafSelectivity(BaseTable& baseTable) {
     return;
   }
   filterUpdated(&baseTable);
-  auto tableHandle = toVelox_.leafData(baseTable.id())->handle;
-  history_.estimateLeafSelectivity(baseTable, tableHandle);
+  auto readHandle = toVelox_.leafData(baseTable.id())->readHandle;
+  history_.estimateLeafSelectivity(baseTable, readHandle);
 }
 
 namespace {
@@ -157,7 +157,7 @@ void Optimization::estimateAllBaseTableSelectivity(DerivedTable& dt) {
     return;
   }
 
-  // Prepare table handles and launch async stats requests.
+  // Prepare read handles and launch async stats requests.
   struct TableTask {
     BaseTable* baseTable;
     size_t taskIndex;
@@ -203,7 +203,7 @@ void Optimization::estimateAllBaseTableSelectivity(DerivedTable& dt) {
     tableTasks.push_back({baseTable, tasks.size(), std::move(columnIndices)});
     tasks.push_back(layout->co_estimateStats(
         std::move(connectorSession),
-        data->handle,
+        data->readHandle,
         *evaluator(),
         std::move(columnNames),
         estimator));
@@ -266,8 +266,8 @@ void Optimization::applyFilteredStats(
   // Fall back to the history-based estimation path if the connector does not
   // support stats estimation.
   if (!stats.has_value()) {
-    auto tableHandle = toVelox_.leafData(baseTable.id())->handle;
-    history_.estimateLeafSelectivity(baseTable, tableHandle);
+    auto readHandle = toVelox_.leafData(baseTable.id())->readHandle;
+    history_.estimateLeafSelectivity(baseTable, readHandle);
     return;
   }
 
@@ -284,7 +284,7 @@ void Optimization::applyFilteredStats(
   }
 
   // The connector accounted for the filters it accepted into the handle in
-  // numRows. Post-apply selectivity for the filters createTableHandle rejected
+  // numRows. Post-apply selectivity for the filters createReadHandle rejected
   // (kept as ExprCP), which the optimizer owns.
   const auto& rejectedFilters =
       toVelox_.leafData(baseTable.id())->rejectedExprs;

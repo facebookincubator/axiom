@@ -26,7 +26,7 @@ class QueryGraphContext;
 
 /// Default `FilterSelectivityEstimator`: estimates a filter's selectivity from
 /// column statistics, relying only on the canonical conjunct form documented on
-/// `TableLayout::createTableHandle` -- flattened conjuncts, column-first
+/// `TableLayout::createReadHandle` -- flattened conjuncts, column-first
 /// comparisons (eq, lt, lte, gt, gte), and IN lists. Those canonical names are
 /// dialect-independent (the optimizer normalizes filters to them before
 /// pushdown), so the estimator makes no dialect assumption. Any conjunct

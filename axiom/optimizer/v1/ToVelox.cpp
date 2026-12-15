@@ -139,7 +139,7 @@ void ToVelox::filterUpdated(
   velox::ScopedVarSetter getters(&getterForPushdownSubfield_, true);
 
   // Build the filter conjuncts as TypedExpr, keeping an aligned ExprCP list.
-  // createTableHandle reports the rejected conjuncts by index into this list,
+  // createReadHandle reports the rejected conjuncts by index into this list,
   // so each can be mapped back to its ExprCP for the optimizer to post-apply
   // its selectivity.
   ExprVector conjunctExprs;
@@ -173,7 +173,7 @@ void ToVelox::filterUpdated(
 
   std::vector<int32_t> rejectedFilterIndices;
   auto allConjuncts = filterConjuncts;
-  auto handle = layout->createTableHandle(
+  auto readHandle = layout->createReadHandle(
       connectorSession,
       table->id(),
       std::move(columns),
@@ -189,20 +189,18 @@ void ToVelox::filterUpdated(
   ExprVector rejectedExprs;
   for (int32_t index : rejectedFilterIndices) {
     VELOX_CHECK_GE(
-        index,
-        0,
-        "createTableHandle returned a negative rejected filter index");
+        index, 0, "createReadHandle returned a negative rejected filter index");
     VELOX_CHECK_LT(
         index,
         static_cast<int32_t>(conjunctExprs.size()),
-        "createTableHandle returned an out-of-range rejected filter index");
+        "createReadHandle returned an out-of-range rejected filter index");
     extraFilters.push_back(allConjuncts[index]);
     rejectedExprs.push_back(conjunctExprs[index]);
   }
 
   setLeafData(
       table->id(),
-      std::move(handle),
+      std::move(readHandle),
       std::move(extraFilters),
       std::move(rejectedExprs));
 }
@@ -1539,7 +1537,7 @@ velox::core::PlanNodePtr ToVelox::makeScan(
   auto* data = leafData(scan.baseTable->id());
   if (!data || !scan.keys.empty()) {
     // A lookup needs a handle the connector built knowing the lookup keys, so
-    // rebuild rather than reuse the cached scan handle.
+    // rebuild rather than reuse the cached read handle.
     std::optional<connector::LookupKeys> lookupKeys;
     if (!scan.keys.empty()) {
       lookupKeys.emplace();
@@ -1552,7 +1550,7 @@ velox::core::PlanNodePtr ToVelox::makeScan(
     data = leafData(scan.baseTable->id());
     VELOX_CHECK_NOT_NULL(data, "No table for scan {}", scan.toString());
   }
-  auto tableHandle = data->handle;
+  auto readHandle = data->readHandle;
   auto rejectedFilters = data->extraFilters;
 
   // Add columns used by rejected filters to scan columns.
@@ -1598,13 +1596,13 @@ velox::core::PlanNodePtr ToVelox::makeScan(
 
   auto scanId = nextId();
   auto scanNode = std::make_shared<velox::core::TableScanNode>(
-      scanId, outputType, tableHandle, assignments);
+      scanId, outputType, readHandle->veloxHandle(), assignments);
   velox::core::PlanNodePtr result = scanNode;
 
   relationOpToNodeId_.insert_or_assign(&scan, scanId);
 
   auto& scanRecord = scans_[fragment.id].scans[scanId];
-  scanRecord.tableHandle = tableHandle;
+  scanRecord.readHandle = readHandle;
   if (scan.baseTable->sampledPercentage.has_value()) {
     scanRecord.samplePercentage = *scan.baseTable->sampledPercentage;
   }

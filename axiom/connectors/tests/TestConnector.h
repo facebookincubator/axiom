@@ -176,7 +176,7 @@ class TestTableLayout : public TableLayout {
   std::unique_ptr<DiscretePredicates> discretePredicates(
       const ConnectorSessionPtr& session,
       const std::vector<const Column*>& columns,
-      velox::connector::ConnectorTableHandlePtr tableHandle) const override;
+      ConnectorReadHandlePtr readHandle) const override;
 
   /// The partitions of a table and of its index table are the values
   /// setDiscreteValues records: the index covers each partition its index
@@ -184,7 +184,7 @@ class TestTableLayout : public TableLayout {
   /// its index table has rows, added or set by setStats.
   folly::coro::Task<void> co_checkVectorIndexCoverage(
       ConnectorSessionPtr session,
-      velox::connector::ConnectorTableHandlePtr tableHandle,
+      ConnectorReadHandlePtr readHandle,
       velox::core::ExpressionEvaluator& evaluator,
       VectorIndexPtr index) const override;
 
@@ -195,7 +195,7 @@ class TestTableLayout : public TableLayout {
       std::optional<velox::TypePtr> castToType,
       SubfieldMapping subfieldMapping) const override;
 
-  velox::connector::ConnectorTableHandlePtr createTableHandle(
+  ConnectorReadHandlePtr createReadHandle(
       const ConnectorSessionPtr& session,
       int32_t tableReferenceId,
       std::vector<velox::connector::ColumnHandlePtr> columnHandles,
@@ -474,12 +474,12 @@ class TestSplitManager : public ConnectorSplitManager {
 
   folly::coro::Task<std::vector<PartitionHandlePtr>> co_listPartitions(
       const ConnectorSessionPtr& session,
-      const velox::connector::ConnectorTableHandlePtr& tableHandle,
+      const ConnectorReadHandlePtr& readHandle,
       velox::core::ExpressionEvaluator& evaluator) override;
 
   std::shared_ptr<SplitSource> getSplitSource(
       const ConnectorSessionPtr& session,
-      const velox::connector::ConnectorTableHandlePtr& tableHandle,
+      const ConnectorReadHandlePtr& readHandle,
       const std::vector<PartitionHandlePtr>& partitions,
       const std::shared_ptr<PartitionType>& partitionType,
       std::optional<double> samplePercentage) override;
@@ -790,8 +790,8 @@ class TestMetadataConfigProvider : public velox::config::ConfigProvider {
 /// API. Tables are retrieved by name using the findTable API. The
 /// splitManager API returns a TestSplitManager. createColumnHandle
 /// returns a TestColumnHandle for the specified layout and column.
-/// createTableHandle returns a TestTableHandle for the specified
-/// layout. Filter pushdown is not supported.
+/// createReadHandle returns a ConnectorReadHandle wrapping a TestTableHandle
+/// for the specified layout. Filter pushdown is not supported.
 class TestConnectorMetadata : public ConnectorMetadata {
  public:
   static constexpr std::string_view kDefaultSchema = "default";
@@ -914,14 +914,14 @@ class TestConnectorMetadata : public ConnectorMetadata {
   /// TestTable::setRowLevelDeleteLayout).
   DeleteLayout deleteLayout(
       const ConnectorSessionPtr& session,
-      const velox::connector::ConnectorTableHandlePtr& scanHandle,
+      const ConnectorReadHandlePtr& readHandle,
       bool exact) override;
 
   /// Returns a handle whose writers stage the identifiers of the rows to
   /// delete.
   ConnectorDeleteHandlePtr beginDelete(
       const ConnectorSessionPtr& session,
-      const velox::connector::ConnectorTableHandlePtr& scanHandle,
+      const ConnectorReadHandlePtr& readHandle,
       const DeleteLayout& layout,
       bool explain) override;
 
@@ -1397,14 +1397,14 @@ class TestConnector : public velox::connector::Connector {
       std::function<void(const std::vector<velox::core::TypedExprPtr>&)>;
 
   /// Installs a callback invoked with the 'filters' argument of every
-  /// TestTableLayout::createTableHandle call.
-  void setOnCreateTableHandle(FilterInspector inspector) {
-    onCreateTableHandle_ = std::move(inspector);
+  /// TestTableLayout::createReadHandle call.
+  void setOnCreateReadHandle(FilterInspector inspector) {
+    onCreateReadHandle_ = std::move(inspector);
   }
 
   // Returns the installed inspector, or an empty std::function if none was set.
-  const FilterInspector& onCreateTableHandle() const {
-    return onCreateTableHandle_;
+  const FilterInspector& onCreateReadHandle() const {
+    return onCreateReadHandle_;
   }
 
   /// Callback receiving the row identifiers each writer of a finished DELETE
@@ -1462,7 +1462,7 @@ class TestConnector : public velox::connector::Connector {
  private:
   const std::shared_ptr<velox::memory::MemoryPool> rootPool_;
   const std::shared_ptr<TestConnectorMetadata> metadata_;
-  FilterInspector onCreateTableHandle_;
+  FilterInspector onCreateReadHandle_;
   DeleteInspector onFinishDelete_;
   std::function<void()> onAbortDelete_;
   SessionInspector onListPartitions_;

@@ -55,7 +55,7 @@ class DistributedPlanBuilder : public velox::exec::test::PlanBuilder {
   DistributedPlanBuilder leaf();
 
   /// Adds a scan of the columns of 'outputType' of 'table' in connector
-  /// 'connectorId', built from the Axiom table handle the connector creates.
+  /// 'connectorId', built from the read handle the connector creates.
   /// build() records a scan record for the scan. Hides PlanBuilder's tableScan
   /// overloads, which build Velox handles only.
   DistributedPlanBuilder& tableScan(
@@ -112,7 +112,7 @@ class DistributedPlanBuilder : public velox::exec::test::PlanBuilder {
   std::vector<DistributedPlanBuilder*> stack_;
 
   // Builds the table scans of this builder, its children and its leaves from
-  // Axiom table handles, and records them. Shared by all of them, so build()
+  // read handles, and records them. Shared by all of them, so build()
   // finds the records of every scan in the plan.
   std::shared_ptr<AxiomTableScanResolver> resolver_;
 

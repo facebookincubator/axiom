@@ -156,7 +156,7 @@ class Folder : public NodeRewriter<NoContext> {
     const auto countsStart = std::chrono::steady_clock::now();
     auto result = folly::coro::blockingWait(layout->co_metadataCounts(
         std::move(connectorSession),
-        handle.tableHandle,
+        handle.readHandle,
         evaluator_,
         std::move(groupingColumns),
         std::move(nullCountColumns)));

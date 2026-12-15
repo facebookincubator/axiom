@@ -63,19 +63,19 @@ class ToVelox {
 
   /// Per-leaf-table data produced by filterUpdated().
   struct LeafTableData {
-    /// Table handle with filters pushed into the connector.
-    velox::connector::ConnectorTableHandlePtr handle;
+    /// Read handle with filters pushed into the connector.
+    connector::ConnectorReadHandlePtr readHandle;
 
-    /// Filters rejected by createTableHandle, to be evaluated post-scan.
+    /// Filters rejected by createReadHandle, to be evaluated post-scan.
     std::vector<velox::core::TypedExprPtr> extraFilters;
 
-    /// The createTableHandle-rejected filters as ExprCP. The connector accounts
+    /// The createReadHandle-rejected filters as ExprCP. The connector accounts
     /// for the accepted filters in its estimate; the optimizer post-applies
     /// selectivity for these.
     ExprVector rejectedExprs;
   };
 
-  /// Builds the connector table handle for 'baseTable' from its current
+  /// Builds the connector read handle for 'baseTable' from its current
   /// filters and column handles. Populates leafData for the base table.
   /// 'lookupKeys' is set when the handle drives an index lookup rather than a
   /// scan; the connector then returns a lookup-capable handle.
@@ -132,11 +132,13 @@ class ToVelox {
 
   void setLeafData(
       int32_t id,
-      velox::connector::ConnectorTableHandlePtr handle,
+      connector::ConnectorReadHandlePtr readHandle,
       std::vector<velox::core::TypedExprPtr> extraFilters,
       ExprVector rejectedExprs) {
     leafData_[id] = {
-        std::move(handle), std::move(extraFilters), std::move(rejectedExprs)};
+        std::move(readHandle),
+        std::move(extraFilters),
+        std::move(rejectedExprs)};
   }
 
   /// True if a scan should expose 'column' of 'table' as a struct only

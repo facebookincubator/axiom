@@ -636,7 +636,7 @@ NodeCP EstimateLeafStatsPass::run(
             std::move(evaluator)});
     requests.push_back(layout->co_estimateStats(
         std::move(connectorSession),
-        handle->tableHandle,
+        handle->readHandle,
         *evaluatorPtr,
         std::move(columnNames),
         estimator));

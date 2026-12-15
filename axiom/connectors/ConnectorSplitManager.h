@@ -18,6 +18,7 @@
 #include <folly/coro/Task.h>
 #include <velox/connectors/Connector.h>
 #include <optional>
+#include "axiom/connectors/ConnectorReadHandle.h"
 #include "axiom/connectors/ConnectorSession.h"
 
 namespace facebook::axiom::connector {
@@ -133,12 +134,12 @@ class ConnectorSplitManager {
   virtual ~ConnectorSplitManager() = default;
 
   /// Returns a list of all partitions that match the filters in
-  /// 'tableHandle'. A non-partitioned table returns one partition. 'evaluator'
+  /// 'readHandle'. A non-partitioned table returns one partition. 'evaluator'
   /// is owned and configured by the query engine, remains valid for this call,
   /// and must not be retained by the connector.
   virtual folly::coro::Task<std::vector<PartitionHandlePtr>> co_listPartitions(
       const ConnectorSessionPtr& session,
-      const velox::connector::ConnectorTableHandlePtr& tableHandle,
+      const ConnectorReadHandlePtr& readHandle,
       velox::core::ExpressionEvaluator& evaluator) = 0;
 
   /// Returns a SplitSource that covers the contents of 'partitions'. The set
@@ -159,7 +160,7 @@ class ConnectorSplitManager {
   /// not support sampling must fail rather than ignore it.
   virtual std::shared_ptr<SplitSource> getSplitSource(
       const ConnectorSessionPtr& session,
-      const velox::connector::ConnectorTableHandlePtr& tableHandle,
+      const ConnectorReadHandlePtr& readHandle,
       const std::vector<PartitionHandlePtr>& partitions,
       const std::shared_ptr<PartitionType>& partitionType,
       std::optional<double> samplePercentage) = 0;
