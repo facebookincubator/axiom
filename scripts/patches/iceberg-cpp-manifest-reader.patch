@@ -1,0 +1,1235 @@
+diff --git a/cmake_modules/IcebergThirdpartyToolchain.cmake b/cmake_modules/IcebergThirdpartyToolchain.cmake
+index f372e08..b6b1359 100644
+--- a/cmake_modules/IcebergThirdpartyToolchain.cmake
++++ b/cmake_modules/IcebergThirdpartyToolchain.cmake
+@@ -1055,8 +1055,9 @@ resolve_nanoarrow_dependency()
+ resolve_croaring_dependency()
+ resolve_utf8proc_dependency()
+ resolve_nlohmann_json_dependency()
+-if(ICEBERG_BUILD_BUNDLE AND ICEBERG_ENCRYPTION)
++if(ICEBERG_ENCRYPTION)
+   resolve_openssl_for_encryption()
++  list(APPEND ICEBERG_SYSTEM_DEPENDENCIES OpenSSL)
+ endif()
+
+ # A provided Arrow can discover a system zstd via pkg-config. Load it before
+diff --git a/src/iceberg/CMakeLists.txt b/src/iceberg/CMakeLists.txt
+index 96134ee..372b9e8 100644
+--- a/src/iceberg/CMakeLists.txt
++++ b/src/iceberg/CMakeLists.txt
+@@ -235,6 +235,25 @@ list(APPEND
+      "$<IF:$<BOOL:${CROARING_VENDORED}>,iceberg::roaring,roaring::roaring>"
+      ${ICEBERG_ZSTD_INSTALL_TARGET})
+
++# Metadata encryption uses OpenSSL and has no dependency on Arrow or Parquet.
++# Retain the bundled layout when the bundle is built.
++if(ICEBERG_ENCRYPTION AND NOT ICEBERG_BUILD_BUNDLE)
++  list(APPEND ICEBERG_SOURCES
++       encryption/aes_gcm.cc
++       encryption/aes_gcm_stream.cc
++       encryption/encryption_register.cc
++       encryption/encryption_util.cc
++       encryption/in_memory_kms.cc
++       encryption/standard_encryption_manager.cc)
++  foreach(libs
++          ICEBERG_STATIC_BUILD_INTERFACE_LIBS
++          ICEBERG_SHARED_BUILD_INTERFACE_LIBS
++          ICEBERG_STATIC_INSTALL_INTERFACE_LIBS
++          ICEBERG_SHARED_INSTALL_INTERFACE_LIBS)
++    list(APPEND ${libs} OpenSSL::Crypto)
++  endforeach()
++endif()
++
+ if(ICEBERG_SPDLOG)
+   set(ICEBERG_HAS_SPDLOG ON)
+   list(APPEND ICEBERG_STATIC_BUILD_INTERFACE_LIBS spdlog::spdlog)
+@@ -264,6 +283,17 @@ add_iceberg_lib(iceberg
+                 OUTPUTS
+                 ICEBERG_LIBRARIES)
+
++if(ICEBERG_ENCRYPTION AND NOT ICEBERG_BUILD_BUNDLE)
++  if(TARGET iceberg_static)
++    target_compile_definitions(iceberg_static PUBLIC ICEBERG_BUNDLE_STATIC)
++    target_compile_definitions(iceberg_static PRIVATE ICEBERG_ENCRYPTION_ENABLED=1)
++  endif()
++  if(TARGET iceberg_shared)
++    target_compile_definitions(iceberg_shared PRIVATE ICEBERG_BUNDLE_EXPORTING
++                                                       ICEBERG_ENCRYPTION_ENABLED=1)
++  endif()
++endif()
++
+ # The logging macros in the installed public header log_macros.h use __VA_OPT__,
+ # which MSVC's traditional preprocessor rejects. Require the conforming
+ # preprocessor PUBLICly so downstream consumers that include log_macros.h get it
+diff --git a/src/iceberg/arrow/arrow_io.cc b/src/iceberg/arrow/arrow_io.cc
+index 998f8c5..6217376 100644
+--- a/src/iceberg/arrow/arrow_io.cc
++++ b/src/iceberg/arrow/arrow_io.cc
+@@ -508,10 +508,12 @@ Result<std::string> ArrowFileSystemFileIO::ResolvePath(const std::string& file_l
+
+ Result<std::shared_ptr<::arrow::io::RandomAccessFile>> OpenArrowInputStream(
+     const std::shared_ptr<FileIO>& io, const std::string& path,
+-    std::optional<size_t> length) {
++    std::optional<size_t> length, std::span<const uint8_t> key_metadata,
++    std::optional<std::string_view> key_id) {
+   ICEBERG_PRECHECK(io != nullptr, "FileIO cannot be null");
+
+-  if (auto arrow_io = std::dynamic_pointer_cast<ArrowFileSystemFileIO>(io)) {
++  if (auto arrow_io = std::dynamic_pointer_cast<ArrowFileSystemFileIO>(io);
++      arrow_io && key_metadata.empty() && !key_id.has_value()) {
+     ICEBERG_ASSIGN_OR_RAISE(auto resolved_path, arrow_io->ResolvePath(path));
+     ::arrow::fs::FileInfo file_info(resolved_path, ::arrow::fs::FileType::File);
+     if (length.has_value()) {
+@@ -525,10 +527,10 @@ Result<std::shared_ptr<::arrow::io::RandomAccessFile>> OpenArrowInputStream(
+
+   int64_t size;
+   std::unique_ptr<InputFile> input_file;
+-  if (length.has_value()) {
+-    ICEBERG_ASSIGN_OR_RAISE(input_file, io->NewInputFile(path, *length));
++  if (key_id.has_value()) {
++    ICEBERG_ASSIGN_OR_RAISE(input_file, io->NewInputFileForManifestList(path, *key_id));
+   } else {
+-    ICEBERG_ASSIGN_OR_RAISE(input_file, io->NewInputFile(path));
++    ICEBERG_ASSIGN_OR_RAISE(input_file, io->NewInputFile(path, length, key_metadata));
+   }
+   ICEBERG_ASSIGN_OR_RAISE(size, input_file->Size());
+   if (size < 0) {
+diff --git a/src/iceberg/arrow/arrow_io_internal.h b/src/iceberg/arrow/arrow_io_internal.h
+index f3007b0..62e1827 100644
+--- a/src/iceberg/arrow/arrow_io_internal.h
++++ b/src/iceberg/arrow/arrow_io_internal.h
+@@ -20,12 +20,14 @@
+ #pragma once
+
+ #include <cstddef>
++#include <cstdint>
+ #include <functional>
+ #include <memory>
+ #include <mutex>
+ #include <optional>
+ #include <span>
+ #include <string>
++#include <string_view>
+ #include <vector>
+
+ #include <arrow/filesystem/type_fwd.h>
+@@ -61,7 +63,9 @@ ICEBERG_BUNDLE_EXPORT Status BulkDeleteFiles(
+ /// implement NewInputFile.
+ ICEBERG_BUNDLE_EXPORT Result<std::shared_ptr<::arrow::io::RandomAccessFile>>
+ OpenArrowInputStream(const std::shared_ptr<FileIO>& io, const std::string& path,
+-                     std::optional<size_t> length = std::nullopt);
++                     std::optional<size_t> length = std::nullopt,
++                     std::span<const uint8_t> key_metadata = {},
++                     std::optional<std::string_view> key_id = std::nullopt);
+
+ /// \brief Open a FileIO output as an Arrow output stream.
+ ///
+@@ -108,7 +112,8 @@ class ICEBERG_BUNDLE_EXPORT ArrowFileSystemFileIO : public FileIO {
+  private:
+   friend Result<std::shared_ptr<::arrow::io::RandomAccessFile>> OpenArrowInputStream(
+       const std::shared_ptr<FileIO>& io, const std::string& path,
+-      std::optional<size_t> length);
++      std::optional<size_t> length, std::span<const uint8_t> key_metadata,
++      std::optional<std::string_view> key_id);
+
+   friend Result<std::shared_ptr<::arrow::io::OutputStream>> OpenArrowOutputStream(
+       const std::shared_ptr<FileIO>& io, const std::string& path, bool overwrite);
+diff --git a/src/iceberg/avro/avro_reader.cc b/src/iceberg/avro/avro_reader.cc
+index 6f25410..dc8d1a2 100644
+--- a/src/iceberg/avro/avro_reader.cc
++++ b/src/iceberg/avro/avro_reader.cc
+@@ -68,7 +68,9 @@ bool HasList(const Type& type) {
+ Result<std::unique_ptr<AvroInputStream>> CreateInputStream(const ReaderOptions& options,
+                                                            int64_t buffer_size) {
+   ICEBERG_ASSIGN_OR_RAISE(
+-      auto file, arrow::OpenArrowInputStream(options.io, options.path, options.length));
++      auto file,
++      arrow::OpenArrowInputStream(options.io, options.path, options.length,
++                                  options.key_metadata, options.manifest_list_key_id));
+   return std::make_unique<AvroInputStream>(file, buffer_size);
+ }
+
+diff --git a/src/iceberg/encryption/CMakeLists.txt b/src/iceberg/encryption/CMakeLists.txt
+index 6b48efb..a4fa13e 100644
+--- a/src/iceberg/encryption/CMakeLists.txt
++++ b/src/iceberg/encryption/CMakeLists.txt
+@@ -25,7 +25,7 @@ iceberg_install_all_headers(iceberg/encryption
+                             key_management_client.h
+                             standard_key_metadata.h
+                             type_fwd.h)
+-if(ICEBERG_BUILD_BUNDLE)
++if(ICEBERG_BUILD_BUNDLE OR ICEBERG_ENCRYPTION)
+   iceberg_install_all_headers(iceberg/encryption
+                               PATTERN
+                               encryption_register.h
+diff --git a/src/iceberg/encryption/encryption_manager.cc b/src/iceberg/encryption/encryption_manager.cc
+index da1f701..091765b 100644
+--- a/src/iceberg/encryption/encryption_manager.cc
++++ b/src/iceberg/encryption/encryption_manager.cc
+@@ -30,6 +30,11 @@
+
+ namespace iceberg {
+
++Result<std::vector<uint8_t>> EncryptionManager::DecryptManifestListKeyMetadata(
++    std::string_view manifest_list_key_id) {
++  return NotSupported("Cannot resolve manifest-list key {}", manifest_list_key_id);
++}
++
+ Result<std::vector<std::unique_ptr<InputFile>>> EncryptionManager::Decrypt(
+     std::vector<std::unique_ptr<EncryptedInputFile>> encrypted) {
+   std::vector<std::unique_ptr<InputFile>> decrypted;
+@@ -112,7 +117,7 @@ Result<std::shared_ptr<EncryptionManager>> EncryptionManagerRegistry::Make(
+   if (!factory) {
+     return NotSupported(
+         "No encryption manager factory registered. For standard encryption, link "
+-        "iceberg_bundle built with ICEBERG_ENCRYPTION=ON and call "
++        "Iceberg built with ICEBERG_ENCRYPTION=ON and call "
+         "iceberg::encryption::RegisterAll()");
+   }
+   ICEBERG_ASSIGN_OR_RAISE(auto manager,
+diff --git a/src/iceberg/encryption/encryption_manager.h b/src/iceberg/encryption/encryption_manager.h
+index 41422e1..b5128cc 100644
+--- a/src/iceberg/encryption/encryption_manager.h
++++ b/src/iceberg/encryption/encryption_manager.h
+@@ -22,8 +22,10 @@
+ /// \file iceberg/encryption/encryption_manager.h
+ /// Table encryption manager interface and the registry that creates one.
+
++#include <cstdint>
+ #include <functional>
+ #include <memory>
++#include <string_view>
+ #include <vector>
+
+ #include "iceberg/encryption/type_fwd.h"
+@@ -37,10 +39,9 @@ namespace iceberg {
+ ///
+ /// This interface does not require a particular key metadata encoding or encryption
+ /// algorithm; those are the business of the specific implementation (such as
+-/// StandardEncryptionManager, which needs a crypto provider and lives in the bundle
+-/// library). EncryptedFiles builds the EncryptedInputFile / EncryptedOutputFile
+-/// wrappers. The core library reaches the standard implementation through
+-/// EncryptionManagerRegistry.
++/// StandardEncryptionManager, which needs a crypto provider). EncryptedFiles builds the
++/// EncryptedInputFile / EncryptedOutputFile wrappers. The core library reaches the
++/// standard implementation through EncryptionManagerRegistry.
+ class ICEBERG_EXPORT EncryptionManager {
+  public:
+   virtual ~EncryptionManager() = default;
+@@ -49,6 +50,10 @@ class ICEBERG_EXPORT EncryptionManager {
+   virtual Result<std::unique_ptr<InputFile>> Decrypt(
+       std::unique_ptr<EncryptedInputFile> encrypted) = 0;
+
++  /// \brief Resolve a snapshot's manifest-list key ID to serialized key metadata.
++  virtual Result<std::vector<uint8_t>> DecryptManifestListKeyMetadata(
++      std::string_view manifest_list_key_id);
++
+   /// \brief Wrap a plaintext output file so that it, and its key metadata, can be
+   /// produced once writing is complete.
+   virtual Result<std::unique_ptr<EncryptedOutputFile>> Encrypt(
+@@ -85,7 +90,7 @@ class ICEBERG_EXPORT PlaintextEncryptionManager : public EncryptionManager {
+
+ /// \brief Creates the encryption manager of encrypted tables.
+ ///
+-/// The bundle library supplies the standard implementation as a default (see
++/// With encryption enabled, Iceberg supplies the standard implementation (see
+ /// iceberg::encryption::RegisterAll()). An explicitly registered factory takes
+ /// precedence. Each factory validates its own properties.
+ class ICEBERG_EXPORT EncryptionManagerRegistry {
+diff --git a/src/iceberg/encryption/encryption_register.h b/src/iceberg/encryption/encryption_register.h
+index c8f0cc2..22af310 100644
+--- a/src/iceberg/encryption/encryption_register.h
++++ b/src/iceberg/encryption/encryption_register.h
+@@ -20,17 +20,17 @@
+ #pragma once
+
+ /// \file iceberg/encryption/encryption_register.h
+-/// Registration of the table encryption implementation of the bundle library.
++/// Registration of the table encryption implementation.
+
+ #include "iceberg/iceberg_bundle_export.h"
+
+ namespace iceberg::encryption {
+
+-/// \brief Register the standard factory if encryption is enabled in the bundle and
++/// \brief Register the standard factory if encryption is enabled and
+ /// the registry is empty.
+ ICEBERG_BUNDLE_EXPORT void RegisterAll();
+
+-/// \brief Whether the bundle was built with table encryption support.
++/// \brief Whether Iceberg was built with table encryption support.
+ ICEBERG_BUNDLE_EXPORT bool IsEncryptionAvailable();
+
+ }  // namespace iceberg::encryption
+diff --git a/src/iceberg/encryption/standard_encryption_manager.h b/src/iceberg/encryption/standard_encryption_manager.h
+index aaa6ae0..b8228b0 100644
+--- a/src/iceberg/encryption/standard_encryption_manager.h
++++ b/src/iceberg/encryption/standard_encryption_manager.h
+@@ -84,7 +84,7 @@ class ICEBERG_BUNDLE_EXPORT StandardEncryptionManager : public EncryptionManager
+       std::unique_ptr<OutputFile> plain) override;
+
+   Result<std::vector<uint8_t>> DecryptManifestListKeyMetadata(
+-      std::string_view manifest_list_key_id);
++      std::string_view manifest_list_key_id) override;
+
+   Result<FileEncryptionKeys> RegisterKeyMetadata(
+       const NativeEncryptionKeyMetadata& key_metadata);
+diff --git a/src/iceberg/expression/manifest_evaluator.cc b/src/iceberg/expression/manifest_evaluator.cc
+index d26cbe5..09f9487 100644
+--- a/src/iceberg/expression/manifest_evaluator.cc
++++ b/src/iceberg/expression/manifest_evaluator.cc
+@@ -19,6 +19,8 @@
+
+ #include "iceberg/expression/manifest_evaluator.h"
+
++#include <optional>
++
+ #include "iceberg/expression/binder.h"
+ #include "iceberg/expression/expression_visitor.h"
+ #include "iceberg/expression/projections.h"
+@@ -187,11 +189,9 @@ class ManifestEvalVisitor : public BoundVisitor<bool> {
+     return kRowsMightMatch;
+   }
+
+-  Result<bool> NotEq(const std::shared_ptr<Bound>& /*expr*/,
+-                     const Literal& /*lit*/) override {
+-    // because the bounds are not necessarily a min or max value, this cannot be answered
+-    // using them. notEq(col, X) with (X, Y) doesn't guarantee that X is a value in col.
+-    return kRowsMightMatch;
++  Result<bool> NotEq(const std::shared_ptr<Bound>& expr, const Literal& lit) override {
++    ICEBERG_ASSIGN_OR_RAISE(auto value, UniqueValue(*expr->reference()));
++    return !value.has_value() || *value != lit;
+   }
+
+   Result<bool> In(const std::shared_ptr<Bound>& expr,
+@@ -223,12 +223,10 @@ class ManifestEvalVisitor : public BoundVisitor<bool> {
+     return kRowsMightMatch;
+   }
+
+-  Result<bool> NotIn(const std::shared_ptr<Bound>& /*expr*/,
+-                     const BoundSetPredicate::LiteralSet& /*literal_set*/) override {
+-    // because the bounds are not necessarily a min or max value, this cannot be answered
+-    // using them. notIn(col, {X, ...}) with (X, Y) doesn't guarantee that X is a value in
+-    // col.
+-    return kRowsMightMatch;
++  Result<bool> NotIn(const std::shared_ptr<Bound>& expr,
++                     const BoundSetPredicate::LiteralSet& literal_set) override {
++    ICEBERG_ASSIGN_OR_RAISE(auto value, UniqueValue(*expr->reference()));
++    return !value.has_value() || !literal_set.contains(*value);
+   }
+
+   Result<bool> StartsWith(const std::shared_ptr<Bound>& expr,
+@@ -304,6 +302,28 @@ class ManifestEvalVisitor : public BoundVisitor<bool> {
+   }
+
+  private:
++  // Bounds identify a unique partition value only if there are no nulls or NaNs.
++  Result<std::optional<Literal>> UniqueValue(const BoundReference& ref) const {
++    ICEBERG_ASSIGN_OR_RAISE(auto pos, GetPosition(ref));
++    const auto& summary = stats_.at(pos);
++    if (summary.contains_null || !summary.lower_bound || !summary.upper_bound) {
++      return std::nullopt;
++    }
++    const auto type_id = ref.type()->type_id();
++    if ((type_id == TypeId::kFloat || type_id == TypeId::kDouble) &&
++        summary.contains_nan.value_or(true)) {
++      return std::nullopt;
++    }
++    ICEBERG_ASSIGN_OR_RAISE(
++        auto lower, DeserializeBoundLiteral(*summary.lower_bound, ref.type()));
++    ICEBERG_ASSIGN_OR_RAISE(
++        auto upper, DeserializeBoundLiteral(*summary.upper_bound, ref.type()));
++    if (lower != upper) {
++      return std::nullopt;
++    }
++    return std::move(lower);
++  }
++
+   Result<size_t> GetPosition(const BoundReference& ref) const {
+     const auto& accessor = ref.accessor();
+     const auto& position_path = accessor.position_path();
+diff --git a/src/iceberg/file_io.cc b/src/iceberg/file_io.cc
+index 3af8f92..c5786db 100644
+--- a/src/iceberg/file_io.cc
++++ b/src/iceberg/file_io.cc
+@@ -22,11 +22,106 @@
+ #include <limits>
+ #include <utility>
+
++#include "iceberg/encryption/encrypted_file.h"
++#include "iceberg/encryption/encrypted_files.h"
++#include "iceberg/encryption/encryption_key_metadata.h"
++#include "iceberg/encryption/encryption_manager.h"
+ #include "iceberg/util/error_util_internal.h"
+ #include "iceberg/util/macros.h"
+
+ namespace iceberg {
+
++namespace {
++
++class EncryptingFileIO final : public FileIO {
++ public:
++  EncryptingFileIO(std::shared_ptr<FileIO> io, std::shared_ptr<EncryptionManager> manager)
++      : io_(std::move(io)), manager_(std::move(manager)) {}
++
++  Result<std::unique_ptr<InputFile>> NewInputFile(std::string path) override {
++    return io_->NewInputFile(std::move(path));
++  }
++
++  Result<std::unique_ptr<InputFile>> NewInputFile(std::string path,
++                                                  size_t length) override {
++    return io_->NewInputFile(std::move(path), length);
++  }
++
++  Result<std::unique_ptr<InputFile>> NewInputFile(
++      std::string path, std::optional<size_t> length,
++      std::span<const uint8_t> key_metadata) override {
++    if (key_metadata.empty()) {
++      return length ? io_->NewInputFile(std::move(path), *length)
++                    : io_->NewInputFile(std::move(path));
++    }
++    ICEBERG_ASSIGN_OR_RAISE(
++        auto input, length ? io_->NewInputFile(path, *length) : io_->NewInputFile(path));
++    return Decrypt(std::move(input), {key_metadata.begin(), key_metadata.end()});
++  }
++
++  Result<std::unique_ptr<InputFile>> NewInputFileForManifestList(
++      std::string path, std::string_view key_id) override {
++    ICEBERG_ASSIGN_OR_RAISE(auto key, manager_->DecryptManifestListKeyMetadata(key_id));
++    ICEBERG_ASSIGN_OR_RAISE(auto input, io_->NewInputFile(std::move(path)));
++    return Decrypt(std::move(input), std::move(key));
++  }
++
++  Result<std::unique_ptr<OutputFile>> NewOutputFile(std::string path) override {
++    return io_->NewOutputFile(std::move(path));
++  }
++
++  Result<std::string> ReadFile(const std::string& path,
++                               std::optional<size_t> length) override {
++    return io_->ReadFile(path, length);
++  }
++
++  Status WriteFile(const std::string& path, std::string_view content) override {
++    return io_->WriteFile(path, content);
++  }
++
++  Status DeleteFile(const std::string& path) override { return io_->DeleteFile(path); }
++
++  Status DeleteFiles(const std::vector<std::string>& paths) override {
++    return io_->DeleteFiles(paths);
++  }
++
++  SupportsStorageCredentials* AsSupportsStorageCredentials() override {
++    return io_->AsSupportsStorageCredentials();
++  }
++
++  const std::unordered_map<std::string, std::string>& properties() const override {
++    return io_->properties();
++  }
++
++ private:
++  Result<std::unique_ptr<InputFile>> Decrypt(std::unique_ptr<InputFile> input,
++                                             std::vector<uint8_t> key) {
++    ICEBERG_ASSIGN_OR_RAISE(
++        auto encrypted, EncryptedFiles::EncryptedInput(
++                            std::move(input),
++                            std::make_shared<BaseEncryptionKeyMetadata>(std::move(key))));
++    return manager_->Decrypt(std::move(encrypted));
++  }
++
++  std::shared_ptr<FileIO> io_;
++  std::shared_ptr<EncryptionManager> manager_;
++};
++
++}  // namespace
++
++Result<std::shared_ptr<FileIO>> FileIO::WithEncryption(
++    std::shared_ptr<FileIO> io, std::shared_ptr<EncryptionManager> manager) {
++  ICEBERG_PRECHECK(io != nullptr && manager != nullptr,
++                   "Encrypted metadata FileIO requires FileIO and EncryptionManager");
++  return std::make_shared<EncryptingFileIO>(std::move(io), std::move(manager));
++}
++
++Result<std::unique_ptr<InputFile>> FileIO::NewInputFileForManifestList(
++    std::string file_location, std::string_view /*key_id*/) {
++  return NotSupported("Cannot decrypt manifest list {} without encryption-aware FileIO",
++                      file_location);
++}
++
+ Result<std::unique_ptr<InputFile>> FileIO::NewInputFile(std::string file_location) {
+   return NotImplemented("NewInputFile not implemented for {}", file_location);
+ }
+@@ -36,6 +131,17 @@ Result<std::unique_ptr<InputFile>> FileIO::NewInputFile(std::string file_locatio
+   return NewInputFile(std::move(file_location));
+ }
+
++Result<std::unique_ptr<InputFile>> FileIO::NewInputFile(
++    std::string file_location, std::optional<size_t> length,
++    std::span<const uint8_t> key_metadata) {
++  if (!key_metadata.empty()) {
++    return NotSupported("Cannot decrypt metadata file {} without encryption-aware FileIO",
++                        file_location);
++  }
++  return length ? NewInputFile(std::move(file_location), *length)
++                : NewInputFile(std::move(file_location));
++}
++
+ Result<std::unique_ptr<OutputFile>> FileIO::NewOutputFile(std::string file_location) {
+   return NotImplemented("NewOutputFile not implemented for {}", file_location);
+ }
+diff --git a/src/iceberg/file_io.h b/src/iceberg/file_io.h
+index 79faaac..c7a6749 100644
+--- a/src/iceberg/file_io.h
++++ b/src/iceberg/file_io.h
+@@ -40,6 +40,7 @@
+ namespace iceberg {
+
+ class SupportsStorageCredentials;
++class EncryptionManager;
+
+ /// \brief Seekable byte stream for reading file contents.
+ class ICEBERG_EXPORT SeekableInputStream {
+@@ -142,6 +143,22 @@ class ICEBERG_EXPORT FileIO {
+   virtual Result<std::unique_ptr<InputFile>> NewInputFile(std::string file_location,
+                                                           size_t length);
+
++  /// \brief Open metadata with its opaque encryption key metadata. Encryption-aware
++  /// FileIO implementations override this method to return a decrypted input file.
++  /// The default implementation supports unencrypted files.
++  virtual Result<std::unique_ptr<InputFile>> NewInputFile(
++      std::string file_location, std::optional<size_t> length,
++      std::span<const uint8_t> key_metadata);
++
++  /// \brief Open an encrypted manifest list using its snapshot key ID.
++  virtual Result<std::unique_ptr<InputFile>> NewInputFileForManifestList(
++      std::string file_location, std::string_view key_id);
++
++  /// \brief Wrap FileIO with a table encryption manager for reading encrypted metadata.
++  /// Other file operations are delegated to the underlying FileIO.
++  static Result<std::shared_ptr<FileIO>> WithEncryption(
++      std::shared_ptr<FileIO> io, std::shared_ptr<EncryptionManager> manager);
++
+   /// \brief Create an output file handle for the given location.
+   virtual Result<std::unique_ptr<OutputFile>> NewOutputFile(std::string file_location);
+
+diff --git a/src/iceberg/file_reader.h b/src/iceberg/file_reader.h
+index a4221b6..e17eb3f 100644
+--- a/src/iceberg/file_reader.h
++++ b/src/iceberg/file_reader.h
+@@ -27,6 +27,7 @@
+ #include <memory>
+ #include <optional>
+ #include <unordered_map>
++#include <vector>
+
+ #include "iceberg/arrow_c_data.h"
+ #include "iceberg/expression/literal.h"
+@@ -136,6 +137,12 @@ struct ICEBERG_EXPORT ReaderOptions {
+   /// For a field ID absent from the file, a supplied value (including null)
+   /// takes precedence over name mapping and the field's initial default.
+   std::unordered_map<int32_t, Literal> id_to_constant;
++
++  /// \brief Opaque key metadata for an encrypted metadata file.
++  std::vector<uint8_t> key_metadata;
++
++  /// \brief Snapshot key ID for an encrypted manifest list.
++  std::optional<std::string> manifest_list_key_id;
+ };
+
+ /// \brief Factory function to create a reader of a specific file format.
+diff --git a/src/iceberg/inheritable_metadata.cc b/src/iceberg/inheritable_metadata.cc
+index daa5251..4eda497 100644
+--- a/src/iceberg/inheritable_metadata.cc
++++ b/src/iceberg/inheritable_metadata.cc
+@@ -66,7 +66,7 @@ Status BaseInheritableMetadata::Apply(ManifestEntry& entry) {
+     entry.data_file->partition_spec_id = spec_id_;
+     entry.data_file->data_sequence_number = entry.sequence_number;
+     entry.data_file->file_sequence_number = entry.file_sequence_number;
+-    // TODO(gangwu): Propagate manifest_location when C++ adds a consumer for it.
++    entry.data_file->manifest_location = manifest_location_;
+   } else {
+     return InvalidManifest("Manifest entry has no data file");
+   }
+diff --git a/src/iceberg/manifest/manifest_entry.cc b/src/iceberg/manifest/manifest_entry.cc
+index 91fba88..2e25a65 100644
+--- a/src/iceberg/manifest/manifest_entry.cc
++++ b/src/iceberg/manifest/manifest_entry.cc
+@@ -20,6 +20,7 @@
+ #include "iceberg/manifest/manifest_entry.h"
+
+ #include <memory>
++#include <tuple>
+ #include <vector>
+
+ #include "iceberg/schema_field.h"
+@@ -27,6 +28,20 @@
+
+ namespace iceberg {
+
++bool DataFile::operator==(const DataFile& other) const {
++  auto metadata = [](const DataFile& file) {
++    return std::tie(file.content, file.file_path, file.file_format, file.partition,
++                    file.record_count, file.file_size_in_bytes, file.column_sizes,
++                    file.value_counts, file.null_value_counts, file.nan_value_counts,
++                    file.lower_bounds, file.upper_bounds, file.key_metadata,
++                    file.split_offsets, file.equality_ids, file.sort_order_id,
++                    file.first_row_id, file.referenced_data_file, file.content_offset,
++                    file.content_size_in_bytes, file.partition_spec_id,
++                    file.data_sequence_number, file.file_sequence_number);
++  };
++  return metadata(*this) == metadata(other);
++}
++
+ bool ManifestEntry::operator==(const ManifestEntry& other) const {
+   return status == other.status && snapshot_id == other.snapshot_id &&
+          sequence_number == other.sequence_number &&
+diff --git a/src/iceberg/manifest/manifest_entry.h b/src/iceberg/manifest/manifest_entry.h
+index d893545..2f5c532 100644
+--- a/src/iceberg/manifest/manifest_entry.h
++++ b/src/iceberg/manifest/manifest_entry.h
+@@ -187,6 +187,12 @@ struct ICEBERG_EXPORT DataFile {
+   /// \brief Sequence number of the snapshot that added this file.
+   std::optional<int64_t> file_sequence_number;
+
++  /// \brief Zero-based ordinal of the file entry within its manifest.
++  std::optional<int64_t> file_ordinal;
++
++  /// \brief Location of the manifest containing the file entry.
++  std::optional<std::string> manifest_location;
++
+   static constexpr int32_t kContentFieldId = 134;
+   inline static const SchemaField kContent = SchemaField::MakeOptional(
+       kContentFieldId, "content", int32(),
+@@ -301,7 +307,9 @@ struct ICEBERG_EXPORT DataFile {
+       SchemaField::MakeOptional(kContentSizeFieldId, "content_size_in_bytes", int64(),
+                                 "The length of referenced content stored in the file");
+
+-  bool operator==(const DataFile& other) const = default;
++  /// \brief Compare file metadata independently of the containing manifest's location
++  /// and ordinal, which can change when a manifest is rewritten.
++  bool operator==(const DataFile& other) const;
+
+   /// \brief Get the schema of the data file with the given partition type.
+   static std::shared_ptr<StructType> Type(std::shared_ptr<StructType> partition_type);
+diff --git a/src/iceberg/manifest/manifest_filter_manager.cc b/src/iceberg/manifest/manifest_filter_manager.cc
+index 49fec04..877cdeb 100644
+--- a/src/iceberg/manifest/manifest_filter_manager.cc
++++ b/src/iceberg/manifest/manifest_filter_manager.cc
+@@ -579,8 +579,9 @@ Result<std::vector<ManifestFile>> ManifestFilterManager::FilterManifests(
+
+   ICEBERG_PRECHECK(file_io_ != nullptr, "Cannot filter manifests: FileIO is null");
+
+-  ICEBERG_ASSIGN_OR_RAISE(
+-      auto list_reader, ManifestListReader::Make(base_snapshot->manifest_list, file_io_));
++  ICEBERG_ASSIGN_OR_RAISE(auto list_reader,
++                          ManifestListReader::Make(base_snapshot->manifest_list, file_io_,
++                                                   {}, base_snapshot->key_id));
+   ICEBERG_ASSIGN_OR_RAISE(auto all_manifests, list_reader->Files());
+
+   std::vector<const ManifestFile*> manifests;
+diff --git a/src/iceberg/manifest/manifest_reader.cc b/src/iceberg/manifest/manifest_reader.cc
+index ac61ad0..d1bb133 100644
+--- a/src/iceberg/manifest/manifest_reader.cc
++++ b/src/iceberg/manifest/manifest_reader.cc
+@@ -29,15 +29,19 @@
+ #include <utility>
+
+ #include <nanoarrow/nanoarrow.h>
++#include <nlohmann/json.hpp>
+
+ #include "iceberg/arrow_c_data_guard_internal.h"
+ #include "iceberg/expression/expression.h"
++#include "iceberg/expression/expressions.h"
+ #include "iceberg/expression/projections.h"
+ #include "iceberg/file_format.h"
+ #include "iceberg/inheritable_metadata.h"
++#include "iceberg/json_serde_internal.h"
+ #include "iceberg/manifest/manifest_entry.h"
+ #include "iceberg/manifest/manifest_list.h"
+ #include "iceberg/manifest/manifest_reader_internal.h"
++#include "iceberg/manifest/manifest_util_internal.h"
+ #include "iceberg/metrics/counter.h"
+ #include "iceberg/nanoarrow_status_internal.h"
+ #include "iceberg/partition_spec.h"
+@@ -46,7 +50,9 @@
+ #include "iceberg/type.h"
+ #include "iceberg/util/checked_cast.h"
+ #include "iceberg/util/content_file_util.h"
++#include "iceberg/util/json_util_internal.h"
+ #include "iceberg/util/macros.h"
++#include "iceberg/util/string_util.h"
+ #include "nanoarrow/common/inline_types.h"
+
+ namespace iceberg {
+@@ -496,8 +502,7 @@ Status ParsePartitionValues(ArrowArrayView* view, int64_t row_idx,
+ }
+
+ Status ParseDataFile(const std::shared_ptr<StructType>& data_file_schema,
+-                     ArrowArrayView* view, std::optional<int64_t>& first_row_id,
+-                     bool is_committed, std::vector<ManifestEntry>& manifest_entries) {
++                     ArrowArrayView* view, std::vector<ManifestEntry>& manifest_entries) {
+   ICEBERG_RETURN_UNEXPECTED(
+       AssertViewTypeAndChildren(view, ArrowType::NANOARROW_TYPE_STRUCT,
+                                 data_file_schema->fields().size(), "data_file"));
+@@ -614,28 +619,11 @@ Status ParseDataFile(const std::shared_ptr<StructType>& data_file_schema,
+             field_view, manifest_entries, proj_data_file(&DataFile::sort_order_id),
+             field_name, required));
+         break;
+-      case DataFile::kFirstRowIdFieldId: {
++      case DataFile::kFirstRowIdFieldId:
+         ICEBERG_RETURN_UNEXPECTED(ParseIntegerField(
+             field_view, manifest_entries, proj_data_file(&DataFile::first_row_id),
+             field_name, required));
+-        if (first_row_id.has_value()) {
+-          std::ranges::for_each(manifest_entries, [&first_row_id](ManifestEntry& entry) {
+-            if (entry.status != ManifestStatus::kDeleted &&
+-                !entry.data_file->first_row_id.has_value()) {
+-              entry.data_file->first_row_id = first_row_id.value();
+-              first_row_id = first_row_id.value() + entry.data_file->record_count;
+-            }
+-          });
+-        } else if (is_committed) {
+-          // data file's first_row_id is null when the manifest's first_row_id is null
+-          std::ranges::for_each(
+-              manifest_entries, [](auto& row_id) { row_id = std::nullopt; },
+-              proj_data_file(&DataFile::first_row_id));
+-        }
+-        // Preserve firstRowId for entries in uncommitted manifests, including EXISTING
+-        // entries that may be merged later
+         break;
+-      }
+       case DataFile::kReferencedDataFileFieldId:
+         ICEBERG_RETURN_UNEXPECTED(ParseStringField(
+             field_view, manifest_entries, proj_data_file(&DataFile::referenced_data_file),
+@@ -656,12 +644,20 @@ Status ParseDataFile(const std::shared_ptr<StructType>& data_file_schema,
+                                field_name);
+     }
+   }
++  // Split offsets may be corrupt in older manifests. Ignore them if the last
++  // offset is at or beyond the file length, matching Iceberg Java BaseFile.
++  for (auto& entry : manifest_entries) {
++    auto& file = *entry.data_file;
++    if (!file.split_offsets.empty() &&
++        file.split_offsets.back() >= file.file_size_in_bytes) {
++      file.split_offsets.clear();
++    }
++  }
+   return {};
+ }
+
+ Result<std::vector<ManifestEntry>> ParseManifestEntry(
+-    ArrowSchema* arrow_schema, ArrowArray* array, const Schema& schema,
+-    std::optional<int64_t>& first_row_id, bool is_committed) {
++    ArrowSchema* arrow_schema, ArrowArray* array, const Schema& schema) {
+   ArrowError error;
+   ArrowArrayView view;
+   ICEBERG_NANOARROW_RETURN_UNEXPECTED_WITH_ERROR(
+@@ -717,7 +713,7 @@ Result<std::vector<ManifestEntry>> ParseManifestEntry(
+         auto data_file_schema =
+             internal::checked_pointer_cast<StructType>(field->get().type());
+         ICEBERG_RETURN_UNEXPECTED(ParseDataFile(
+-            data_file_schema, field_view, first_row_id, is_committed, manifest_entries));
++            data_file_schema, field_view, manifest_entries));
+         break;
+       }
+       default:
+@@ -760,6 +756,7 @@ class ManifestEntryStreamImpl final : public ManifestEntryStream {
+   ManifestEntryStreamImpl(std::unique_ptr<Reader> reader,
+                           std::shared_ptr<Schema> file_schema, ArrowSchema arrow_schema,
+                           std::shared_ptr<InheritableMetadata> inheritable_metadata,
++                          std::string manifest_path,
+                           std::optional<int64_t> first_row_id, bool is_committed,
+                           bool only_live, std::unique_ptr<Evaluator> evaluator,
+                           std::unique_ptr<InclusiveMetricsEvaluator> metrics_evaluator,
+@@ -770,6 +767,7 @@ class ManifestEntryStreamImpl final : public ManifestEntryStream {
+         arrow_schema_(std::exchange(arrow_schema, ArrowSchema{})),
+         arrow_schema_guard_(&arrow_schema_),
+         inheritable_metadata_(std::move(inheritable_metadata)),
++        manifest_path_(std::move(manifest_path)),
+         first_row_id_(first_row_id),
+         is_committed_(is_committed),
+         only_live_(only_live),
+@@ -785,13 +783,26 @@ class ManifestEntryStreamImpl final : public ManifestEntryStream {
+         auto entry = std::move(entries_[next_entry_++]);
+         ICEBERG_RETURN_UNEXPECTED(inheritable_metadata_->Apply(entry));
+
+-        if (only_live_ && !entry.IsAlive()) {
+-          continue;
+-        }
+-
+         if (!entry.data_file) [[unlikely]] {
+           return InvalidManifest("Manifest entry has no data file");
+         }
++        // All fields have been decoded. Assign inherited row IDs before filtering,
++        // independently of the order of the selected fields.
++        if (first_row_id_.has_value()) {
++          if (entry.IsAlive() && !entry.data_file->first_row_id.has_value()) {
++            entry.data_file->first_row_id = first_row_id_;
++            first_row_id_ = *first_row_id_ + entry.data_file->record_count;
++          }
++        } else if (is_committed_) {
++          entry.data_file->first_row_id.reset();
++        }
++        entry.data_file->file_ordinal = next_ordinal_++;
++        if (!entry.data_file->manifest_location.has_value()) {
++          entry.data_file->manifest_location = manifest_path_;
++        }
++        if (only_live_ && !entry.IsAlive()) {
++          continue;
++        }
+         // Path-based reads can use empty or copy metadata that only acts on the entry.
+         entry.data_file->file_sequence_number = entry.file_sequence_number;
+         if (evaluator_) {
+@@ -836,8 +847,7 @@ class ManifestEntryStreamImpl final : public ManifestEntryStream {
+
+       internal::ArrowArrayGuard array_guard(&batch.value());
+       ICEBERG_ASSIGN_OR_RAISE(
+-          entries_, ParseManifestEntry(&arrow_schema_, &batch.value(), *file_schema_,
+-                                       first_row_id_, is_committed_));
++          entries_, ParseManifestEntry(&arrow_schema_, &batch.value(), *file_schema_));
+     }
+   }
+
+@@ -853,6 +863,8 @@ class ManifestEntryStreamImpl final : public ManifestEntryStream {
+   ArrowSchema arrow_schema_{};
+   internal::ArrowSchemaGuard arrow_schema_guard_;
+   std::shared_ptr<InheritableMetadata> inheritable_metadata_;
++  std::string manifest_path_;
++  int64_t next_ordinal_ = 0;
+   std::optional<int64_t> first_row_id_;
+   bool is_committed_;
+   bool only_live_;
+@@ -905,10 +917,12 @@ ManifestReaderImpl::ManifestReaderImpl(
+     std::shared_ptr<FileIO> file_io, std::shared_ptr<Schema> schema,
+     std::shared_ptr<PartitionSpec> spec,
+     std::unique_ptr<InheritableMetadata> inheritable_metadata,
+-    std::optional<int64_t> first_row_id, bool is_committed)
++    std::optional<int64_t> first_row_id, bool is_committed,
++    std::vector<uint8_t> key_metadata)
+     : manifest_path_(std::move(manifest_path)),
+       manifest_length_(manifest_length),
+       file_io_(std::move(file_io)),
++      key_metadata_(std::move(key_metadata)),
+       schema_(std::move(schema)),
+       spec_(std::move(spec)),
+       inheritable_metadata_(std::move(inheritable_metadata)),
+@@ -922,7 +936,8 @@ ManifestReader& ManifestReaderImpl::Select(const std::vector<std::string>& colum
+ }
+
+ ManifestReader& ManifestReaderImpl::FilterPartitions(std::shared_ptr<Expression> expr) {
+-  part_filter_ = expr ? std::move(expr) : True::Instance();
++  part_filter_ =
++      expr ? Expressions::And(part_filter_, std::move(expr)) : True::Instance();
+   return *this;
+ }
+
+@@ -933,7 +948,7 @@ ManifestReader& ManifestReaderImpl::FilterPartitions(
+ }
+
+ ManifestReader& ManifestReaderImpl::FilterRows(std::shared_ptr<Expression> expr) {
+-  row_filter_ = expr ? std::move(expr) : True::Instance();
++  row_filter_ = expr ? Expressions::And(row_filter_, std::move(expr)) : True::Instance();
+   return *this;
+ }
+
+@@ -1004,8 +1019,6 @@ Status ManifestReaderImpl::OpenReader(std::shared_ptr<Schema> projection) {
+   if (!first_row_id_field.has_value()) {
+     fields.push_back(DataFile::kFirstRowId);
+   }
+-  /// FIXME: this is not supported yet.
+-  // fields.push_back(MetadataColumns::kRowPosition);
+   auto data_file_type = std::make_shared<StructType>(std::move(fields));
+
+   // Wrap the projected data file schema into manifest entry schema
+@@ -1016,6 +1029,7 @@ Status ManifestReaderImpl::OpenReader(std::shared_ptr<Schema> projection) {
+   options.path = manifest_path_;
+   options.io = file_io_;
+   options.projection = file_schema_;
++  options.key_metadata = key_metadata_;
+   if (manifest_length_.has_value()) {
+     options.length = manifest_length_;
+   }
+@@ -1079,14 +1093,14 @@ Result<ManifestEntryStreamPtr> ManifestReaderImpl::MakeEntriesStream(bool only_l
+   if (HasPartitionFilter() || HasRowFilter()) {
+     ICEBERG_ASSIGN_OR_RAISE(evaluator, TakeEvaluator());
+   }
+-  if (HasRowFilter()) {
++  if (needs_filtering) {
+     ICEBERG_ASSIGN_OR_RAISE(metrics_evaluator, TakeMetricsEvaluator());
+   }
+
+   bool drop_stats = drop_stats_ && ShouldDropStats(columns_);
+   auto stream = ManifestEntryStreamPtr(new ManifestEntryStreamImpl(
+       std::move(file_reader_), file_schema_, std::move(arrow_schema),
+-      inheritable_metadata_, first_row_id_, is_committed_, only_live,
++      inheritable_metadata_, manifest_path_, first_row_id_, is_committed_, only_live,
+       std::move(evaluator), std::move(metrics_evaluator), partition_set_, skip_counter_,
+       drop_stats));
+   schema_guard.Release();
+@@ -1129,18 +1143,68 @@ Result<std::unique_ptr<ManifestReader>> ManifestReader::Make(
+     const ManifestFile& manifest, std::shared_ptr<FileIO> file_io,
+     std::shared_ptr<Schema> schema, std::shared_ptr<PartitionSpec> spec,
+     bool is_committed) {
+-  if (file_io == nullptr || schema == nullptr || spec == nullptr) {
+-    return InvalidArgument(
+-        "FileIO, Schema, and PartitionSpec cannot be null to create ManifestReader");
++  ICEBERG_PRECHECK(file_io != nullptr, "FileIO cannot be null to read manifest");
++  if (!schema || !spec) {
++    ICEBERG_ASSIGN_OR_RAISE(auto metadata, ReadManifestMetadata(manifest, file_io));
++    auto schema_json = metadata.find("schema");
++    auto spec_json = metadata.find("partition-spec");
++    if (schema_json == metadata.end() || spec_json == metadata.end()) {
++      return InvalidManifest("Manifest {} is missing schema or partition-spec metadata",
++                             manifest.manifest_path);
++    }
++    ICEBERG_ASSIGN_OR_RAISE(auto schema_doc, ParseJsonString(schema_json->second));
++    ICEBERG_ASSIGN_OR_RAISE(auto header_schema, SchemaFromJson(schema_doc));
++    ICEBERG_ASSIGN_OR_RAISE(auto fields, ParseJsonString(spec_json->second));
++    if (!fields.is_array()) {
++      return InvalidManifest("Manifest partition-spec metadata must be an array");
++    }
++    // Legacy V1 headers omitted every partition field ID. Those IDs were
++    // assigned sequentially starting at 1000.
++    size_t with_ids = 0;
++    for (const auto& field : fields) {
++      if (field.contains("field-id")) {
++        ++with_ids;
++      }
++    }
++    if (with_ids != 0 && with_ids != fields.size()) {
++      return InvalidManifest("Manifest partition spec has partially assigned field IDs");
++    }
++    if (with_ids == 0) {
++      int32_t field_id = PartitionSpec::kLegacyPartitionDataIdStart;
++      for (auto& field : fields) {
++        if (!field.is_object()) {
++          return InvalidManifest("Manifest partition field must be an object");
++        }
++        field["field-id"] = field_id++;
++      }
++    }
++    int32_t spec_id = PartitionSpec::kInitialSpecId;
++    if (auto id = metadata.find("partition-spec-id"); id != metadata.end()) {
++      ICEBERG_ASSIGN_OR_RAISE(spec_id, StringUtils::ParseNumber<int32_t>(id->second));
++    }
++    auto spec_doc = nlohmann::json{{"spec-id", spec_id}, {"fields", std::move(fields)}};
++    std::shared_ptr<Schema> bound_schema = std::move(header_schema);
++    ICEBERG_ASSIGN_OR_RAISE(auto header_spec,
++                          PartitionSpecFromJson(bound_schema, spec_doc, spec_id));
++    if (!schema) {
++      schema = std::move(bound_schema);
++    }
++    if (!spec) {
++      spec = std::move(header_spec);
++    }
+   }
+
+   // Create inheritable metadata for this manifest
+   ICEBERG_ASSIGN_OR_RAISE(auto inheritable_metadata,
+                           InheritableMetadataFactory::FromManifest(manifest));
++  // Like ManifestFiles.readDeleteManifest in Java, delete manifests never inherit
++  // row IDs and any stored file-level row ID is cleared.
++  const bool is_data_manifest = manifest.content == ManifestContent::kData;
+   return std::make_unique<ManifestReaderImpl>(
+       manifest.manifest_path, manifest.manifest_length, std::move(file_io),
+       std::move(schema), std::move(spec), std::move(inheritable_metadata),
+-      manifest.first_row_id, is_committed);
++      is_data_manifest ? manifest.first_row_id : std::nullopt,
++      is_committed || !is_data_manifest, manifest.key_metadata);
+ }
+
+ Result<std::unique_ptr<ManifestReader>> ManifestReader::Make(
+@@ -1163,7 +1227,8 @@ Result<std::unique_ptr<ManifestReader>> ManifestReader::Make(
+     std::shared_ptr<FileIO> file_io, std::shared_ptr<Schema> schema,
+     std::shared_ptr<PartitionSpec> spec,
+     std::unique_ptr<InheritableMetadata> inheritable_metadata,
+-    std::optional<int64_t> first_row_id, bool is_committed) {
++    std::optional<int64_t> first_row_id, bool is_committed,
++    std::vector<uint8_t> key_metadata) {
+   ICEBERG_PRECHECK(file_io != nullptr, "FileIO cannot be null to read manifest");
+   ICEBERG_PRECHECK(schema != nullptr, "Schema cannot be null to read manifest");
+   ICEBERG_PRECHECK(spec != nullptr, "PartitionSpec cannot be null to read manifest");
+@@ -1175,11 +1240,14 @@ Result<std::unique_ptr<ManifestReader>> ManifestReader::Make(
+   return std::make_unique<ManifestReaderImpl>(
+       std::string(manifest_location), manifest_length, std::move(file_io),
+       std::move(schema), std::move(spec), std::move(inheritable_metadata), first_row_id,
+-      is_committed);
++      is_committed, std::move(key_metadata));
+ }
+
+ Result<std::unique_ptr<ManifestListReader>> ManifestListReader::Make(
+-    std::string_view manifest_list_location, std::shared_ptr<FileIO> file_io) {
++    std::string_view manifest_list_location, std::shared_ptr<FileIO> file_io,
++    std::vector<uint8_t> key_metadata, std::optional<std::string> key_id) {
++  ICEBERG_PRECHECK(!key_id.has_value() || key_metadata.empty(),
++                   "Specify a manifest list key ID or key metadata, never both");
+   std::shared_ptr<Schema> schema = ManifestFile::Type()->ToSchema();
+   ICEBERG_ASSIGN_OR_RAISE(
+       auto reader,
+@@ -1188,6 +1256,8 @@ Result<std::unique_ptr<ManifestListReader>> ManifestListReader::Make(
+                                       .path = std::string(manifest_list_location),
+                                       .io = std::move(file_io),
+                                       .projection = schema,
++                                      .key_metadata = std::move(key_metadata),
++                                      .manifest_list_key_id = std::move(key_id),
+                                   }));
+   return std::make_unique<ManifestListReaderImpl>(std::move(reader), std::move(schema));
+ }
+diff --git a/src/iceberg/manifest/manifest_reader.h b/src/iceberg/manifest/manifest_reader.h
+index a37d78f..5860c04 100644
+--- a/src/iceberg/manifest/manifest_reader.h
++++ b/src/iceberg/manifest/manifest_reader.h
+@@ -85,8 +85,7 @@ class ICEBERG_EXPORT ManifestReader {
+
+   /// \brief Filter manifest entries by partition filter.
+   ///
+-  /// \note Unlike the Java implementation, this method does not combine new expressions
+-  /// with existing ones. Each call replaces the previous partition filter.
++  /// Repeated calls combine filters with AND. Passing null resets the filter.
+   virtual ManifestReader& FilterPartitions(std::shared_ptr<Expression> expr) = 0;
+
+   /// \brief Filter manifest entries to a specific set of partitions.
+@@ -95,8 +94,7 @@ class ICEBERG_EXPORT ManifestReader {
+
+   /// \brief Filter manifest entries by row-level filter.
+   ///
+-  /// \note Unlike the Java implementation, this method does not combine new expressions
+-  /// with existing ones. Each call replaces the previous row filter.
++  /// Repeated calls combine filters with AND. Passing null resets the filter.
+   virtual ManifestReader& FilterRows(std::shared_ptr<Expression> expr) = 0;
+
+   /// \brief Set case sensitivity for column name matching.
+@@ -117,14 +115,14 @@ class ICEBERG_EXPORT ManifestReader {
+   /// \brief Creates a reader for a manifest file.
+   /// \param manifest A ManifestFile object containing metadata about the manifest.
+   /// \param file_io File IO implementation to use.
+-  /// \param schema Schema used to bind the partition type.
+-  /// \param spec Partition spec used for this manifest file.
++  /// \param schema Schema used to bind the partition type, or null to read from the header.
++  /// \param spec Partition spec used for this manifest file, or null to read from the header.
+   /// \param is_committed Whether the manifest was committed by an older snapshot.
+   /// \return A Result containing the reader or an error.
+   static Result<std::unique_ptr<ManifestReader>> Make(const ManifestFile& manifest,
+                                                       std::shared_ptr<FileIO> file_io,
+-                                                      std::shared_ptr<Schema> schema,
+-                                                      std::shared_ptr<PartitionSpec> spec,
++                                                      std::shared_ptr<Schema> schema = nullptr,
++                                                      std::shared_ptr<PartitionSpec> spec = nullptr,
+                                                       bool is_committed = true);
+
+   /// \brief Creates a reader for a manifest file using specs keyed by ID.
+@@ -149,13 +147,15 @@ class ICEBERG_EXPORT ManifestReader {
+   /// \param inheritable_metadata Inheritable metadata.
+   /// \param first_row_id First row ID to use for the manifest entries.
+   /// \param is_committed Whether the manifest was committed by an older snapshot.
++  /// \param key_metadata Opaque encryption key metadata for this manifest.
+   /// \return A Result containing the reader or an error.
+   static Result<std::unique_ptr<ManifestReader>> Make(
+       std::string_view manifest_location, std::optional<int64_t> manifest_length,
+       std::shared_ptr<FileIO> file_io, std::shared_ptr<Schema> schema,
+       std::shared_ptr<PartitionSpec> spec,
+       std::unique_ptr<InheritableMetadata> inheritable_metadata,
+-      std::optional<int64_t> first_row_id = std::nullopt, bool is_committed = true);
++      std::optional<int64_t> first_row_id = std::nullopt, bool is_committed = true,
++      std::vector<uint8_t> key_metadata = {});
+
+   /// \brief Add stats columns to the column list if needed.
+   static std::vector<std::string> WithStatsColumns(
+@@ -176,9 +176,14 @@ class ICEBERG_EXPORT ManifestListReader {
+   /// \brief Creates a reader for the manifest list.
+   /// \param manifest_list_location Path to the manifest list file.
+   /// \param file_io File IO implementation to use.
++  /// \param key_metadata Opaque key metadata for an encrypted manifest list.
++  /// \param key_id Snapshot key ID, used when the metadata needs to be resolved by
++  /// FileIO.
+   /// \return A Result containing the reader or an error.
+   static Result<std::unique_ptr<ManifestListReader>> Make(
+-      std::string_view manifest_list_location, std::shared_ptr<FileIO> file_io);
++      std::string_view manifest_list_location, std::shared_ptr<FileIO> file_io,
++      std::vector<uint8_t> key_metadata = {},
++      std::optional<std::string> key_id = std::nullopt);
+ };
+
+ }  // namespace iceberg
+diff --git a/src/iceberg/manifest/manifest_reader_internal.h b/src/iceberg/manifest/manifest_reader_internal.h
+index 99621fc..8bdcbd5 100644
+--- a/src/iceberg/manifest/manifest_reader_internal.h
++++ b/src/iceberg/manifest/manifest_reader_internal.h
+@@ -60,7 +60,8 @@ class ManifestReaderImpl : public ManifestReader {
+                      std::shared_ptr<FileIO> file_io, std::shared_ptr<Schema> schema,
+                      std::shared_ptr<PartitionSpec> spec,
+                      std::unique_ptr<InheritableMetadata> inheritable_metadata,
+-                     std::optional<int64_t> first_row_id, bool is_committed);
++                     std::optional<int64_t> first_row_id, bool is_committed,
++                     std::vector<uint8_t> key_metadata = {});
+
+   /// \brief Lazily read manifest entries.
+   Result<ManifestEntryStreamPtr> EntriesStream() override;
+@@ -105,6 +106,7 @@ class ManifestReaderImpl : public ManifestReader {
+   const std::string manifest_path_;
+   const std::optional<int64_t> manifest_length_;
+   const std::shared_ptr<FileIO> file_io_;
++  const std::vector<uint8_t> key_metadata_;
+   const std::shared_ptr<Schema> schema_;
+   const std::shared_ptr<PartitionSpec> spec_;
+   const std::shared_ptr<InheritableMetadata> inheritable_metadata_;
+diff --git a/src/iceberg/manifest/manifest_util.cc b/src/iceberg/manifest/manifest_util.cc
+index 38be1f2..c9c792d 100644
+--- a/src/iceberg/manifest/manifest_util.cc
++++ b/src/iceberg/manifest/manifest_util.cc
+@@ -37,25 +37,32 @@
+
+ namespace iceberg {
+
+-Result<int8_t> ReadManifestFormatVersion(const ManifestFile& manifest,
+-                                         const std::shared_ptr<FileIO>& file_io) {
++Result<std::unordered_map<std::string, std::string>> ReadManifestMetadata(
++    const ManifestFile& manifest, const std::shared_ptr<FileIO>& file_io) {
+   ReaderOptions options{.path = manifest.manifest_path,
+                         .length = manifest.manifest_length,
+                         .io = file_io,
+                         .projection = std::make_shared<Schema>(
+-                            std::vector<SchemaField>{ManifestEntry::kStatus})};
++                            std::vector<SchemaField>{ManifestEntry::kStatus}),
++                        .key_metadata = manifest.key_metadata};
+   ICEBERG_ASSIGN_OR_RAISE(auto reader,
+                           ReaderFactoryRegistry::Open(FileFormatType::kAvro, options));
+   ICEBERG_ASSIGN_OR_RAISE(auto metadata, reader->Metadata());
+   ICEBERG_RETURN_UNEXPECTED(reader->Close());
++  return metadata;
++}
++
++Result<int8_t> ReadManifestFormatVersion(const ManifestFile& manifest,
++                                         const std::shared_ptr<FileIO>& file_io) {
++  ICEBERG_ASSIGN_OR_RAISE(auto metadata, ReadManifestMetadata(manifest, file_io));
+   auto version = metadata.find("format-version");
+   if (version == metadata.end()) {
+     return int8_t{1};
+   }
+   ICEBERG_ASSIGN_OR_RAISE(auto format_version,
+                           StringUtils::ParseNumber<int8_t>(version->second));
+-  ICEBERG_CHECK(format_version >= 1 &&
+-                    format_version <= TableMetadata::kSupportedTableFormatVersion,
++  // V4 uses the same Avro manifest schema as V3.
++  ICEBERG_CHECK(format_version >= 1 && format_version <= 4,
+                 "Unsupported manifest format version {} in {}", format_version,
+                 manifest.manifest_path);
+   return format_version;
+@@ -74,7 +81,8 @@ Result<ManifestFile> CopyAppendManifest(
+       auto reader,
+       ManifestReader::Make(manifest.manifest_path, manifest.manifest_length, file_io,
+                            schema, spec, std::move(inheritable_metadata),
+-                           /*first_row_id=*/std::nullopt));
++                           /*first_row_id=*/std::nullopt,
++                           /*is_committed=*/true, manifest.key_metadata));
+   ICEBERG_ASSIGN_OR_RAISE(auto entries, reader->Entries());
+
+   // do not produce row IDs for the copy
+@@ -109,7 +117,7 @@ Result<ManifestFile> CopyRewriteManifest(
+       auto reader, ManifestReader::Make(
+                        manifest.manifest_path, manifest.manifest_length, file_io, schema,
+                        spec, std::move(inheritable_metadata), manifest.first_row_id,
+-                       /*is_committed=*/false));
++                       /*is_committed=*/false, manifest.key_metadata));
+   ICEBERG_ASSIGN_OR_RAISE(auto entries, reader->Entries());
+
+   ICEBERG_ASSIGN_OR_RAISE(
+diff --git a/src/iceberg/manifest/manifest_util_internal.h b/src/iceberg/manifest/manifest_util_internal.h
+index dd88f40..f510eb7 100644
+--- a/src/iceberg/manifest/manifest_util_internal.h
++++ b/src/iceberg/manifest/manifest_util_internal.h
+@@ -25,6 +25,7 @@
+ #include <cstdint>
+ #include <memory>
+ #include <string>
++#include <unordered_map>
+
+ #include "iceberg/iceberg_export.h"
+ #include "iceberg/result.h"
+@@ -32,6 +33,10 @@
+
+ namespace iceberg {
+
++/// \brief Read container metadata using the manifest's encryption key metadata.
++ICEBERG_EXPORT Result<std::unordered_map<std::string, std::string>> ReadManifestMetadata(
++    const ManifestFile& manifest, const std::shared_ptr<FileIO>& file_io);
++
+ /// \brief Read the format version recorded in a manifest's file metadata.
+ /// Missing format-version metadata identifies a v1 manifest.
+ ICEBERG_EXPORT Result<int8_t> ReadManifestFormatVersion(
+diff --git a/src/iceberg/row/partition_values.cc b/src/iceberg/row/partition_values.cc
+index edf55a7..e55c73f 100644
+--- a/src/iceberg/row/partition_values.cc
++++ b/src/iceberg/row/partition_values.cc
+@@ -19,6 +19,7 @@
+
+ #include "iceberg/row/partition_values.h"
+
++#include <algorithm>
+ #include <string_view>
+
+ #include "iceberg/util/uuid.h"
+@@ -33,7 +34,17 @@ PartitionValues& PartitionValues::operator=(const PartitionValues& other) {
+ }
+
+ bool PartitionValues::operator==(const PartitionValues& other) const {
+-  return values_ == other.values_;
++  return std::ranges::equal(
++      values_, other.values_, [](const Literal& lhs, const Literal& rhs) {
++        if (lhs.IsNull() || rhs.IsNull()) {
++          return lhs.IsNull() && rhs.IsNull() && *lhs.type() == *rhs.type();
++        }
++        // Java partition keys canonicalize NaNs, regardless of sign or payload.
++        if (lhs.IsNaN() || rhs.IsNaN()) {
++          return lhs.IsNaN() && rhs.IsNaN() && *lhs.type() == *rhs.type();
++        }
++        return lhs == rhs;
++      });
+ }
+
+ Result<Scalar> PartitionValues::GetField(size_t pos) const {
+diff --git a/src/iceberg/snapshot.cc b/src/iceberg/snapshot.cc
+index f791c37..74f8c02 100644
+--- a/src/iceberg/snapshot.cc
++++ b/src/iceberg/snapshot.cc
+@@ -210,8 +210,9 @@ Result<SnapshotReader::ManifestsCache> SnapshotReader::InitManifestsCache(
+   }
+
+   // Read manifest list
+-  ICEBERG_ASSIGN_OR_RAISE(auto reader,
+-                          ManifestListReader::Make(snapshot->manifest_list, file_io));
++  ICEBERG_ASSIGN_OR_RAISE(
++      auto reader,
++      ManifestListReader::Make(snapshot->manifest_list, file_io, {}, snapshot->key_id));
+   ICEBERG_ASSIGN_OR_RAISE(auto manifest_files, reader->Files());
+
+   std::vector<ManifestFile> manifests;
+diff --git a/src/iceberg/update/snapshot_update.cc b/src/iceberg/update/snapshot_update.cc
+index 5eccdc6..d102721 100644
+--- a/src/iceberg/update/snapshot_update.cc
++++ b/src/iceberg/update/snapshot_update.cc
+@@ -131,7 +131,8 @@ Result<ManifestFile> AddMetadata(const ManifestFile& manifest, std::shared_ptr<F
+       auto reader,
+       ManifestReader::Make(manifest.manifest_path, manifest.manifest_length,
+                            std::move(io), schema, spec, std::move(inheritable_metadata),
+-                           manifest.first_row_id));
++                           manifest.first_row_id, /*is_committed=*/true,
++                           manifest.key_metadata));
+   ICEBERG_ASSIGN_OR_RAISE(auto entries, reader->Entries());
+
+   PartitionSummary stats(*partition_type);
+diff --git a/src/iceberg/util/partition_value_util.h b/src/iceberg/util/partition_value_util.h
+index abfc1ca..2cedb38 100644
+--- a/src/iceberg/util/partition_value_util.h
++++ b/src/iceberg/util/partition_value_util.h
+@@ -52,7 +52,9 @@ struct PartitionValuesHash {
+     std::size_t hash = 0;
+     LiteralHash literal_hash;
+     for (const auto& literal : partition.values()) {
+-      hash ^= literal_hash(literal) + kHashPrime + (hash << 6) + (hash >> 2);
++      // All NaNs of the same type compare equal as partition values.
++      const auto value_hash = literal.IsNaN() ? std::size_t{0} : literal_hash(literal);
++      hash ^= value_hash + kHashPrime + (hash << 6) + (hash >> 2);
+     }
+     return hash;
+   }

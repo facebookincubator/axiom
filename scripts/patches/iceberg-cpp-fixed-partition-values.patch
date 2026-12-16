@@ -1,0 +1,19 @@
+--- a/src/iceberg/manifest/manifest_reader.cc
++++ b/src/iceberg/manifest/manifest_reader.cc
+@@ -474,6 +474,16 @@
+       partition.AddValue(Literal::Binary(std::vector<uint8_t>(
+           buf_value.data.as_char, buf_value.data.as_char + buf_value.size_bytes)));
+     } break;
++    case ArrowType::NANOARROW_TYPE_FIXED_SIZE_BINARY: {
++      auto buffer = ArrowArrayViewGetBytesUnsafe(view, row_idx);
++      ICEBERG_ASSIGN_OR_RAISE(
++          auto value,
++          Literal::Deserialize(
++              std::span(buffer.data.as_uint8, static_cast<size_t>(buffer.size_bytes)),
++              field_type));
++      partition.AddValue(std::move(value));
++      break;
++    }
+     default:
+       return InvalidManifest("Unsupported type {} for partition values",
+                              ArrowTypeString(view->storage_type));

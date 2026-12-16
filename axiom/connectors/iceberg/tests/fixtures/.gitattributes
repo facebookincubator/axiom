@@ -1,0 +1,4 @@
+*.avro binary
+*.parquet binary
+*.puffin binary
+*.stats binary
