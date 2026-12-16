@@ -107,6 +107,11 @@ class ExprSimplifier {
   // other expression.
   ExprCP tryFoldRowField(ExprCP expr);
 
+  // Returns the result of the first rewrite registered for `expr`'s function
+  // that applies, with an error turned into a call to `fail`. Returns nullptr
+  // when `expr` is not a call or no rewrite applies.
+  ExprCP tryRewrite(ExprCP expr);
+
   // Folds `expr` to a `Literal` when it has no column refs and the
   // evaluator produces a single constant value. Otherwise returns
   // `expr` unchanged.

@@ -16,6 +16,7 @@ add_library(axiom_functions_prestosql PrestoFunctions.cpp)
 
 target_link_libraries(
   axiom_functions_prestosql
+  axiom_optimizer
   axiom_optimizer_core
   velox_aggregates
   velox_core

@@ -179,6 +179,7 @@ if(AXIOM_BUILD_TESTING)
     NodePrinterTest.cpp
     RelationSetTest.cpp
     RelationalPropertiesTest.cpp
+    ScalarRewriteTest.cpp
     VeloxExprImporterTest.cpp
   )
 

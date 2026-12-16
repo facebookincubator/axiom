@@ -17,7 +17,10 @@
 #include "axiom/functions/prestosql/PrestoFunctions.h"
 
 #include <fmt/format.h>
+#include <folly/container/F14Set.h>
 
+#include "axiom/optimizer/ExprFactory.h"
+#include "axiom/optimizer/QueryGraph.h"
 #include "velox/common/vectorindex/FaissLocalVectorIndex.h"
 #include "velox/core/QueryConfig.h"
 #include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
@@ -31,6 +34,85 @@ using optimizer::LambdaArg;
 using optimizer::LambdaInfo;
 
 namespace {
+
+// Names of the functions this file registers or refers to.
+constexpr std::string_view kApproxDistinct{"approx_distinct"};
+constexpr std::string_view kArbitrary{"arbitrary"};
+constexpr std::string_view kArrayAgg{"array_agg"};
+constexpr std::string_view kArrayConstructor{"array_constructor"};
+constexpr std::string_view kArrayDistinct{"array_distinct"};
+constexpr std::string_view kArrayMax{"array_max"};
+constexpr std::string_view kArrayMaxBy{"array_max_by"};
+constexpr std::string_view kArrayMin{"array_min"};
+constexpr std::string_view kArrayMinBy{"array_min_by"};
+constexpr std::string_view kArraySort{"array_sort"};
+constexpr std::string_view kBetween{"between"};
+constexpr std::string_view kBoolOr{"bool_or"};
+constexpr std::string_view kCardinality{"cardinality"};
+constexpr std::string_view kClassificationFallOut{"classification_fall_out"};
+constexpr std::string_view kClassificationMissRate{"classification_miss_rate"};
+constexpr std::string_view kClassificationPrecision{"classification_precision"};
+constexpr std::string_view kClassificationRecall{"classification_recall"};
+constexpr std::string_view kClassificationThresholds{
+    "classification_thresholds"};
+constexpr std::string_view kCount{"count"};
+constexpr std::string_view kCountIf{"count_if"};
+constexpr std::string_view kDenseRank{"dense_rank"};
+constexpr std::string_view kDistinctFrom{"distinct_from"};
+constexpr std::string_view kElementAt{"element_at"};
+constexpr std::string_view kEntropy{"entropy"};
+constexpr std::string_view kEq{"eq"};
+constexpr std::string_view kFail{"fail"};
+constexpr std::string_view kFilter{"filter"};
+constexpr std::string_view kGreatest{"greatest"};
+constexpr std::string_view kGt{"gt"};
+constexpr std::string_view kGte{"gte"};
+constexpr std::string_view kIsNull{"is_null"};
+constexpr std::string_view kLeast{"least"};
+constexpr std::string_view kLike{"like"};
+constexpr std::string_view kLt{"lt"};
+constexpr std::string_view kLte{"lte"};
+constexpr std::string_view kMap{"map"};
+constexpr std::string_view kMapAgg{"map_agg"};
+constexpr std::string_view kMapAppend{"map_append"};
+constexpr std::string_view kMapConcat{"map_concat"};
+constexpr std::string_view kMapExcept{"map_except"};
+constexpr std::string_view kMapFilter{"map_filter"};
+constexpr std::string_view kMapIntersect{"map_intersect"};
+constexpr std::string_view kMapKeyExists{"map_key_exists"};
+constexpr std::string_view kMapKeys{"map_keys"};
+constexpr std::string_view kMapKeysOverlap{"map_keys_overlap"};
+constexpr std::string_view kMapRemoveNullValues{"map_remove_null_values"};
+constexpr std::string_view kMapSubset{"map_subset"};
+constexpr std::string_view kMapSubsetKeyInRange{"map_subset_key_in_range"};
+constexpr std::string_view kMapTrimValues{"map_trim_values"};
+constexpr std::string_view kMapUpdate{"map_update"};
+constexpr std::string_view kMapValues{"map_values"};
+constexpr std::string_view kMapValuesInRange{"map_values_in_range"};
+constexpr std::string_view kMapZipWith{"map_zip_with"};
+constexpr std::string_view kMax{"max"};
+constexpr std::string_view kMaxBy{"max_by"};
+constexpr std::string_view kMin{"min"};
+constexpr std::string_view kMinBy{"min_by"};
+constexpr std::string_view kMultimapAgg{"multimap_agg"};
+constexpr std::string_view kMultiply{"multiply"};
+constexpr std::string_view kNot{"not"};
+constexpr std::string_view kPlus{"plus"};
+constexpr std::string_view kRand{"rand"};
+constexpr std::string_view kRank{"rank"};
+constexpr std::string_view kRowNumber{"row_number"};
+constexpr std::string_view kSetAgg{"set_agg"};
+constexpr std::string_view kShuffle{"shuffle"};
+constexpr std::string_view kSlice{"slice"};
+constexpr std::string_view kSubscript{"subscript"};
+constexpr std::string_view kSumDataSizeForStats{"sum_data_size_for_stats"};
+constexpr std::string_view kTransform{"transform"};
+constexpr std::string_view kTransformValues{"transform_values"};
+constexpr std::string_view kVectorCount{"vector_count"};
+constexpr std::string_view kVectorIndexBuild{"vector_index_build"};
+constexpr std::string_view kVectorIndexPack{"vector_index_pack"};
+constexpr std::string_view kVectorIndexTrain{"vector_index_train"};
+constexpr std::string_view kZip{"zip"};
 
 using DrawnFrom = FunctionMetadata::DrawnFrom;
 using MapOperator = FunctionMetadata::MapOperator;
@@ -86,7 +168,7 @@ void registerFunctionMetadata(
   };
 
   // Functions over arrays.
-  add("transform",
+  add(kTransform,
       {
           .lambdas = {LambdaInfo{
               .ordinal = 1,
@@ -96,7 +178,7 @@ void registerFunctionMetadata(
           .subfieldArg = 0,
           .cost = 20,
       });
-  add("zip",
+  add(kZip,
       {
           .lambdas = {LambdaInfo{
               .ordinal = 2,
@@ -105,21 +187,21 @@ void registerFunctionMetadata(
           }},
           .cost = 20,
       });
-  add("array_min", {.drawnFrom = drawnFromArrayElement()});
-  add("array_max", {.drawnFrom = drawnFromArrayElement()});
-  add("array_min_by", {.drawnFrom = drawnFromArrayElement()});
-  add("array_max_by", {.drawnFrom = drawnFromArrayElement()});
-  add("filter", {.drawnFrom = elementsDrawnFromArrayElements()});
-  add("array_sort", {.drawnFrom = elementsDrawnFromArrayElements()});
-  add("array_distinct", {.drawnFrom = elementsDrawnFromArrayElements()});
-  add("slice", {.drawnFrom = elementsDrawnFromArrayElements()});
-  add("shuffle", {.drawnFrom = elementsDrawnFromArrayElements()});
-  add("array_constructor",
+  add(kArrayMin, {.drawnFrom = drawnFromArrayElement()});
+  add(kArrayMax, {.drawnFrom = drawnFromArrayElement()});
+  add(kArrayMinBy, {.drawnFrom = drawnFromArrayElement()});
+  add(kArrayMaxBy, {.drawnFrom = drawnFromArrayElement()});
+  add(kFilter, {.drawnFrom = elementsDrawnFromArrayElements()});
+  add(kArraySort, {.drawnFrom = elementsDrawnFromArrayElements()});
+  add(kArrayDistinct, {.drawnFrom = elementsDrawnFromArrayElements()});
+  add(kSlice, {.drawnFrom = elementsDrawnFromArrayElements()});
+  add(kShuffle, {.drawnFrom = elementsDrawnFromArrayElements()});
+  add(kArrayConstructor,
       {.drawnFrom = FunctionMetadata::drawnFromEachArgument(
            DrawnFrom::resultElement())});
 
   // Functions over maps.
-  add("transform_values",
+  add(kTransformValues,
       {
           .lambdas = {LambdaInfo{
               .ordinal = 1,
@@ -130,64 +212,165 @@ void registerFunctionMetadata(
           .cost = 40,
           .mapOperator = MapOperator::project(),
       });
-  add("map_trim_values", {.mapOperator = MapOperator::project()});
-  add("map_keys",
+  add(kMapTrimValues, {.mapOperator = MapOperator::project()});
+  add(kMapKeys,
       {.drawnFrom =
            drawnFromAlways({DrawnFrom::resultElement().drawnFromMapKey(0)})});
-  add("map_values",
+  add(kMapValues,
       {.drawnFrom =
            drawnFromAlways({DrawnFrom::resultElement().drawnFromMapValue(0)})});
-  add("map_filter", {.mapOperator = MapOperator::filter(1)});
-  add("map_subset", {.mapOperator = MapOperator::filter(1)});
-  add("map_intersect", {.mapOperator = MapOperator::filter(1)});
-  add("map_key_exists", {.mapOperator = MapOperator::filter(1)});
-  add("map_keys_overlap", {.mapOperator = MapOperator::filter(1)});
-  add("map_except", {.mapOperator = MapOperator::filter()});
-  add("map_subset_key_in_range", {.mapOperator = MapOperator::filter()});
-  add("map_remove_null_values", {.mapOperator = MapOperator::filter()});
-  add("map_values_in_range", {.mapOperator = MapOperator::filter()});
-  add("map_concat", {.mapOperator = MapOperator::unite()});
-  add("map_append", {.mapOperator = MapOperator::unite()});
-  add("map_update", {.mapOperator = MapOperator::unite()});
-  add("map_zip_with", {.mapOperator = MapOperator::join()});
+  add(kMapFilter, {.mapOperator = MapOperator::filter(1)});
+  add(kMapSubset, {.mapOperator = MapOperator::filter(1)});
+  add(kMapIntersect, {.mapOperator = MapOperator::filter(1)});
+  add(kMapKeyExists, {.mapOperator = MapOperator::filter(1)});
+  add(kMapKeysOverlap, {.mapOperator = MapOperator::filter(1)});
+  add(kMapExcept, {.mapOperator = MapOperator::filter()});
+  add(kMapSubsetKeyInRange, {.mapOperator = MapOperator::filter()});
+  add(kMapRemoveNullValues, {.mapOperator = MapOperator::filter()});
+  add(kMapValuesInRange, {.mapOperator = MapOperator::filter()});
+  add(kMapConcat, {.mapOperator = MapOperator::unite()});
+  add(kMapAppend, {.mapOperator = MapOperator::unite()});
+  add(kMapUpdate, {.mapOperator = MapOperator::unite()});
+  add(kMapZipWith, {.mapOperator = MapOperator::join()});
 
   // Functions over arrays or maps.
-  add("element_at",
+  add(kElementAt,
       {.drawnFrom = FunctionMetadata::drawnFromElementOrMapValue()});
-  add("subscript",
+  add(kSubscript,
       {.drawnFrom = FunctionMetadata::drawnFromElementOrMapValue()});
 
   // These return one of their arguments' values.
-  add("least",
+  add(kLeast,
       {.drawnFrom =
            FunctionMetadata::drawnFromEachArgument(DrawnFrom::resultValue())});
-  add("greatest",
+  add(kGreatest,
       {.drawnFrom =
            FunctionMetadata::drawnFromEachArgument(DrawnFrom::resultValue())});
 
   // Aggregates draw from their arguments across the group's rows.
-  add("array_agg",
+  add(kArrayAgg,
       {
           .partialAggregationReduces = false,
           .drawnFrom = elementsDrawnFromFirstArgument(),
       });
-  add("set_agg", {.drawnFrom = elementsDrawnFromFirstArgument()});
-  add("map_agg",
+  add(kSetAgg, {.drawnFrom = elementsDrawnFromFirstArgument()});
+  add(kMapAgg,
       {.drawnFrom = drawnFromAlways(
            {DrawnFrom::resultMapKey().drawnFromValue(0),
             DrawnFrom::resultMapValue().drawnFromValue(1)})});
-  add("arbitrary", {.drawnFrom = drawnFromFirstArgument()});
+  add(kArbitrary, {.drawnFrom = drawnFromFirstArgument()});
 
   // min(x) returns one of x's values; min(x, n) returns an array of them.
   // min_by(x, y) and min_by(x, y, n) likewise.
-  add("min", {.drawnFrom = drawnFromValueOrArray(1)});
-  add("max", {.drawnFrom = drawnFromValueOrArray(1)});
-  add("min_by", {.drawnFrom = drawnFromValueOrArray(2)});
-  add("max_by", {.drawnFrom = drawnFromValueOrArray(2)});
-  add("multimap_agg", {.partialAggregationReduces = false});
-  add("vector_index_build", {.partialAggregationReduces = false});
-  add("vector_index_pack", {.partialAggregationReduces = false});
-  add("vector_index_train", {.partialAggregationReduces = false});
+  add(kMin, {.drawnFrom = drawnFromValueOrArray(1)});
+  add(kMax, {.drawnFrom = drawnFromValueOrArray(1)});
+  add(kMinBy, {.drawnFrom = drawnFromValueOrArray(2)});
+  add(kMaxBy, {.drawnFrom = drawnFromValueOrArray(2)});
+  add(kMultimapAgg, {.partialAggregationReduces = false});
+  add(kVectorIndexBuild, {.partialAggregationReduces = false});
+  add(kVectorIndexPack, {.partialAggregationReduces = false});
+  add(kVectorIndexTrain, {.partialAggregationReduces = false});
+}
+
+// Returns 'expr' if it calls function 'name', or nullptr.
+const optimizer::Call* asCall(optimizer::ExprCP expr, std::string_view name) {
+  if (!expr->is(optimizer::PlanType::kCallExpr)) {
+    return nullptr;
+  }
+  const auto* call = expr->as<optimizer::Call>();
+  return call->name() == name ? call : nullptr;
+}
+
+// Hashes the keys of a map literal.
+struct VariantHasher {
+  size_t operator()(const velox::Variant& value) const {
+    return value.hash();
+  }
+};
+
+// Returns the error map() raises for 'keys', which are of 'keyType', and
+// 'numValues' values, or std::nullopt if map() accepts them.
+std::optional<std::string> mapConstructorError(
+    const std::vector<velox::Variant>& keys,
+    size_t numValues,
+    const velox::TypePtr& keyType) {
+  if (keys.size() != numValues) {
+    return "Key and value arrays must be the same length";
+  }
+
+  folly::F14FastSet<velox::Variant, VariantHasher> seen;
+  for (const auto& key : keys) {
+    if (key.isNull()) {
+      return "map key cannot be null";
+    }
+    if (!seen.insert(key).second) {
+      return fmt::format(
+          "Duplicate map keys ({}) are not allowed",
+          key.toStringAsVector(keyType));
+    }
+  }
+  return std::nullopt;
+}
+
+// Registers rewrites of a lookup into a map, m[k] or element_at(m, k). A key
+// the map does not have reads as NULL.
+void registerMapLookupRewrites(
+    optimizer::FunctionRegistry& registry,
+    const auto& fullName) {
+  using optimizer::Call;
+  using optimizer::ExprFactory;
+  using ScalarRewriteResult = optimizer::FunctionRegistry::ScalarRewriteResult;
+
+  for (std::string_view lookup : {kSubscript, kElementAt}) {
+    // map_remove_null_values(m)[k] -> m[k]. A removed entry's key reads as
+    // NULL, as its NULL value did.
+    registry.registerRewrite(
+        fullName(lookup),
+        [removeNullValues = fullName(kMapRemoveNullValues)](
+            const Call& call, ExprFactory& factory) -> ScalarRewriteResult {
+          const auto* map = asCall(call.argAt(0), removeNullValues);
+          if (map == nullptr) {
+            return {};
+          }
+          optimizer::ExprVector args = call.args();
+          args[0] = map->argAt(0);
+          return {.expr = factory.rebuildCall(&call, std::move(args))};
+        });
+
+    // map(keys, ARRAY[v1, ..., vn])[k] with literal 'keys' and 'k' -> the
+    // value at the position of 'k' in 'keys', or NULL if 'keys' lacks it.
+    // Keys map() rejects fail as map() does.
+    registry.registerRewrite(
+        fullName(lookup),
+        [mapName = fullName(kMap),
+         arrayConstructor = fullName(kArrayConstructor)](
+            const Call& call, ExprFactory& factory) -> ScalarRewriteResult {
+          const auto* map = asCall(call.argAt(0), mapName);
+          if (map == nullptr || !map->argAt(0)->isLiteral() ||
+              !call.argAt(1)->isLiteral()) {
+            return {};
+          }
+          const auto* values = asCall(map->argAt(1), arrayConstructor);
+          const velox::Variant& keys = map->literalAt(0);
+          const velox::Variant& key = call.literalAt(1);
+          if (values == nullptr || key.isNull()) {
+            return {};
+          }
+
+          const auto& keyValues = keys.array();
+          if (auto error = mapConstructorError(
+                  keyValues,
+                  values->args().size(),
+                  map->argAt(0)->value().type->childAt(0))) {
+            return {.error = std::move(error)};
+          }
+          const auto it = std::ranges::find(keyValues, key);
+          if (it == keyValues.end()) {
+            return {.expr = factory.makeNull(call.value().type)};
+          }
+          return {.expr = values->argAt(it - keyValues.begin())};
+        });
+  }
 }
 
 } // namespace
@@ -201,69 +384,70 @@ void PrestoFunctions::registerAll(
                           : fmt::format("{}{}", prefix, name);
   };
 
-  registry.registerEquality(fullName("eq"));
-  registry.registerNegation(fullName("not"));
-  registry.registerElementAt(fullName("element_at"));
-  registry.registerSubscript(fullName("subscript"));
-  registry.registerCardinality(fullName("cardinality"));
-  registry.registerArbitrary(fullName("arbitrary"));
-  registry.registerCount(fullName("count"));
-  registry.registerBoolOr(fullName("bool_or"));
-  registry.registerLessThan(fullName("lt"));
-  registry.registerLessThanOrEqual(fullName("lte"));
-  registry.registerGreaterThan(fullName("gt"));
-  registry.registerGreaterThanOrEqual(fullName("gte"));
-  registry.registerIsNull(fullName("is_null"));
-  registry.registerDistinctFrom(fullName("distinct_from"));
-  registry.registerBetween(fullName("between"));
-  registry.registerLike(fullName("like"));
-  registry.registerRandom(fullName("rand"));
-  registry.registerFail(fullName("fail"));
-  registry.registerRowNumber(fullName("row_number"));
-  registry.registerRank(fullName("rank"));
-  registry.registerDenseRank(fullName("dense_rank"));
+  registry.registerEquality(fullName(kEq));
+  registry.registerNegation(fullName(kNot));
+  registry.registerElementAt(fullName(kElementAt));
+  registry.registerSubscript(fullName(kSubscript));
+  registry.registerCardinality(fullName(kCardinality));
+  registry.registerArbitrary(fullName(kArbitrary));
+  registry.registerCount(fullName(kCount));
+  registry.registerBoolOr(fullName(kBoolOr));
+  registry.registerLessThan(fullName(kLt));
+  registry.registerLessThanOrEqual(fullName(kLte));
+  registry.registerGreaterThan(fullName(kGt));
+  registry.registerGreaterThanOrEqual(fullName(kGte));
+  registry.registerIsNull(fullName(kIsNull));
+  registry.registerDistinctFrom(fullName(kDistinctFrom));
+  registry.registerBetween(fullName(kBetween));
+  registry.registerLike(fullName(kLike));
+  registry.registerRandom(fullName(kRand));
+  registry.registerFail(fullName(kFail));
+  registry.registerRowNumber(fullName(kRowNumber));
+  registry.registerRank(fullName(kRank));
+  registry.registerDenseRank(fullName(kDenseRank));
 
   registry.registerStatsAggregates({
-      .min = fullName("min"),
-      .max = fullName("max"),
-      .countIf = fullName("count_if"),
-      .approxDistinct = fullName("approx_distinct"),
-      .sumDataSize = fullName("sum_data_size_for_stats"),
-      .vectorCount = fullName("vector_count"),
+      .min = fullName(kMin),
+      .max = fullName(kMax),
+      .countIf = fullName(kCountIf),
+      .approxDistinct = fullName(kApproxDistinct),
+      .sumDataSize = fullName(kSumDataSizeForStats),
+      .vectorCount = fullName(kVectorCount),
   });
 
   registry.registerAggregateEmptyResultResolver(
-      {fullName("count_if"), fullName("approx_distinct")},
+      {fullName(kCountIf), fullName(kApproxDistinct)},
       [](std::string_view /*name*/,
          std::span<const velox::Type* const> /*argTypes*/) {
         return velox::Variant::create<velox::TypeKind::BIGINT>(0);
       });
 
   registry.registerAggregateEmptyResultResolver(
-      {fullName("entropy")},
+      {fullName(kEntropy)},
       [](std::string_view /*name*/,
          std::span<const velox::Type* const> /*argTypes*/) {
         return velox::Variant::create<velox::TypeKind::DOUBLE>(0.0);
       });
 
   registry.registerAggregateEmptyResultResolver(
-      {fullName("classification_fall_out"),
-       fullName("classification_miss_rate"),
-       fullName("classification_precision"),
-       fullName("classification_recall"),
-       fullName("classification_thresholds")},
+      {fullName(kClassificationFallOut),
+       fullName(kClassificationMissRate),
+       fullName(kClassificationPrecision),
+       fullName(kClassificationRecall),
+       fullName(kClassificationThresholds)},
       [](std::string_view /*name*/,
          std::span<const velox::Type* const> /*argTypes*/) {
         return velox::Variant::array({});
       });
 
   registerFunctionMetadata(registry, fullName);
+  registerMapLookupRewrites(registry, fullName);
 
-  registry.registerReversibleFunction(fullName("eq"));
-  registry.registerReversibleFunction(fullName("lt"), fullName("gt"));
-  registry.registerReversibleFunction(fullName("lte"), fullName("gte"));
-  registry.registerReversibleFunction(fullName("plus"));
-  registry.registerReversibleFunction(fullName("multiply"));
+  registry.registerReversibleFunction(fullName(kEq));
+  registry.registerReversibleFunction(fullName(kLt), fullName(kGt));
+  registry.registerReversibleFunction(fullName(kLte), fullName(kGte));
+  registry.registerReversibleFunction(fullName(kPlus));
+  registry.registerReversibleFunction(fullName(kMultiply));
 }
 
 // static

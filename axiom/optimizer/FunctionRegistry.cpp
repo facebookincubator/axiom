@@ -313,6 +313,22 @@ bool FunctionRegistry::registerFail(std::string_view name) {
   return true;
 }
 
+void FunctionRegistry::registerRewrite(
+    std::string_view name,
+    ScalarRewrite rewrite) {
+  VELOX_USER_CHECK(!name.empty());
+  rewrites_[std::string(name)].push_back(std::move(rewrite));
+}
+
+std::span<const FunctionRegistry::ScalarRewrite> FunctionRegistry::rewrites(
+    std::string_view name) const {
+  const auto it = rewrites_.find(name);
+  if (it == rewrites_.end()) {
+    return {};
+  }
+  return it->second;
+}
+
 bool FunctionRegistry::registerRowNumber(std::string_view name) {
   VELOX_USER_CHECK(!name.empty());
   if (rowNumber_.has_value() && rowNumber_.value() != name) {
@@ -402,6 +418,10 @@ bool isInferenceFunction(Name name) {
 
 FunctionSet functionBits(Name name, bool specialForm) {
   FunctionSet bits;
+
+  if (!specialForm && !queryCtx()->functionRegistry().rewrites(name).empty()) {
+    bits = bits | FunctionSet::kRewrite;
+  }
 
   if (specialForm) {
     bits = bits | FunctionSet::kNonDefaultNullBehavior;
