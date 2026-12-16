@@ -407,7 +407,9 @@ ExprCP ExprSimplifier::simplify(ExprCP expr) {
       expr = exprFactory_.rebuildLambda(lambda, body);
     }
   }
-  if (ExprCP field = tryFoldRowField(expr)) {
+  if (ExprCP rewritten = tryRewrite(expr)) {
+    expr = simplify(rewritten);
+  } else if (ExprCP field = tryFoldRowField(expr)) {
     expr = field;
   } else if (ExprCP fieldEqualities = tryExpandRowEquality(expr)) {
     expr = simplify(fieldEqualities);
@@ -750,6 +752,53 @@ bool ExprSimplifier::simplifyFilter(
     }
   }
   return false;
+}
+
+ExprCP ExprSimplifier::tryRewrite(ExprCP expr) {
+  if (!expr->is(PlanType::kCallExpr) ||
+      !expr->containsFunction(FunctionSet::kRewrite)) {
+    return nullptr;
+  }
+
+  const auto* call = expr->as<Call>();
+  const auto rewrites = queryCtx()->functionRegistry().rewrites(call->name());
+  if (rewrites.empty()) {
+    return nullptr;
+  }
+
+  for (const auto& rewrite : rewrites) {
+    FunctionRegistry::ScalarRewriteResult result = rewrite(*call, exprFactory_);
+    VELOX_CHECK(
+        result.expr == nullptr || !result.error.has_value(),
+        "A rewrite must not return both an expression and an error: {}",
+        call->name());
+    if (result.error.has_value()) {
+      // A dialect without 'fail' keeps the call, which fails the same way.
+      if (builder_.functionNames().fail == nullptr) {
+        return nullptr;
+      }
+      return exprFactory_.makeFail(
+          exprFactory_.makeLiteral(
+              velox::Variant(std::move(*result.error)),
+              toType(velox::VARCHAR())),
+          call->value().type);
+    }
+
+    if (result.expr != nullptr) {
+      VELOX_CHECK(
+          result.expr != call,
+          "A rewrite must not return the call unchanged: {}",
+          call->name());
+      VELOX_CHECK(
+          result.expr->value().type == call->value().type,
+          "A rewrite must keep the call's type: {}, {} -> {}",
+          call->name(),
+          call->value().type->toString(),
+          result.expr->value().type->toString());
+      return result.expr;
+    }
+  }
+  return nullptr;
 }
 
 ExprCP ExprSimplifier::tryFoldRowField(ExprCP expr) {

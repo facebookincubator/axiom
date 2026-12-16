@@ -42,6 +42,7 @@ slower plan, depending on the property. The table below gives the cost of each.
 | A function whose result's values come from its arguments, such as `array_max` or `map_keys` | `drawnFrom` | Axiom | Worse estimates, so a slower plan |
 | A function that filters, projects, unites or joins the entries of maps, such as `map_filter` | `mapOperator` | Axiom | Missing: reads every map key. Wrong: wrong results |
 | An aggregate whose state grows with its input, such as `array_agg` | `partialAggregationReduces = false` | Axiom | A needless partial aggregation |
+| A call that simplifies to a cheaper equivalent expression, such as a lookup into a map the query builds | `registerRewrite` | Axiom | Missing: the call runs as written. Wrong: wrong results |
 
 ## Properties from Velox registration
 
@@ -189,6 +190,54 @@ add("array_agg", {.partialAggregationReduces = false, ...});
 
 Without it, the plan runs a partial aggregation that costs time and memory
 without making the shuffle smaller.
+
+### Rewrites
+
+A rewrite replaces a call with an equivalent expression. The optimizer applies
+it while simplifying expressions, after projections are inlined, so it sees
+expressions the query spreads across subqueries.
+
+```sql
+WITH v AS (SELECT map_remove_null_values(map(ARRAY[1], ARRAY[x])) AS m FROM t)
+SELECT m[1] FROM v
+```
+
+`m[1]` becomes `map_remove_null_values(map(ARRAY[1], ARRAY[x]))[1]`, which two
+of Presto's rewrites turn into `x`:
+
+```
+map_remove_null_values(m)[k]  ->  m[k]
+map(ARRAY[1], ARRAY[x])[1]    ->  x
+```
+
+A rewrite is registered for a function name and receives the call, with its
+arguments already simplified. The call matches one of the function's
+signatures, so a rewrite relies on its argument count and types instead of
+checking them. Simplification has also folded constant arguments: `map()` with
+no arguments, or `map(NULL, ...)`, reaches a rewrite as a literal, not as a
+call to `map`.
+
+```cpp
+registry.registerRewrite("subscript", [](const Call& call, ExprFactory& factory) {
+  ...
+  return FunctionRegistry::ScalarRewriteResult{.expr = rewritten};
+});
+```
+
+A rewrite returns one of:
+
+- nothing, when it does not apply. It returns before building any expression;
+- an equivalent expression: where the call returns a value, the expression
+  returns the same value; where the call fails, it may fail or return a value.
+  The expression must have fewer nodes than the call, since the optimizer
+  simplifies it again and may apply another rewrite;
+- an error message, when the call fails on every row it is evaluated on. The
+  optimizer replaces the call with `fail` carrying the message, or keeps the
+  call if the dialect registers no `fail`.
+
+The optimizer checks that an expression has the call's type and differs from
+the call. A function may have several rewrites; the optimizer applies the
+first that returns a result.
 
 ## Functions with predefined semantics
 

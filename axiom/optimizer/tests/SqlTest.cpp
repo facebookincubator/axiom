@@ -637,6 +637,7 @@ int main(int argc, char** argv) {
   registerQueryFile<"informationSchema">();
   registerQueryFile<"join">(/*singleNodeAndDistributed=*/true);
   registerQueryFile<"limit">();
+  registerQueryFile<"mapSubscript">();
   registerQueryFile<"metadataAggregate">();
   registerQueryFile<"nondeterministic">();
   registerQueryFile<"nullif">();

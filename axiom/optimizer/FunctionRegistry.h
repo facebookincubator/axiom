@@ -51,6 +51,9 @@ class FunctionSet {
   /// call in its own operator, so it cannot stay inside an expression.
   static constexpr uint64_t kInference = 1UL << 6;
 
+  /// Indicates a function with a registered ScalarRewrite in the set.
+  static constexpr uint64_t kRewrite = 1UL << 7;
+
   FunctionSet() : set_(0) {}
 
   explicit FunctionSet(uint64_t set) : set_(set) {}
@@ -126,6 +129,7 @@ struct LambdaInfo {
 };
 
 class Call;
+class ExprFactory;
 
 /// Per-row cost of a function call that has no specific cost. Used both when a
 /// call has no metadata and when its metadata leaves the cost at the default.
@@ -684,6 +688,38 @@ class FunctionRegistry {
     return fail_;
   }
 
+  /// The result of a ScalarRewrite. Neither field set means the rewrite does
+  /// not apply; at most one is set.
+  struct ScalarRewriteResult {
+    /// An expression equivalent to the call: where the call returns a value, it
+    /// returns the same value; where the call fails, it may fail or return a
+    /// value.
+    ExprCP expr{nullptr};
+
+    /// Set when the call fails on every row it is evaluated on. The optimizer
+    /// replaces the call with the dialect's 'fail' carrying this message, or
+    /// keeps the call if the dialect registers no 'fail'.
+    std::optional<std::string> error;
+  };
+
+  /// Rewrites a call into an equivalent expression or a failure. The call is
+  /// type-checked against the function's signature and its arguments are
+  /// already simplified, so a rewrite does not check argument counts or types.
+  /// Returns an empty result, before building any expression, when the rewrite
+  /// does not apply. An expression it returns must have fewer nodes than the
+  /// call, so that simplifying it again terminates. The optimizer checks that
+  /// the expression has the call's type and is not the call itself.
+  using ScalarRewrite = std::function<
+      ScalarRewriteResult(const Call& call, ExprFactory& factory)>;
+
+  /// Registers 'rewrite' for calls to function 'name'. A function may have
+  /// several; the optimizer applies the first that returns a result.
+  void registerRewrite(std::string_view name, ScalarRewrite rewrite);
+
+  /// Returns the rewrites registered for function 'name', in registration
+  /// order. Empty if it has none.
+  std::span<const ScalarRewrite> rewrites(std::string_view name) const;
+
   /// Registers function 'name' that has semantics of 'row_number' window
   /// function, i.e. assigns sequential numbers to rows within a partition.
   /// @return true if successfully registered, false if a different
@@ -778,6 +814,7 @@ class FunctionRegistry {
 
  private:
   folly::F14FastMap<std::string, std::unique_ptr<FunctionMetadata>> metadata_;
+  folly::F14FastMap<std::string, std::vector<ScalarRewrite>> rewrites_;
 
   // Scalar functions.
   std::string equality_{"eq"};
