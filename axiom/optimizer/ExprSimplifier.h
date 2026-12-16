@@ -19,6 +19,7 @@
 #include <folly/container/F14Map.h>
 
 #include "axiom/optimizer/Builder.h"
+#include "axiom/optimizer/ExprFactory.h"
 #include "velox/core/ExpressionEvaluator.h"
 #include "velox/vector/ComplexVector.h"
 
@@ -35,7 +36,7 @@ namespace facebook::axiom::optimizer {
 class ExprSimplifier {
  public:
   ExprSimplifier(Builder& builder, velox::core::ExpressionEvaluator& evaluator)
-      : builder_(builder), evaluator_(evaluator) {}
+      : builder_(builder), exprFactory_(builder), evaluator_(evaluator) {}
 
   /// Returns `expr` simplified bottom-up, or `expr` itself when no rule
   /// applies. Rules:
@@ -112,6 +113,7 @@ class ExprSimplifier {
   ExprCP tryFoldConstant(ExprCP expr);
 
   Builder& builder_;
+  ExprFactory exprFactory_;
   velox::core::ExpressionEvaluator& evaluator_;
   folly::F14FastMap<ExprCP, ExprCP> simplified_;
 
