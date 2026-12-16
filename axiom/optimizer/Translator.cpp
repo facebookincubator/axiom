@@ -4553,7 +4553,7 @@ ExprCP Translator::tryScalarFromValues(NodeCP body) {
 
     const size_t numRows = input->as<Values>()->cardinality();
     if (numRows == 0) {
-      return builder_.makeNull(type);
+      return exprFactory_.makeNull(type);
     }
 
     VELOX_USER_CHECK_EQ(
@@ -4574,7 +4574,7 @@ ExprCP Translator::tryScalarFromValues(NodeCP body) {
   const size_t numRows = values->cardinality();
   if (numRows == 0) {
     // A scalar subquery over no rows is SQL NULL.
-    return builder_.makeNull(type);
+    return exprFactory_.makeNull(type);
   }
 
   VELOX_USER_CHECK_EQ(numRows, 1, "Scalar subquery produced more than one row");
