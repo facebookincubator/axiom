@@ -414,6 +414,10 @@ class Scan : public Node {
     return groupedPartitionType_;
   }
 
+  /// Returns true if the table can be read only by key, through an index
+  /// lookup.
+  bool lookupOnly() const;
+
   /// See `Key::placement`.
   Placement placement() const {
     return placement_;

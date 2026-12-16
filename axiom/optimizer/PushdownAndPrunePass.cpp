@@ -844,7 +844,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       return nullptr;
     }
     const auto* scan = input->as<Scan>();
-    return scan->baseTable()->layout()->supportsScan() ? nullptr : scan;
+    return scan->lookupOnly() ? scan : nullptr;
   }
 
   // Propagates filters only toward an input whose rows the join may discard.
