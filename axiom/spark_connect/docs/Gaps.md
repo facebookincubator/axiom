@@ -34,7 +34,6 @@ runs. A new gap takes the next number.
 | GC16 | A generator's columns come last in a select |
 | GC17 | `range` with 2^31 or more rows returns too few rows |
 | GF19 | Casting an array, map or struct to a string, or showing one, fails |
-| GF20 | A simple CASE fails |
 | GC21 | A Python UDF sees TIMESTAMP values in UTC |
 | GF22 | A Python UDF result of the wrong type fails |
 | GF23 | A Python UDF under CASE WHEN or COALESCE fails |
@@ -212,19 +211,6 @@ other arrays, maps and structs.
 
 `df.show()` fails the same way when `df` has an array, map or struct column:
 Collagen formats each value for `show()` by casting it to a string.
-
-### GF20: A simple CASE fails
-
-```python
-spark.range(3).select(F.expr("CASE id WHEN 1 THEN 'one' ELSE 'other' END"))
-```
-
-Collagen fails with `case: no 'eq' function registered for type 'BIGINT'`.
-Spark compares the value with each WHEN. A searched CASE, `CASE WHEN id = 1
-THEN ...`, works.
-
-Velox's simple CASE looks up the equality function by its Presto name, `eq`.
-Velox's Spark functions name it `equalto`.
 
 ### GC21: A Python UDF sees TIMESTAMP values in UTC
 

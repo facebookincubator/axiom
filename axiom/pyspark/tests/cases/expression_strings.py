@@ -124,8 +124,7 @@ def cases(people: DataFrame, nested: DataFrame) -> None:
     # error: Unable to resolve reference: missing
     case(people.selectExpr("missing"))
 
-    # gap: GF20
-    case(people.selectExpr("CASE age WHEN 25 THEN 'young' ELSE 'other' END"))
+    case(people.selectExpr("CASE age WHEN 25 THEN 'young' ELSE 'other' END AS bucket"))
 
     # error: Syntax error at line 1, position 6
     case(people.selectExpr("age +"))
