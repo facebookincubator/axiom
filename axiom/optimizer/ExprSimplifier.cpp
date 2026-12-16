@@ -390,22 +390,21 @@ ExprCP ExprSimplifier::simplify(ExprCP expr) {
       args.push_back(simplified);
     }
     if (isCoalesce && args.size() <= 1) {
-      expr = args.empty() ? ExprFactory(builder_).makeNull(call->value().type)
-                          : args[0];
+      expr = args.empty() ? exprFactory_.makeNull(call->value().type) : args[0];
     } else if (
         auto values = call->name() == SpecialFormCallNames::kIn
             ? literalInValues(args)
             : std::nullopt) {
       // A list of literals takes ExprFactory::makeIn's form.
-      expr = ExprFactory(builder_).makeIn(args[0], std::move(*values));
+      expr = exprFactory_.makeIn(args[0], std::move(*values));
     } else if (changed) {
-      expr = ExprFactory(builder_).rebuildCall(call, std::move(args));
+      expr = exprFactory_.rebuildCall(call, std::move(args));
     }
   } else if (expr->is(PlanType::kLambdaExpr)) {
     const auto* lambda = expr->as<Lambda>();
     ExprCP body = simplify(lambda->body());
     if (body != lambda->body()) {
-      expr = ExprFactory(builder_).rebuildLambda(lambda, body);
+      expr = exprFactory_.rebuildLambda(lambda, body);
     }
   }
   if (ExprCP field = tryFoldRowField(expr)) {
@@ -516,14 +515,14 @@ ExprCP ExprSimplifier::simplifyConditional(const Call* call) {
   if (elseResult == nullptr) {
     elseResult = (inputs.size() - firstWhen) % 2 == 1
         ? simplify(inputs.back())
-        : ExprFactory(builder_).makeNull(call->value().type);
+        : exprFactory_.makeNull(call->value().type);
   }
 
   if (args.size() == firstWhen) {
     return elseResult;
   }
   args.push_back(elseResult);
-  return ExprFactory(builder_).rebuildCall(call, std::move(args));
+  return exprFactory_.rebuildCall(call, std::move(args));
 }
 
 bool ExprSimplifier::isKnownNonNull(
@@ -550,16 +549,14 @@ ExprCP ExprSimplifier::simplify(
   if (expr->is(PlanType::kFieldExpr)) {
     const auto* field = expr->as<Field>();
     const auto* base = simplify(field->base(), nonNullColumns);
-    return base == field->base()
-        ? expr
-        : ExprFactory(builder_).rebuildField(field, base);
+    return base == field->base() ? expr
+                                 : exprFactory_.rebuildField(field, base);
   }
   if (expr->is(PlanType::kLambdaExpr)) {
     const auto* lambda = expr->as<Lambda>();
     const auto* body = simplify(lambda->body(), nonNullColumns);
-    return body == lambda->body()
-        ? expr
-        : ExprFactory(builder_).rebuildLambda(lambda, body);
+    return body == lambda->body() ? expr
+                                  : exprFactory_.rebuildLambda(lambda, body);
   }
   if (expr->isNot(PlanType::kCallExpr)) {
     return expr;
@@ -627,11 +624,10 @@ ExprCP ExprSimplifier::simplify(
     return expr;
   }
   if (isCoalesce && rewrittenArgs.size() <= 1) {
-    return rewrittenArgs.empty()
-        ? ExprFactory(builder_).makeNull(call->value().type)
-        : rewrittenArgs.front();
+    return rewrittenArgs.empty() ? exprFactory_.makeNull(call->value().type)
+                                 : rewrittenArgs.front();
   }
-  return ExprFactory(builder_).rebuildCall(call, std::move(rewrittenArgs));
+  return exprFactory_.rebuildCall(call, std::move(rewrittenArgs));
 }
 
 ExprCP ExprSimplifier::tryFoldConjunct(ExprCP expr) {
@@ -669,7 +665,7 @@ ExprCP ExprSimplifier::tryFoldConjunct(ExprCP expr) {
   }
   // A literal argument is never the one that determined the call's
   // cardinality, so dropping it leaves `value()` valid.
-  return ExprFactory(builder_).rebuildCall(call, std::move(remaining));
+  return exprFactory_.rebuildCall(call, std::move(remaining));
 }
 
 bool ExprSimplifier::simplifyFilter(
@@ -798,14 +794,14 @@ ExprCP ExprSimplifier::tryExpandRowEquality(ExprCP expr) {
   const TypeCP type = rhs->value().type;
   VELOX_CHECK_EQ(fields.size(), values.size());
 
-  ExprFactory factory(builder_);
   ExprVector equalities;
   equalities.reserve(fields.size());
   for (size_t i = 0; i < fields.size(); ++i) {
-    equalities.push_back(factory.makeEq(
-        fields[i], factory.makeLiteral(values[i], type->childAt(i).get())));
+    equalities.push_back(exprFactory_.makeEq(
+        fields[i],
+        exprFactory_.makeLiteral(values[i], type->childAt(i).get())));
   }
-  return factory.andAll(equalities);
+  return exprFactory_.andAll(equalities);
 }
 
 ExprCP ExprSimplifier::tryFoldConstant(ExprCP expr) {
@@ -826,7 +822,7 @@ ExprCP ExprSimplifier::tryFoldConstant(ExprCP expr) {
     if (!ownFunctions.contains(FunctionSet::kNonDefaultNullBehavior)) {
       for (ExprCP arg : call->args()) {
         if (arg->isLiteral() && literalValue(arg).isNull()) {
-          return ExprFactory(builder_).makeNull(call->value().type);
+          return exprFactory_.makeNull(call->value().type);
         }
       }
     }
