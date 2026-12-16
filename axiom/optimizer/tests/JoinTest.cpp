@@ -5242,7 +5242,8 @@ TEST_P(JoinTest, constantInput) {
             .build());
   }
 
-  // Each key is restricted on its own.
+  // Each key is restricted on its own. A key restricted to one value becomes a
+  // filter, and the join matches on the other key.
   {
     auto plan = toSingleNodePlan(
         "SELECT t.a FROM t JOIN (VALUES (1, 5), (3, 5)) AS v(k, m) "
@@ -5251,6 +5252,7 @@ TEST_P(JoinTest, constantInput) {
         plan,
         matchScan("t")
             .filter("a in (1, 3) AND b = 5")
+            .project({"a"})
             .hashJoinInner(matchValues())
             .build());
   }

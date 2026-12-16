@@ -17,9 +17,11 @@
 #include "axiom/optimizer/JoinPredicatePlacement.h"
 
 #include "axiom/optimizer/AppendAll.h"
+#include "axiom/optimizer/ExprSimplifier.h"
 #include "axiom/optimizer/FunctionRegistry.h"
 #include "axiom/optimizer/ImpliedFilters.h"
 #include "axiom/optimizer/JoinCondition.h"
+#include "axiom/optimizer/PlanSubstitutions.h"
 
 namespace facebook::axiom::optimizer {
 namespace {
@@ -71,6 +73,78 @@ filterTarget(velox::core::JoinType joinType, bool leftOnly, bool rightOnly) {
   VELOX_UNREACHABLE();
 }
 
+// Returns where a join-condition predicate that reads only the left input goes.
+ExprVector& leftOnlyTarget(
+    velox::core::JoinType joinType,
+    JoinPredicatePlacement::Routed& routed) {
+  return filterTarget(joinType, /*leftOnly=*/true, /*rightOnly=*/false) ==
+          FilterTarget::kLeft
+      ? routed.leftInputPredicates
+      : routed.joinPredicates;
+}
+
+// Returns where a join-condition predicate that reads only the right input
+// goes.
+ExprVector& rightOnlyTarget(
+    velox::core::JoinType joinType,
+    JoinPredicatePlacement::Routed& routed) {
+  return filterTarget(joinType, /*leftOnly=*/false, /*rightOnly=*/true) ==
+          FilterTarget::kRight
+      ? routed.rightInputPredicates
+      : routed.joinPredicates;
+}
+
+// Replaces a key pair with a predicate when one key is constant. For example,
+// in `ON t.a = u.b + 1` with filter `u.b = 1` on the right input, the right key
+// is 2, so the pair becomes `t.a = 2`, placed like a join-condition predicate
+// that reads the left input. A pair with both keys constant keeps their values
+// as its keys, for the join to compare.
+void placeConstantKeys(
+    velox::core::JoinType joinType,
+    JoinPredicatePlacement::Routed& routed,
+    ExprFactory& factory,
+    ExprSimplifier& simplifier) {
+  const auto leftConstants =
+      PlanSubstitutions::fromLiteralEqualities(routed.leftInputPredicates);
+  const auto rightConstants =
+      PlanSubstitutions::fromLiteralEqualities(routed.rightInputPredicates);
+  if (leftConstants.empty() && rightConstants.empty()) {
+    return;
+  }
+  const auto fold = [&](ExprCP key,
+                        const PlanSubstitutions& constants) -> ExprCP {
+    if (constants.empty()) {
+      return nullptr;
+    }
+    ExprCP value = simplifier.simplify(constants.apply(key, factory));
+    return value->is(PlanType::kLiteralExpr) ? value : nullptr;
+  };
+
+  ExprVector& leftTarget = leftOnlyTarget(joinType, routed);
+  ExprVector& rightTarget = rightOnlyTarget(joinType, routed);
+  ExprVector leftKeys;
+  ExprVector rightKeys;
+  for (size_t i = 0; i < routed.leftKeys.size(); ++i) {
+    ExprCP leftKey = routed.leftKeys[i];
+    ExprCP rightKey = routed.rightKeys[i];
+    ExprCP leftValue = fold(leftKey, leftConstants);
+    ExprCP rightValue = fold(rightKey, rightConstants);
+    if (leftValue != nullptr && rightValue != nullptr) {
+      leftKeys.push_back(leftValue);
+      rightKeys.push_back(rightValue);
+    } else if (rightValue != nullptr) {
+      leftTarget.push_back(factory.makeEq(leftKey, rightValue));
+    } else if (leftValue != nullptr) {
+      rightTarget.push_back(factory.makeEq(rightKey, leftValue));
+    } else {
+      leftKeys.push_back(leftKey);
+      rightKeys.push_back(rightKey);
+    }
+  }
+  routed.leftKeys = std::move(leftKeys);
+  routed.rightKeys = std::move(rightKeys);
+}
+
 // Places the equalities the keys imply and drops the key pairs they make
 // redundant.
 void placeKeyEqualities(
@@ -80,18 +154,8 @@ void placeKeyEqualities(
   ExprFactory factory(builder);
   const auto equalities = ImpliedFilters::deriveForJoinKeys(
       routed.leftKeys, routed.rightKeys, factory);
-  appendAll(
-      filterTarget(joinType, /*leftOnly=*/true, /*rightOnly=*/false) ==
-              FilterTarget::kLeft
-          ? routed.leftInputPredicates
-          : routed.joinPredicates,
-      equalities.left);
-  appendAll(
-      filterTarget(joinType, /*leftOnly=*/false, /*rightOnly=*/true) ==
-              FilterTarget::kRight
-          ? routed.rightInputPredicates
-          : routed.joinPredicates,
-      equalities.right);
+  appendAll(leftOnlyTarget(joinType, routed), equalities.left);
+  appendAll(rightOnlyTarget(joinType, routed), equalities.right);
 
   ExprVector leftKeys;
   ExprVector rightKeys;
@@ -215,7 +279,9 @@ JoinPredicatePlacement::Routed JoinPredicatePlacement::route(
     const ExprVector& pending,
     ExprVector leftInputPredicates,
     ExprVector rightInputPredicates,
-    Builder& builder) {
+    bool keepKeys,
+    Builder& builder,
+    ExprSimplifier& simplifier) {
   Routed result{
       .leftInputPredicates = std::move(leftInputPredicates),
       .rightInputPredicates = std::move(rightInputPredicates),
@@ -302,6 +368,10 @@ JoinPredicatePlacement::Routed JoinPredicatePlacement::route(
   // A counting join counts its matches per key.
   if (!Join::nullKeysMatch(nullAware, result.nullAsValue) &&
       !velox::core::isCountingJoin(joinType)) {
+    if (!keepKeys) {
+      ExprFactory factory(builder);
+      placeConstantKeys(joinType, result, factory, simplifier);
+    }
     placeKeyEqualities(joinType, result, builder);
   }
   return result;

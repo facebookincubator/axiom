@@ -113,3 +113,34 @@ t(a, b) AS (VALUES ('x', DATE '2026-01-01'), ('y', DATE '2026-01-02'))
 SELECT *
 FROM t
 WHERE (a = 'x' AND a = 'y') OR (b = DATE '2026-01-01' AND b = DATE '2026-01-02')
+----
+-- A filter above the join that fixes one side's key expression to a constant
+-- returns the rows of the other side whose key equals that constant.
+WITH
+t(a) AS (VALUES (1), (2), (3)),
+u(b) AS (VALUES (1), (2))
+SELECT a, v.b
+FROM t
+JOIN (SELECT b, b + 1 AS k FROM u) v ON a = v.k
+WHERE v.b = 1
+----
+-- Filters on both inputs fix the join keys to unequal values, so the join
+-- returns no rows.
+-- count 0
+WITH
+t(a) AS (VALUES (1), (2), (3)),
+u(b) AS (VALUES (1), (2))
+SELECT a, v.b
+FROM t
+JOIN (SELECT b, b + 1 AS k FROM u) v ON a = v.k
+WHERE v.b = 1 AND a = 3
+----
+-- A join that matches NULL keys to each other, with a filter above it that
+-- makes one side's key NULL, returns the other side's NULL-key rows.
+WITH
+t(a) AS (VALUES (1), (NULL)),
+u(b) AS (VALUES (1), (2))
+SELECT a, v.b
+FROM t
+JOIN (SELECT b, nullif(b, 1) AS k FROM u) v ON a IS NOT DISTINCT FROM v.k
+WHERE v.b = 1

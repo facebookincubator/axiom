@@ -47,6 +47,18 @@ void dropDuplicateOrderKeys(
 
 } // namespace
 
+// static
+PlanSubstitutions PlanSubstitutions::fromLiteralEqualities(
+    const ExprVector& conjuncts) {
+  PlanSubstitutions substitutions;
+  for (ExprCP conjunct : conjuncts) {
+    if (const auto equality = ExprFactory::literalEquality(conjunct)) {
+      substitutions.set(equality->first, equality->second);
+    }
+  }
+  return substitutions;
+}
+
 void PlanSubstitutions::add(ExprCP source, ExprCP replacement) {
   const auto [it, inserted] = substitutions_.emplace(source, replacement);
   VELOX_CHECK(

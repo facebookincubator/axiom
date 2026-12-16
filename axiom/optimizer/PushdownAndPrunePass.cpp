@@ -1060,12 +1060,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       }
     }
 
-    PlanSubstitutions constants;
-    for (ExprCP predicate : pushable) {
-      if (const auto equality = exprs_.literalEquality(predicate)) {
-        constants.set(equality->first, equality->second);
-      }
-    }
+    const auto constants = PlanSubstitutions::fromLiteralEqualities(pushable);
     for (ExprCP& expression : survivingExprs) {
       expression = simplifier_.simplify(constants.apply(expression, exprs_));
     }
@@ -1855,8 +1850,24 @@ class Pushdown : public NodeRewriter<PushdownContext> {
         context.pending,
         std::move(leftPending),
         std::move(rightPending),
-        builder());
+        // An index lookup needs the keys.
+        /*keepKeys=*/lookupOnlyScan(node->left()) != nullptr ||
+            lookupOnlyScan(node->right()) != nullptr,
+        builder(),
+        simplifier_);
     context.pending.clear();
+    // Keep only the filters an input does not already guarantee.
+    const CollectedJoinFilters& guaranteed = joinFilters(node);
+    const auto notGuaranteed = [](const ExprVector& filters,
+                                  const ExprVector& inputGuarantees) {
+      ExprVector result;
+      appendNotGuaranteed(filters, inputGuarantees, result);
+      return result;
+    };
+    routed.leftInputPredicates =
+        notGuaranteed(routed.leftInputPredicates, guaranteed.leftInput);
+    routed.rightInputPredicates =
+        notGuaranteed(routed.rightInputPredicates, guaranteed.rightInput);
     const bool nullAsValue = routed.nullAsValue;
     auto pruned = pruneJoin(node, context, prepared, routed);
     if (NodeCP lookup = tryRewriteIndexLookupJoin(

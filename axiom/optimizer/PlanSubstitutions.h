@@ -66,6 +66,10 @@ class PlanSubstitutions {
  public:
   PlanSubstitutions() = default;
 
+  /// Returns `expression -> literal` for each `expression = literal` among
+  /// `conjuncts`.
+  static PlanSubstitutions fromLiteralEqualities(const ExprVector& conjuncts);
+
   /// Returns true when there are no expressions to rewrite. Callers use this
   /// to avoid rebuilding expressions and repairing plan boundaries.
   bool empty() const {

@@ -282,6 +282,29 @@ TEST_P(FilterPushdownTest, throughJoin) {
     // filter across the join equality.
     AXIOM_ASSERT_PLAN_V1(plan, matcher);
   }
+
+  // A filter above the join that fixes one side's key expression to a constant
+  // moves to the other side as a filter on its key, and the join keeps no key.
+  {
+    auto logicalPlan = parseSelect(
+        "SELECT count(*) "
+        "FROM nation "
+        "JOIN (SELECT r_regionkey, r_regionkey + 1 AS k FROM region) r "
+        "  ON n_regionkey = r.k "
+        "WHERE r.r_regionkey = 1");
+
+    auto plan = toSingleNodePlan(logicalPlan);
+
+    auto matcher =
+        matchHiveScan("nation", test::eq("n_regionkey", (int64_t)2))
+            .nestedLoopJoin(
+                matchHiveScan("region", test::eq("r_regionkey", (int64_t)1)),
+                velox::core::JoinType::kInner)
+            .aggregation()
+            .build();
+
+    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  }
 }
 
 // Duplicate literals in an IN list should be deduplicated.

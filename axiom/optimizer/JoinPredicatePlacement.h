@@ -20,6 +20,8 @@
 
 namespace facebook::axiom::optimizer {
 
+class ExprSimplifier;
+
 /// Places predicates at the join boundary where their evaluation is valid.
 ///
 /// For an inner join, a filter that reads one side moves to that input, while a
@@ -38,6 +40,9 @@ namespace facebook::axiom::optimizer {
 ///     left                         ->     left
 ///     right                               Filter(right.a > 0)
 ///                                           right
+///
+/// Join keys are part of the join condition, so placement also decides which
+/// key pairs the join keeps.
 class JoinPredicatePlacement {
  public:
   /// Predicates and keys grouped by their evaluation boundary.
@@ -68,11 +73,21 @@ class JoinPredicatePlacement {
     bool emitsOnlyMatchedRows{false};
   };
 
-  /// Routes predicates and extracts equi-keys from inner-join predicates. Two
-  /// keys of one input paired with the same key of the other imply an equality,
-  /// which goes where a join-condition predicate on that input would, and the
-  /// key pair it makes redundant is dropped. 'nullAware' is the join's, which
-  /// can differ from 'join's when a mark is fused into it.
+  /// Routes predicates and the join's key pairs:
+  /// - Extracts equi-keys from inner-join predicates.
+  /// - Two keys of one input paired with the same key of the other imply an
+  ///   equality between those two keys. The equality goes where a
+  ///   join-condition predicate on that input would, and the key pair it makes
+  ///   redundant is dropped.
+  /// - A key that the predicates routed to its input fix to a constant turns
+  ///   its pair into `otherKey = constant`, placed like a join-condition
+  ///   predicate that reads the other input. `ON t.a = u.b` with `u.b = 1` on
+  ///   the right input becomes `t.a = 1`. A pair with both keys constant keeps
+  ///   their values as its keys. Skipped when `keepKeys` is set, and for joins
+  ///   where NULL keys match and counting joins.
+  ///
+  /// `nullAware` is the join's, which can differ from `join`'s when a mark is
+  /// fused into it.
   static Routed route(
       const Join* join,
       velox::core::JoinType joinType,
@@ -82,7 +97,9 @@ class JoinPredicatePlacement {
       const ExprVector& pending,
       ExprVector leftInputPredicates,
       ExprVector rightInputPredicates,
-      Builder& builder);
+      bool keepKeys,
+      Builder& builder,
+      ExprSimplifier& simplifier);
 
   /// Returns directions in which an input fact may restrict the other input.
   static FilterPropagation filterPropagation(
