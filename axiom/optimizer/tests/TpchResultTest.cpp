@@ -78,12 +78,15 @@ class TpchResultTest : public test::HiveQueriesTestBase {
   }
 
   // Adds a record for each scan under 'node', a reference plan node from
-  // TpchQueryBuilder.
+  // TpchQueryBuilder. Its scans carry only Velox handles, with no read handle
+  // to find, so each record wraps its scan's Velox handle.
   static void populateFragmentScans(
       const core::PlanNode& node,
       FragmentScans& scans) {
     if (const auto* scan = node.as<core::TableScanNode>()) {
-      scans.scans[scan->id()].tableHandle = scan->tableHandle();
+      scans.scans[scan->id()].readHandle =
+          std::make_shared<facebook::axiom::connector::ConnectorReadHandle>(
+              scan->tableHandle());
       return;
     }
     for (const auto& source : node.sources()) {

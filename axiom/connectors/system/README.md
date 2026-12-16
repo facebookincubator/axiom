@@ -287,7 +287,7 @@ The system connector has two layers:
 
 - **Axiom metadata layer** (`SystemConnectorMetadata`): implements the
   Axiom `ConnectorMetadata` interface. Provides table discovery, column
-  handles, table handles, and split management.
+  handles, read handles, and split management.
 
 Each system table has a corresponding data source class that knows how
 to populate its columns. The data source reads from a **provider
@@ -326,7 +326,7 @@ catalog rather than a provider:
 Query time:
   SQL "SELECT ... FROM hive.information_schema.columns WHERE ..."
     → parser resolves it to system."$info_schema@hive".columns
-    → optimizer offers the filters to createTableHandle(), which takes the
+    → optimizer offers the filters to createReadHandle(), which takes the
       ones naming schemas and tables and rejects the rest, failing the
       query if what it took does not name the tables to describe
     → runner calls SystemConnector::createDataSource()

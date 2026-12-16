@@ -652,13 +652,13 @@ void checkScans(const velox::core::Stage& stage, const FragmentScans& scans) {
             scanNode.id());
         const auto& scan = it->second;
         VELOX_CHECK_NOT_NULL(
-            scan.tableHandle,
-            "Scan record must have a table handle in fragment {}: {}",
+            scan.readHandle,
+            "Scan record must have a read handle in fragment {}: {}",
             stage.id,
             scanNode.id());
         VELOX_CHECK(
-            scan.tableHandle == scanNode.tableHandle(),
-            "Scan record's table handle must be the scan's table handle in fragment {}: {}",
+            scan.readHandle->veloxHandle() == scanNode.tableHandle(),
+            "Scan record's read handle must wrap the scan's Velox handle in fragment {}: {}",
             stage.id,
             scanNode.id());
         if (scan.groupedPartitionType == nullptr) {

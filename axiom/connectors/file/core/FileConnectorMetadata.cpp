@@ -86,7 +86,7 @@ bool FileConnectorMetadata::schemaExists(
 folly::coro::Task<std::vector<PartitionHandlePtr>>
 FileConnectorMetadata::SplitManager::co_listPartitions(
     const ConnectorSessionPtr& /*session*/,
-    const velox::connector::ConnectorTableHandlePtr& /*tableHandle*/,
+    const ConnectorReadHandlePtr& /*readHandle*/,
     velox::core::ExpressionEvaluator& /*evaluator*/) {
   co_return std::vector<PartitionHandlePtr>{
       std::make_shared<PartitionHandle>()};
@@ -95,18 +95,19 @@ FileConnectorMetadata::SplitManager::co_listPartitions(
 std::shared_ptr<SplitSource>
 FileConnectorMetadata::SplitManager::getSplitSource(
     const ConnectorSessionPtr& /*session*/,
-    const velox::connector::ConnectorTableHandlePtr& tableHandle,
+    const ConnectorReadHandlePtr& readHandle,
     const std::vector<PartitionHandlePtr>& /*partitions*/,
     const std::shared_ptr<PartitionType>& /*partitionType*/,
     std::optional<double> samplePercentage) {
   VELOX_USER_CHECK(
       !samplePercentage.has_value(),
       "SYSTEM sampling is not supported by this connector");
-  const auto* fileHandle = tableHandle->asChecked<FileTableHandle>();
+  const auto& veloxHandle = readHandle->veloxHandle();
+  const auto* fileHandle = veloxHandle->asChecked<FileTableHandle>();
   // The file list was resolved once during planning (see findTable); reuse it
   // rather than listing the directory again here.
   return std::make_shared<FileSplitSource>(
-      tableHandle->connectorId(), fileHandle->filePaths());
+      veloxHandle->connectorId(), fileHandle->filePaths());
 }
 
 } // namespace facebook::axiom::connector::file

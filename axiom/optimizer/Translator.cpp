@@ -4706,7 +4706,7 @@ Translator::tryEvaluateOverDiscreteValues(const Aggregation::Key& aggregate) {
       session_.context()->sessionFor(discreteLayout.layout->connectorId());
   const auto listingStart = std::chrono::steady_clock::now();
   auto discretePredicates = discreteLayout.layout->discretePredicates(
-      connectorSession, discreteLayout.connectorColumns, handle.tableHandle);
+      connectorSession, discreteLayout.connectorColumns, handle.readHandle);
   session_.statsWriter().addTiming(
       OptimizerMetrics::kDiscretePredicatesWallNanos,
       std::chrono::steady_clock::now() - listingStart);

@@ -80,12 +80,12 @@ class FileConnectorMetadata : public ConnectorMetadata {
    public:
     folly::coro::Task<std::vector<PartitionHandlePtr>> co_listPartitions(
         const ConnectorSessionPtr& session,
-        const velox::connector::ConnectorTableHandlePtr& tableHandle,
+        const ConnectorReadHandlePtr& readHandle,
         velox::core::ExpressionEvaluator& evaluator) override;
 
     std::shared_ptr<SplitSource> getSplitSource(
         const ConnectorSessionPtr& session,
-        const velox::connector::ConnectorTableHandlePtr& tableHandle,
+        const ConnectorReadHandlePtr& readHandle,
         const std::vector<PartitionHandlePtr>& partitions,
         const std::shared_ptr<PartitionType>& partitionType,
         std::optional<double> samplePercentage) override;

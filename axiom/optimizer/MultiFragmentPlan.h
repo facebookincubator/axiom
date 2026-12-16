@@ -149,14 +149,16 @@ class FinishWrite {
   std::optional<Operation> operation_;
 };
 
-/// Describes one scan of a stage of a MultiFragmentPlan: the table handle a
+/// Describes one scan of a stage of a MultiFragmentPlan: the read handle a
 /// runner makes the scan's split source from, the partitioning its splits are
 /// routed by, and its sampling.
 struct FragmentScan {
-  /// The Velox table handle for the scan. A runner makes the scan's
-  /// split source from it; it never has to find the scan's node in the
-  /// plan. Always set: every record describes a table scan.
-  velox::connector::ConnectorTableHandlePtr tableHandle;
+  /// The read handle for the scan. The runner supplies the handle to the
+  /// connector's split manager; the Velox scan node itself carries only the
+  /// Velox handle the read handle wraps. Handles stay in process: they are
+  /// never serialized with the plan. Always set: every record describes a
+  /// table scan.
+  connector::ConnectorReadHandlePtr readHandle;
 
   /// The partitioning a grouped scan is read by, already coarsened to
   /// the worker count, passed to ConnectorSplitManager::getSplitSource;
@@ -181,7 +183,7 @@ struct FragmentScan {
 ///       [&](const velox::core::PlanNodeId& scanId, const FragmentScan& scan) {
 ///         auto source = splitManager->getSplitSource(
 ///             session,
-///             scan.tableHandle,
+///             scan.readHandle,
 ///             partitions,
 ///             scan.groupedPartitionType,
 ///             scan.samplePercentage);
@@ -192,8 +194,8 @@ struct FragmentScan {
 /// an index lookup join and the scans of a fixed point's initial plans. A fixed
 /// point's body reads only the loop's state, so the TableScanNodes in it are
 /// not scans of the stage. The MultiFragmentPlan constructor checks that:
-///   - Every scan of the stage has a record whose tableHandle is the scan
-///     node's handle, and every record names a scan of the stage.
+///   - Every scan of the stage has a record whose readHandle wraps the scan
+///     node's Velox handle, and every record names a scan of the stage.
 ///   - The grouped scans share numPartitions(), which is the stage's
 ///     numRemotePartitions.
 struct FragmentScans {

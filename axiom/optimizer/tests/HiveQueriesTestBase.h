@@ -64,7 +64,7 @@ class HiveQueriesTestBase : public QueryTestBase {
   velox::RowTypePtr getSchema(std::string_view tableName);
 
   /// Adds to 'builder' a scan of the columns of 'outputType' of Hive table
-  /// 'tableName', built from the table's Axiom handle. Returns 'builder'.
+  /// 'tableName', built from the table's read handle. Returns 'builder'.
   static runner::test::DistributedPlanBuilder& hiveScan(
       runner::test::DistributedPlanBuilder& builder,
       std::string_view tableName,

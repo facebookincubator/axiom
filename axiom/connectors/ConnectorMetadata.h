@@ -21,6 +21,7 @@
 #include "axiom/common/SchemaProcedureName.h"
 #include "axiom/common/SchemaTableName.h"
 #include "axiom/common/SchemaTypeName.h"
+#include "axiom/connectors/ConnectorReadHandle.h"
 #include "axiom/connectors/ConnectorSession.h"
 #include "axiom/connectors/ConnectorSplitManager.h"
 #include "axiom/connectors/TableDefinition.h"
@@ -59,10 +60,11 @@ class Node;
 /// projection etc. A TableLayout has partitioning and ordering properties and a
 /// set of Columns. A Column has ColumnStatistics. A TableLayout combined with
 /// Column and Subfield selection and optional filters and lookup keys produces
-/// a ConnectorTableHandle. A ConnectorTableHandle can be used to build a table
-/// scan or index lookup PlanNode and for split enumeration. Derived classes of
-/// the above connect to different metadata stores and provide different
-/// metadata, e.g. order, partitioning, bucketing etc.
+/// a ConnectorReadHandle. The Velox handle it wraps goes into the table scan
+/// or index lookup PlanNode, and split enumeration takes the
+/// ConnectorReadHandle itself. Derived classes of the above connect to
+/// different metadata stores and provide different metadata, e.g. order,
+/// partitioning, bucketing etc.
 namespace facebook::axiom::connector {
 
 class TableLayout;
@@ -417,10 +419,10 @@ using SubfieldMapping = folly::F14FastMap<
     SubfieldPtrComparer>;
 
 /// A set of lookup keys. Lookup keys can be specified for supporting
-/// connector types when creating a ConnectorTableHandle. The corresponding
+/// connector types when creating a ConnectorReadHandle. The corresponding
 /// DataSource will then be used with a lookup API. The keys should match a
 /// prefix of lookupKeys() of the TableLayout when making a
-/// ConnectorTableHandle. The leading keys are compared with equality. A
+/// ConnectorReadHandle. The leading keys are compared with equality. A
 /// trailing key part may be compared with range constraints. The flags have the
 /// same meaning as in common::BigintRange and related.
 struct LookupKeys {
@@ -480,7 +482,7 @@ struct SampleResult {
   /// Number of rows sampled. Zero for empty tables.
   int64_t numSampled;
 
-  /// Number of sampled rows matching the filters in 'handle'. At most
+  /// Number of sampled rows matching the filters in 'readHandle'. At most
   /// numSampled.
   int64_t numMatched;
 };
@@ -492,7 +494,7 @@ struct FilteredTableStats {
   bool isKnownEmpty{false};
 
   /// Estimated row count after applying the filters the connector accepted into
-  /// the table handle.
+  /// the read handle.
   uint64_t numRows{0};
 
   /// Estimated rows the scan reads in order to produce 'numRows'. A connector
@@ -571,7 +573,7 @@ struct MetadataCountGroup {
 /// Represents a physical manifestation of a table. A table that has multiple
 /// sort orders, partitionings, indices, column groups, etc. has a separate
 /// layout for each. The layout
-/// represents data at rest. The ConnectorTableHandle represents the query's
+/// represents data at rest. The ConnectorReadHandle represents the query's
 /// constraints on the layout a scan or lookup is accessing.
 class TableLayout {
  public:
@@ -651,24 +653,23 @@ class TableLayout {
   /// corresponds to at least one row. If 'columns' doesn't contain all
   /// 'discretePredicateColumns', the results may contain duplicate values.
   ///
-  /// The listing is restricted to the filters pushed into 'tableHandle', which
+  /// The listing is restricted to the filters pushed into 'readHandle', which
   /// must constrain only 'discretePredicateColumns' -- the listing produces
   /// only those columns, so a filter on any other column is meaningless here
   /// and is rejected. Filters the connector could not push (e.g. those
-  /// createTableHandle reports as rejected) are the caller's responsibility to
+  /// createReadHandle reports as rejected) are the caller's responsibility to
   /// apply over the returned values.
   ///
   /// @param session Connector session for the current query.
   /// @param columns A subset of 'discretePredicateColumns'. Must not be empty.
   /// Must not contain duplicates.
-  /// @param tableHandle Handle for the table, carrying the pushed filters that
-  /// restrict the listing (built via createTableHandle). Its filters must
+  /// @param readHandle Read handle carrying the pushed filters that
+  /// restrict the listing (built via createReadHandle). Its filters must
   /// reference only 'discretePredicateColumns'.
   virtual std::unique_ptr<DiscretePredicates> discretePredicates(
       [[maybe_unused]] const ConnectorSessionPtr& session,
       [[maybe_unused]] const std::vector<const Column*>& columns,
-      [[maybe_unused]] velox::connector::ConnectorTableHandlePtr tableHandle)
-      const {
+      [[maybe_unused]] ConnectorReadHandlePtr readHandle) const {
     return nullptr;
   }
 
@@ -719,27 +720,26 @@ class TableLayout {
     return velox::checkedPointerCast<const T>(this);
   }
 
-  /// Samples a fraction of rows and applies filters from 'handle'. Returns the
-  /// number of rows sampled and the number matching the filters.
+  /// Samples a fraction of rows and applies filters from 'readHandle'. Returns
+  /// the number of rows sampled and the number matching the filters.
   virtual SampleResult sample(
-      [[maybe_unused]] const velox::connector::ConnectorTableHandlePtr& handle)
-      const {
+      [[maybe_unused]] const ConnectorReadHandlePtr& readHandle) const {
     VELOX_UNSUPPORTED("Sampling is not supported for this layout");
   }
 
   /// Returns estimated statistics for a table scan whose accepted filters are
-  /// carried in 'tableHandle'. Connectors that have access to partition-level
+  /// carried in 'readHandle'. Connectors that have access to partition-level
   /// metadata (e.g., Hive Metastore) can resolve matching partitions and
   /// aggregate their stats without reading data.
   ///
   /// The connector estimates the effect of exactly the filters it accepted into
-  /// the handle (createTableHandle is the single accept/reject point); the
-  /// optimizer applies its own selectivity for the filters createTableHandle
+  /// the handle (createReadHandle is the single accept/reject point); the
+  /// optimizer applies its own selectivity for the filters createReadHandle
   /// rejected. There is therefore no separate filter argument and no notion of
   /// rejected filters in the result.
   ///
   /// @param session Connector session for the current query.
-  /// @param tableHandle Table handle for the table; the connector reads its
+  /// @param readHandle Read handle for the table; the connector reads its
   /// accepted filters from it in whatever representation it stored them.
   /// @param evaluator Query-configured evaluator for accepted expressions that
   /// the connector evaluates while collecting metadata.
@@ -759,7 +759,7 @@ class TableLayout {
   /// from Table::numRows(), and of a scan with them not at all.
   virtual folly::coro::Task<std::optional<FilteredTableStats>> co_estimateStats(
       [[maybe_unused]] ConnectorSessionPtr session,
-      [[maybe_unused]] velox::connector::ConnectorTableHandlePtr tableHandle,
+      [[maybe_unused]] ConnectorReadHandlePtr readHandle,
       [[maybe_unused]] velox::core::ExpressionEvaluator& evaluator,
       [[maybe_unused]] std::vector<std::string> columns,
       [[maybe_unused]] const FilterSelectivityEstimator& estimator) const {
@@ -772,7 +772,7 @@ class TableLayout {
   /// SpecialAggregateKind).
   ///
   /// The connector is responsible for producing a reasonable estimate that
-  /// accounts for every filter pushed into 'tableHandle' and groups by the
+  /// accounts for every filter pushed into 'readHandle' and groups by the
   /// requested columns. Accounting is all-or-nothing: a connector that cannot
   /// account for all pushed filters, or group by the requested columns, from
   /// metadata declines by returning std::nullopt. The counts themselves may be
@@ -781,10 +781,10 @@ class TableLayout {
   /// approximate.
   ///
   /// @param session Connector session for the current query.
-  /// @param tableHandle Table handle carrying the filters pushed via
-  /// createTableHandle.
+  /// @param readHandle Read handle carrying the filters pushed via
+  /// createReadHandle.
   /// @param evaluator Engine-owned evaluator configured for the current query.
-  /// The connector may compile and evaluate table-handle predicates during
+  /// The connector may compile and evaluate read-handle predicates during
   /// this call and must not retain the evaluator.
   /// @param groupingColumns Names of columns to group the counts by, in
   /// output-key order. Empty requests a single global count. The connector
@@ -799,7 +799,7 @@ class TableLayout {
   virtual folly::coro::Task<std::optional<std::vector<MetadataCountGroup>>>
   co_metadataCounts(
       [[maybe_unused]] ConnectorSessionPtr session,
-      [[maybe_unused]] velox::connector::ConnectorTableHandlePtr tableHandle,
+      [[maybe_unused]] ConnectorReadHandlePtr readHandle,
       [[maybe_unused]] velox::core::ExpressionEvaluator& evaluator,
       [[maybe_unused]] std::vector<std::string> groupingColumns,
       [[maybe_unused]] std::vector<std::string> columns) const {
@@ -807,19 +807,19 @@ class TableLayout {
   }
 
   /// Checks that 'index', a vector index of this layout's table, covers every
-  /// partition of the table that the filters pushed into 'tableHandle' select,
+  /// partition of the table that the filters pushed into 'readHandle' select,
   /// and throws a user error naming a partition it does not cover. A partition
   /// is covered when the index's local-index table has it; a table without
   /// partition columns is covered when the local-index table has rows. The
   /// engine calls it when it plans a search through 'index'. A connector that
   /// supports vector indexes implements it.
   ///
-  /// @param tableHandle Table handle of this layout, carrying the search's
-  /// partition filters (see createTableHandle).
+  /// @param readHandle Read handle of this layout, carrying the search's
+  /// partition filters (see createReadHandle).
   /// @param evaluator As for co_metadataCounts.
   virtual folly::coro::Task<void> co_checkVectorIndexCoverage(
       [[maybe_unused]] ConnectorSessionPtr session,
-      [[maybe_unused]] velox::connector::ConnectorTableHandlePtr tableHandle,
+      [[maybe_unused]] ConnectorReadHandlePtr readHandle,
       [[maybe_unused]] velox::core::ExpressionEvaluator& evaluator,
       [[maybe_unused]] VectorIndexPtr index) const {
     VELOX_FAIL(
@@ -848,18 +848,20 @@ class TableLayout {
       std::optional<velox::TypePtr> castToType = std::nullopt,
       SubfieldMapping subfieldMapping = {}) const = 0;
 
-  /// Returns a ConnectorTableHandle for use in createDataSource. 'filters' are
-  /// pushed down into the DataSource. 'filters' are expressions involving
-  /// literals and columns of 'layout'. The indices (into 'filters') of the
-  /// filters not supported by the target system are returned in
-  /// 'rejectedFilterIndices'; the caller must apply filters[i] for each
-  /// returned index i to the data returned by the DataSource. A rejected filter
-  /// is thus always one of the input 'filters' verbatim, which lets the caller
-  /// map it back to its own representation by position. If 'lookupKeys' is
-  /// present, these must match the lookupKeys() in 'layout'. If 'dataColumns'
-  /// is given, it must have all the existing columns and may additionally
-  /// specify casting from maps to structs by giving a struct in the place of a
-  /// map.
+  /// Returns a ConnectorReadHandle for a scan or lookup of this layout. Its
+  /// Velox handle, veloxHandle(), goes into the scan's plan node and
+  /// reaches createDataSource; the handle itself stays with the caller for
+  /// metadata and split calls. 'filters' are pushed down into the DataSource.
+  /// 'filters' are expressions involving literals and columns of 'layout'. The
+  /// indices (into 'filters') of the filters not supported by the target system
+  /// are returned in 'rejectedFilterIndices'; the caller must apply filters[i]
+  /// for each returned index i to the data returned by the DataSource. A
+  /// rejected filter is thus always one of the input 'filters' verbatim, which
+  /// lets the caller map it back to its own representation by position. If
+  /// 'lookupKeys' is present, these must match the lookupKeys() in 'layout'. If
+  /// 'dataColumns' is given, it must have all the existing columns and may
+  /// additionally specify casting from maps to structs by giving a struct in
+  /// the place of a map.
   ///
   /// 'tableReferenceId' identifies the table reference this handle is built
   /// for: one occurrence of a table in the planned query. A self-join reads
@@ -889,7 +891,7 @@ class TableLayout {
   ///
   /// TODO: Unify the two IN encodings into the varargs form and remove the
   /// ARRAY encoding.
-  virtual velox::connector::ConnectorTableHandlePtr createTableHandle(
+  virtual ConnectorReadHandlePtr createReadHandle(
       const ConnectorSessionPtr& session,
       int32_t tableReferenceId,
       std::vector<velox::connector::ColumnHandlePtr> columnHandles,
@@ -1643,7 +1645,7 @@ class ConnectorMetadata {
     VELOX_UNSUPPORTED();
   }
 
-  /// Describes how to delete rows selected by 'scanHandle'. 'exact' is true
+  /// Describes how to delete rows selected by 'readHandle'. 'exact' is true
   /// when the DELETE reads that scan directly, with no operator above it. This
   /// method must be side-effect-free: no handle exists yet to abort, so any
   /// connector state it allocated would leak. It fails when the connector
@@ -1651,8 +1653,7 @@ class ConnectorMetadata {
   /// when 'exact' is true.
   virtual DeleteLayout deleteLayout(
       [[maybe_unused]] const ConnectorSessionPtr& session,
-      [[maybe_unused]] const velox::connector::ConnectorTableHandlePtr&
-          scanHandle,
+      [[maybe_unused]] const ConnectorReadHandlePtr& readHandle,
       [[maybe_unused]] bool exact) {
     VELOX_UNSUPPORTED();
   }
@@ -1665,8 +1666,7 @@ class ConnectorMetadata {
   /// When 'explain' is true, the side-effect restrictions of beginWrite apply.
   virtual ConnectorDeleteHandlePtr beginDelete(
       [[maybe_unused]] const ConnectorSessionPtr& session,
-      [[maybe_unused]] const velox::connector::ConnectorTableHandlePtr&
-          scanHandle,
+      [[maybe_unused]] const ConnectorReadHandlePtr& readHandle,
       [[maybe_unused]] const DeleteLayout& layout,
       [[maybe_unused]] bool explain) {
     VELOX_UNSUPPORTED();

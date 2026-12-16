@@ -47,7 +47,8 @@ class SplitSourceFactory {
   /// for each individual worker running the scan. When the record's
   /// groupedPartitionType is non-null, emitted Splits are tagged with a
   /// remotePartition. When its samplePercentage is set (TABLESAMPLE SYSTEM),
-  /// the source emits each split with that probability.
+  /// the source emits each split with that probability. The source is made
+  /// from the record's readHandle.
   virtual std::shared_ptr<connector::SplitSource> splitSourceForScan(
       const RunnerSessionPtr& session,
       const velox::core::PlanNodeId& scanId,

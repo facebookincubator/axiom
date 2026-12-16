@@ -90,7 +90,7 @@ TableAccessHandle buildTableAccess(
     filterOnlyHandles.emplace_back(column, addHandle(column));
   }
 
-  // createTableHandle reports the rejected filters by index into the vector it
+  // createReadHandle reports the rejected filters by index into the vector it
   // is given, so the TypedExprs stay aligned with 'filters'.
   ExprEmitter exprEmitter{evaluator.pool()};
   std::vector<velox::core::TypedExprPtr> typedFilters;
@@ -100,29 +100,26 @@ TableAccessHandle buildTableAccess(
         exprEmitter.toTypedExpr(filter, ColumnNaming::kSchemaName));
   }
   std::vector<int32_t> rejectedFilterIndices;
-  velox::connector::ConnectorTableHandlePtr tableHandle =
-      layout->createTableHandle(
-          connectorSession,
-          baseTable.id(),
-          std::move(readSchema),
-          evaluator,
-          std::move(typedFilters),
-          rejectedFilterIndices,
-          /*dataColumns=*/nullptr,
-          std::move(lookupKeys));
+  connector::ConnectorReadHandlePtr readHandle = layout->createReadHandle(
+      connectorSession,
+      baseTable.id(),
+      std::move(readSchema),
+      evaluator,
+      std::move(typedFilters),
+      rejectedFilterIndices,
+      /*dataColumns=*/nullptr,
+      std::move(lookupKeys));
 
   // Each rejected index selects a conjunct the caller must apply above the
-  // scan; the rest are the connector's responsibility, inside 'tableHandle'.
+  // scan; the rest are the connector's responsibility, inside 'readHandle'.
   std::vector<bool> accepted(filters.size(), true);
   for (int32_t index : rejectedFilterIndices) {
     VELOX_CHECK_GE(
-        index,
-        0,
-        "createTableHandle returned a negative rejected filter index");
+        index, 0, "createReadHandle returned a negative rejected filter index");
     VELOX_CHECK_LT(
         index,
         static_cast<int32_t>(filters.size()),
-        "createTableHandle returned an out-of-range rejected filter index");
+        "createReadHandle returned an out-of-range rejected filter index");
     rejected.push_back(filters[index]);
     accepted[index] = false;
   }
@@ -141,7 +138,7 @@ TableAccessHandle buildTableAccess(
   }
 
   return TableAccessHandle{
-      .tableHandle = std::move(tableHandle),
+      .readHandle = std::move(readHandle),
       .acceptedFilters = std::move(acceptedFilters),
       .columnHandles = std::move(columnHandles),
   };

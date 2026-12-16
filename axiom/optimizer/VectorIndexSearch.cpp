@@ -339,7 +339,7 @@ class Planner {
     const auto* layout = table.schemaTable->connectorTable->primaryLayout();
     folly::coro::blockingWait(layout->co_checkVectorIndexCoverage(
         session_.context()->sessionFor(layout->connectorId()),
-        handle.tableHandle,
+        handle.readHandle,
         evaluator_,
         index));
   }

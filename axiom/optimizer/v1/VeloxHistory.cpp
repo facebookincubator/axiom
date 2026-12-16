@@ -108,7 +108,7 @@ std::pair<float, float> VeloxHistory::sampleJoin(JoinEdge* edge) {
 
 void VeloxHistory::estimateLeafSelectivity(
     BaseTable& table,
-    const velox::connector::ConnectorTableHandlePtr& tableHandle) {
+    const connector::ConnectorReadHandlePtr& readHandle) {
   auto options = queryCtx()->optimization()->options();
 
   std::optional<float> conjunctsSelectivityValue = 1.0f;
@@ -144,7 +144,7 @@ void VeloxHistory::estimateLeafSelectivity(
     return;
   }
 
-  const auto string = tableHandle->toString();
+  const auto string = readHandle->toString();
 
   // Return cached sampled selectivity if available to avoid expensive I/O.
   if (auto cached = findSampledLeafSelectivity(string)) {
@@ -153,10 +153,10 @@ void VeloxHistory::estimateLeafSelectivity(
     return;
   }
 
-  // Determine and cache leaf selectivity for the table handle
+  // Determine and cache leaf selectivity for the read handle
   // by sampling the layout for the physical table.
   const uint64_t start = velox::getCurrentTimeMicro();
-  auto sample = runnerTable->primaryLayout()->sample(tableHandle);
+  auto sample = runnerTable->primaryLayout()->sample(readHandle);
   VELOX_CHECK_GE(sample.numSampled, 0);
   VELOX_CHECK_GE(sample.numMatched, 0);
   VELOX_CHECK_GE(sample.numSampled, sample.numMatched);
@@ -275,7 +275,7 @@ void VeloxHistory::recordVeloxExecution(
         if (op.operatorType == "TableScanOperator") {
           if (const auto* scan = findScan(op.planNodeId, *plan.plan)) {
             recordSampledLeafSelectivity(
-                scan->tableHandle->toString(),
+                scan->readHandle->toString(),
                 static_cast<float>(actualRows) /
                     std::max(1.F, static_cast<float>(op.rawInputPositions)),
                 true);

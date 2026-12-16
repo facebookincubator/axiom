@@ -369,7 +369,7 @@ class InformationSchemaTableLayout : public TableLayout {
     return std::make_shared<SystemColumnHandle>(columnName);
   }
 
-  velox::connector::ConnectorTableHandlePtr createTableHandle(
+  ConnectorReadHandlePtr createReadHandle(
       const ConnectorSessionPtr& session,
       int32_t tableReferenceId,
       std::vector<velox::connector::ColumnHandlePtr> columnHandles,
@@ -413,8 +413,7 @@ class InformationSchemaTable : public Table {
   std::unique_ptr<InformationSchemaTableLayout> layout_;
 };
 
-velox::connector::ConnectorTableHandlePtr
-InformationSchemaTableLayout::createTableHandle(
+ConnectorReadHandlePtr InformationSchemaTableLayout::createReadHandle(
     const ConnectorSessionPtr& session,
     int32_t /*tableReferenceId*/,
     std::vector<velox::connector::ColumnHandlePtr> /*columnHandles*/,
@@ -444,11 +443,12 @@ InformationSchemaTableLayout::createTableHandle(
     std::iota(rejectedFilterIndices.begin(), rejectedFilterIndices.end(), 0);
 
     auto schemas = InformationSchema::listedSchemaNames(*metadata, session);
-    return std::make_shared<InformationSchemaTableHandle>(
-        connectorId(),
-        table().name(),
-        std::move(schemas),
-        std::vector<std::string>{});
+    return std::make_shared<ConnectorReadHandle>(
+        std::make_shared<InformationSchemaTableHandle>(
+            connectorId(),
+            table().name(),
+            std::move(schemas),
+            std::vector<std::string>{}));
   }
 
   std::optional<std::vector<std::string>> schemas;
@@ -508,11 +508,12 @@ InformationSchemaTableLayout::createTableHandle(
     }
   }
 
-  return std::make_shared<InformationSchemaTableHandle>(
-      connectorId(),
-      table().name(),
-      std::move(existing),
-      std::move(tables).value());
+  return std::make_shared<ConnectorReadHandle>(
+      std::make_shared<InformationSchemaTableHandle>(
+          connectorId(),
+          table().name(),
+          std::move(existing),
+          std::move(tables).value()));
 }
 
 // Reads the rows of an information_schema relation from the metadata of the

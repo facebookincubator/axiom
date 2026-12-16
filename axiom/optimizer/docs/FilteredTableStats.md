@@ -18,8 +18,8 @@ aggregate their statistics, without reading any data.
 
 ## Contract: one accept/reject point
 
-`createTableHandle` is the single point at which a connector decides which
-filters it takes over. Whatever it accepts is encoded in the returned table
+`createReadHandle` is the single point at which a connector decides which
+filters it takes over. Whatever it accepts is encoded in the returned read
 handle (in whatever representation the connector chooses -- Hive uses
 `common::Filter` subfield filters plus a `TypedExpr` remaining filter); whatever
 it rejects is reported by index into the input `filters` (in
@@ -27,7 +27,7 @@ it rejects is reported by index into the input `filters` (in
 
 From that point the connector owns its accepted filters end-to-end: it applies
 them at scan time and estimates their effect in `co_estimateStats`. The
-optimizer estimates only the filters `createTableHandle` rejected. There is no
+optimizer estimates only the filters `createReadHandle` rejected. There is no
 separate filter argument to `co_estimateStats` and no notion of rejected filters
 in its result.
 
@@ -47,7 +47,7 @@ struct FilteredTableStats {
 
 virtual folly::coro::Task<std::optional<FilteredTableStats>> co_estimateStats(
     ConnectorSessionPtr session,
-    velox::connector::ConnectorTableHandlePtr tableHandle,
+    ConnectorReadHandlePtr readHandle,
     velox::core::ExpressionEvaluator& evaluator,
     std::vector<std::string> columns,
     const FilterSelectivityEstimator& estimator) const;
@@ -61,7 +61,7 @@ accepted filters provably match no rows. An estimated `numRows` of zero does
 not imply emptiness.
 
 **Parameters:**
-- `tableHandle` -- the connector reads its accepted filters from it, in whatever
+- `readHandle` -- the connector reads its accepted filters from it, in whatever
   representation it stored them.
 - `columns` -- names of table columns the optimizer is interested in. If the
   connector provides per-column statistics, it must return them for all
@@ -107,10 +107,10 @@ another thread, e.g. its executor.
 ### Filters reach the connector before estimation
 
 `PushdownAndPrunePass` offers each scan's conjuncts to the connector as they
-reach it (`TableAccessHandle::buildScan`). The connector's table handle holds
+reach it (`TableAccessHandle::buildScan`). The connector's read handle holds
 the conjuncts it accepted; the ones it rejected become a `Filter` above the
 scan, which the optimizer estimates like any other filter. The scan's
-`TableAccessHandle` keeps the table handle, the accepted conjuncts as
+`TableAccessHandle` keeps the read handle, the accepted conjuncts as
 `acceptedFilters`, and a column handle per column it reads.
 
 ### `EstimateLeafStatsPass`
@@ -118,7 +118,7 @@ scan, which the optimizer estimates like any other filter. The scan's
 The `ESTIMATE_LEAF_STATS` pass runs after filter pushdown and before physical
 planning, when the `useFilteredTableStats` optimizer option is set (the
 default). It calls `co_estimateStats` for every scan in the plan with the
-scan's table handle, all concurrently through `folly::coro::collectAllRange`,
+scan's read handle, all concurrently through `folly::coro::collectAllRange`,
 and passes one shared `StatsFilterSelectivityEstimator`.
 
 For each scan whose connector returns statistics, it records on the scan's

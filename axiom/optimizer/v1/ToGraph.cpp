@@ -436,7 +436,7 @@ Literal* tryFoldConstantDt(DerivedTableP dt) {
     return nullptr;
   }
 
-  // Refresh the table handle so it reflects the conjuncts distributed above;
+  // Refresh the read handle so it reflects the conjuncts distributed above;
   // its pushed filters restrict the listing to matching rows.
   auto* optimization = queryCtx()->optimization();
   auto& toVelox = optimization->toVelox();
@@ -447,7 +447,7 @@ Literal* tryFoldConstantDt(DerivedTableP dt) {
   auto session = optimization->optimizerSession()->context()->sessionFor(
       discreteLayout.layout->connectorId());
   auto discretePredicates = discreteLayout.layout->discretePredicates(
-      session, discreteLayout.connectorColumns, leaf->handle);
+      session, discreteLayout.connectorColumns, leaf->readHandle);
   if (discretePredicates == nullptr) {
     return nullptr;
   }

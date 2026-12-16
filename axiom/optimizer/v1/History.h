@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include "axiom/connectors/ConnectorReadHandle.h"
 #include "axiom/optimizer/Cost.h"
 #include "axiom/optimizer/v1/RelationOp.h"
 #include "velox/connectors/Connector.h"
@@ -50,11 +51,11 @@ class History {
   /// Must be called at most once per base table. Calling multiple times
   /// compounds constraint narrowing, producing incorrect estimates.
   ///
-  /// 'tableHandle' is the connector-level representation of the table's current
+  /// 'readHandle' is the connector-level representation of the table's current
   /// filters.
   virtual void estimateLeafSelectivity(
       BaseTable& baseTable,
-      const velox::connector::ConnectorTableHandlePtr& tableHandle) = 0;
+      const connector::ConnectorReadHandlePtr& readHandle) = 0;
 
   virtual void recordJoinSample(std::string_view key, float lr, float rl) = 0;
 
@@ -93,7 +94,7 @@ class History {
 
  private:
   // Cache for sampled selectivity values keyed on
-  // ConnectorTableHandle::toString(). Values between 0 and 1. Only populated
+  // ConnectorReadHandle::toString(). Values between 0 and 1. Only populated
   // when sampling is enabled.
   folly::F14FastMap<std::string, float> sampledLeafSelectivities_;
 };

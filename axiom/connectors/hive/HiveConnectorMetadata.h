@@ -292,7 +292,7 @@ class HiveTableLayout : public TableLayout {
       std::optional<velox::TypePtr> castToType = std::nullopt,
       SubfieldMapping subfieldMapping = {}) const override;
 
-  velox::connector::ConnectorTableHandlePtr createTableHandle(
+  ConnectorReadHandlePtr createReadHandle(
       const ConnectorSessionPtr& session,
       int32_t tableReferenceId,
       std::vector<velox::connector::ColumnHandlePtr> columnHandles,
@@ -360,7 +360,7 @@ class HiveTableLayout : public TableLayout {
 };
 
 /// Drops the per-column statistics past the first 'numColumns', which a
-/// connector added only to estimate the filters in its own table handle.
+/// connector added only to estimate the filters in its own read handle.
 void trimColumnStats(FilteredTableStats& stats, size_t numColumns);
 
 class HiveConnectorWriteHandle : public ConnectorWriteHandle {
@@ -525,19 +525,18 @@ class HiveConnectorMetadata : public ConnectorMetadata {
 
   DeleteLayout deleteLayout(
       const ConnectorSessionPtr& session,
-      const velox::connector::ConnectorTableHandlePtr& scanHandle,
+      const ConnectorReadHandlePtr& readHandle,
       bool exact) override;
 
   ConnectorDeleteHandlePtr beginDelete(
       const ConnectorSessionPtr& session,
-      const velox::connector::ConnectorTableHandlePtr& scanHandle,
+      const ConnectorReadHandlePtr& readHandle,
       const DeleteLayout& layout,
       bool explain) override;
 
  protected:
-  // Resolves the table described by a connector-owned scan handle.
-  virtual TablePtr tableFromScanHandle(
-      const velox::connector::ConnectorTableHandlePtr& scanHandle);
+  // Returns the table 'readHandle' reads, or nullptr if it no longer exists.
+  virtual TablePtr tableFromReadHandle(const ConnectorReadHandle& readHandle);
 
   // Returns the handle for a delete of the rows 'filters' select, all of them
   // on partition columns. A connector overrides this to carry its own
@@ -547,12 +546,12 @@ class HiveConnectorMetadata : public ConnectorMetadata {
       velox::common::SubfieldFilters filters) const;
 
   // Returns the handle for a delete that records the rows it removes, for the
-  // rows 'scanHandle' selects. Returns nullptr when the connector removes rows
+  // rows 'readHandle' selects. Returns nullptr when the connector removes rows
   // only by dropping whole partitions.
   virtual ConnectorDeleteHandlePtr makeRowLevelDeleteWriteHandle(
       const ConnectorSessionPtr& /*session*/,
       const TablePtr& /*table*/,
-      const velox::connector::ConnectorTableHandlePtr& /*scanHandle*/,
+      const ConnectorReadHandle& /*readHandle*/,
       bool /*explain*/) const {
     return nullptr;
   }
@@ -562,7 +561,7 @@ class HiveConnectorMetadata : public ConnectorMetadata {
   virtual std::optional<DeleteLayout> makeRowLevelDeleteLayout(
       const ConnectorSessionPtr& /*session*/,
       const TablePtr& /*table*/,
-      const velox::connector::ConnectorTableHandlePtr& /*scanHandle*/) const {
+      const ConnectorReadHandle& /*readHandle*/) const {
     return std::nullopt;
   }
 

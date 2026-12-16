@@ -402,12 +402,12 @@ class LocalHiveConnectorMetadataTest
 
   // Returns a handle of a scan of 'column' through 'layout' with 'filters'.
   // Expects the layout to accept every filter.
-  velox::connector::ConnectorTableHandlePtr makeTableHandle(
+  connector::ConnectorReadHandlePtr makeReadHandle(
       const connector::TableLayout& layout,
       std::string_view column,
       const std::vector<core::TypedExprPtr>& filters) {
     std::vector<int32_t> rejectedFilterIndices;
-    auto tableHandle = layout.createTableHandle(
+    auto readHandle = layout.createReadHandle(
         /*session=*/nullptr,
         /*tableReferenceId=*/0,
         {layout.createColumnHandle(/*session=*/nullptr, std::string(column))},
@@ -417,7 +417,7 @@ class LocalHiveConnectorMetadataTest
         /*dataColumns=*/nullptr,
         /*lookupKeys=*/{});
     EXPECT_TRUE(rejectedFilterIndices.empty());
-    return tableHandle;
+    return readHandle;
   }
 
   // Returns the index 'name' of the table 'table', or nullptr.
@@ -486,17 +486,17 @@ TEST_F(LocalHiveConnectorMetadataTest, basic) {
   ASSERT_TRUE(column != nullptr);
   EXPECT_EQ(250'000, table->numRows());
   auto* layout = table->primaryLayout();
-  auto tableHandle = makeTableHandle(*layout, "c0", /*filters=*/{});
+  auto readHandle = makeReadHandle(*layout, "c0", /*filters=*/{});
 
   const auto deleteLayout =
-      metadata_->deleteLayout(makeSession(), tableHandle, /*exact=*/true);
+      metadata_->deleteLayout(makeSession(), readHandle, /*exact=*/true);
   EXPECT_FALSE(deleteLayout.hasWriter());
   EXPECT_TRUE(deleteLayout.shuffleKeys().empty());
   EXPECT_EQ(deleteLayout.partitionType(), nullptr);
   EXPECT_TRUE(deleteLayout.sortKeys().empty());
   EXPECT_TRUE(deleteLayout.sortOrders().empty());
   VELOX_ASSERT_USER_THROW(
-      metadata_->deleteLayout(makeSession(), tableHandle, /*exact=*/false),
+      metadata_->deleteLayout(makeSession(), readHandle, /*exact=*/false),
       "DELETE requires row-level support from the connector");
 
   std::vector<common::Subfield> fields;
@@ -506,8 +506,8 @@ TEST_F(LocalHiveConnectorMetadataTest, basic) {
   std::vector<std::unique_ptr<StatisticsBuilder>> statsBuilders;
   const auto* localLayout = layout->as<LocalHiveTableLayout>();
   ASSERT_NE(localLayout, nullptr);
-  auto pair =
-      localLayout->sample(tableHandle, 100, fields, &allocator, &statsBuilders);
+  auto pair = localLayout->sample(
+      readHandle->veloxHandle(), 100, fields, &allocator, &statsBuilders);
   EXPECT_EQ(250'000, pair.first);
   EXPECT_EQ(250'000, pair.second);
 }
@@ -527,7 +527,7 @@ TEST_F(LocalHiveConnectorMetadataTest, sampleWithPathFilter) {
   auto pathFilterExpr = parseExpr(
       fmt::format("\"{}\" = '{}'", HiveTable::kPath, targetFilePath),
       ROW({{HiveTable::kPath, VARCHAR()}}));
-  auto tableHandle = makeTableHandle(*layout, "c0", {pathFilterExpr});
+  auto readHandle = makeReadHandle(*layout, "c0", {pathFilterExpr});
 
   std::vector<common::Subfield> fields;
   auto c0 = common::Subfield::create("c0");
@@ -538,8 +538,8 @@ TEST_F(LocalHiveConnectorMetadataTest, sampleWithPathFilter) {
   // With 5 files and 50,000 rows per file, filtering to 1 file should
   // result in approximately 50,000 rows sampled (not 250,000).
   std::vector<std::unique_ptr<StatisticsBuilder>> statsBuilders;
-  auto pair =
-      layout->sample(tableHandle, 100, fields, &allocator, &statsBuilders);
+  auto pair = layout->sample(
+      readHandle->veloxHandle(), 100, fields, &allocator, &statsBuilders);
   EXPECT_EQ(kRowsPerVector * kNumVectors, pair.first);
   EXPECT_EQ(kRowsPerVector * kNumVectors, pair.second);
 }
@@ -699,7 +699,7 @@ TEST_F(LocalHiveConnectorMetadataTest, bucketPruning) {
     }
     auto source = metadata_->splitManager()->getSplitSource(
         /*session=*/nullptr,
-        makeTableHandle(*layout, "key", filters),
+        makeReadHandle(*layout, "key", filters),
         /*partitions=*/{},
         /*partitionType=*/nullptr,
         /*samplePercentage=*/std::nullopt);
@@ -1826,7 +1826,7 @@ TEST_F(LocalHiveConnectorMetadataTest, vectorIndexCoverage) {
     if (filter.has_value()) {
       filters.push_back(parseExpr(std::string(*filter), ROW("ds", VARCHAR())));
     }
-    return std::make_pair(layout, makeTableHandle(*layout, "ds", filters));
+    return std::make_pair(layout, makeReadHandle(*layout, "ds", filters));
   };
 
   // Checks that the index covers the partitions of 'products' that 'filter'
@@ -1917,7 +1917,7 @@ TEST_F(LocalHiveConnectorMetadataTest, vectorIndexCoverage) {
         metadata_->findTable(qualifiedName("points"))->primaryLayout();
     folly::coro::blockingWait(layout->co_checkVectorIndexCoverage(
         /*session=*/nullptr,
-        makeTableHandle(*layout, "id", /*filters=*/{}),
+        makeReadHandle(*layout, "id", /*filters=*/{}),
         *metadata_->connectorQueryCtx()->expressionEvaluator(),
         findVectorIndex("points", "i")));
   };

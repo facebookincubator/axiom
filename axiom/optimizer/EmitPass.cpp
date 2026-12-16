@@ -794,10 +794,10 @@ velox::core::PlanNodePtr Emitter::emitScan(const Scan& scan) {
   const TableAccessHandle& handle = *scan.scanHandle();
   const ColumnVector& consumerColumns = scan.outputColumns();
   const auto& columnHandles = handle.columnHandles;
-  const auto& tableHandle = handle.tableHandle;
+  const auto& readHandle = handle.readHandle;
 
   // Scan row type is the consumer columns, named by outputName. A column read
-  // only by an accepted filter reaches the connector through the table handle,
+  // only by an accepted filter reaches the connector through the read handle,
   // so it is neither projected nor assigned here.
   std::vector<std::string> scanOutputNames;
   std::vector<velox::TypePtr> scanOutputTypes;
@@ -819,14 +819,14 @@ velox::core::PlanNodePtr Emitter::emitScan(const Scan& scan) {
   auto scanNode = std::make_shared<velox::core::TableScanNode>(
       nextId(),
       velox::ROW(std::move(scanOutputNames), std::move(scanOutputTypes)),
-      tableHandle,
+      readHandle->veloxHandle(),
       std::move(assignments));
 
   // Record what the scan needs under the emitted node's id. Keyed by the
   // final node id, not by the IR scan, since passes may rebuild a scan
   // before emission.
   auto& scanRecord = scans_[fragmentState_.fragment->id].scans[scanNode->id()];
-  scanRecord.tableHandle = tableHandle;
+  scanRecord.readHandle = readHandle;
 
   // A grouped scan makes its fragment bucketed.
   if (scan.groupedPartitionType() != nullptr) {
@@ -1745,14 +1745,14 @@ velox::core::PlanNodePtr Emitter::emitIndexLookupJoin(
   auto lookupSource = std::make_shared<velox::core::TableScanNode>(
       nextId(),
       ExprEmitter::toRowType(join.lookupOutputColumns()),
-      handle.tableHandle,
+      handle.readHandle->veloxHandle(),
       std::move(assignments));
 
   // A lookup source in a fixed point's step runs in the step's stages, which
   // read only the loop's state and take no splits, so it gets no record.
   if (fixedPoint_ == nullptr) {
-    scans_[fragmentState_.fragment->id].scans[lookupSource->id()].tableHandle =
-        handle.tableHandle;
+    scans_[fragmentState_.fragment->id].scans[lookupSource->id()].readHandle =
+        handle.readHandle;
   }
 
   velox::core::TypedExprPtr filter;
@@ -2858,7 +2858,7 @@ velox::core::PlanNodePtr Emitter::emitDelete(const TableWrite& tableWrite) {
   VELOX_CHECK_NOT_NULL(scan->scanHandle());
   auto deleteHandle = connection.metadata->beginDelete(
       connection.session,
-      scan->scanHandle()->tableHandle,
+      scan->scanHandle()->readHandle,
       deleteLayout,
       session_.options().explain);
   VELOX_CHECK_NOT_NULL(deleteHandle);

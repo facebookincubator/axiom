@@ -24,7 +24,7 @@
 
 namespace facebook::axiom::runner::test {
 
-// Builds table scans from the table handles connectors create, as the
+// Builds table scans from the read handles connectors create, as the
 // optimizer does, and records each scan when it creates it.
 class AxiomTableScanResolver {
  public:
@@ -59,7 +59,7 @@ class AxiomTableScanResolver {
     velox::exec::SimpleExpressionEvaluator evaluator{
         queryCtx.get(), evaluatorPool.get()};
     std::vector<int32_t> rejectedFilterIndices;
-    auto tableHandle = layout->createTableHandle(
+    auto readHandle = layout->createReadHandle(
         session,
         nextTableReferenceId_++,
         std::move(columnHandles),
@@ -68,8 +68,11 @@ class AxiomTableScanResolver {
         rejectedFilterIndices);
 
     auto scan = std::make_shared<velox::core::TableScanNode>(
-        std::move(nodeId), outputType, tableHandle, std::move(assignments));
-    scans_[scan->id()].tableHandle = std::move(tableHandle);
+        std::move(nodeId),
+        outputType,
+        readHandle->veloxHandle(),
+        std::move(assignments));
+    scans_[scan->id()].readHandle = std::move(readHandle);
     return scan;
   }
 

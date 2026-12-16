@@ -90,7 +90,7 @@ class Printer : public NodeVisitor {
     const auto pad = spaces(ctx.indent + 2);
     if (const TableAccessHandle* handle = node.scanHandle();
         handle != nullptr) {
-      ctx.out << pad << "handle: " << handle->tableHandle->toString() << '\n';
+      ctx.out << pad << "handle: " << handle->readHandle->toString() << '\n';
     }
     visitInputs(node, ctx);
   }

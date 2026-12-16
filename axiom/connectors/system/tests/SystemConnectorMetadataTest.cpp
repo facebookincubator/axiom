@@ -192,7 +192,7 @@ class SystemConnectorMetadataTest : public ::testing::Test {
 
     std::vector<velox::core::TypedExprPtr> filters;
     std::vector<int32_t> rejectedFilterIndices;
-    auto tableHandle = table->primaryLayout()->createTableHandle(
+    auto readHandle = table->primaryLayout()->createReadHandle(
         session,
         /*tableReferenceId=*/0,
         std::move(handleList),
@@ -218,7 +218,10 @@ class SystemConnectorMetadataTest : public ::testing::Test {
             /*sessionTimezone=*/"UTC");
 
     auto dataSource = connector_->createDataSource(
-        outputType, tableHandle, columnHandles, connectorQueryCtx.get());
+        outputType,
+        readHandle->veloxHandle(),
+        columnHandles,
+        connectorQueryCtx.get());
 
     auto split = std::make_shared<SystemSplit>(kSystemCatalog);
     dataSource->addSplit(split);
@@ -316,16 +319,18 @@ TEST_F(SystemConnectorMetadataTest, tableHandle) {
 
   std::vector<velox::core::TypedExprPtr> filters;
   std::vector<int32_t> rejectedFilterIndices;
-  auto tableHandle = layouts[0]->createTableHandle(
+  auto readHandle = layouts[0]->createReadHandle(
       session,
       /*tableReferenceId=*/0,
       {columnHandle},
       evaluator,
       std::move(filters),
       rejectedFilterIndices);
-  ASSERT_NE(tableHandle, nullptr);
-  EXPECT_EQ(tableHandle->connectorId(), kSystemCatalog);
-  EXPECT_EQ(tableHandle->name(), "runtime.queries");
+  ASSERT_NE(readHandle, nullptr);
+  const auto& veloxHandle = readHandle->veloxHandle();
+  ASSERT_NE(veloxHandle, nullptr);
+  EXPECT_EQ(veloxHandle->connectorId(), kSystemCatalog);
+  EXPECT_EQ(veloxHandle->name(), "runtime.queries");
 }
 
 TEST_F(SystemConnectorMetadataTest, splitSource) {
@@ -339,7 +344,7 @@ TEST_F(SystemConnectorMetadataTest, splitSource) {
 
   std::vector<velox::core::TypedExprPtr> filters;
   std::vector<int32_t> rejectedFilterIndices;
-  auto tableHandle = table->primaryLayout()->createTableHandle(
+  auto readHandle = table->primaryLayout()->createReadHandle(
       session,
       /*tableReferenceId=*/0,
       {},
@@ -349,12 +354,12 @@ TEST_F(SystemConnectorMetadataTest, splitSource) {
 
   auto* splitManager = metadata_->splitManager();
   auto partitions = folly::coro::blockingWait(
-      splitManager->co_listPartitions(session, tableHandle, evaluator));
+      splitManager->co_listPartitions(session, readHandle, evaluator));
   EXPECT_EQ(partitions.size(), 1);
 
   auto splitSource = splitManager->getSplitSource(
       session,
-      tableHandle,
+      readHandle,
       partitions,
       /*partitionType=*/nullptr,
       /*samplePercentage=*/std::nullopt);

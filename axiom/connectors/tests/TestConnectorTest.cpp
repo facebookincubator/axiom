@@ -223,7 +223,7 @@ CO_TEST_F(TestConnectorTest, splitManager) {
   std::vector<core::TypedExprPtr> empty;
   std::vector<int32_t> rejectedFilterIndices;
   auto session = makeSession();
-  auto tableHandle = layout.createTableHandle(
+  auto readHandle = layout.createReadHandle(
       session,
       /*tableReferenceId=*/0,
       std::move(columns),
@@ -231,11 +231,11 @@ CO_TEST_F(TestConnectorTest, splitManager) {
       empty,
       rejectedFilterIndices);
 
-  auto partitions = co_await splitManager->co_listPartitions(
-      session, tableHandle, *evaluator);
+  auto partitions =
+      co_await splitManager->co_listPartitions(session, readHandle, *evaluator);
   auto splitSource = splitManager->getSplitSource(
       session,
-      tableHandle,
+      readHandle,
       partitions,
       /*partitionType=*/nullptr,
       /*samplePercentage=*/std::nullopt);
@@ -352,7 +352,7 @@ TEST_F(TestConnectorTest, dataSource) {
   std::vector<core::TypedExprPtr> empty;
   std::vector<int32_t> rejectedFilterIndices;
   auto session = makeSession();
-  auto tableHandle = layout.createTableHandle(
+  auto readHandle = layout.createReadHandle(
       session,
       /*tableReferenceId=*/0,
       std::move(columns),
@@ -698,7 +698,7 @@ std::vector<uint32_t> referenceBucketIds(
   return bucketIds;
 }
 
-velox::connector::ConnectorTableHandlePtr makeScanHandle(
+ConnectorReadHandlePtr makeReadHandle(
     const TableLayout& layout,
     const std::vector<std::string>& columnNames,
     const ConnectorSessionPtr& session) {
@@ -711,7 +711,7 @@ velox::connector::ConnectorTableHandlePtr makeScanHandle(
   }
   std::vector<core::TypedExprPtr> empty;
   std::vector<int32_t> rejectedFilterIndices;
-  return layout.createTableHandle(
+  return layout.createReadHandle(
       session,
       /*tableReferenceId=*/0,
       std::move(columns),
@@ -722,15 +722,27 @@ velox::connector::ConnectorTableHandlePtr makeScanHandle(
 
 } // namespace
 
+TEST_F(TestConnectorTest, createReadHandleWrapsVeloxHandle) {
+  auto table = connector_->addTable("table", ROW({"a"}, {INTEGER()}));
+  auto session = makeSession();
+  auto readHandle = makeReadHandle(*table->primaryLayout(), {"a"}, session);
+  ASSERT_NE(readHandle, nullptr);
+  const auto& veloxHandle = readHandle->veloxHandle();
+  EXPECT_EQ(
+      veloxHandle->asChecked<TestTableHandle>()->schemaTableName(),
+      table->name());
+  EXPECT_EQ(readHandle->toString(), veloxHandle->toString());
+}
+
 TEST_F(TestConnectorTest, unversionedTable) {
   auto session = makeSession(true);
   ASSERT_NE(session->queryStateAs<ConnectorQueryState>(), nullptr);
 
   auto table = connector_->addTable("u", ROW("a", BIGINT()));
   EXPECT_EQ(table->version(), std::nullopt);
-  makeScanHandle(*table->primaryLayout(), {"a"}, session);
+  makeReadHandle(*table->primaryLayout(), {"a"}, session);
   table->addData(makeRowVector({makeFlatVector<int64_t>({3})}));
-  makeScanHandle(*table->primaryLayout(), {"a"}, session);
+  makeReadHandle(*table->primaryLayout(), {"a"}, session);
   EXPECT_EQ(table->version(), std::nullopt);
   EXPECT_EQ(table->deleteRows({0}, std::nullopt), 1);
   EXPECT_EQ(table->version(), std::nullopt);
@@ -784,16 +796,16 @@ TEST_F(TestConnectorTest, versionConsistency) {
   EXPECT_EQ(uncheckedSession->queryStateAs<ConnectorQueryState>(), nullptr);
   auto table =
       connector_->addTable("t", ROW("a", BIGINT()), {{"versioned", true}});
-  makeScanHandle(*table->primaryLayout(), {"a"}, session);
-  makeScanHandle(*table->primaryLayout(), {"a"}, uncheckedSession);
+  makeReadHandle(*table->primaryLayout(), {"a"}, session);
+  makeReadHandle(*table->primaryLayout(), {"a"}, uncheckedSession);
   table->addData(makeRowVector({makeFlatVector<int64_t>({1})}));
 
   VELOX_ASSERT_THROW(
-      makeScanHandle(*table->primaryLayout(), {"a"}, session),
+      makeReadHandle(*table->primaryLayout(), {"a"}, session),
       "Table changed during planning");
-  makeScanHandle(*table->primaryLayout(), {"a"}, uncheckedSession);
+  makeReadHandle(*table->primaryLayout(), {"a"}, uncheckedSession);
   auto independentSession = makeSession(true);
-  makeScanHandle(*table->primaryLayout(), {"a"}, independentSession);
+  makeReadHandle(*table->primaryLayout(), {"a"}, independentSession);
 }
 
 CO_TEST_F(TestConnectorTest, bucketedTable) {
@@ -817,10 +829,10 @@ CO_TEST_F(TestConnectorTest, bucketedTable) {
 
   auto* splitManager = metadata_->splitManager();
   auto session = makeSession();
-  auto tableHandle = makeScanHandle(*table->primaryLayout(), {"key"}, session);
+  auto readHandle = makeReadHandle(*table->primaryLayout(), {"key"}, session);
   exec::SimpleExpressionEvaluator evaluator{nullptr, nullptr};
   auto partitions =
-      co_await splitManager->co_listPartitions(session, tableHandle, evaluator);
+      co_await splitManager->co_listPartitions(session, readHandle, evaluator);
   EXPECT_EQ(partitions.size(), kNumBuckets);
 
   // Pass a non-null partitionType with numPartitions < numBuckets so the
@@ -831,7 +843,7 @@ CO_TEST_F(TestConnectorTest, bucketedTable) {
       kNumGroups, std::vector<TypePtr>{BIGINT()}, schema);
   auto source = splitManager->getSplitSource(
       session,
-      tableHandle,
+      readHandle,
       partitions,
       partitionType,
       /*samplePercentage=*/std::nullopt);
@@ -886,10 +898,10 @@ CO_TEST_F(TestConnectorTest, bucketedTableNumBucketsExceedsNumRows) {
   }
 
   auto session = makeSession();
-  auto tableHandle = makeScanHandle(*table->primaryLayout(), {"key"}, session);
+  auto readHandle = makeReadHandle(*table->primaryLayout(), {"key"}, session);
   exec::SimpleExpressionEvaluator evaluator{nullptr, nullptr};
   auto partitions = co_await metadata_->splitManager()->co_listPartitions(
-      session, tableHandle, evaluator);
+      session, readHandle, evaluator);
   EXPECT_EQ(partitions.size(), kNumBuckets);
 }
 

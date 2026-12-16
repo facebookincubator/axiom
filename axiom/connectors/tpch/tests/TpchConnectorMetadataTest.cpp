@@ -142,7 +142,7 @@ TEST_F(TpchConnectorMetadataTest, createColumnHandle) {
   EXPECT_EQ(tpchColumnHandle->name(), "orderkey");
 }
 
-TEST_F(TpchConnectorMetadataTest, createTableHandle) {
+TEST_F(TpchConnectorMetadataTest, createReadHandle) {
   auto table = metadata_->findTable({"tiny", "lineitem"});
   ASSERT_NE(table, nullptr);
   const auto& layouts = table->layouts();
@@ -154,17 +154,17 @@ TEST_F(TpchConnectorMetadataTest, createTableHandle) {
   std::vector<int32_t> rejectedFilterIndices;
   auto evaluator = std::make_unique<velox::exec::SimpleExpressionEvaluator>(
       nullptr, nullptr);
-  auto tableHandle = layouts[0]->createTableHandle(
+  auto readHandle = layouts[0]->createReadHandle(
       /*session=*/nullptr,
       /*tableReferenceId=*/0,
       columnHandles,
       *evaluator,
       empty,
       rejectedFilterIndices);
-  ASSERT_NE(tableHandle, nullptr);
+  ASSERT_NE(readHandle, nullptr);
 
   const auto* tpchTableHandle =
-      tableHandle->as<velox::connector::tpch::TpchTableHandle>();
+      readHandle->veloxHandle()->as<velox::connector::tpch::TpchTableHandle>();
   ASSERT_NE(tpchTableHandle, nullptr);
 
   EXPECT_EQ(tpchTableHandle->getTable(), tpchLayout->getTpchTable());
@@ -218,22 +218,22 @@ CO_TEST_F(TpchConnectorMetadataTest, splitGeneration) {
   std::vector<int32_t> rejectedFilterIndices;
   auto evaluator = std::make_unique<velox::exec::SimpleExpressionEvaluator>(
       nullptr, nullptr);
-  auto tableHandle = layouts[0]->createTableHandle(
+  auto readHandle = layouts[0]->createReadHandle(
       /*session=*/nullptr,
       /*tableReferenceId=*/0,
       columnHandles,
       *evaluator,
       empty,
       rejectedFilterIndices);
-  CO_ASSERT_NE(tableHandle, nullptr);
+  CO_ASSERT_NE(readHandle, nullptr);
 
   auto partitions = co_await splitManager->co_listPartitions(
-      /*session=*/nullptr, tableHandle, *evaluator);
+      /*session=*/nullptr, readHandle, *evaluator);
   CO_ASSERT_EQ(partitions.size(), 1);
 
   auto splitSource = splitManager->getSplitSource(
       /*session=*/nullptr,
-      tableHandle,
+      readHandle,
       partitions,
       /*partitionType=*/nullptr,
       /*samplePercentage=*/std::nullopt);

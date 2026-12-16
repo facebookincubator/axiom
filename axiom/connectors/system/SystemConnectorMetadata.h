@@ -68,7 +68,7 @@ class SystemTableLayout : public TableLayout {
       std::optional<velox::TypePtr> castToType,
       SubfieldMapping subfieldMapping) const override;
 
-  velox::connector::ConnectorTableHandlePtr createTableHandle(
+  ConnectorReadHandlePtr createReadHandle(
       const ConnectorSessionPtr& session,
       int32_t tableReferenceId,
       std::vector<velox::connector::ColumnHandlePtr> columnHandles,
@@ -119,12 +119,12 @@ class SystemSplitManager : public ConnectorSplitManager {
  public:
   folly::coro::Task<std::vector<PartitionHandlePtr>> co_listPartitions(
       const ConnectorSessionPtr& session,
-      const velox::connector::ConnectorTableHandlePtr& tableHandle,
+      const ConnectorReadHandlePtr& readHandle,
       velox::core::ExpressionEvaluator& evaluator) override;
 
   std::shared_ptr<SplitSource> getSplitSource(
       const ConnectorSessionPtr& session,
-      const velox::connector::ConnectorTableHandlePtr& tableHandle,
+      const ConnectorReadHandlePtr& readHandle,
       const std::vector<PartitionHandlePtr>& partitions,
       const std::shared_ptr<PartitionType>& partitionType,
       std::optional<double> samplePercentage) override;

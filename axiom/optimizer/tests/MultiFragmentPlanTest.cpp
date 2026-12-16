@@ -67,13 +67,20 @@ class MultiFragmentPlanTest : public testing::Test {
         options);
   }
 
+  // Wraps the Velox handle of 'scan' in a ConnectorReadHandle, as the scan's
+  // record must.
+  static connector::ConnectorReadHandlePtr makeReadHandle(
+      const core::TableScanNode& scan) {
+    return std::make_shared<connector::ConnectorReadHandle>(scan.tableHandle());
+  }
+
   // Returns a single-stage plan of 'plan', a node whose sources are scans,
   // with a record for each scan.
   static MultiFragmentPlan makeScanSourcesPlan(const core::PlanNodePtr& plan) {
     FragmentScans scans;
     for (const auto& source : plan->sources()) {
       const auto* scan = source->as<core::TableScanNode>();
-      scans.scans[scan->id()].tableHandle = scan->tableHandle();
+      scans.scans[scan->id()].readHandle = makeReadHandle(*scan);
     }
     return MultiFragmentPlan(
         {{.id = 1, .type = core::StageType::kSingle, .plan = plan}},
@@ -158,7 +165,7 @@ TEST_F(MultiFragmentPlanTest, scans) {
 
   {
     FragmentScans scans;
-    scans.scans[scanId].tableHandle = scanNode->tableHandle();
+    scans.scans[scanId].readHandle = makeReadHandle(*scanNode);
     EXPECT_EQ(makePlan(std::move(scans)).scansOf(1).scans.size(), 1);
   }
 
@@ -168,7 +175,7 @@ TEST_F(MultiFragmentPlanTest, scans) {
 
   {
     FragmentScans scans;
-    scans.scans[scanId].tableHandle = scanNode->tableHandle();
+    scans.scans[scanId].readHandle = makeReadHandle(*scanNode);
     scans.scans["not-a-scan"];
     VELOX_ASSERT_THROW(
         makePlan(std::move(scans)),
@@ -181,18 +188,18 @@ TEST_F(MultiFragmentPlanTest, scans) {
     VELOX_ASSERT_THROW(
         makePlan(std::move(scans)),
         fmt::format(
-            "Scan record must have a table handle in fragment 1: {}", scanId));
+            "Scan record must have a read handle in fragment 1: {}", scanId));
   }
 
   {
     const auto otherScan = std::dynamic_pointer_cast<const core::TableScanNode>(
         PlanBuilder(idGenerator_).tableScan(ROW("a", BIGINT())).planNode());
     FragmentScans scans;
-    scans.scans[scanId].tableHandle = otherScan->tableHandle();
+    scans.scans[scanId].readHandle = makeReadHandle(*otherScan);
     VELOX_ASSERT_THROW(
         makePlan(std::move(scans)),
         fmt::format(
-            "Scan record's table handle must be the scan's table handle in fragment 1: {}",
+            "Scan record's read handle must wrap the scan's Velox handle in fragment 1: {}",
             scanId));
   }
 }
@@ -205,7 +212,7 @@ TEST_F(MultiFragmentPlanTest, groupedScans) {
   auto makePlan = [&](int32_t numPartitions) {
     FragmentScans scans;
     auto& scan = scans.scans[scanId];
-    scan.tableHandle = scanNode->tableHandle();
+    scan.readHandle = makeReadHandle(*scanNode);
     scan.groupedPartitionType = std::make_shared<connector::TestPartitionType>(
         numPartitions, std::vector<TypePtr>{BIGINT()}, ROW("a", BIGINT()));
     auto options = defaultOptions();

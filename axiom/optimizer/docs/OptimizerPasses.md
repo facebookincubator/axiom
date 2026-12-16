@@ -190,7 +190,7 @@ to `PushdownAndPrunePass`.
 ### 7. EstimateLeafStats
 
 `EstimateLeafStatsPass` visits the reachable `Scan` nodes and asks each
-connector for statistics using the scan handle produced after filter and
+connector for statistics using the read handle produced after filter and
 subtree pushdown. The requests run concurrently. The pass annotates:
 
 - `BaseTable::filteredCardinality` with the post-filter row count.

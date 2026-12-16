@@ -72,7 +72,7 @@ velox::connector::ColumnHandlePtr FileTableLayout::createColumnHandle(
   return std::make_shared<FileColumnHandle>(columnName);
 }
 
-velox::connector::ConnectorTableHandlePtr FileTableLayout::createTableHandle(
+ConnectorReadHandlePtr FileTableLayout::createReadHandle(
     const ConnectorSessionPtr& /*session*/,
     int32_t /*tableReferenceId*/,
     std::vector<velox::connector::ColumnHandlePtr> columnHandles,
@@ -83,14 +83,15 @@ velox::connector::ConnectorTableHandlePtr FileTableLayout::createTableHandle(
     std::optional<LookupKeys> /*lookupKeys*/) const {
   rejectedFilterIndices.resize(filters.size());
   std::iota(rejectedFilterIndices.begin(), rejectedFilterIndices.end(), 0);
-  return std::make_shared<FileTableHandle>(
-      connectorId(),
-      table().name(),
-      filePath_,
-      filePaths_,
-      suffix_,
-      table().type(),
-      std::move(columnHandles));
+  return std::make_shared<ConnectorReadHandle>(
+      std::make_shared<FileTableHandle>(
+          connectorId(),
+          table().name(),
+          filePath_,
+          filePaths_,
+          suffix_,
+          table().type(),
+          std::move(columnHandles)));
 }
 
 FileTable::FileTable(
