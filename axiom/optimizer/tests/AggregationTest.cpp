@@ -381,6 +381,68 @@ TEST_P(AggregationTest, nonReducingAggregates) {
           .build());
 }
 
+// The exchange below a single-step aggregation carries only the columns the
+// aggregation reads.
+TEST_P(AggregationTest, singleStepShuffleColumns) {
+  testConnector_->addTable(
+      "t",
+      ROW(
+          {{"k", BIGINT()},
+           {"m", MAP(BIGINT(), BIGINT())},
+           {"items", ARRAY(BIGINT())}}));
+
+  const auto scan = [&]() {
+    return matchScan("t")
+        .aliases({"k", "m", "items"})
+        .unnest({"k", "m"}, {"items"}, "n")
+        .filter("m[n] > 0");
+  };
+
+  {
+    SCOPED_TRACE("grouping key");
+    const auto logicalPlan = parseSelect(
+        "SELECT k, array_agg(e) "
+        "FROM t CROSS JOIN UNNEST(items) WITH ORDINALITY AS u(e, n) "
+        "WHERE m[n] > 0 "
+        "GROUP BY k");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        scan()
+            .localPartition({"k"})
+            .singleAggregation({"k"}, {"array_agg(e)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        planVelox(logicalPlan).plan,
+        scan()
+            .project({"k", "e"})
+            .distributedSingleAggregation({"k"}, {"array_agg(e)"})
+            .shuffle()
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("ordering key");
+    const auto logicalPlan = parseSelect(
+        "SELECT k, array_agg(e ORDER BY n) "
+        "FROM t CROSS JOIN UNNEST(items) WITH ORDINALITY AS u(e, n) "
+        "WHERE m[n] > 0 "
+        "GROUP BY k");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        scan()
+            .localPartition({"k"})
+            .singleAggregation({"k"}, {"array_agg(e ORDER BY n)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        planVelox(logicalPlan).plan,
+        scan()
+            .project({"k", "e", "n"})
+            .distributedSingleAggregation({"k"}, {"array_agg(e ORDER BY n)"})
+            .shuffle()
+            .build());
+  }
+}
+
 // Verifies plan construction succeeds when partial-aggregation
 // `maxCardinality` greatly exceeds `inputBeforePartial`. Guards the
 // `expectedNumDistincts` invariant `result <= min(numRows, numDistinct)`.
