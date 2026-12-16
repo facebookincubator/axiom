@@ -40,6 +40,15 @@ SELECT x, y, z FROM arrays CROSS JOIN UNNEST(ys, zs) AS _(y, z)
 -- duckdb: VALUES (7, 10, 1), (7, 20, 2), (7, 30, 3), (8, 30, 1), (8, 10, 2), (9, 40, 1)
 SELECT x, y, o FROM arrays CROSS JOIN UNNEST(ys) WITH ORDINALITY AS _(y, o)
 ----
+-- A single-step aggregation over a filter that reads the replicated array and
+-- the ordinality, which the aggregation does not read. DuckDB has no WITH
+-- ORDINALITY clause.
+-- duckdb: VALUES (7, [20, 30]), (8, [30]), (9, [40])
+SELECT x, array_sort(array_agg(y))
+FROM arrays CROSS JOIN UNNEST(ys) WITH ORDINALITY AS _(y, o)
+WHERE element_at(ys, o) > 15
+GROUP BY x
+----
 -- Filter on a replicated column does not depend on the unnested one.
 SELECT x, y FROM arrays CROSS JOIN UNNEST(ys) AS _(y) WHERE x > 7
 ----

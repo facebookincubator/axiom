@@ -2705,32 +2705,62 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     return gather(input);
   }
 
+  // 'ensureCoLocated' below, for a consumer that reads every column of
+  // 'input'.
+  std::pair<NodeCP, ExprVector> ensureCoLocated(
+      NodeCP input,
+      const ExprVector& keys) {
+    return ensureCoLocated(
+        input,
+        keys,
+        PlanObjectSet::fromObjects(input->outputColumns()),
+        /*keyAliases=*/{});
+  }
+
   // Ensures every group of equal 'keys' is co-located on one task so a grouping
   // / partition / per-key-assertion consumer can run per group on one task:
   // reuse when 'input' already keeps each group on one task or can be read
   // grouped to do so, else a remote hash exchange. Empty 'keys' is one global
   // group, satisfied by a gather. A no-op at a single worker.
+  // 'readColumns' are the columns of 'input' the consumer reads, including the
+  // columns 'keys' read. An exchange this places carries only those columns.
   // Returns the co-located input and the keys it is co-located on: a shuffle
   // needs column keys, so an expression key is computed into one here, and the
   // consumer reads that column rather than computing the value again.
-  // 'keyAliases', when set, names any key this materializes; see
-  // PrecomputeProjections::materializeKeys.
+  // 'keyAliases' names the column each key is projected under; when empty, a
+  // computed key gets a fresh name.
   std::pair<NodeCP, ExprVector> ensureCoLocated(
       NodeCP input,
       const ExprVector& keys,
-      const ColumnVector& keyAliases = {}) {
+      const PlanObjectSet& readColumns,
+      const ColumnVector& keyAliases) {
     auto [placed, needsExchange] = coLocateByGroupedRead(input, keys);
     if (!needsExchange) {
       return {placed, keys};
     }
 
-    if (keys.empty()) {
-      return {gather(input), keys};
+    if (!keyAliases.empty()) {
+      VELOX_CHECK_EQ(keyAliases.size(), keys.size());
+    }
+    PrecomputeProjections precompute{
+        input, builder(), simplifier_, /*projectAllInputs=*/false};
+    for (ColumnCP column : input->outputColumns()) {
+      if (readColumns.contains(column)) {
+        precompute.toColumn(column);
+      }
     }
 
-    auto [keyed, columnKeys] = PrecomputeProjections::materializeKeys(
-        input, keys, builder(), simplifier_, keyAliases);
-    return {partition(keyed, columnKeys), columnKeys};
+    ExprVector columnKeys;
+    columnKeys.reserve(keys.size());
+    for (size_t i = 0; i < keys.size(); ++i) {
+      columnKeys.push_back(precompute.toColumn(
+          keys[i], keyAliases.empty() ? nullptr : keyAliases[i]));
+    }
+
+    NodeCP narrowed = std::move(precompute).narrowedNode();
+    return {
+        keys.empty() ? gather(narrowed) : partition(narrowed, columnKeys),
+        std::move(columnKeys)};
   }
 
   // True when 'input' is already sorted on a prefix matching 'keys' and
@@ -2863,8 +2893,11 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     const ColumnVector keyAliases{
         node->outputColumns().begin(),
         node->outputColumns().begin() + keys.size()};
-    auto [coLocatedInput, coLocatedKeys] =
-        ensureCoLocated(input, keys, keyAliases);
+    auto [coLocatedInput, coLocatedKeys] = ensureCoLocated(
+        input,
+        keys,
+        PlanObjectSet::columnsOf(aggregateExpressions(*node)),
+        keyAliases);
     ExprFactory::ExprSubstitution materialized;
     for (size_t i = 0; i < keys.size(); ++i) {
       if (coLocatedKeys[i] != keys[i]) {
