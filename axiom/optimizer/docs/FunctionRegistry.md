@@ -43,6 +43,7 @@ slower plan, depending on the property. The table below gives the cost of each.
 | A function that filters, projects, unites or joins the entries of maps, such as `map_filter` | `mapOperator` | Axiom | Missing: reads every map key. Wrong: wrong results |
 | An aggregate whose state grows with its input, such as `array_agg` | `partialAggregationReduces = false` | Axiom | A needless partial aggregation |
 | A call that simplifies to a cheaper equivalent expression, such as a lookup into a map the query builds | `registerRewrite` | Axiom | Missing: the call runs as written. Wrong: wrong results |
+| Aggregate calls that one call can compute together, such as `approx_percentile` over several percentiles | `registerAggregateCombiner` | Axiom | Missing: each call keeps its own state. Wrong: wrong results |
 
 ## Properties from Velox registration
 
@@ -238,6 +239,49 @@ A rewrite returns one of:
 The optimizer checks that an expression has the call's type and differs from
 the call. A function may have several rewrites; the optimizer applies the
 first that returns a result.
+
+### Aggregate combiners
+
+A combiner replaces several aggregates with one aggregate that computes them
+all. Consumers of each replaced aggregate read its result from the new
+aggregate's result.
+
+```sql
+SELECT a, approx_percentile(b, 0.5), approx_percentile(b, 0.9)
+FROM t
+GROUP BY a
+```
+
+Presto's combiner computes both percentiles from one sketch. The Aggregation
+computes `percentiles`, and each call's result is one of its elements:
+
+```
+percentiles = approx_percentile(b, ARRAY[0.5, 0.9])
+
+approx_percentile(b, 0.5)  becomes  element_at(percentiles, 1)
+approx_percentile(b, 0.9)  becomes  element_at(percentiles, 2)
+```
+
+A combiner is registered for an aggregate function name. It receives two or
+more aggregates of that function from one Aggregation, with arguments, FILTER
+conditions and order keys already simplified. It returns the combined aggregates
+it finds; aggregates no combined aggregate replaces stay as they are. Each
+combined aggregate holds:
+
+- the new aggregate;
+- the aggregates it replaces;
+- a function that, given the column holding the new aggregate's result,
+  returns the expression that reads each replaced aggregate's result from the
+  column.
+
+Each result must have the same value as the aggregate it replaces in every
+group, including groups with no rows or no rows that pass the FILTER. Each
+combined aggregate replaces two or more aggregates, and an aggregate is replaced
+by at most one combined aggregate. The optimizer checks these counts and that
+each result has the type of the aggregate it replaces.
+
+Consumers read the result expressions in place of the replaced aggregates'
+columns, so a combined aggregate adds no Project of its own.
 
 ## Functions with predefined semantics
 

@@ -22,6 +22,7 @@
 #include <folly/container/F14Set.h>
 
 #include "axiom/optimizer/FunctionRegistry.h"
+#include "velox/exec/AggregateFunctionRegistry.h"
 
 namespace facebook::axiom::optimizer {
 
@@ -633,6 +634,29 @@ ExprCP ExprFactory::rebuildCall(const Call* call, ExprVector args) const {
       Call::unionArgFunctions(call->functions(), args);
   return builder_.makeCall(
       call->name(), call->value(), std::move(args), functions);
+}
+
+AggregateCP ExprFactory::rebuildAggregate(
+    AggregateCP aggregate,
+    ExprVector args) const {
+  std::vector<velox::TypePtr> argTypes;
+  argTypes.reserve(args.size());
+  for (ExprCP arg : args) {
+    argTypes.push_back(toTypePtr(arg->value().type));
+  }
+  return builder_.makeAggregate(
+      aggregate->name(),
+      Value(
+          toType(velox::exec::resolveResultType(aggregate->name(), argTypes))),
+      std::move(args),
+      aggregate->ownFunctions(),
+      aggregate->isDistinct(),
+      aggregate->condition(),
+      toType(velox::exec::resolveIntermediateType(aggregate->name(), argTypes)),
+      aggregate->orderKeys(),
+      aggregate->orderTypes(),
+      aggregate->specialKind(),
+      aggregate->allowFallback());
 }
 
 } // namespace facebook::axiom::optimizer

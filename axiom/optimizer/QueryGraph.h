@@ -940,7 +940,6 @@ class Aggregate : public Call {
   const bool allowFallback_;
 };
 
-using AggregateCP = const Aggregate*;
 using AggregateVector = QGVector<AggregateCP>;
 
 /// Describes the sliding window of rows processed by a window function.

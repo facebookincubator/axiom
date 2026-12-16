@@ -329,6 +329,23 @@ std::span<const FunctionRegistry::ScalarRewrite> FunctionRegistry::rewrites(
   return it->second;
 }
 
+void FunctionRegistry::registerAggregateCombiner(
+    std::string_view name,
+    AggregateCombiner combiner) {
+  VELOX_USER_CHECK(!name.empty());
+  const bool inserted =
+      aggregateCombiners_.emplace(std::string(name), std::move(combiner))
+          .second;
+  VELOX_USER_CHECK(
+      inserted, "Aggregate combiner is already registered: {}", name);
+}
+
+const FunctionRegistry::AggregateCombiner* FunctionRegistry::aggregateCombiner(
+    std::string_view name) const {
+  const auto it = aggregateCombiners_.find(name);
+  return it == aggregateCombiners_.end() ? nullptr : &it->second;
+}
+
 bool FunctionRegistry::registerRowNumber(std::string_view name) {
   VELOX_USER_CHECK(!name.empty());
   if (rowNumber_.has_value() && rowNumber_.value() != name) {
