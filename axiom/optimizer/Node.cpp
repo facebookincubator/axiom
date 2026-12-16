@@ -1042,6 +1042,10 @@ Partitioning Scan::groupedPartition(
   return scanGlobalPartition(baseTable_, outputColumns(), partitionType);
 }
 
+bool Scan::lookupOnly() const {
+  return !baseTable_->layout()->supportsScan();
+}
+
 Partitioning Scan::storageBucketing() const {
   const connector::TableLayout* layout = baseTable_->layout();
   return bucketPartition(
