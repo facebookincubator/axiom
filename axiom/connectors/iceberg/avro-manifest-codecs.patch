@@ -1,0 +1,155 @@
+--- a/lang/c++/include/avro/DataFile.hh
++++ b/lang/c++/include/avro/DataFile.hh
+@@ -225,6 +225,8 @@
+     int64_t objectCount_;
+     bool eof_;
+     Codec codec_;
++    enum class AdditionalCodec { None, Bzip2, Xz };
++    AdditionalCodec additionalCodec_ = AdditionalCodec::None;
+     int64_t blockStart_{};
+     int64_t blockEnd_{};
+
+--- a/lang/c++/impl/DataFile.cc
++++ b/lang/c++/impl/DataFile.cc
+@@ -21,6 +21,8 @@
+ #include <cstring>
+ #include "Exception.hh"
+
++#include <algorithm>
++#include <limits>
+ #include <random>
+ #include <sstream>
+
+@@ -33,6 +35,8 @@
+ #include "ZstdDecompressWrapper.hh"
+ #endif
+
++#include <bzlib.h>
++#include <lzma.h>
+ #include <zlib.h>
+
+ namespace avro {
+@@ -54,6 +58,61 @@
+
+ // Recommended by https://www.zlib.net/zlib_how.html
+ const size_t zlibBufGrowSize = 128 * 1024;
++
++void decompressBzip2(vector<char>& input, string& output) {
++    bz_stream stream{};
++    if (BZ2_bzDecompressInit(&stream, 0, 0) != BZ_OK) {
++        throw Exception("Failed to initialize bzip2 decoder");
++    }
++    const unique_ptr<bz_stream, decltype(&BZ2_bzDecompressEnd)> cleanup(
++        &stream, BZ2_bzDecompressEnd);
++    array<char, 32768> buffer;
++    size_t inputOffset = 0;
++    for (;;) {
++        if (stream.avail_in == 0 && inputOffset < input.size()) {
++            stream.next_in = input.data() + inputOffset;
++            stream.avail_in = static_cast<unsigned int>(std::min(
++                input.size() - inputOffset, size_t{std::numeric_limits<unsigned int>::max()}));
++            inputOffset += stream.avail_in;
++        }
++        const auto available = stream.avail_in;
++        stream.next_out = buffer.data();
++        stream.avail_out = buffer.size();
++        const auto status = BZ2_bzDecompress(&stream);
++        const auto produced = buffer.size() - stream.avail_out;
++        if (status != BZ_OK && status != BZ_STREAM_END) {
++            throw Exception("Failed to decompress bzip2 block: {}", status);
++        }
++        output.append(buffer.data(), produced);
++        if (status == BZ_STREAM_END) {
++            return;
++        }
++        if (produced == 0 && stream.avail_in == available) {
++            throw Exception("Incomplete bzip2 block");
++        }
++    }
++}
++
++void decompressXz(const vector<char>& input, string& output) {
++    lzma_stream stream = LZMA_STREAM_INIT;
++    auto status = lzma_stream_decoder(&stream, std::numeric_limits<uint64_t>::max(), LZMA_CONCATENATED);
++    if (status != LZMA_OK) {
++        throw Exception("Failed to initialize XZ decoder: {}", static_cast<int>(status));
++    }
++    const unique_ptr<lzma_stream, decltype(&lzma_end)> cleanup(&stream, lzma_end);
++    stream.next_in = reinterpret_cast<const uint8_t*>(input.data());
++    stream.avail_in = input.size();
++    array<uint8_t, 32768> buffer;
++    do {
++        stream.next_out = buffer.data();
++        stream.avail_out = buffer.size();
++        status = lzma_code(&stream, LZMA_FINISH);
++        if (status != LZMA_OK && status != LZMA_STREAM_END) {
++            throw Exception("Failed to decompress XZ block: {}", static_cast<int>(status));
++        }
++        output.append(reinterpret_cast<const char*>(buffer.data()), buffer.size() - stream.avail_out);
++    } while (status != LZMA_STREAM_END);
++}
+
+ template<Codec codec>
+ struct codec_trait {
+@@ -542,10 +601,31 @@
+     int64_t byteCount;
+     avro::decode(*decoder_, byteCount);
+     decoder_->init(*stream_);
++    if (objectCount_ < 0 || byteCount < 0 ||
++        stream_->byteCount() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max() - byteCount)) {
++        throw Exception("Invalid Avro block count or size");
++    }
+     blockEnd_ = stream_->byteCount() + byteCount;
+
+     unique_ptr<InputStream> st = boundedInputStream(*stream_, static_cast<size_t>(byteCount));
+-    if (codec_ == NULL_CODEC) {
++    if (additionalCodec_ != AdditionalCodec::None) {
++        compressed_.clear();
++        uncompressed.clear();
++        const uint8_t* data;
++        size_t length;
++        while (st->next(&data, &length)) {
++            compressed_.insert(compressed_.end(), data, data + length);
++        }
++        if (additionalCodec_ == AdditionalCodec::Bzip2) {
++            decompressBzip2(compressed_, uncompressed);
++        } else {
++            decompressXz(compressed_, uncompressed);
++        }
++        auto input = memoryInputStream(
++            reinterpret_cast<const uint8_t*>(uncompressed.data()), uncompressed.size());
++        dataDecoder_->init(*input);
++        dataStream_ = std::move(input);
++    } else if (codec_ == NULL_CODEC) {
+         dataDecoder_->init(*st);
+         dataStream_ = std::move(st);
+ #ifdef SNAPPY_CODEC_AVAILABLE
+@@ -646,6 +726,9 @@
+                 } while (zs.avail_out == 0);
+             }
+
++            // The container block may include bytes after the deflate stream.
++            // Consume the remainder before reading the block's sync marker.
++            drain(*st);
+             uncompressed.resize(zs.total_out);
+             (void) inflateEnd(&zs);
+         }
+@@ -704,9 +787,15 @@
+     it = metadata_.find(AVRO_CODEC_KEY);
+     if (it != metadata_.end()) {
+         const auto codecName = toString(it->second);
+-        codec_ = getCodec(codecName);
+-        if (!isCodecAvailable(codec_)) {
+-            throw Exception("Codec {} is not available.", codecName);
++        if (codecName == "bzip2") {
++            additionalCodec_ = AdditionalCodec::Bzip2;
++        } else if (codecName == "xz") {
++            additionalCodec_ = AdditionalCodec::Xz;
++        } else {
++            codec_ = getCodec(codecName);
++            if (!isCodecAvailable(codec_)) {
++                throw Exception("Codec {} is not available.", codecName);
++            }
+         }
+     } else {
+         codec_ = NULL_CODEC;

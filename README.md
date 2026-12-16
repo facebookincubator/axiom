@@ -75,8 +75,9 @@ make unittest                       # build and run tests
 
 Building Iceberg C++ requires a C++23-capable compiler (GCC 14+ or Clang 18+).
 The setup script installs C++20-compatible Iceberg headers, and Axiom builds as
-C++20. After installing the standard dependencies, run these commands from the
-repository root.
+C++20. The Avro reader uses zlib, Snappy, Zstandard, bzip2, liblzma,
+and OpenSSL (for encrypted metadata). After installing the standard dependencies
+and codecs, run these commands from the repository root.
 
 ```sh
 scripts/setup-iceberg-cpp.sh
@@ -84,7 +85,16 @@ EXTRA_CMAKE_FLAGS="-DAXIOM_ENABLE_ICEBERG_CPP=ON" make debug
 ```
 
 The setup script installs nanoarrow and the static Iceberg core, data, and REST
-libraries in `INSTALL_PREFIX`, with the Iceberg bundle disabled.
+libraries in `INSTALL_PREFIX`, with the Iceberg bundle disabled and standard
+metadata encryption enabled. It applies the manifest reader compatibility patches
+from `scripts/patches`.
+
+The Avro metadata reader supports Iceberg v1–v4 manifest and manifest-list
+files. For encrypted tables, `iceberg::FileIO::WithEncryption` wraps the
+table's file I/O with its encryption manager, which resolves manifest-list
+key IDs and decrypts manifests using their key metadata. Table metadata
+operations follow the pinned Iceberg C++ dependency's supported table format
+versions.
 
 ### Running Tests
 
@@ -356,7 +366,7 @@ Axiom integrates Velox as a Git submodule, referencing a specific commit of the
 Velox repository. The Velox badge at the top of this README shows the current
 commit and how far behind it is from Velox main.
 
-[See what changed since the current Velox commit.](https://github.com/facebookincubator/velox/compare/bfdc8e975aacc1bf80a394661bc5acd4a6e6e00f...main)
+[See what changed since the current Velox commit.](https://github.com/facebookincubator/velox/compare/636730caaa7d21252194e03a240d5fbf3f83570a...main)
 <!-- pre-commit check-velox-readme validates the SHA above matches the submodule -->
 
 Advance Velox when your changes depend on code in Velox that

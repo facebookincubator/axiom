@@ -36,6 +36,8 @@ wget_and_untar \
   iceberg-cpp
 printf '%s  %s\n' "${ICEBERG_CPP_SHA256}" "${DEPENDENCY_DIR}/iceberg-cpp/iceberg-cpp.tar.gz" |
   shasum -a 256 --check
+bash "${ROOT_DIR}/scripts/patches/apply-iceberg-cpp-manifest-patches.sh" \
+  "${DEPENDENCY_DIR}/iceberg-cpp"
 
 wget_and_untar \
   "https://archive.apache.org/dist/arrow/${NANOARROW_RELEASE}/${NANOARROW_RELEASE}.tar.gz" \
@@ -53,4 +55,5 @@ cmake_install_dir iceberg-cpp \
   -DICEBERG_BUILD_SHARED=OFF \
   -DICEBERG_BUILD_TESTS=OFF \
   -DICEBERG_BUILD_REST=ON \
-  -DICEBERG_BUILD_BUNDLE=OFF
+  -DICEBERG_BUILD_BUNDLE=OFF \
+  -DICEBERG_ENCRYPTION=ON
