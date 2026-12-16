@@ -514,11 +514,13 @@ TEST_P(ExplainTest, summaryJson) {
             {
               "kind": "Scan",
               "nodeId": "0",
+              "numColumns": 0,
               "table": "\"default\".\"lineitem\""
             }
           ],
           "kind": "Agg",
           "nodeId": "1",
+          "numAggregates": 1,
           "numGroupingKeys": 0,
           "step": "PARTIAL"
         }
@@ -534,11 +536,13 @@ TEST_P(ExplainTest, summaryJson) {
               "distribution": "gather",
               "kind": "Exchange",
               "nodeId": "3",
+              "numColumns": 1,
               "producerFragmentId": 2
             }
           ],
           "kind": "Agg",
           "nodeId": "4",
+          "numAggregates": 1,
           "numGroupingKeys": 0,
           "step": "FINAL"
         }
@@ -565,24 +569,38 @@ TEST_P(ExplainTest, summaryText) {
   ASSERT_TRUE(result.message.has_value());
   EXPECT_EQ(
       result.message.value(),
-      "Agg (FINAL) global\n"
-      "  Gather F2 (SOURCE) → F1\n"
-      "    Agg (PARTIAL) global\n"
-      "      Scan \"default\".\"lineitem\"\n");
+      "Agg (FINAL) global, 1 aggregate\n"
+      "  Gather F2 (SOURCE) → F1, 1 column\n"
+      "    Agg (PARTIAL) global, 1 aggregate\n"
+      "      Scan \"default\".\"lineitem\", 0 columns\n");
 
   result = runner_->run(
       fmt::format(fmt::runtime(query), ""), {.numWorkers = 2, .numDrivers = 1});
   ASSERT_TRUE(result.message.has_value());
   EXPECT_EQ(
       result.message.value(),
-      "Agg (FINAL) global\n"
+      "Agg (FINAL) global, 1 aggregate\n"
       "    Estimate: 1 rows\n"
-      "  Gather F2 (SOURCE) → F1\n"
+      "  Gather F2 (SOURCE) → F1, 1 column\n"
       "      Estimate: 1 rows\n"
-      "    Agg (PARTIAL) global\n"
+      "    Agg (PARTIAL) global, 1 aggregate\n"
       "        Estimate: 1 rows\n"
-      "      Scan \"default\".\"lineitem\"\n"
+      "      Scan \"default\".\"lineitem\", 0 columns\n"
       "          Estimate: 6,001,215 rows\n");
+
+  // Scans and exchanges show their column counts; aggregations their
+  // aggregate counts.
+  result = runner_->run(
+      "EXPLAIN (TYPE EXECUTABLE WITH (detail = 'summary', estimates = 'false')) "
+      "SELECT sum(l_quantity), max(l_tax) FROM lineitem",
+      {.numWorkers = 2, .numDrivers = 1});
+  ASSERT_TRUE(result.message.has_value());
+  EXPECT_EQ(
+      result.message.value(),
+      "Agg (FINAL) global, 2 aggregates\n"
+      "  Gather F2 (SOURCE) → F1, 2 columns\n"
+      "    Agg (PARTIAL) global, 2 aggregates\n"
+      "      Scan \"default\".\"lineitem\", 2 columns\n");
 
   // UNION ALL gathers its legs in one local exchange.
   result = runner_->run(
@@ -593,12 +611,12 @@ TEST_P(ExplainTest, summaryText) {
   ASSERT_TRUE(result.message.has_value());
   EXPECT_EQ(
       result.message.value(),
-      "Agg (FINAL) global\n"
-      "  Gather F2 (SOURCE) → F1\n"
-      "    Agg (PARTIAL) global\n"
+      "Agg (FINAL) global, 1 aggregate\n"
+      "  Gather F2 (SOURCE) → F1, 1 column\n"
+      "    Agg (PARTIAL) global, 1 aggregate\n"
       "      UnionAll\n"
-      "        Scan \"default\".\"orders\"\n"
-      "        Scan \"default\".\"lineitem\"\n");
+      "        Scan \"default\".\"orders\", 0 columns\n"
+      "        Scan \"default\".\"lineitem\", 0 columns\n");
 }
 
 // A query that only scans and renames columns plans the rename above the scan.

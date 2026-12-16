@@ -30,10 +30,11 @@ Both options are optional; the default is TYPE EXECUTABLE in FORMAT TEXT.
 TYPE EXECUTABLE prints the Velox plan of each fragment, one fragment after
 another. With `detail = 'summary'` it prints a digest instead: one tree of the
 plan's control nodes, such as scans, joins, aggregations and exchanges. A
-join, aggregation or window shows how many keys it has, not which columns. At
-an exchange the tree continues into the fragment the
-exchange reads. The exchange line says how rows move: Shuffle for hash
-partitioning, otherwise Gather, Broadcast or Arbitrary. It also names the
+join, aggregation or window shows how many keys it has, not which columns. A
+scan or exchange shows how many columns it produces, and an aggregation how
+many aggregates it computes. At an exchange the tree continues into the
+fragment the exchange reads. The exchange line says how rows move: Shuffle for
+hash partitioning, otherwise Gather, Broadcast or Arbitrary. It also names the
 fragment it reads, with the fragment's type and, unless it is a SOURCE
 fragment, the number of workers that run it. A node the optimizer has an
 estimate for has it on the line below.
@@ -48,11 +49,11 @@ SQL> explain (type executable with (detail = 'summary'))
 prints:
 
 ```
-Gather F2 (FIXED, 4 workers) → F1
-  Agg (FINAL) 1 key
-    Shuffle F3 (SOURCE) → F2
-      Agg (PARTIAL) 1 key
-        Scan tiny.nation
+Gather F2 (FIXED, 4 workers) → F1, 2 columns
+  Agg (FINAL) 1 key, 1 aggregate
+    Shuffle F3 (SOURCE) → F2, 2 columns
+      Agg (PARTIAL) 1 key, 1 aggregate
+        Scan tiny.nation, 1 column
             Estimate: 25 rows
 ```
 
@@ -77,11 +78,13 @@ lists the fields for each kind of node. For the same query, FORMAT JSON prints:
               "estimate": {"outputBytesPerRow": 8, "outputRows": 25},
               "kind": "Scan",
               "nodeId": "0",
+              "numColumns": 1,
               "table": "tiny.nation"
             }
           ],
           "kind": "Agg",
           "nodeId": "1",
+          "numAggregates": 1,
           "numGroupingKeys": 1,
           "step": "PARTIAL"
         }
@@ -99,11 +102,13 @@ lists the fields for each kind of node. For the same query, FORMAT JSON prints:
               "distribution": "hash",
               "kind": "Exchange",
               "nodeId": "3",
+              "numColumns": 2,
               "producerFragmentId": 3
             }
           ],
           "kind": "Agg",
           "nodeId": "4",
+          "numAggregates": 1,
           "numGroupingKeys": 1,
           "step": "FINAL"
         }
@@ -117,6 +122,7 @@ lists the fields for each kind of node. For the same query, FORMAT JSON prints:
           "distribution": "gather",
           "kind": "Exchange",
           "nodeId": "6",
+          "numColumns": 2,
           "producerFragmentId": 2
         }
       ],
