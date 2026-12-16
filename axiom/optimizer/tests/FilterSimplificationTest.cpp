@@ -27,7 +27,8 @@ using namespace facebook::velox;
 class FilterSimplificationTest : public optimizer::test::QueryTestBase {
  protected:
   void configureTestConnector() override {
-    testConnector_->addTable("t", ROW({"i8", "i64"}, {TINYINT(), BIGINT()}));
+    testConnector_->addTable(
+        "t", ROW({"i8", "i64", "s"}, {TINYINT(), BIGINT(), VARCHAR()}));
   }
 
   core::PlanNodePtr plan(std::string_view filter) {
@@ -90,6 +91,20 @@ TEST_F(FilterSimplificationTest, simplifiedIntegralDomains) {
     AXIOM_ASSERT_PLAN(
         plan(testCase.input), matchScan("t").filter(testCase.expected).build());
   }
+}
+
+// A BETWEEN whose bounds are one value is an equality, so a filter on it makes
+// its column a constant, as `column = literal` does.
+TEST_F(FilterSimplificationTest, singleValueBetween) {
+  for (const auto* filter : {"s = 'a'", "s between 'a' and 'a'"}) {
+    SCOPED_TRACE(filter);
+    AXIOM_ASSERT_PLAN(
+        plan(filter),
+        matchScan("t").filter("s = 'a'").project({"i8", "i64", "'a'"}).build());
+  }
+  AXIOM_ASSERT_PLAN(
+      plan("s between 'a' and 'b'"),
+      matchScan("t").filter("s between 'a' and 'b'").build());
 }
 
 TEST_F(FilterSimplificationTest, alwaysTrueIntegralDomain) {

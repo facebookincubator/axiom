@@ -357,6 +357,16 @@ ExprCP tryFoldRandomComparison(Builder& builder, ExprCP expr) {
   return result.has_value() ? builder.makeBoolean(*result) : expr;
 }
 
+// Returns whether 'name' over 'args' is `x BETWEEN c AND c`, whose canonical
+// form is `x = c`. Literals are interned, so equal bounds are one object.
+bool isSingleValueBetween(
+    const FunctionNames& names,
+    Name name,
+    const ExprVector& args) {
+  return name == names.between && args.size() == 3 &&
+      args[1]->is(PlanType::kLiteralExpr) && args[1] == args[2];
+}
+
 } // namespace
 
 ExprCP ExprSimplifier::simplify(ExprCP expr) {
@@ -397,6 +407,9 @@ ExprCP ExprSimplifier::simplify(ExprCP expr) {
             : std::nullopt) {
       // A list of literals takes ExprFactory::makeIn's form.
       expr = exprFactory_.makeIn(args[0], std::move(*values));
+    } else if (isSingleValueBetween(
+                   builder_.functionNames(), call->name(), args)) {
+      expr = ExprFactory(builder_).makeEq(args[0], args[1]);
     } else if (changed) {
       expr = exprFactory_.rebuildCall(call, std::move(args));
     }

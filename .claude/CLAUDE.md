@@ -586,6 +586,8 @@ violation is a bug in the code that owns the invariant; fix it there.
   left. Match `column = literal`; do not also check `literal = column`.
 - Translate rewrites a single-element `IN` as equality. Treat `x IN (c)` as
   `x = c`.
+- `ExprSimplifier` rewrites `x BETWEEN c AND c` as `x = c`. Treat it as
+  `x = c`.
 - Before handling an alternative form of an expression, find the normalization
   that produces the form you rely on.
 - Canonical forms decide how much work the optimizer does, not whether its

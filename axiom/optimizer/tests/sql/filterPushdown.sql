@@ -56,6 +56,17 @@ SELECT
   ROW(a) IN (ROW(1), NULL)
 FROM t
 ----
+-- A BETWEEN of one value is an equality, for NULL and other values too.
+WITH t(a) AS (VALUES ('x'), ('y'), (CAST(NULL AS VARCHAR)))
+SELECT a, a BETWEEN 'x' AND 'x'
+FROM t
+----
+-- A filter on a BETWEEN of one value keeps the rows equal to it.
+WITH t(a, b) AS (VALUES ('x', 1), ('y', 2), (CAST(NULL AS VARCHAR), 3))
+SELECT a, b
+FROM t
+WHERE a BETWEEN 'x' AND 'x'
+----
 -- IS DISTINCT FROM NULL keeps every non-NULL value.
 WITH t(a) AS (
   VALUES (CAST(1 AS BIGINT)), (CAST(2 AS BIGINT)), (CAST(NULL AS BIGINT))
