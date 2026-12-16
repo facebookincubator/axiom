@@ -105,3 +105,11 @@ SELECT b
 FROM t
 WHERE ((a = 1 AND a = 2 AND b = 10) OR (a = 3 AND a = 4))
   AND (b IN (SELECT y FROM u) OR a > 100)
+----
+-- Equalities of one expression to two different values return no rows.
+-- count 0
+WITH
+t(a, b) AS (VALUES ('x', DATE '2026-01-01'), ('y', DATE '2026-01-02'))
+SELECT *
+FROM t
+WHERE (a = 'x' AND a = 'y') OR (b = DATE '2026-01-01' AND b = DATE '2026-01-02')
