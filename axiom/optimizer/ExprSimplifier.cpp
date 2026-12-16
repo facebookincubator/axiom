@@ -671,6 +671,35 @@ ExprCP ExprSimplifier::tryFoldConjunct(ExprCP expr) {
   return ExprFactory(builder_).rebuildCall(call, std::move(remaining));
 }
 
+namespace {
+
+// Returns true if two conjuncts equate one expression to different values.
+// Skips types whose values are not compared bit for bit: floating point, types
+// with custom comparison and complex types.
+bool hasConflictingEqualities(const ExprVector& conjuncts) {
+  folly::F14FastMap<ExprCP, const velox::Variant*> values;
+  for (ExprCP conjunct : conjuncts) {
+    const auto equality = ExprFactory::literalEquality(conjunct);
+    if (!equality.has_value()) {
+      continue;
+    }
+    const auto& [expression, literal] = *equality;
+    const auto& type = *expression->value().type;
+    if (!type.isPrimitiveType() || type.providesCustomComparison() ||
+        type.isReal() || type.isDouble()) {
+      continue;
+    }
+    const auto& value = literalValue(literal);
+    const auto [it, inserted] = values.emplace(expression, &value);
+    if (!inserted && *it->second != value) {
+      return true;
+    }
+  }
+  return false;
+}
+
+} // namespace
+
 bool ExprSimplifier::simplifyFilter(
     const ExprVector& predicates,
     ExprVector& into) {
@@ -704,6 +733,9 @@ bool ExprSimplifier::simplifyFilter(
       continue;
     }
     candidates.push_back(simplified);
+  }
+  if (hasConflictingEqualities(candidates)) {
+    return true;
   }
 
   struct ColumnDomain {

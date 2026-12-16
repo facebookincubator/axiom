@@ -28,6 +28,7 @@ class FilterSimplificationTest : public optimizer::test::QueryTestBase {
  protected:
   void configureTestConnector() override {
     testConnector_->addTable("t", ROW({"i8", "i64"}, {TINYINT(), BIGINT()}));
+    testConnector_->addTable("u", ROW({{"s", VARCHAR()}, {"d", DATE()}}));
   }
 
   core::PlanNodePtr plan(std::string_view filter) {
@@ -49,6 +50,21 @@ TEST_F(FilterSimplificationTest, alwaysFalseIntegralDomains) {
   for (const auto& filter : filters) {
     SCOPED_TRACE(filter);
     AXIOM_ASSERT_PLAN(plan(filter), matchValues().build());
+  }
+}
+
+// An expression cannot equal two different values, whatever its type.
+TEST_F(FilterSimplificationTest, conflictingEqualities) {
+  const std::vector<std::string> queries{
+      "SELECT * FROM u WHERE s = 'a' AND s = 'b'",
+      "SELECT * FROM u WHERE d = DATE '2026-01-01' AND d = DATE '2026-01-02'",
+      "SELECT * FROM t WHERE i64 + 1 = 2 AND i64 + 1 = 3",
+  };
+
+  for (const auto& query : queries) {
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(query)), matchValues().build());
   }
 }
 
