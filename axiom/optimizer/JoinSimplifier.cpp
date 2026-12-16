@@ -511,7 +511,7 @@ bool NodeSimplifier::JoinSimplifier::simplifyLiteralKey(
     }
     if (isSemiProject_ && key_.nullAware &&
         (isConstantNull(leftKey) || isConstantNull(rightKey))) {
-      markerWhenBuildHasRows_ = builder_.makeNull(toType(velox::BOOLEAN()));
+      markerWhenBuildHasRows_ = exprs_.makeNull(toType(velox::BOOLEAN()));
       return true;
     }
     ExprVector remaining;
@@ -531,7 +531,7 @@ bool NodeSimplifier::JoinSimplifier::simplifyLiteralKey(
 
   ExprCP literal = leftLiteral ? leftKey : rightKey;
   if (isSemiProject_ && key_.nullAware && isConstantNull(literal)) {
-    markerWhenBuildHasRows_ = builder_.makeNull(toType(velox::BOOLEAN()));
+    markerWhenBuildHasRows_ = exprs_.makeNull(toType(velox::BOOLEAN()));
     return true;
   }
   if (!key_.nullAsValue && isConstantNull(literal) &&
@@ -774,7 +774,7 @@ NodeSimplifier::JoinSimplifier::eliminateSingleConstantOuterInput() {
         outputSubstitutions_.apply(boundarySources_[i], exprs_);
     if (constantSources.contains(boundarySources_[i])) {
       replacement = exprs_.makeIf(
-          matched, replacement, builder_.makeNull(replacement->value().type));
+          matched, replacement, exprs_.makeNull(replacement->value().type));
     }
     expressions.push_back(replacement);
   }
