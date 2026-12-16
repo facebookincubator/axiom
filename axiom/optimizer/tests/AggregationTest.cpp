@@ -211,6 +211,43 @@ TEST_P(AggregationTest, constantFilter) {
           .build());
 }
 
+// approx_percentile calls that differ only in the percentile compute one
+// sketch, and each call's result is its percentile's element of the array of
+// results. Calls with a weight or an accuracy keep them in place.
+TEST_P(AggregationTest, combinePercentiles) {
+  testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
+
+  const auto logicalPlan = parseSelect(
+      "SELECT a, coalesce(approx_percentile(b, 0.1), 0), "
+      "  approx_percentile(b, 0.5), approx_percentile(b, 0.9), "
+      "  approx_percentile(c, 0.5), "
+      "  approx_percentile(b, c, 0.5), approx_percentile(b, c, 0.9), "
+      "  approx_percentile(b, 0.5, 0.01), approx_percentile(b, 0.9, 0.01) "
+      "FROM t "
+      "GROUP BY 1");
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(logicalPlan),
+      matchScan("t")
+          .singleAggregation(
+              {"a"},
+              {"approx_percentile(b, ARRAY[0.1, 0.5, 0.9]) as p",
+               "approx_percentile(c, 0.5) as pc",
+               "approx_percentile(b, c, ARRAY[0.5, 0.9]) as pw",
+               "approx_percentile(b, ARRAY[0.5, 0.9], 0.01) as pa"})
+          .project(
+              {"a",
+               "coalesce(element_at(p, 1), 0)",
+               "element_at(p, 2)",
+               "element_at(p, 3)",
+               "pc",
+               "element_at(pw, 1)",
+               "element_at(pw, 2)",
+               "element_at(pa, 1)",
+               "element_at(pa, 2)"})
+          .build());
+}
+
 TEST_P(AggregationTest, dedupOrderBy) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
 

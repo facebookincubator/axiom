@@ -350,6 +350,122 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
   return input;
 }
 
+namespace {
+
+// Positions of the aggregates that one registered combiner receives.
+struct CombinerGroup {
+  const FunctionRegistry::AggregateCombiner* combiner;
+  std::vector<size_t> positions;
+};
+
+// Groups the positions of 'aggregates' by their registered combiner, in order
+// of first appearance. Skips aggregates with no combiner.
+std::vector<CombinerGroup> groupByCombiner(
+    const AggregateCallVector& aggregates) {
+  const auto& registry = queryCtx()->functionRegistry();
+  std::vector<CombinerGroup> groups;
+  for (size_t i = 0; i < aggregates.size(); ++i) {
+    const auto* combiner = registry.aggregateCombiner(aggregates[i]->name());
+    if (combiner == nullptr) {
+      continue;
+    }
+    auto it = std::ranges::find(groups, combiner, &CombinerGroup::combiner);
+    if (it == groups.end()) {
+      groups.push_back({combiner, {i}});
+    } else {
+      it->positions.push_back(i);
+    }
+  }
+  return groups;
+}
+
+// Puts the aggregate of 'combined' at the first position it replaces,
+// marks its other positions 'removed', and maps the output of each replaced
+// aggregate to its result. 'members' are the aggregates the combiner received
+// and 'positions' their positions in 'aggregates' and 'outputs'.
+void applyCombinedAggregate(
+    const FunctionRegistry::CombinedAggregate& combined,
+    std::span<const AggregateCP> members,
+    const std::vector<size_t>& positions,
+    AggregateCallVector& aggregates,
+    ColumnVector& outputs,
+    std::vector<bool>& removed,
+    PlanSubstitutions& substitutions) {
+  VELOX_CHECK_GE(
+      combined.replaced.size(),
+      2,
+      "A combined aggregate must replace two or more aggregates");
+  const ColumnCP column =
+      Column::create("combined", combined.aggregate->value());
+  const ExprVector results = combined.results(column);
+  VELOX_CHECK_EQ(
+      results.size(),
+      combined.replaced.size(),
+      "A combined aggregate must have one result per replaced aggregate");
+
+  const size_t first = positions[std::ranges::min(combined.replaced)];
+  for (size_t i = 0; i < results.size(); ++i) {
+    AggregateCP aggregate = members[combined.replaced[i]];
+    const size_t position = positions[combined.replaced[i]];
+    VELOX_CHECK(
+        !removed[position] && aggregates[position] == aggregate,
+        "An aggregate must be replaced by at most one combined aggregate: {}",
+        aggregate->toString());
+    VELOX_CHECK(
+        results[i]->value().type == aggregate->value().type,
+        "A combined result must keep the aggregate's type: {} -> {}",
+        aggregate->toString(),
+        results[i]->toString());
+    substitutions.add(outputs[position], results[i]);
+    removed[position] = position != first;
+  }
+  aggregates[first] = combined.aggregate;
+  outputs[first] = column;
+}
+
+// Replaces the aggregates each registered combiner combines with the
+// combined aggregate and maps the output of each replaced aggregate to
+// its result. 'outputs' holds the output column of each aggregate.
+void combineAggregates(
+    AggregateCallVector& aggregates,
+    ColumnVector& outputs,
+    PlanSubstitutions& substitutions,
+    ExprFactory& exprs) {
+  std::vector<bool> removed(aggregates.size(), false);
+  for (const CombinerGroup& group : groupByCombiner(aggregates)) {
+    if (group.positions.size() < 2) {
+      continue;
+    }
+    std::vector<AggregateCP> members;
+    for (size_t position : group.positions) {
+      members.push_back(aggregates[position]);
+    }
+    for (const auto& combined : (*group.combiner)(members, exprs)) {
+      applyCombinedAggregate(
+          combined,
+          members,
+          group.positions,
+          aggregates,
+          outputs,
+          removed,
+          substitutions);
+    }
+  }
+
+  size_t numKept{0};
+  for (size_t i = 0; i < aggregates.size(); ++i) {
+    if (!removed[i]) {
+      aggregates[numKept] = aggregates[i];
+      outputs[numKept] = outputs[i];
+      ++numKept;
+    }
+  }
+  aggregates.resize(numKept);
+  outputs.resize(numKept);
+}
+
+} // namespace
+
 NodeSimplifier::SimplifiedNode NodeSimplifier::make(
     Aggregation::Key key,
     SimplifiedNode input) {
@@ -397,6 +513,7 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
   }
 
   AggregateCallVector keptAggregates;
+  ColumnVector keptAggregateOutputs;
   for (size_t i = 0; i < key.aggregates.size(); ++i) {
     const auto* aggregate = key.aggregates[i];
 
@@ -419,8 +536,14 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
     }
 
     keptAggregates.push_back(aggregate);
-    keptKeyOutputs.push_back(key.outputColumns[originalNumKeys + i]);
+    keptAggregateOutputs.push_back(key.outputColumns[originalNumKeys + i]);
   }
+  combineAggregates(
+      keptAggregates, keptAggregateOutputs, outputSubstitutions, exprs_);
+  keptKeyOutputs.insert(
+      keptKeyOutputs.end(),
+      keptAggregateOutputs.begin(),
+      keptAggregateOutputs.end());
   key.groupingKeys = std::move(keptKeys);
   key.aggregates = std::move(keptAggregates);
   key.outputColumns = std::move(keptKeyOutputs);

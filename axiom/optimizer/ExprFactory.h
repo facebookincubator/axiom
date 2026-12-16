@@ -251,6 +251,10 @@ class ExprFactory {
   /// `Builder::makeCall` so hash-consing stays canonical.
   ExprCP rebuildCall(const Call* call, ExprVector args) const;
 
+  /// Returns 'aggregate' with 'args', and the result and intermediate types
+  /// Velox resolves for them, keeping every other field.
+  AggregateCP rebuildAggregate(AggregateCP aggregate, ExprVector args) const;
+
   /// Returns `lambda` with its body replaced by `body`.
   ExprCP rebuildLambda(const Lambda* lambda, ExprCP body) const;
 

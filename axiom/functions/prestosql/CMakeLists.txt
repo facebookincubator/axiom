@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-add_library(axiom_functions_prestosql PrestoFunctions.cpp)
+add_library(axiom_functions_prestosql ApproxPercentileCombiner.cpp PrestoFunctions.cpp)
 
 target_link_libraries(
   axiom_functions_prestosql

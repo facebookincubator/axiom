@@ -19,6 +19,7 @@
 #include <fmt/format.h>
 #include <folly/container/F14Set.h>
 
+#include "axiom/functions/prestosql/ApproxPercentileCombiner.h"
 #include "axiom/optimizer/ExprFactory.h"
 #include "axiom/optimizer/QueryGraph.h"
 #include "velox/common/vectorindex/FaissLocalVectorIndex.h"
@@ -37,6 +38,7 @@ namespace {
 
 // Names of the functions this file registers or refers to.
 constexpr std::string_view kApproxDistinct{"approx_distinct"};
+constexpr std::string_view kApproxPercentile{"approx_percentile"};
 constexpr std::string_view kArbitrary{"arbitrary"};
 constexpr std::string_view kArrayAgg{"array_agg"};
 constexpr std::string_view kArrayConstructor{"array_constructor"};
@@ -373,6 +375,21 @@ void registerMapLookupRewrites(
   }
 }
 
+// Registers combining approx_percentile calls that differ only in a
+// percentile literal into one call over an ARRAY of the percentiles.
+void registerApproxPercentileCombiner(
+    optimizer::FunctionRegistry& registry,
+    const auto& fullName) {
+  registry.registerAggregateCombiner(
+      fullName(kApproxPercentile),
+      [elementAtName = fullName(kElementAt)](
+          std::span<const optimizer::AggregateCP> aggregates,
+          optimizer::ExprFactory& factory) {
+        return ApproxPercentileCombiner::combine(
+            aggregates, elementAtName, factory);
+      });
+}
+
 } // namespace
 
 // static
@@ -442,6 +459,7 @@ void PrestoFunctions::registerAll(
 
   registerFunctionMetadata(registry, fullName);
   registerMapLookupRewrites(registry, fullName);
+  registerApproxPercentileCombiner(registry, fullName);
 
   registry.registerReversibleFunction(fullName(kEq));
   registry.registerReversibleFunction(fullName(kLt), fullName(kGt));

@@ -720,6 +720,53 @@ class FunctionRegistry {
   /// order. Empty if it has none.
   std::span<const ScalarRewrite> rewrites(std::string_view name) const;
 
+  /// An aggregate that computes the results of several other aggregates.
+  /// For example, approx_percentile(x, ARRAY[0.5, 0.9]) computes the results
+  /// of approx_percentile(x, 0.5) and approx_percentile(x, 0.9): with column c
+  /// holding its result, they are element_at(c, 1) and element_at(c, 2).
+  struct CombinedAggregate {
+    /// The aggregate that computes the others' results.
+    AggregateCP aggregate{nullptr};
+
+    /// Positions, in the aggregates passed to the combiner, of the aggregates
+    /// 'aggregate' replaces.
+    std::vector<size_t> replaced;
+
+    /// Given the column that holds the result of 'aggregate', returns the
+    /// result of each aggregate in 'replaced', in the same order, as an
+    /// expression over that column.
+    std::function<ExprVector(ColumnCP column)> results;
+  };
+
+  /// Combines aggregates that one aggregate can compute together. For example,
+  /// approx_percentile(x, 0.5) and approx_percentile(x, 0.9) become
+  /// approx_percentile(x, ARRAY[0.5, 0.9]), with results element 1 and element
+  /// 2 of its result.
+  ///
+  /// Receives two or more aggregates of one function from one Aggregation,
+  /// with their arguments, FILTER conditions and order keys already simplified.
+  /// Returns the combined aggregates it finds, possibly none; aggregates no
+  /// combined aggregate replaces stay as they are. Each combined aggregate:
+  /// - replaces two or more of the aggregates;
+  /// - shares no replaced aggregate with another combined aggregate;
+  /// - gives each replaced aggregate a result of the same type and the same
+  ///   value for every group, including groups with no rows or none that pass
+  ///   the FILTER.
+  ///
+  /// The optimizer checks the first two and the type.
+  using AggregateCombiner = std::function<std::vector<CombinedAggregate>(
+      std::span<const AggregateCP> aggregates,
+      ExprFactory& factory)>;
+
+  /// Registers 'combiner' for aggregate function 'name'. Fails if 'name'
+  /// already has one.
+  void registerAggregateCombiner(
+      std::string_view name,
+      AggregateCombiner combiner);
+
+  /// Returns the combiner registered for aggregate function 'name', or nullptr.
+  const AggregateCombiner* aggregateCombiner(std::string_view name) const;
+
   /// Registers function 'name' that has semantics of 'row_number' window
   /// function, i.e. assigns sequential numbers to rows within a partition.
   /// @return true if successfully registered, false if a different
@@ -815,6 +862,8 @@ class FunctionRegistry {
  private:
   folly::F14FastMap<std::string, std::unique_ptr<FunctionMetadata>> metadata_;
   folly::F14FastMap<std::string, std::vector<ScalarRewrite>> rewrites_;
+
+  folly::F14FastMap<std::string, AggregateCombiner> aggregateCombiners_;
 
   // Scalar functions.
   std::string equality_{"eq"};

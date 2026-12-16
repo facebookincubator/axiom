@@ -731,6 +731,9 @@ using ColumnVector = QGVector<ColumnCP>;
 class Literal;
 using LiteralCP = const Literal*;
 
+class Aggregate;
+using AggregateCP = const Aggregate*;
+
 } // namespace facebook::axiom::optimizer
 
 AXIOM_ENUM_FORMATTER(facebook::axiom::optimizer::StepKind);
