@@ -72,6 +72,22 @@ make release                        # optimized build
 make unittest                       # build and run tests
 ```
 
+### Enable Iceberg C++
+
+Building Iceberg C++ requires a C++23-capable compiler (GCC 14+ or Clang 18+).
+The setup script installs C++20-compatible Iceberg headers, and Axiom builds as
+C++20. After installing the standard dependencies, run the following commands
+from the repository root.
+
+```sh
+scripts/setup-iceberg-cpp.sh
+EXTRA_CMAKE_FLAGS="-DCMAKE_PREFIX_PATH=$(pwd)/deps-install -DAXIOM_ENABLE_ICEBERG_CPP=ON" make debug
+```
+
+The setup script installs the Iceberg core, data, and REST libraries with the
+Iceberg bundle disabled. Set `AXIOM_ICEBERG_CPP_PREFIX` in `EXTRA_CMAKE_FLAGS` to
+use a different Iceberg C++ installation built with the same options.
+
 ### Running Tests
 
 ```
