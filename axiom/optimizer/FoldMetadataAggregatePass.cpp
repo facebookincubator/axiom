@@ -90,7 +90,7 @@ class Folder : public NodeRewriter<NoContext> {
     groupingColumns.reserve(node->groupingKeys().size());
     folly::F14FastSet<std::string_view> seen;
     for (ExprCP key : node->groupingKeys()) {
-      if (key->is(PlanType::kLiteralExpr)) {
+      if (key->isLiteral()) {
         continue;
       }
       if (!key->isColumn()) {
@@ -195,7 +195,7 @@ class Folder : public NodeRewriter<NoContext> {
       row.reserve(node->outputColumns().size());
       size_t keyIndex = 0;
       for (ExprCP key : node->groupingKeys()) {
-        if (key->is(PlanType::kLiteralExpr)) {
+        if (key->isLiteral()) {
           row.push_back(key->as<Literal>()->literal());
         } else {
           row.push_back(group.key.at(keyIndex++));

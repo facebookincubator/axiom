@@ -148,7 +148,7 @@ std::optional<std::pair<ExprCP, ExprCP>> ExprFactory::notDistinctFrom(
 std::optional<std::pair<ExprCP, ExprCP>> ExprFactory::literalEquality(
     ExprCP expr) {
   const auto sides = equality(expr);
-  if (!sides.has_value() || sides->second->isNot(PlanType::kLiteralExpr)) {
+  if (!sides.has_value() || !sides->second->isLiteral()) {
     return std::nullopt;
   }
   return sides;

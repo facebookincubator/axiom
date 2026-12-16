@@ -96,8 +96,8 @@ bool shouldInvert(ExprCP left, ExprCP right) {
   if (left->value().type != right->value().type) {
     return false;
   }
-  const bool leftIsLiteral = left->is(PlanType::kLiteralExpr);
-  const bool rightIsLiteral = right->is(PlanType::kLiteralExpr);
+  const bool leftIsLiteral = left->isLiteral();
+  const bool rightIsLiteral = right->isLiteral();
   if (leftIsLiteral && !rightIsLiteral) {
     return true;
   }

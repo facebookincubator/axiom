@@ -89,6 +89,10 @@ class PlanObject {
     return type_ == PlanType::kColumnExpr;
   }
 
+  bool isLiteral() const {
+    return type_ == PlanType::kLiteralExpr;
+  }
+
   bool is(PlanType type) const {
     return type_ == type;
   }

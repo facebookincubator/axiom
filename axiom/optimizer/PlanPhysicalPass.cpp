@@ -148,7 +148,7 @@ ExprVector unionColumnArgs(const ExprVector& keys, const ExprVector& args) {
   ExprVector merged = keys;
   PlanObjectSet seen = PlanObjectSet::fromObjects(keys);
   for (ExprCP arg : args) {
-    if (arg->is(PlanType::kLiteralExpr) || arg->is(PlanType::kLambdaExpr) ||
+    if (arg->isLiteral() || arg->is(PlanType::kLambdaExpr) ||
         seen.contains(arg)) {
       continue;
     }
@@ -3118,7 +3118,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
           : Column::create("__p", key->value());
       innerColumns.push_back(column);
       innerColumnOf.emplace(key, column);
-      if (!key->is(PlanType::kLiteralExpr)) {
+      if (!key->isLiteral()) {
         argColumnOf.emplace(key, column);
       }
     }

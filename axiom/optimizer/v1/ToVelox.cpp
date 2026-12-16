@@ -654,7 +654,7 @@ std::optional<std::vector<velox::Variant>> tryConstantInValues(
     const auto& elementType = *args[0]->value().type;
     values.reserve(args.size() - 1);
     for (size_t i = 1; i < args.size(); ++i) {
-      if (!args[i]->is(PlanType::kLiteralExpr)) {
+      if (!args[i]->isLiteral()) {
         return std::nullopt;
       }
       VELOX_USER_CHECK(

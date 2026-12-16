@@ -24,7 +24,7 @@ namespace facebook::axiom::optimizer {
 void RedundantKeys::dropFromPartitionKeys(ExprVector& partitionKeys) {
   folly::F14FastSet<ExprCP> seen;
   std::erase_if(partitionKeys, [&](ExprCP key) {
-    return key->is(PlanType::kLiteralExpr) || !seen.insert(key).second;
+    return key->isLiteral() || !seen.insert(key).second;
   });
 }
 
@@ -37,8 +37,7 @@ void RedundantKeys::dropFromSortKeys(
   folly::F14FastSet<ExprCP> seen(partitionKeys.begin(), partitionKeys.end());
   size_t numKept = 0;
   for (size_t i = 0; i < sortKeys.size(); ++i) {
-    if (sortKeys[i]->is(PlanType::kLiteralExpr) ||
-        !seen.insert(sortKeys[i]).second) {
+    if (sortKeys[i]->isLiteral() || !seen.insert(sortKeys[i]).second) {
       continue;
     }
     sortKeys[numKept] = sortKeys[i];

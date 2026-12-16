@@ -430,7 +430,7 @@ class Call : public Expr {
 
   /// Returns the value of argument 'index', which must be a literal.
   const velox::Variant& literalAt(size_t index) const {
-    VELOX_CHECK(args_[index]->is(PlanType::kLiteralExpr));
+    VELOX_CHECK(args_[index]->isLiteral());
     return args_[index]->as<Literal>()->literal();
   }
 

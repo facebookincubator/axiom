@@ -240,7 +240,7 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
   for (size_t i = 0; i < key.exprs.size(); ++i) {
     ExprCP expression = key.exprs[i];
     ColumnCP output = key.outputColumns[i];
-    if (expression->is(PlanType::kLiteralExpr)) {
+    if (expression->isLiteral()) {
       outputSubstitutions.set(output, expression);
       continue;
     }
@@ -439,9 +439,7 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
 bool NodeSimplifier::keepsGroupingKey(
     const ExprVector& groupingKeys,
     size_t index) {
-  const auto isLiteral = [](ExprCP key) {
-    return key->is(PlanType::kLiteralExpr);
-  };
+  const auto isLiteral = [](ExprCP key) { return key->isLiteral(); };
   return !isLiteral(groupingKeys[index]) ||
       (index == 0 && std::ranges::all_of(groupingKeys, isLiteral));
 }
@@ -472,7 +470,7 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
     }
 
     oldToNew[i] = keptKeys.size();
-    if (rewritten->is(PlanType::kLiteralExpr)) {
+    if (rewritten->isLiteral()) {
       VELOX_CHECK(key.groupingKeys[i]->isColumn());
       nonNullLiteral[i] = true;
       keptKeys.push_back(key.groupingKeys[i]);
@@ -530,7 +528,7 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
   for (size_t i = 0; i < aggregationInputs.size(); ++i) {
     ExprCP rewritten = aggregationInputs[i];
     ColumnCP originalOutput = key.outputColumns[originalNumKeys + i];
-    if (rewritten->is(PlanType::kLiteralExpr)) {
+    if (rewritten->isLiteral()) {
       outputSubstitutions.add(originalOutput, rewritten);
       continue;
     }
@@ -595,8 +593,8 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
       std::ranges::any_of(key.functions, [](const Window::Function& function) {
         return function.frame.isKRangeFrame();
       });
-  const bool hasConstantOrderKey = key.orderKeys.size() == 1 &&
-      key.orderKeys.front()->is(PlanType::kLiteralExpr);
+  const bool hasConstantOrderKey =
+      key.orderKeys.size() == 1 && key.orderKeys.front()->isLiteral();
   // Every row is a peer when the sole RANGE key is constant. Offset frames
   // retain their key so Velox validates the offset value.
   if (hasConstantOrderKey && !hasKRangeFrame) {
@@ -808,7 +806,7 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
   PrecomputeProjections precompute{key.input, builder_, simplifier_};
   for (ColumnCP column : key.replicatedColumns) {
     ExprCP replacement = input.substitutions.apply(column, exprs_);
-    if (replacement->is(PlanType::kLiteralExpr)) {
+    if (replacement->isLiteral()) {
       rewrittenReplicated.emplace(column, replacement);
       outputSubstitutions.add(column, replacement);
       continue;
@@ -854,7 +852,7 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
     PlanSubstitutions singletonSubstitutions;
     for (size_t i = 0; i < key.unnestExpressions.size(); ++i) {
       ExprCP expression = key.unnestExpressions[i];
-      if (!expression->is(PlanType::kLiteralExpr) ||
+      if (!expression->isLiteral() ||
           expression->value().type->kind() != velox::TypeKind::ARRAY ||
           expression->as<Literal>()->literal().isNull() ||
           expression->as<Literal>()->literal().array().size() != 1 ||
@@ -939,8 +937,7 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
   folly::F14FastSet<ExprCP> seen;
   for (size_t i = 0; i < rewrittenKeys.size(); ++i) {
     ExprCP rewritten = rewrittenKeys[i];
-    if (!rewritten->is(PlanType::kLiteralExpr) &&
-        seen.insert(rewritten).second) {
+    if (!rewritten->isLiteral() && seen.insert(rewritten).second) {
       keptOriginals.push_back(key.distinctKeys[i]);
       keptKeys.push_back(rewritten);
     }
@@ -977,8 +974,7 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
   folly::F14FastSet<ExprCP> seen;
   for (size_t i = 0; i < rewrittenKeys.size(); ++i) {
     ExprCP rewritten = rewrittenKeys[i];
-    if (rewritten->is(PlanType::kLiteralExpr) ||
-        !seen.insert(rewritten).second) {
+    if (rewritten->isLiteral() || !seen.insert(rewritten).second) {
       continue;
     }
     originalKeys.push_back(key.distinctKeys[i]);
@@ -1267,7 +1263,7 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
     for (size_t leg = 0; leg < survivingResults.size(); ++leg) {
       ExprCP replacement = survivingResults[leg].substitutions.apply(
           survivingLegColumns[leg][position], exprs_);
-      if (!replacement->is(PlanType::kLiteralExpr) ||
+      if (!replacement->isLiteral() ||
           (commonLiteral != nullptr && replacement != commonLiteral)) {
         allSameLiteral = false;
         break;

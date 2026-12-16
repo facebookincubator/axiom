@@ -36,7 +36,7 @@ ExprCP PrecomputeProjection::toColumn(
     ExprCP expr,
     ColumnCP alias,
     bool preserveLiterals) {
-  if (preserveLiterals && expr->is(PlanType::kLiteralExpr)) {
+  if (preserveLiterals && expr->isLiteral()) {
     return expr;
   }
 
