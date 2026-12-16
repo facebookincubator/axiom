@@ -450,6 +450,7 @@ class JsonTreeVisitor : public ControlNodeVisitor {
       SummaryContext& ctx) const override {
     auto entry = jsonNode(node, "Scan", estimate);
     entry["table"] = node.tableHandle()->name();
+    entry["numColumns"] = static_cast<int64_t>(node.outputType()->size());
     add(std::move(entry), node, ctx);
   }
 
@@ -474,6 +475,7 @@ class JsonTreeVisitor : public ControlNodeVisitor {
     auto entry = jsonNode(node, "Agg", estimate);
     entry["step"] = velox::core::AggregationNode::toName(node.step());
     entry["numGroupingKeys"] = static_cast<int64_t>(node.groupingKeys().size());
+    entry["numAggregates"] = static_cast<int64_t>(node.aggregates().size());
     add(std::move(entry), node, ctx);
   }
 
@@ -488,6 +490,7 @@ class JsonTreeVisitor : public ControlNodeVisitor {
           node, "Exchange", producers.size() == 1 ? estimate : nullptr);
       leg["distribution"] = distribution(*producer);
       leg["producerFragmentId"] = producer->id;
+      leg["numColumns"] = static_cast<int64_t>(node.outputType()->size());
       legs.push_back(std::move(leg));
     }
     if (producers.size() == 1) {
@@ -571,8 +574,18 @@ std::string fragmentKind(const velox::core::Stage& fragment) {
   return std::string{type};
 }
 
+// Formats a count of 'noun', e.g. "1 key" or "2 keys".
+std::string pluralize(size_t number, std::string_view noun) {
+  return fmt::format("{} {}{}", number, noun, number == 1 ? "" : "s");
+}
+
 std::string keys(size_t numKeys) {
-  return fmt::format("{} key{}", numKeys, numKeys == 1 ? "" : "s");
+  return pluralize(numKeys, "key");
+}
+
+// The number of columns 'node' produces, e.g. "3 columns".
+std::string columns(const velox::core::PlanNode& node) {
+  return pluralize(node.outputType()->size(), "column");
 }
 
 // Writes the plan as one indented tree for toSummaryText. At an exchange the
@@ -597,7 +610,9 @@ class TextVisitor : public ControlNodeVisitor {
       const velox::core::TableScanNode& node,
       const NodePrediction* estimate,
       SummaryContext& ctx) const override {
-    add(fmt::format("Scan {}", node.tableHandle()->name()), estimate, ctx);
+    add(fmt::format("Scan {}, {}", node.tableHandle()->name(), columns(node)),
+        estimate,
+        ctx);
     writeSources(node, ctx);
   }
 
@@ -624,16 +639,17 @@ class TextVisitor : public ControlNodeVisitor {
       SummaryContext& ctx) const override {
     const auto numKeys = node.groupingKeys().size();
     add(fmt::format(
-            "Agg ({}) {}",
+            "Agg ({}) {}, {}",
             velox::core::AggregationNode::toName(node.step()),
-            numKeys == 0 ? "global" : keys(numKeys)),
+            numKeys == 0 ? "global" : keys(numKeys),
+            pluralize(node.aggregates().size(), "aggregate")),
         estimate,
         ctx);
     writeSources(node, ctx);
   }
 
   void visitExchange(
-      const velox::core::PlanNode& /*node*/,
+      const velox::core::PlanNode& node,
       const std::vector<const velox::core::Stage*>& producers,
       const NodePrediction* estimate,
       SummaryContext& ctx) const override {
@@ -647,11 +663,12 @@ class TextVisitor : public ControlNodeVisitor {
       legCtx.fragment = ctx.fragment;
       legCtx.depth = depth;
       add(fmt::format(
-              "{} F{} ({}) → F{}",
+              "{} F{} ({}) → F{}, {}",
               exchangeWord(*producer),
               producer->id,
               fragmentKind(*producer),
-              ctx.fragment->id),
+              ctx.fragment->id,
+              columns(node)),
           producers.size() == 1 ? estimate : nullptr,
           legCtx);
       write(*producer, depth + 1);

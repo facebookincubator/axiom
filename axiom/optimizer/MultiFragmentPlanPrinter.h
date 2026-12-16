@@ -22,7 +22,7 @@
 
 namespace facebook::axiom::optimizer {
 
-/// Renders a MultiFragmentPlan as JSON.
+/// Renders a summary of a MultiFragmentPlan as JSON or text.
 class MultiFragmentPlanPrinter {
  public:
   /// Returns the plan's fragments, each with its control nodes and where its
@@ -33,30 +33,33 @@ class MultiFragmentPlanPrinter {
   ///       {"id": 2, "type": "SOURCE",
   ///        "tree": [
   ///          {"nodeId": "1", "kind": "Agg", "step": "PARTIAL",
-  ///           "numGroupingKeys": 0,
+  ///           "numGroupingKeys": 0, "numAggregates": 1,
   ///           "children": [
-  ///             {"nodeId": "0", "kind": "Scan", "table": "tiny.nation"}]}],
+  ///             {"nodeId": "0", "kind": "Scan", "table": "tiny.nation",
+  ///              "numColumns": 0}]}],
   ///        "output": {"nodeId": "2", "consumerFragmentId": 1}},
   ///       {"id": 1, "type": "SINGLE",
   ///        "tree": [
   ///          {"nodeId": "4", "kind": "Agg", "step": "FINAL",
-  ///           "numGroupingKeys": 0,
+  ///           "numGroupingKeys": 0, "numAggregates": 1,
   ///           "children": [
   ///             {"nodeId": "3", "kind": "Exchange",
-  ///              "distribution": "gather", "producerFragmentId": 2}]}]}
+  ///              "distribution": "gather", "producerFragmentId": 2,
+  ///              "numColumns": 1}]}]}
   ///     ]
   ///   }
   ///
   /// 'tree' is the fragment's control nodes, nested, root first; see
   /// toSummaryText for which nodes these are. Each node has 'nodeId', 'kind'
   /// and, when it has inputs, 'children'. Depending on the kind it also has:
-  ///   - Scan: 'table'.
+  ///   - Scan: 'table', and 'numColumns', the number of columns it produces.
   ///   - Join: 'algorithm', 'joinType', 'numJoinKeys'. The algorithm is one
   ///     of HashJoin, MergeJoin, IndexLookupJoin, NestedLoopJoin, SpatialJoin.
-  ///   - Agg: 'step', 'numGroupingKeys'.
+  ///   - Agg: 'step', 'numGroupingKeys', 'numAggregates'.
   ///   - Exchange: 'producerFragmentId', the fragment it reads, and
   ///     'distribution', how that fragment's output reaches it: hash, gather,
   ///     broadcast or arbitrary. That fragment's tree is in its own entry.
+  ///     'numColumns' is the number of columns the exchange produces.
   ///   - Window: 'numPartitionKeys', 'numOrderKeys'.
   ///   - TopN, Limit: 'count'.
   ///
@@ -75,6 +78,7 @@ class MultiFragmentPlanPrinter {
   /// node that has an entry in 'prediction':
   ///
   ///   {"nodeId": "0", "kind": "Scan", "table": "tiny.nation",
+  ///    "numColumns": 0,
   ///    "estimate": {
   ///      "rawInputRows": 25,
   ///      "rawInputBytesPerRow": 16,
@@ -97,18 +101,19 @@ class MultiFragmentPlanPrinter {
   /// Returns the plan as one indented tree of its control nodes, root on top.
   /// At an exchange the tree continues into the fragment it reads:
   ///
-  ///   Agg (FINAL) global
-  ///     Gather F2 (FIXED, 4 workers) → F1
-  ///       Agg (PARTIAL) global
+  ///   Agg (FINAL) global, 1 aggregate
+  ///     Gather F2 (FIXED, 4 workers) → F1, 1 column
+  ///       Agg (PARTIAL) global, 1 aggregate
   ///         HashJoin (INNER) 1 key
-  ///           Scan "default"."lineitem"
-  ///           Broadcast F3 (SOURCE) → F2
-  ///             Scan "default"."orders"
+  ///           Scan "default"."lineitem", 1 column
+  ///           Broadcast F3 (SOURCE) → F2, 1 column
+  ///             Scan "default"."orders", 1 column
   ///
   /// An exchange line says how rows move (Shuffle for hash partitioning,
   /// otherwise Gather, Broadcast or Arbitrary) and names the fragment it reads
   /// with its type and, unless it is a SOURCE fragment, the number of workers
-  /// that run it.
+  /// that run it. Scans and exchanges give the number of columns they
+  /// produce, and aggregations the number of aggregates.
   ///
   /// Control nodes are scans, joins, aggregations, exchanges, unions (a local
   /// exchange or an exchange with two or more inputs, and MixedUnion),
@@ -122,7 +127,7 @@ class MultiFragmentPlanPrinter {
   ///
   ///   HashJoin (INNER) 1 key
   ///       Estimate: 1,200 rows
-  ///     Scan "default"."orders"
+  ///     Scan "default"."orders", 1 column
   ///         Estimate: 15,000 rows
   static std::string toSummaryText(
       const MultiFragmentPlan& plan,

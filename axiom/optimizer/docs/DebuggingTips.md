@@ -74,20 +74,20 @@ scans, joins, aggregations, exchanges and other control nodes, root on top. At
 an exchange the tree continues into the fragment it reads.
 
 ```
-Gather F2 (FIXED, 4 workers) → F1
-  Agg (FINAL) 1 key
+Gather F2 (FIXED, 4 workers) → F1, 2 columns
+  Agg (FINAL) 1 key, 1 aggregate
       Estimate: 25 rows
-    Shuffle F3 (SOURCE) → F2
+    Shuffle F3 (SOURCE) → F2, 2 columns
         Estimate: 25 rows
-      Agg (PARTIAL) 1 key
+      Agg (PARTIAL) 1 key, 1 aggregate
           Estimate: 25 rows
         HashJoin (INNER) 1 key
             Estimate: 15,000 rows
-          Scan customer
+          Scan customer, 1 column
               Estimate: 15,000 rows
-          Broadcast F4 (SOURCE) → F3
+          Broadcast F4 (SOURCE) → F3, 2 columns
               Estimate: 25 rows
-            Scan nation
+            Scan nation, 2 columns
                 Estimate: 25 rows
 ```
 
@@ -109,6 +109,7 @@ output goes:
           "kind": "Scan",
           "nodeId": "0",
           "table": "lineitem",
+          "numColumns": 2,
           "estimate": {
             "rawInputRows": 600572,
             "rawInputBytesPerRow": 16,
@@ -128,7 +129,8 @@ output goes:
           "kind": "Exchange",
           "nodeId": "2",
           "distribution": "gather",
-          "producerFragmentId": 2
+          "producerFragmentId": 2,
+          "numColumns": 2
         }
       ]
     }
