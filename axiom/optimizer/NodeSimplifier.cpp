@@ -1382,9 +1382,9 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
         const bool isMark =
             key.kind == velox::core::JoinType::kLeftSemiProject &&
             sourceColumns[i] == key.markColumn;
-        replacement = isMark ? static_cast<ExprCP>(builder_.makeBoolean(false))
-                             : static_cast<ExprCP>(builder_.makeNull(
-                                   key.outputColumns[i]->value().type));
+        replacement = isMark
+            ? static_cast<ExprCP>(builder_.makeBoolean(false))
+            : exprs_.makeNull(key.outputColumns[i]->value().type);
       }
       if (key.outputColumns[i] != replacement) {
         substitutions.add(key.outputColumns[i], replacement);

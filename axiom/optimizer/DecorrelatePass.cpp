@@ -901,7 +901,7 @@ class Decorrelator : public NodeRewriter<> {
   // a kLeft Apply publishes for an outer whose body produced no row.
   ExprCP nullUnless(ExprCP marker, ExprCP expression) {
     return exprFactory_.makeIf(
-        marker, expression, builder().makeNull(expression->value().type));
+        marker, expression, exprFactory_.makeNull(expression->value().type));
   }
 
   // Shapes 'child' to the outer Apply's output columns, writing 'marker' where
@@ -1640,7 +1640,7 @@ class Decorrelator : public NodeRewriter<> {
 
     ExprCP mark = exprFactory_.makeSwitch(
         {{anyMatch, builder().makeBoolean(true)},
-         {anyUnknown, builder().makeNull(toType(velox::BOOLEAN()))}},
+         {anyUnknown, exprFactory_.makeNull(toType(velox::BOOLEAN()))}},
         falseLiteral);
     return projectApplyMark(node, collapsed, mark);
   }
@@ -4002,8 +4002,7 @@ class Decorrelator : public NodeRewriter<> {
     }
 
     const Literal* trueLiteral = builder().makeBoolean(true);
-    const Literal* nullBoolLiteral =
-        builder().makeNull(toType(velox::BOOLEAN()));
+    ExprCP nullBoolLiteral = exprFactory_.makeNull(toType(velox::BOOLEAN()));
 
     NodeCP finalInput;
     ExprCP markExpr;

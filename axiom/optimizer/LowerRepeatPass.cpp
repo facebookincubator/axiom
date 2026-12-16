@@ -341,7 +341,7 @@ class Lowering : public NodeRewriter<NoContext> {
       columns.push_back(Column::create("walk_vertex", key->value()));
     }
     for (ColumnCP column : hops.values) {
-      exprs.push_back(builder().makeNull(column->value().type));
+      exprs.push_back(exprs_.makeNull(column->value().type));
       columns.push_back(Column::create("walk_hop", column->value()));
     }
     for (ExprCP array : emptyArrays(hops)) {

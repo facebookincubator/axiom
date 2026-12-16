@@ -1004,7 +1004,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       ExprCP arg = call->args()[i];
       const auto it = byField->find(i);
       args.push_back(
-          it == byField->end() ? builder().makeNull(arg->value().type)
+          it == byField->end() ? exprs_.makeNull(arg->value().type)
                                : narrowedRow(arg, it->second));
       changed = changed || args.back() != arg;
     }
