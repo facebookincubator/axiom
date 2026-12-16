@@ -80,7 +80,9 @@ ExprVector Builder::paddedExpressions(
     } else if (falsePadding) {
       expressions.push_back(makeBoolean(false));
     } else {
-      expressions.push_back(makeNull(column->value().type));
+      expressions.push_back(makeLiteral(
+          velox::Variant::null(column->value().type->kind()),
+          column->value().type));
     }
   }
   return expressions;

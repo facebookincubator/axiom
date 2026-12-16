@@ -1398,7 +1398,7 @@ void Translator::GraphMatchLowering::appendProperties(
         it != table.properties.end()
             ? translator_.translateExpr(
                   *it->second, scope, /*liftTarget=*/nullptr)
-            : translator_.builder_.makeNull(toType(properties.childAt(i))));
+            : translator_.exprFactory_.makeNull(toType(properties.childAt(i))));
   }
 }
 
@@ -1447,7 +1447,7 @@ void Translator::GraphMatchLowering::bindZeroHopNames() {
       for (size_t j = 0; j < properties.size(); ++j) {
         const auto& type = properties.childAt(j);
         element.scope[properties.nameOf(j)] = repetition.optional
-            ? translator_.builder_.makeNull(toType(type))
+            ? translator_.exprFactory_.makeNull(toType(type))
             : translator_.builder_.makeEmptyArray(toType(velox::ARRAY(type)));
       }
     }
@@ -2223,7 +2223,7 @@ ExprCP Translator::GraphMatchLowering::groupRow(
     fields.push_back(
         reads.contains(type->nameOf(i))
             ? element.scope.at(type->nameOf(i))
-            : translator_.builder_.makeNull(toType(type->childAt(i))));
+            : translator_.exprFactory_.makeNull(toType(type->childAt(i))));
   }
   return translator_.exprFactory_.makeRowConstructor(
       std::move(fields), toType(type));

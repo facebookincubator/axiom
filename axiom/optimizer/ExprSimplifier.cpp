@@ -390,7 +390,8 @@ ExprCP ExprSimplifier::simplify(ExprCP expr) {
       args.push_back(simplified);
     }
     if (isCoalesce && args.size() <= 1) {
-      expr = args.empty() ? builder_.makeNull(call->value().type) : args[0];
+      expr = args.empty() ? ExprFactory(builder_).makeNull(call->value().type)
+                          : args[0];
     } else if (
         auto values = call->name() == SpecialFormCallNames::kIn
             ? literalInValues(args)
@@ -515,7 +516,7 @@ ExprCP ExprSimplifier::simplifyConditional(const Call* call) {
   if (elseResult == nullptr) {
     elseResult = (inputs.size() - firstWhen) % 2 == 1
         ? simplify(inputs.back())
-        : builder_.makeNull(call->value().type);
+        : ExprFactory(builder_).makeNull(call->value().type);
   }
 
   if (args.size() == firstWhen) {
@@ -626,8 +627,9 @@ ExprCP ExprSimplifier::simplify(
     return expr;
   }
   if (isCoalesce && rewrittenArgs.size() <= 1) {
-    return rewrittenArgs.empty() ? builder_.makeNull(call->value().type)
-                                 : rewrittenArgs.front();
+    return rewrittenArgs.empty()
+        ? ExprFactory(builder_).makeNull(call->value().type)
+        : rewrittenArgs.front();
   }
   return ExprFactory(builder_).rebuildCall(call, std::move(rewrittenArgs));
 }
@@ -824,7 +826,7 @@ ExprCP ExprSimplifier::tryFoldConstant(ExprCP expr) {
     if (!ownFunctions.contains(FunctionSet::kNonDefaultNullBehavior)) {
       for (ExprCP arg : call->args()) {
         if (arg->isLiteral() && literalValue(arg).isNull()) {
-          return builder_.makeNull(call->value().type);
+          return ExprFactory(builder_).makeNull(call->value().type);
         }
       }
     }

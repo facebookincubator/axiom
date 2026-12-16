@@ -137,7 +137,7 @@ ExprCP VeloxExprImporter::importExpr(const velox::core::TypedExprPtr& expr) {
       ExprVector args{
           importExpr(nullIf->inputs()[0]),
           importExpr(nullIf->inputs()[1]),
-          builder_.makeNull(toType(nullIf->commonType()))};
+          exprFactory_.makeNull(toType(nullIf->commonType()))};
       return exprFactory_.makeCall(
           SpecialFormCallNames::kNullIf,
           Value(toType(nullIf->type())),

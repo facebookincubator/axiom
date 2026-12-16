@@ -155,11 +155,6 @@ class Builder {
     return makeLiteral(velox::Variant(value), toType(velox::BOOLEAN()));
   }
 
-  /// Canonical `Literal` for SQL NULL of 'type'.
-  const Literal* makeNull(TypeCP type) {
-    return makeLiteral(velox::Variant::null(type->kind()), type);
-  }
-
   /// Canonical `Literal` for an empty array of 'arrayType'.
   const Literal* makeEmptyArray(TypeCP arrayType) {
     return makeLiteral(

@@ -121,6 +121,9 @@ class ExprFactory {
   /// Builds a literal of 'type'.
   ExprCP makeLiteral(velox::Variant value, TypeCP type);
 
+  /// Builds a NULL literal of 'type'.
+  ExprCP makeNull(TypeCP type);
+
   /// Builds a call named `name` over `arguments` that returns `value`, seeding
   /// the `FunctionSet` from the function's own bits (`specialForm` selects
   /// special-form vs registered-function lookup) and its arguments.
