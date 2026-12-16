@@ -363,5 +363,86 @@ TEST_F(JoinFilterPropagationTest, rightSemi) {
   }
 }
 
+// A filter that fixes one input's key expression to a constant restricts the
+// other input's key to that constant.
+TEST_F(JoinFilterPropagationTest, constantKey) {
+  {
+    const auto query =
+        "SELECT count(*) "
+        "FROM t "
+        "JOIN (SELECT x, x + 1 AS k FROM u) v ON t.a = v.k "
+        "WHERE v.x = 1";
+    SCOPED_TRACE(query);
+
+    auto matcher = matchScan("t")
+                       .filter("a = 2")
+                       .hashJoin(
+                           matchScan("u").filter("x = 1").project({"x + 1"}),
+                           core::JoinType::kInner)
+                       .singleAggregation({}, {"count(*)"})
+                       .build();
+
+    AXIOM_ASSERT_PLAN(plan(query), matcher);
+  }
+
+  // A filter on a column key restricts the other input's key expression.
+  {
+    const auto query =
+        "SELECT count(*) "
+        "FROM t "
+        "JOIN u ON t.a = u.x + 1 "
+        "WHERE t.a = 2";
+    SCOPED_TRACE(query);
+
+    auto matcher =
+        matchScan("t")
+            .filter("a = 2")
+            .hashJoin(
+                matchScan("u").filter("x + 1 = 2").project({"x + 1"}),
+                core::JoinType::kInner)
+            .singleAggregation({}, {"count(*)"})
+            .build();
+
+    AXIOM_ASSERT_PLAN(plan(query), matcher);
+  }
+
+  // A left join restricts only its null-supplying input.
+  {
+    const auto query =
+        "SELECT count(*) "
+        "FROM (SELECT a, a + 1 AS k FROM t) v "
+        "LEFT JOIN u ON v.k = u.x "
+        "WHERE v.a = 1";
+    SCOPED_TRACE(query);
+
+    auto matcher =
+        matchScan("t")
+            .filter("a = 1")
+            .project({"a + 1"})
+            .hashJoin(matchScan("u").filter("x = 2"), core::JoinType::kLeft)
+            .singleAggregation({}, {"count(*)"})
+            .build();
+
+    AXIOM_ASSERT_PLAN(plan(query), matcher);
+  }
+
+  {
+    const auto query =
+        "SELECT a "
+        "FROM t "
+        "WHERE EXISTS (SELECT 1 FROM u WHERE u.x + 1 = t.a AND u.x = 1)";
+    SCOPED_TRACE(query);
+
+    auto matcher = matchScan("t")
+                       .filter("a = 2")
+                       .hashJoin(
+                           matchScan("u").filter("x = 1").project({"x + 1"}),
+                           core::JoinType::kLeftSemiFilter)
+                       .build();
+
+    AXIOM_ASSERT_PLAN(plan(query), matcher);
+  }
+}
+
 } // namespace
 } // namespace facebook::axiom::optimizer

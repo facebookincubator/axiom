@@ -622,6 +622,74 @@ FROM t
 RIGHT JOIN (SELECT DISTINCT a FROM t WHERE a >= 2) d ON t.a = d.a
 GROUP BY d.a
 ----
+-- An inner join whose key expression a filter on the same input fixes to one
+-- value returns only the other input's rows matching that value.
+WITH
+t(a) AS (VALUES (1), (2), (3)),
+u(b) AS (VALUES (1), (2))
+SELECT a, v.b
+FROM t
+JOIN (SELECT b, b + 1 AS k FROM u) v ON a = v.k
+WHERE v.b = 1
+----
+-- Filters on both inputs that fix the keys to unequal values return no rows.
+-- count 0
+WITH
+t(a) AS (VALUES (1), (2), (3)),
+u(b) AS (VALUES (1), (2))
+SELECT a, v.b
+FROM t
+JOIN (SELECT b, b + 1 AS k FROM u) v ON a = v.k
+WHERE v.b = 1 AND a = 3
+----
+-- A LEFT JOIN whose left key expression is filtered to a value no right row
+-- matches pads the left row with NULLs.
+WITH
+t(a) AS (VALUES (1), (2)),
+u(b) AS (VALUES (2), (5))
+SELECT v.a, b
+FROM (SELECT a, a + 1 AS k FROM t) v
+LEFT JOIN u ON v.k = b
+WHERE v.a = 2
+----
+-- A LEFT JOIN whose right key expression is filtered to one value keeps every
+-- left row.
+WITH
+t(a) AS (VALUES (1), (2), (3)),
+u(b) AS (VALUES (1), (2))
+SELECT a, v.b
+FROM t
+LEFT JOIN (SELECT b, b + 1 AS k FROM u) v ON a = v.k AND v.b = 1
+----
+-- A semi join on an expression key whose subquery is filtered to one value
+-- keeps only the rows matching that value.
+WITH
+t(a) AS (VALUES (1), (2), (3)),
+u(b) AS (VALUES (1), (2))
+SELECT a
+FROM t
+WHERE EXISTS (SELECT 1 FROM u WHERE u.b + 1 = t.a AND u.b = 1)
+----
+-- An inner join whose column key a filter fixes to one value returns only the
+-- other input's rows whose key expression has that value.
+WITH
+t(a) AS (VALUES (1), (2), (3)),
+u(b) AS (VALUES (1), (2))
+SELECT a, b
+FROM t
+JOIN u ON a = b + 1
+WHERE a = 2
+----
+-- A join that matches NULL keys, whose key expression a filter fixes to NULL,
+-- returns the other input's NULL-key rows.
+WITH
+t(a) AS (VALUES (1), (NULL)),
+u(b) AS (VALUES (1), (2))
+SELECT a, v.b
+FROM t
+JOIN (SELECT b, nullif(b, 1) AS k FROM u) v ON a IS NOT DISTINCT FROM v.k
+WHERE v.b = 1
+----
 -- A FULL JOIN cannot use a predicate from one input to restrict the other.
 SELECT *
 FROM (SELECT * FROM t WHERE a >= 2) t
