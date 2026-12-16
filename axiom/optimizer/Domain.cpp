@@ -596,8 +596,8 @@ std::optional<Domain> exprToDomain(
   }
 
   if (name == functionNames.between && args.size() == 3 &&
-      domainColumn(args[0]) == column && args[1]->is(PlanType::kLiteralExpr) &&
-      args[2]->is(PlanType::kLiteralExpr)) {
+      domainColumn(args[0]) == column && args[1]->isLiteral() &&
+      args[2]->isLiteral()) {
     auto lower = comparisonDomain(
         column, functionNames.gte, args[1]->as<Literal>()->literal(), result);
     auto upper = comparisonDomain(
@@ -611,18 +611,18 @@ std::optional<Domain> exprToDomain(
 
   if (name == functionNames.like && result == PredicateResult::kTrue &&
       args.size() == 2 && domainColumn(args[0]) == column &&
-      args[1]->is(PlanType::kLiteralExpr)) {
+      args[1]->isLiteral()) {
     return likePatternToDomain(args[1]->as<Literal>()->literal());
   }
 
   if (args.size() != 2) {
     return std::nullopt;
   }
-  if (domainColumn(args[0]) == column && args[1]->is(PlanType::kLiteralExpr)) {
+  if (domainColumn(args[0]) == column && args[1]->isLiteral()) {
     return comparisonDomain(
         column, name, args[1]->as<Literal>()->literal(), result);
   }
-  if (domainColumn(args[1]) == column && args[0]->is(PlanType::kLiteralExpr)) {
+  if (domainColumn(args[1]) == column && args[0]->isLiteral()) {
     Name reversed = name;
     if (reversed == functionNames.lt) {
       reversed = functionNames.gt;

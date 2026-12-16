@@ -1224,9 +1224,8 @@ Project::Project(Key key)
 bool Project::isConstantRow() const {
   return input()->is(NodeType::kValues) &&
       input()->as<Values>()->cardinality() == 1 &&
-      std::ranges::all_of(exprs_, [](ExprCP expr) {
-           return expr->is(PlanType::kLiteralExpr);
-         });
+      std::ranges::all_of(
+             exprs_, [](ExprCP expr) { return expr->isLiteral(); });
 }
 
 bool Project::isDeterministic() const {
@@ -3704,7 +3703,7 @@ PythonCall::PythonCall(Key key)
         first.pythonVersion,
         "PythonCall calls must share a Python version");
     for (ExprCP arg : call.args) {
-      if (arg->is(PlanType::kLiteralExpr)) {
+      if (arg->isLiteral()) {
         continue;
       }
       VELOX_CHECK(
@@ -3828,7 +3827,7 @@ Window::Window(Key key)
   for (const auto& function : functions_) {
     for (ExprCP arg : function.call->as<Call>()->args()) {
       VELOX_CHECK(
-          arg->isColumn() || arg->is(PlanType::kLiteralExpr),
+          arg->isColumn() || arg->isLiteral(),
           "Window function argument must be a column or a literal: {}",
           arg->toString());
     }

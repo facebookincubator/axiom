@@ -55,7 +55,7 @@ void pushdownExpr(
 
   if (expr->is(PlanType::kCallExpr)) {
     for (auto& input : expr->as<Call>()->args()) {
-      if (!input->is(PlanType::kLiteralExpr)) {
+      if (!input->isLiteral()) {
         pushdownExpr(input, level + 1, levelData);
       }
     }
@@ -68,7 +68,7 @@ void makeLevelsInner(
     std::vector<LevelData>& levelData,
     folly::F14FastMap<ExprCP, int32_t>& refCount,
     PlanObjectSet& counted) {
-  if (expr->is(PlanType::kLiteralExpr)) {
+  if (expr->isLiteral()) {
     return;
   }
 
@@ -203,7 +203,7 @@ void columnBorder(
     ExprCP expr,
     const PlanObjectSet& placed,
     PlanObjectSet& result) {
-  if (expr->is(PlanType::kLiteralExpr)) {
+  if (expr->isLiteral()) {
     return;
   }
 
@@ -275,7 +275,7 @@ float parallelBorder(
         // If some arg produced parallel pieces, the non-parallelized siblings
         // are added to the border.
         for (auto i = 0; i < args.size(); ++i) {
-          if (!splitArgs.contains(i) && !args[i]->is(PlanType::kLiteralExpr)) {
+          if (!splitArgs.contains(i) && !args[i]->isLiteral()) {
             result.add(args[i]);
           }
         }
@@ -286,7 +286,7 @@ float parallelBorder(
         // The args are above the target and the biggest is less than half the
         // total. Add the args to the border.
         for (auto arg : args) {
-          if (!arg->is(PlanType::kLiteralExpr)) {
+          if (!arg->isLiteral()) {
             result.add(arg);
           }
         }

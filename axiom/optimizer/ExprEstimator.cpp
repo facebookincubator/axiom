@@ -164,7 +164,7 @@ Value narrowAt(const Value& value, uint32_t subfield, const Value& source) {
 Value argument(const Call& call, uint32_t index, Value estimate) {
   Value result = std::move(estimate);
   const ExprCP arg = call.argAt(index);
-  if (result.children == nullptr && arg->is(PlanType::kLiteralExpr)) {
+  if (result.children == nullptr && arg->isLiteral()) {
     result.children =
         literalChildren(result.type, {&arg->as<Literal>()->literal()});
   }
@@ -382,8 +382,7 @@ Value withConditionalNulls(
 } // namespace
 
 Value ExprEstimator::estimate(ExprCP expr, bool update) {
-  const bool isLeaf =
-      expr->is(PlanType::kLiteralExpr) || expr->is(PlanType::kColumnExpr);
+  const bool isLeaf = expr->isLiteral() || expr->is(PlanType::kColumnExpr);
   if (!update || isLeaf) {
     if (const auto it = constraints_.find(expr); it != constraints_.end()) {
       return it->second;
@@ -391,7 +390,7 @@ Value ExprEstimator::estimate(ExprCP expr, bool update) {
   }
 
   Value result = expr->value();
-  if (expr->is(PlanType::kLiteralExpr)) {
+  if (expr->isLiteral()) {
     // A literal's children are derived when a rule reads them (see
     // 'argument').
     result = literalSummary(result.type, {&expr->as<Literal>()->literal()});

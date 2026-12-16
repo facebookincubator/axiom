@@ -1243,8 +1243,7 @@ CallCP ifValueOrNull(ExprCP expr) {
   }
   VELOX_DCHECK_EQ(numArgs, 3);
   ExprCP elseExpr = args[2];
-  return elseExpr->is(PlanType::kLiteralExpr) &&
-          elseExpr->as<Literal>()->literal().isNull()
+  return elseExpr->isLiteral() && elseExpr->as<Literal>()->literal().isNull()
       ? call
       : nullptr;
 }
@@ -1845,7 +1844,7 @@ double Translator::extractSamplePercentage(const lp::Expr& percentage) {
   ExprCP folded =
       simplifier_.simplify(translateExpr(percentage, emptyScope, nullptr));
   VELOX_USER_CHECK(
-      folded->is(PlanType::kLiteralExpr),
+      folded->isLiteral(),
       "Sampling percentage must be constant: {}",
       percentage.toString());
   const velox::Variant& value = folded->as<Literal>()->literal();
@@ -1941,8 +1940,7 @@ void Translator::translateGroupingKeys(
     if (!hasGroupingSets) {
       const auto it = keyToOutput.find(keyExpr);
       if (it != keyToOutput.end()) {
-        scope[names[i]] =
-            keyExpr->is(PlanType::kLiteralExpr) ? keyExpr : it->second;
+        scope[names[i]] = keyExpr->isLiteral() ? keyExpr : it->second;
         keys.push_back(keyExpr);
         columns.push_back(it->second);
         continue;
@@ -1962,7 +1960,7 @@ void Translator::translateGroupingKeys(
       }
       keyToOutput.emplace(keyExpr, column);
     }
-    const bool constantAboveAggregation = keyExpr->is(PlanType::kLiteralExpr) &&
+    const bool constantAboveAggregation = keyExpr->isLiteral() &&
         (!hasGroupingSets ||
          std::ranges::all_of(aggregate.groupingSets(), [&](const auto& set) {
            return std::ranges::find(set, i) != set.end();
@@ -2105,7 +2103,7 @@ Translated Translator::translateAggregate(
     // A remaining literal condition can only be false or null: fold to the
     // empty-set result.
     if (aggregateCall->condition() != nullptr &&
-        aggregateCall->condition()->is(PlanType::kLiteralExpr)) {
+        aggregateCall->condition()->isLiteral()) {
       newScope[aggregateName] = builder_.makeLiteral(
           aggregateCall->emptyInputResult(), aggregateCall->value().type);
       continue;
@@ -2484,7 +2482,7 @@ Translated Translator::translateUnnest(
 
     ExprCP expression = it->second;
     ColumnCP column = materializeColumn(&currentInput, expression, name);
-    if (expression->is(PlanType::kLiteralExpr)) {
+    if (expression->isLiteral()) {
       inputSubstitutions.add(column, expression);
     }
     if (!replicated.contains(column)) {
@@ -2663,7 +2661,7 @@ Translated Translator::makeUnionAll(
       ExprCP expression = legExprs[i][j];
       ColumnCP column = materializeColumn(&legs[i], expression, legNames[i][j]);
       legColumns[i].push_back(column);
-      if (expression->is(PlanType::kLiteralExpr)) {
+      if (expression->isLiteral()) {
         legSubstitutions[i].add(column, expression);
       }
     }
@@ -2754,7 +2752,7 @@ Translated Translator::translateSet(
           VELOX_CHECK(it != leg.scope.end());
           ExprCP expression = it->second;
           ColumnCP column = materializeColumn(&leg.node, expression, name);
-          if (expression->is(PlanType::kLiteralExpr)) {
+          if (expression->isLiteral()) {
             substitutions.add(column, expression);
           }
           // Every name of the leg's type now binds to a column of 'leg.node'.
@@ -4190,7 +4188,7 @@ velox::Variant singleFieldValue(
 ExprCP Translator::normalizeInList(ExprVector& args) {
   VELOX_CHECK_GE(args.size(), 2);
   if (std::all_of(args.begin() + 1, args.end(), [](ExprCP arg) {
-        return arg->is(PlanType::kLiteralExpr);
+        return arg->isLiteral();
       })) {
     std::vector<velox::Variant> values;
     values.reserve(args.size() - 1);
@@ -4236,7 +4234,7 @@ std::optional<ExprVector> Translator::unwrapSingleFieldRowIn(
   ExprVector scalarArgs{field};
   scalarArgs.reserve(args.size());
   for (size_t i = 1; i < args.size(); ++i) {
-    if (args[i]->is(PlanType::kLiteralExpr)) {
+    if (args[i]->isLiteral()) {
       scalarArgs.push_back(builder_.makeLiteral(
           singleFieldValue(
               args[i]->as<Literal>()->literal(), fieldType->kind()),
@@ -4260,7 +4258,7 @@ ExprCP Translator::translateDereference(
   // Resolve a varchar field name to a numeric field index against the input row
   // type, so emit only ever sees an integer selector.
   VELOX_CHECK_EQ(args.size(), 2);
-  VELOX_CHECK(args[1]->is(PlanType::kLiteralExpr));
+  VELOX_CHECK(args[1]->isLiteral());
   const auto* selector = args[1]->as<Literal>();
   const auto* baseType = args[0]->value().type;
   VELOX_CHECK(baseType->isRow());
@@ -4562,7 +4560,7 @@ ExprCP Translator::tryScalarFromValues(NodeCP body) {
         numRows, 1, "Scalar subquery produced more than one row");
 
     const ExprCP expr = project->exprs()[0];
-    if (expr->is(PlanType::kLiteralExpr)) {
+    if (expr->isLiteral()) {
       return expr;
     }
     return nullptr;

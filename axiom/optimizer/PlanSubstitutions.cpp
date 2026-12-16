@@ -167,7 +167,7 @@ NodeCP PlanSubstitutions::restore(
           ? apply(output, exprs)
           : apply(values[it - input->outputColumns().begin()], exprs);
       replacement = simplifier.simplify(replacement);
-      if (!replacement->is(PlanType::kLiteralExpr)) {
+      if (!replacement->isLiteral()) {
         return nullptr;
       }
       row.push_back(replacement->as<Literal>()->literal());

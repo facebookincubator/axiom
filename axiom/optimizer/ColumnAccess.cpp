@@ -284,7 +284,7 @@ bool ColumnAccess::addPathStep(
   ExprCP operand = call->args()[0];
 
   Step step;
-  if (call->args()[1]->is(PlanType::kLiteralExpr)) {
+  if (call->args()[1]->isLiteral()) {
     const auto& key = call->literalAt(1);
     if (isDereference) {
       step = fieldStep(operand, key);
@@ -383,7 +383,7 @@ KeySet boundKeys(
     return keysAccepted(*arg->as<Lambda>());
   }
 
-  if (!arg->is(PlanType::kLiteralExpr)) {
+  if (!arg->isLiteral()) {
     return std::nullopt;
   }
   const auto& value = arg->as<Literal>()->literal();
