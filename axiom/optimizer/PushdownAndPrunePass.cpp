@@ -868,9 +868,10 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       return;
     }
 
+    // Filters cross the join only through its keys.
     auto [leftKeys, rightKeys] = JoinPredicatePlacement::equiColumnPairs(
         node, leftColumns, rightColumns, pending);
-    if (leftKeys.empty()) {
+    if (leftKeys.empty() && node->leftKeys().empty()) {
       return;
     }
 
@@ -884,9 +885,21 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     appendInputFilters(
         node->filter(), leftColumns, rightColumns, leftFilters, rightFilters);
 
+    // Conjuncts above the join also fix the key expressions of matching rows.
+    ExprVector leftWithPending = leftFilters;
+    ExprVector rightWithPending = rightFilters;
+    appendInputFilters(
+        pending, leftColumns, rightColumns, leftWithPending, rightWithPending);
+
     // A filter an input already guarantees is not added to it again.
     if (propagation.rightToLeft) {
       ExprVector derived;
+      deriveFromConstantKeys(
+          node->rightKeys(),
+          node->leftKeys(),
+          rightWithPending,
+          node->nullAsValue(),
+          derived);
       deriveForInput(
           rightFilters,
           rightKeys,
@@ -898,6 +911,12 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     }
     if (propagation.leftToRight) {
       ExprVector derived;
+      deriveFromConstantKeys(
+          node->leftKeys(),
+          node->rightKeys(),
+          leftWithPending,
+          node->nullAsValue(),
+          derived);
       deriveForInput(
           leftFilters,
           leftKeys,
@@ -906,6 +925,52 @@ class Pushdown : public NodeRewriter<PushdownContext> {
           node->nullAsValue(),
           derived);
       appendNotGuaranteed(derived, collected.rightInput, rightPending);
+    }
+  }
+
+  // Returns `expression -> literal` for each `expression = literal` among
+  // 'conjuncts'.
+  static PlanSubstitutions literalConstants(const ExprVector& conjuncts) {
+    PlanSubstitutions constants;
+    for (ExprCP conjunct : conjuncts) {
+      if (const auto equality = ExprFactory::literalEquality(conjunct)) {
+        constants.set(equality->first, equality->second);
+      }
+    }
+    return constants;
+  }
+
+  // Appends `targetKey = L` to 'derived' for each key pair, other than a pair
+  // of columns, whose source key 'sourceFilters' fix to the literal L. When the
+  // keys match NULL to NULL ('nullAsValue'), a NULL L is skipped: it matches a
+  // NULL target key, which `targetKey = NULL` rejects. Appends FALSE and stops
+  // if a derived filter simplifies to false.
+  void deriveFromConstantKeys(
+      const ExprVector& sourceKeys,
+      const ExprVector& targetKeys,
+      const ExprVector& sourceFilters,
+      bool nullAsValue,
+      ExprVector& derived) {
+    const PlanSubstitutions constants = literalConstants(sourceFilters);
+    if (constants.empty()) {
+      return;
+    }
+    for (size_t i = 0; i < sourceKeys.size(); ++i) {
+      // Filters on one key of a column pair reach the other by substitution.
+      if (sourceKeys[i]->isColumn() && targetKeys[i]->isColumn()) {
+        continue;
+      }
+      ExprCP value =
+          simplifier_.simplify(constants.apply(sourceKeys[i], exprs_));
+      if (!value->is(PlanType::kLiteralExpr) ||
+          (nullAsValue && value->as<Literal>()->literal().isNull())) {
+        continue;
+      }
+      if (simplifier_.simplifyFilter(
+              {exprs_.makeEq(targetKeys[i], value)}, derived)) {
+        appendDistinct(derived, builder().makeBoolean(false));
+        return;
+      }
     }
   }
 
@@ -1060,12 +1125,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       }
     }
 
-    PlanSubstitutions constants;
-    for (ExprCP predicate : pushable) {
-      if (const auto equality = exprs_.literalEquality(predicate)) {
-        constants.set(equality->first, equality->second);
-      }
-    }
+    const PlanSubstitutions constants = literalConstants(pushable);
     for (ExprCP& expression : survivingExprs) {
       expression = simplifier_.simplify(constants.apply(expression, exprs_));
     }
