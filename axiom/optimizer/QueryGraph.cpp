@@ -236,7 +236,7 @@ bool Call::isRowConstructor() const {
 
 const std::vector<velox::Variant>* Call::constantInList() const {
   if (name() != SpecialFormCallNames::kIn || args().size() != 2 ||
-      !args()[1]->is(PlanType::kLiteralExpr)) {
+      !args()[1]->isLiteral()) {
     return nullptr;
   }
   const auto* type = args()[1]->value().type;

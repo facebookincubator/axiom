@@ -470,8 +470,7 @@ bool NodeSimplifier::JoinSimplifier::simplifyKeys() {
   leftKeys.reserve(key_.leftKeys.size());
   rightKeys.reserve(key_.rightKeys.size());
   for (size_t i = 0; i < key_.leftKeys.size(); ++i) {
-    if (!key_.leftKeys[i]->is(PlanType::kLiteralExpr) &&
-        !key_.rightKeys[i]->is(PlanType::kLiteralExpr)) {
+    if (!key_.leftKeys[i]->isLiteral() && !key_.rightKeys[i]->isLiteral()) {
       leftKeys.push_back(key_.leftKeys[i]);
       rightKeys.push_back(key_.rightKeys[i]);
       continue;
@@ -502,8 +501,8 @@ bool NodeSimplifier::JoinSimplifier::simplifyLiteralKey(
     ExprVector& rightKeys) {
   ExprCP leftKey = key_.leftKeys[i];
   ExprCP rightKey = key_.rightKeys[i];
-  const bool leftLiteral = leftKey->is(PlanType::kLiteralExpr);
-  const bool rightLiteral = rightKey->is(PlanType::kLiteralExpr);
+  const bool leftLiteral = leftKey->isLiteral();
+  const bool rightLiteral = rightKey->isLiteral();
   if (leftLiteral && rightLiteral) {
     if (isAnti_ && key_.nullAware &&
         (isConstantNull(leftKey) || isConstantNull(rightKey))) {
@@ -724,8 +723,7 @@ NodeSimplifier::JoinSimplifier::eliminateSingleConstantOuterInput() {
     return std::nullopt;
   }
   for (ColumnCP column : constant.originalColumns) {
-    if (!constant.substitutions.apply(column, exprs_)
-             ->is(PlanType::kLiteralExpr)) {
+    if (!constant.substitutions.apply(column, exprs_)->isLiteral()) {
       return std::nullopt;
     }
   }
@@ -750,8 +748,7 @@ NodeSimplifier::JoinSimplifier::eliminateSingleConstantOuterInput() {
   for (ExprCP source : boundarySources_) {
     if (constantSources.contains(source)) {
       hasConstantOutput = true;
-      if (!outputSubstitutions_.apply(source, exprs_)
-               ->is(PlanType::kLiteralExpr)) {
+      if (!outputSubstitutions_.apply(source, exprs_)->isLiteral()) {
         return std::nullopt;
       }
     } else if (!preservedSources.contains(source)) {
@@ -802,7 +799,7 @@ void NodeSimplifier::JoinSimplifier::pruneOutputs() {
   for (size_t i = 0; i < key_.outputColumns.size(); ++i) {
     ExprCP replacement = outputSubstitutions_.apply(sourceColumns[i], exprs_);
     if (!replacement->isColumn()) {
-      if (replacement->is(PlanType::kLiteralExpr) &&
+      if (replacement->isLiteral() &&
           (key_.outputColumns[i] == sourceColumns[i] ||
            isConstantNull(replacement) || isCounting_)) {
         outputSubstitutions_.addIfAbsent(key_.outputColumns[i], replacement);
@@ -823,7 +820,7 @@ void NodeSimplifier::JoinSimplifier::pruneOutputs() {
     ColumnCP source = replacement->as<Column>();
     ExprCP outputReplacement =
         outputSubstitutions_.apply(key_.outputColumns[i], exprs_);
-    if (outputReplacement->is(PlanType::kLiteralExpr)) {
+    if (outputReplacement->isLiteral()) {
       outputSubstitutions_.addIfAbsent(
           key_.outputColumns[i], outputReplacement);
       continue;

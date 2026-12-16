@@ -50,7 +50,7 @@ std::optional<std::vector<velox::Variant>> literalInValues(
   std::vector<velox::Variant> values;
   values.reserve(args.size() - 1);
   for (size_t i = 1; i < args.size(); ++i) {
-    if (!args[i]->is(PlanType::kLiteralExpr) ||
+    if (!args[i]->isLiteral() ||
         !args[i]->value().type->equivalent(*args[0]->value().type)) {
       return std::nullopt;
     }
@@ -148,7 +148,7 @@ bool tryFactorOr(
 
 // Returns the value of `expr` if it is a non-null boolean literal.
 std::optional<bool> constantBoolean(ExprCP expr) {
-  if (!expr->is(PlanType::kLiteralExpr)) {
+  if (!expr->isLiteral()) {
     return std::nullopt;
   }
   const auto& variant = literalValue(expr);
@@ -344,7 +344,7 @@ ExprCP tryFoldRandomComparison(Builder& builder, ExprCP expr) {
   const auto* comparison = expr->as<Call>();
   const auto& args = comparison->args();
   if (args.size() != 2 || !args[0]->is(PlanType::kCallExpr) ||
-      !args[1]->is(PlanType::kLiteralExpr)) {
+      !args[1]->isLiteral()) {
     return expr;
   }
   const auto& names = builder.functionNames();
@@ -423,7 +423,7 @@ namespace {
 // Returns whether a literal IF or SWITCH condition selects its result, or
 // std::nullopt if 'condition' is not a literal. NULL selects nothing.
 std::optional<bool> tryBooleanLiteral(ExprCP condition) {
-  if (!condition->is(PlanType::kLiteralExpr)) {
+  if (!condition->isLiteral()) {
     return std::nullopt;
   }
   return constantBoolean(condition).value_or(false);
@@ -456,8 +456,7 @@ std::optional<bool> tryMatchConstants(
     Name equality,
     ExprCP subject,
     ExprCP when) {
-  if (!subject->is(PlanType::kLiteralExpr) ||
-      !when->is(PlanType::kLiteralExpr)) {
+  if (!subject->isLiteral() || !when->isLiteral()) {
     return std::nullopt;
   }
 
@@ -532,7 +531,7 @@ bool ExprSimplifier::isKnownNonNull(
   if (expr->is(PlanType::kColumnExpr)) {
     return nonNullColumns.contains(expr);
   }
-  if (expr->is(PlanType::kLiteralExpr)) {
+  if (expr->isLiteral()) {
     return !literalValue(expr).isNull();
   }
   if (expr->is(PlanType::kCallExpr) &&
@@ -684,7 +683,7 @@ bool ExprSimplifier::simplifyFilter(
   candidates.reserve(flattened.size());
   for (ExprCP conjunct : flattened) {
     ExprCP simplified = simplify(conjunct);
-    if (simplified->is(PlanType::kLiteralExpr)) {
+    if (simplified->isLiteral()) {
       const auto& variant = literalValue(simplified);
       VELOX_CHECK_EQ(
           variant.kind(),
@@ -782,7 +781,7 @@ ExprCP ExprSimplifier::tryExpandRowEquality(ExprCP expr) {
   }
   ExprCP lhs = call->args()[0];
   ExprCP rhs = call->args()[1];
-  if (!lhs->is(PlanType::kCallExpr) || !rhs->is(PlanType::kLiteralExpr)) {
+  if (!lhs->is(PlanType::kCallExpr) || !rhs->isLiteral()) {
     return nullptr;
   }
 
@@ -808,7 +807,7 @@ ExprCP ExprSimplifier::tryExpandRowEquality(ExprCP expr) {
 }
 
 ExprCP ExprSimplifier::tryFoldConstant(ExprCP expr) {
-  if (expr->is(PlanType::kLiteralExpr)) {
+  if (expr->isLiteral()) {
     return expr;
   }
 
@@ -824,7 +823,7 @@ ExprCP ExprSimplifier::tryFoldConstant(ExprCP expr) {
         call->name(), SpecialFormCallNames::isSpecialForm(call->name()));
     if (!ownFunctions.contains(FunctionSet::kNonDefaultNullBehavior)) {
       for (ExprCP arg : call->args()) {
-        if (arg->is(PlanType::kLiteralExpr) && literalValue(arg).isNull()) {
+        if (arg->isLiteral() && literalValue(arg).isNull()) {
           return builder_.makeNull(call->value().type);
         }
       }
@@ -844,7 +843,7 @@ ExprCP ExprSimplifier::tryFoldConstant(ExprCP expr) {
 }
 
 velox::Variant ExprSimplifier::evaluate(ExprCP expr) {
-  if (expr->is(PlanType::kLiteralExpr)) {
+  if (expr->isLiteral()) {
     return literalValue(expr);
   }
 

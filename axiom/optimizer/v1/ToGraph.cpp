@@ -568,7 +568,7 @@ lp::ConstantExprPtr ToGraph::tryFoldConstant(const lp::ExprPtr& expr) {
 
   if (expr->looksConstant()) {
     auto literal = translateExpr(expr);
-    if (literal->is(PlanType::kLiteralExpr)) {
+    if (literal->isLiteral()) {
       return std::make_shared<lp::ConstantExpr>(
           toTypePtr(literal->value().type),
           std::make_shared<velox::Variant>(literal->as<Literal>()->literal()));
@@ -610,7 +610,7 @@ bool ToGraph::isSubfield(
     auto name = toName(call->name());
     if (name == functionNames_.subscript || name == functionNames_.elementAt) {
       auto subscript = translateExpr(call->inputAt(1));
-      if (subscript->is(PlanType::kLiteralExpr)) {
+      if (subscript->isLiteral()) {
         step.kind = (name == functionNames_.elementAt) ? StepKind::kElementAt
                                                        : StepKind::kSubscript;
         if (!SubfieldTracker::trySetSubscript(
@@ -999,13 +999,11 @@ bool shouldInvert(ExprCP left, ExprCP right) {
     return false;
   }
 
-  if (left->is(PlanType::kLiteralExpr) &&
-      right->isNot(PlanType::kLiteralExpr)) {
+  if (left->isLiteral() && !right->isLiteral()) {
     return true;
   }
 
-  if (left->isNot(PlanType::kLiteralExpr) &&
-      right->isNot(PlanType::kLiteralExpr) && (left->id() > right->id())) {
+  if (!left->isLiteral() && !right->isLiteral() && (left->id() > right->id())) {
     return true;
   }
 
@@ -1250,7 +1248,7 @@ ExprCP ToGraph::translateExpr(const lp::ExprPtr& expr) {
     for (const auto& input : inputs) {
       auto arg = translateExpr(input);
       args.emplace_back(arg);
-      allConstant &= arg->is(PlanType::kLiteralExpr);
+      allConstant &= arg->isLiteral();
     }
 
     auto cardinality = estimateCallCardinality(args);
@@ -3955,7 +3953,7 @@ void ToGraph::processInPredicates(
       // only after all its join-order predecessors, so the probe must precede
       // 'subqueryDt'.
       VELOX_USER_CHECK(
-          leftKey->is(PlanType::kLiteralExpr),
+          leftKey->isLiteral(),
           "Non-constant table-less left side of IN <subquery> is not supported yet: {}",
           leftKey->toString());
       auto* probe = makeValuesTable(leftKey->as<Literal>());
