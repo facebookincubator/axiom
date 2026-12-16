@@ -221,7 +221,7 @@ struct ExprSelectivityPolicy {
   }
 
   bool isLiteral(ExprCP expr) const {
-    return expr->is(PlanType::kLiteralExpr);
+    return expr->isLiteral();
   }
 
   Name name(ExprCP expr) const {

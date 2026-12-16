@@ -68,7 +68,7 @@ Step extractDereferenceStep(const logical_plan::ExprPtr& expr);
 
 /// Returns true if 'expr' is a boolean literal with the given value.
 inline bool isConstantBool(ExprCP expr, bool expected) {
-  if (expr->isNot(PlanType::kLiteralExpr)) {
+  if (!expr->isLiteral()) {
     return false;
   }
   const auto& variant = expr->as<Literal>()->literal();
@@ -88,8 +88,7 @@ inline bool isConstantFalse(ExprCP expr) {
 
 /// Returns true if `expr` is a NULL literal.
 inline bool isConstantNull(ExprCP expr) {
-  return expr->is(PlanType::kLiteralExpr) &&
-      expr->as<Literal>()->literal().isNull();
+  return expr->isLiteral() && expr->as<Literal>()->literal().isNull();
 }
 
 std::string conjunctsToString(const ExprVector& conjuncts);

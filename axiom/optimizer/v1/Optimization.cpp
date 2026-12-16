@@ -3914,7 +3914,7 @@ ExprCP Optimization::combineLeftDeep(Name func, const ExprVector& exprs) {
 }
 
 ExprCP Optimization::tryFoldConstant(ExprCP expr) {
-  if (expr->is(PlanType::kLiteralExpr)) {
+  if (expr->isLiteral()) {
     return expr;
   }
 
@@ -3944,7 +3944,7 @@ ExprCP Optimization::tryFoldConstant(ExprCP expr) {
 }
 
 velox::Variant Optimization::evaluate(ExprCP expr) {
-  if (expr->is(PlanType::kLiteralExpr)) {
+  if (expr->isLiteral()) {
     return expr->as<Literal>()->literal();
   }
   VELOX_CHECK(

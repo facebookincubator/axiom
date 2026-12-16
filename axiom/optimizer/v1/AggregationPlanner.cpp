@@ -128,7 +128,7 @@ ExprVector unionColumnArgs(
   ExprVector keys = groupingKeys;
   auto keySet = PlanObjectSet::fromObjects(keys);
   for (const auto* arg : args) {
-    if (arg->is(PlanType::kLiteralExpr)) {
+    if (arg->isLiteral()) {
       continue;
     }
     VELOX_CHECK(

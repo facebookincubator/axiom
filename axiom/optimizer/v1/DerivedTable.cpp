@@ -2145,8 +2145,7 @@ RankingPredicate analyzeRankingPredicate(
 
   const auto* call = expr->as<Call>();
   const auto& args = call->args();
-  if (args.size() != 2 || args[0] != windowColumn ||
-      !args[1]->is(PlanType::kLiteralExpr)) {
+  if (args.size() != 2 || args[0] != windowColumn || !args[1]->isLiteral()) {
     return {};
   }
 

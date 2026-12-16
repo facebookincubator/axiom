@@ -157,7 +157,7 @@ ExprCP PrecomputeProjections::toColumn(
     ExprCP expr,
     ColumnCP alias,
     bool allowConstant) {
-  if (allowConstant && expr->is(PlanType::kLiteralExpr)) {
+  if (allowConstant && expr->isLiteral()) {
     return expr;
   }
 
@@ -258,7 +258,7 @@ NodeCP PrecomputeProjections::narrowedNode() && {
 PlanSubstitutions PrecomputeProjections::computedColumns() const {
   PlanSubstitutions computed;
   for (const auto& [expr, column] : seen_) {
-    if (!expr->isColumn() && !expr->is(PlanType::kLiteralExpr) &&
+    if (!expr->isColumn() && !expr->isLiteral() &&
         !expr->containsNonDeterministic()) {
       computed.add(expr, column);
     }

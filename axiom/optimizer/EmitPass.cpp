@@ -941,8 +941,7 @@ std::vector<SharedLiteral> findSharedLiterals(
   std::vector<SharedLiteral> literals;
   for (const auto& [literal, numReferences] :
        countLiteralReferences(exprs, [](ExprCP expr) {
-         if (expr->is(PlanType::kLiteralExpr) &&
-             !expr->value().type->isFixedWidth()) {
+         if (expr->isLiteral() && !expr->value().type->isFixedWidth()) {
            return expr->as<Literal>();
          }
          return LiteralCP{nullptr};
@@ -1147,7 +1146,7 @@ velox::core::AggregationNode::Aggregate toVeloxAggregate(
   inputs.reserve(aggregateExpr.args().size());
   for (ExprCP arg : aggregateExpr.args()) {
     VELOX_CHECK(
-        arg->is(PlanType::kColumnExpr) || arg->is(PlanType::kLiteralExpr) ||
+        arg->is(PlanType::kColumnExpr) || arg->isLiteral() ||
             arg->is(PlanType::kLambdaExpr),
         "Aggregate argument must be a column, literal or lambda");
     inputs.push_back(exprEmitter.toTypedExpr(arg));

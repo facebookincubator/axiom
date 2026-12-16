@@ -207,14 +207,13 @@ std::optional<RankFusion> rankFusionFromPredicate(
 
   ExprCP remainingPredicate{nullptr};
   int64_t bound;
-  if (name == names.between && args[1]->is(PlanType::kLiteralExpr) &&
-      args[2]->is(PlanType::kLiteralExpr)) {
+  if (name == names.between && args[1]->isLiteral() && args[2]->isLiteral()) {
     const int64_t lower = integerValue(&args[1]->as<Literal>()->literal());
     bound = integerValue(&args[2]->as<Literal>()->literal());
     if (lower > 1) {
       remainingPredicate = exprs.makeGreaterThanOrEqual(rankColumn, args[1]);
     }
-  } else if (name != names.between && args[1]->is(PlanType::kLiteralExpr)) {
+  } else if (name != names.between && args[1]->isLiteral()) {
     bound = integerValue(&args[1]->as<Literal>()->literal());
   } else {
     return std::nullopt;
@@ -346,7 +345,7 @@ bool holdsAtRankOne(
   }
 
   if (comparison->args()[0] != rankColumn ||
-      !comparison->args()[1]->is(PlanType::kLiteralExpr)) {
+      !comparison->args()[1]->isLiteral()) {
     return false;
   }
 
