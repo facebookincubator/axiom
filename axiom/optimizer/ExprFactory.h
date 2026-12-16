@@ -61,20 +61,20 @@ class ExprFactory {
 
   /// Builds `lhs AND rhs`, or returns `lhs` when the two sides are the
   /// same deterministic expression.
-  ExprCP makeAnd(ExprCP lhs, ExprCP rhs);
+  ExprCP makeAnd(ExprCP lhs, ExprCP rhs) const;
 
   /// Builds `lhs OR rhs`.
-  ExprCP makeOr(ExprCP lhs, ExprCP rhs);
+  ExprCP makeOr(ExprCP lhs, ExprCP rhs) const;
 
   /// Builds `not(arg)`. Preserves three-valued logic: `not(NULL)` is
   /// NULL. Used to turn a semi-project mark into the antijoin predicate.
-  ExprCP makeNot(ExprCP arg);
+  ExprCP makeNot(ExprCP arg) const;
 
   /// Builds `lhs = rhs`.
-  ExprCP makeEq(ExprCP lhs, ExprCP rhs);
+  ExprCP makeEq(ExprCP lhs, ExprCP rhs) const;
 
   /// Builds `lhs IS NOT DISTINCT FROM rhs`.
-  ExprCP makeNotDistinctFrom(ExprCP lhs, ExprCP rhs);
+  ExprCP makeNotDistinctFrom(ExprCP lhs, ExprCP rhs) const;
 
   /// Returns the two sides of an equality, or nullopt for any other
   /// expression.
@@ -89,26 +89,26 @@ class ExprFactory {
   static std::optional<std::pair<ExprCP, ExprCP>> literalEquality(ExprCP expr);
 
   /// Builds `lhs < rhs`.
-  ExprCP makeLessThan(ExprCP lhs, ExprCP rhs);
+  ExprCP makeLessThan(ExprCP lhs, ExprCP rhs) const;
 
   /// Builds `lhs + rhs` over BIGINTs. Fails on overflow.
-  ExprCP makeBigintAdd(ExprCP lhs, ExprCP rhs);
+  ExprCP makeBigintAdd(ExprCP lhs, ExprCP rhs) const;
 
   /// Builds 'array' with 'element' appended. A NULL element adds a NULL
   /// entry.
-  ExprCP makeArrayAppend(ExprCP array, ExprCP element);
+  ExprCP makeArrayAppend(ExprCP array, ExprCP element) const;
 
   /// Builds 'array' with 'element' prepended. A NULL element adds a NULL
   /// entry.
-  ExprCP makeArrayPrepend(ExprCP element, ExprCP array);
+  ExprCP makeArrayPrepend(ExprCP element, ExprCP array) const;
 
   /// Builds true if an entry of 'array' equals 'element', comparing NULL as a
   /// value.
-  ExprCP makeArrayContains(ExprCP array, ExprCP element);
+  ExprCP makeArrayContains(ExprCP array, ExprCP element) const;
 
   /// Builds true if an entry of 'lhs' equals an entry of 'rhs', comparing NULL
   /// as a value.
-  ExprCP makeArraysOverlap(ExprCP lhs, ExprCP rhs);
+  ExprCP makeArraysOverlap(ExprCP lhs, ExprCP rhs) const;
 
   /// Builds `value IN (values...)` over constants, with 'values' of the type
   /// of 'value', in canonical form:
@@ -116,54 +116,57 @@ class ExprFactory {
   /// - A single distinct value builds `value = <value>`.
   /// - Otherwise '__in(value, <ARRAY literal>)'; see Call::constantInList.
   /// 'values' must not be empty.
-  ExprCP makeIn(ExprCP value, std::vector<velox::Variant> values);
+  ExprCP makeIn(ExprCP value, std::vector<velox::Variant> values) const;
 
   /// Builds a literal of 'type'.
-  ExprCP makeLiteral(velox::Variant value, TypeCP type);
+  ExprCP makeLiteral(velox::Variant value, TypeCP type) const;
 
   /// Builds a NULL literal of 'type'.
-  ExprCP makeNull(TypeCP type);
+  ExprCP makeNull(TypeCP type) const;
 
   /// Builds a call named `name` over `arguments` that returns `value`, seeding
   /// the `FunctionSet` from the function's own bits (`specialForm` selects
   /// special-form vs registered-function lookup) and its arguments.
-  ExprCP
-  makeCall(Name name, Value value, ExprVector arguments, bool specialForm);
+  ExprCP makeCall(
+      Name name,
+      Value value,
+      ExprVector arguments,
+      bool specialForm) const;
 
   /// Builds `lhs <= rhs`.
-  ExprCP makeLessThanOrEqual(ExprCP lhs, ExprCP rhs);
+  ExprCP makeLessThanOrEqual(ExprCP lhs, ExprCP rhs) const;
 
   /// Builds `lhs > rhs`.
-  ExprCP makeGreaterThan(ExprCP lhs, ExprCP rhs);
+  ExprCP makeGreaterThan(ExprCP lhs, ExprCP rhs) const;
 
   /// Builds `lhs >= rhs`.
-  ExprCP makeGreaterThanOrEqual(ExprCP lhs, ExprCP rhs);
+  ExprCP makeGreaterThanOrEqual(ExprCP lhs, ExprCP rhs) const;
 
   /// Builds `value BETWEEN lower AND upper`.
-  ExprCP makeBetween(ExprCP value, ExprCP lower, ExprCP upper);
+  ExprCP makeBetween(ExprCP value, ExprCP lower, ExprCP upper) const;
 
   /// Builds `cardinality(value)`.
-  ExprCP makeCardinality(ExprCP value);
+  ExprCP makeCardinality(ExprCP value) const;
 
   /// Builds the `row_number()` window function call.
-  ExprCP makeRowNumber();
+  ExprCP makeRowNumber() const;
 
   /// Builds the `rank()` window function call.
-  ExprCP makeRank();
+  ExprCP makeRank() const;
 
   /// Builds the `dense_rank()` window function call.
-  ExprCP makeDenseRank();
+  ExprCP makeDenseRank() const;
 
   /// Builds the `count(*)` aggregate, whose result has 'value'.
-  AggregateCP makeCountStar(const Value& value);
+  AggregateCP makeCountStar(const Value& value) const;
 
   /// Builds a ROW of type 'rowType' with one field per argument.
-  ExprCP makeRowConstructor(ExprVector arguments, TypeCP rowType);
+  ExprCP makeRowConstructor(ExprVector arguments, TypeCP rowType) const;
 
   /// Builds 'fields' as one value: the field itself when there is one, else a
   /// ROW of them with unnamed fields. Fields of equal types give values of
   /// equal types.
-  ExprCP makeComposite(const ExprVector& fields);
+  ExprCP makeComposite(const ExprVector& fields) const;
 
   /// Returns the type of `makeComposite(fields)`.
   static TypeCP compositeType(const ExprVector& fields);
@@ -171,25 +174,25 @@ class ExprFactory {
   /// Builds the BERNOULLI sampling predicate `rand() < fraction`, where
   /// 'fraction' is in [0, 1). The `rand()` call is non-deterministic, so it is
   /// re-evaluated per row.
-  ExprCP makeSamplePredicate(double fraction);
+  ExprCP makeSamplePredicate(double fraction) const;
 
   /// Builds `is_null(arg)`. Result is BOOLEAN and is never NULL —
   /// returns `true` when 'arg' is NULL and `false` otherwise.
-  ExprCP makeIsNull(ExprCP arg);
+  ExprCP makeIsNull(ExprCP arg) const;
 
   /// Builds `CAST(fail(message) AS type)`, an expression of 'type' that fails
   /// with 'message' when evaluated. 'message' must be VARCHAR. Requires the
   /// dialect to register a 'fail' function.
-  ExprCP makeFail(ExprCP message, TypeCP type);
+  ExprCP makeFail(ExprCP message, TypeCP type) const;
 
   /// Builds `coalesce(value, fallback)`. Both operands must be of the
   /// same type per Velox's COALESCE rules; the factory does not verify.
-  ExprCP makeCoalesce(ExprCP value, ExprCP fallback);
+  ExprCP makeCoalesce(ExprCP value, ExprCP fallback) const;
 
   /// Builds `if(condition, thenExpr, elseExpr)`. `thenExpr` and
   /// `elseExpr` must be the same type per Velox's IF rules; the factory
   /// does not verify.
-  ExprCP makeIf(ExprCP condition, ExprCP thenExpr, ExprCP elseExpr);
+  ExprCP makeIf(ExprCP condition, ExprCP thenExpr, ExprCP elseExpr) const;
 
   /// Builds `switch(when[0].first, when[0].second, ..., elseExpr)`, reading
   /// the result of the first `when` whose condition holds. Every result and
@@ -197,7 +200,7 @@ class ExprFactory {
   /// does not verify. `when` must be non-empty.
   ExprCP makeSwitch(
       const std::vector<std::pair<ExprCP, ExprCP>>& when,
-      ExprCP elseExpr);
+      ExprCP elseExpr) const;
 
   /// Maps a subexpression to what it should be replaced by.
   using ExprSubstitution = folly::F14FastMap<ExprCP, ExprCP>;
@@ -209,12 +212,13 @@ class ExprFactory {
   /// before its body is visited, since they shadow anything outside.
   ///
   /// A subexpression shared by several parents is rewritten once.
-  ExprCP replace(ExprCP expr, const ExprSubstitution& mapping);
+  ExprCP replace(ExprCP expr, const ExprSubstitution& mapping) const;
 
   /// Applies `replace` to each element of `exprs`, returning the rewritten
   /// vector in the same order. A subexpression shared by several elements is
   /// rewritten once.
-  ExprVector replace(const ExprVector& exprs, const ExprSubstitution& mapping);
+  ExprVector replace(const ExprVector& exprs, const ExprSubstitution& mapping)
+      const;
 
   /// Substitutes the i-th source `Column*` with the i-th `target`
   /// Expr in `expr`, returning a rewritten Expr. Handles
@@ -232,35 +236,35 @@ class ExprFactory {
   ExprCP substitute(
       ExprCP expr,
       const ColumnVector& sources,
-      const ExprVector& targets);
+      const ExprVector& targets) const;
 
   /// Applies `substitute` to each element of `exprs`, returning the
   /// rewritten vector in the same order.
   ExprVector substitute(
       const ExprVector& exprs,
       const ColumnVector& sources,
-      const ExprVector& targets);
+      const ExprVector& targets) const;
 
   /// Returns `call` with its arguments replaced by 'args', preserving
   /// the name, value and conservative `FunctionSet`, including function kinds
   /// that are not registered as scalar functions. Goes through
   /// `Builder::makeCall` so hash-consing stays canonical.
-  ExprCP rebuildCall(const Call* call, ExprVector args);
+  ExprCP rebuildCall(const Call* call, ExprVector args) const;
 
   /// Returns `lambda` with its body replaced by `body`.
-  ExprCP rebuildLambda(const Lambda* lambda, ExprCP body);
+  ExprCP rebuildLambda(const Lambda* lambda, ExprCP body) const;
 
   /// Returns `field` with its base replaced by 'base', preserving whether
   /// the field is named or positional. `Field` is arena-allocated rather
   /// than hash-consed, so this goes through `make`.
-  ExprCP rebuildField(const Field* field, ExprCP base);
+  ExprCP rebuildField(const Field* field, ExprCP base) const;
 
   /// Left-folds a non-empty sequence of boolean predicates with
   /// `makeAnd`: `[p1, p2, p3]` → `AND(AND(p1, p2), p3)`. Single-element
   /// input returns the predicate unchanged. The empty case is a
   /// caller error (no neutral element is constructed).
   template <typename Range>
-  ExprCP andAll(const Range& predicates) {
+  ExprCP andAll(const Range& predicates) const {
     auto it = std::begin(predicates);
     auto end = std::end(predicates);
     VELOX_CHECK(it != end, "andAll requires a non-empty sequence");
@@ -275,7 +279,7 @@ class ExprFactory {
   /// `makeOr`. Single-element input returns the predicate unchanged.
   /// The empty case is a caller error.
   template <typename Range>
-  ExprCP orAll(const Range& predicates) {
+  ExprCP orAll(const Range& predicates) const {
     auto it = std::begin(predicates);
     auto end = std::end(predicates);
     VELOX_CHECK(it != end, "orAll requires a non-empty sequence");
@@ -288,7 +292,8 @@ class ExprFactory {
 
  private:
   // Builds a BOOLEAN-typed (cardinality 2) call; see makeCall.
-  ExprCP makeBooleanCall(Name name, ExprVector arguments, bool specialForm);
+  ExprCP makeBooleanCall(Name name, ExprVector arguments, bool specialForm)
+      const;
 
   Builder& builder_;
 };

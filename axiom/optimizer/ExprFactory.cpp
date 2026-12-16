@@ -29,7 +29,7 @@ ExprCP ExprFactory::makeCall(
     Name name,
     Value value,
     ExprVector arguments,
-    bool specialForm) {
+    bool specialForm) const {
   const FunctionSet functions =
       Call::unionArgFunctions(functionBits(name, specialForm), arguments);
   return builder_.makeCall(name, value, std::move(arguments), functions);
@@ -38,7 +38,7 @@ ExprCP ExprFactory::makeCall(
 ExprCP ExprFactory::makeBooleanCall(
     Name name,
     ExprVector arguments,
-    bool specialForm) {
+    bool specialForm) const {
   return makeCall(
       name,
       Value(toType(velox::BOOLEAN()), 2),
@@ -46,7 +46,7 @@ ExprCP ExprFactory::makeBooleanCall(
       specialForm);
 }
 
-ExprCP ExprFactory::makeAnd(ExprCP lhs, ExprCP rhs) {
+ExprCP ExprFactory::makeAnd(ExprCP lhs, ExprCP rhs) const {
   if (lhs == rhs && !lhs->containsNonDeterministic()) {
     return lhs;
   }
@@ -80,7 +80,7 @@ void ExprFactory::flattenAnd(ExprCP expr, ExprVector& conjuncts) {
   flattenInto(expr, SpecialFormCallNames::kAnd, conjuncts);
 }
 
-ExprCP ExprFactory::makeOr(ExprCP lhs, ExprCP rhs) {
+ExprCP ExprFactory::makeOr(ExprCP lhs, ExprCP rhs) const {
   return makeBooleanCall(
       SpecialFormCallNames::kOr, {lhs, rhs}, /*specialForm=*/true);
 }
@@ -95,7 +95,7 @@ void ExprFactory::flattenOr(ExprCP expr, ExprVector& disjuncts) {
   flattenInto(expr, SpecialFormCallNames::kOr, disjuncts);
 }
 
-ExprCP ExprFactory::makeNot(ExprCP arg) {
+ExprCP ExprFactory::makeNot(ExprCP arg) const {
   const Name name = builder_.functionNames().negation;
   VELOX_USER_CHECK_NOT_NULL(
       name,
@@ -105,12 +105,12 @@ ExprCP ExprFactory::makeNot(ExprCP arg) {
   return makeBooleanCall(name, {arg}, /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeEq(ExprCP lhs, ExprCP rhs) {
+ExprCP ExprFactory::makeEq(ExprCP lhs, ExprCP rhs) const {
   return makeBooleanCall(
       builder_.functionNames().equality, {lhs, rhs}, /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeNotDistinctFrom(ExprCP lhs, ExprCP rhs) {
+ExprCP ExprFactory::makeNotDistinctFrom(ExprCP lhs, ExprCP rhs) const {
   const Name name = builder_.functionNames().distinctFrom;
   VELOX_USER_CHECK_NOT_NULL(
       name,
@@ -154,12 +154,12 @@ std::optional<std::pair<ExprCP, ExprCP>> ExprFactory::literalEquality(
   return sides;
 }
 
-ExprCP ExprFactory::makeLessThan(ExprCP lhs, ExprCP rhs) {
+ExprCP ExprFactory::makeLessThan(ExprCP lhs, ExprCP rhs) const {
   return makeBooleanCall(
       builder_.functionNames().lt, {lhs, rhs}, /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeBigintAdd(ExprCP lhs, ExprCP rhs) {
+ExprCP ExprFactory::makeBigintAdd(ExprCP lhs, ExprCP rhs) const {
   VELOX_CHECK_EQ(lhs->value().type->kind(), velox::TypeKind::BIGINT);
   VELOX_CHECK_EQ(rhs->value().type->kind(), velox::TypeKind::BIGINT);
   return makeCall(
@@ -169,7 +169,7 @@ ExprCP ExprFactory::makeBigintAdd(ExprCP lhs, ExprCP rhs) {
       /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeArrayAppend(ExprCP array, ExprCP element) {
+ExprCP ExprFactory::makeArrayAppend(ExprCP array, ExprCP element) const {
   return makeCall(
       builder_.internalFunctionNames().arrayAppend,
       Value(array->value().type),
@@ -177,7 +177,7 @@ ExprCP ExprFactory::makeArrayAppend(ExprCP array, ExprCP element) {
       /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeArrayPrepend(ExprCP element, ExprCP array) {
+ExprCP ExprFactory::makeArrayPrepend(ExprCP element, ExprCP array) const {
   return makeCall(
       builder_.internalFunctionNames().arrayPrepend,
       Value(array->value().type),
@@ -185,21 +185,22 @@ ExprCP ExprFactory::makeArrayPrepend(ExprCP element, ExprCP array) {
       /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeArrayContains(ExprCP array, ExprCP element) {
+ExprCP ExprFactory::makeArrayContains(ExprCP array, ExprCP element) const {
   return makeBooleanCall(
       builder_.internalFunctionNames().arrayContains,
       {array, element},
       /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeArraysOverlap(ExprCP lhs, ExprCP rhs) {
+ExprCP ExprFactory::makeArraysOverlap(ExprCP lhs, ExprCP rhs) const {
   return makeBooleanCall(
       builder_.internalFunctionNames().arraysOverlap,
       {lhs, rhs},
       /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeIn(ExprCP value, std::vector<velox::Variant> values) {
+ExprCP ExprFactory::makeIn(ExprCP value, std::vector<velox::Variant> values)
+    const {
   VELOX_CHECK(!values.empty());
   folly::F14FastSet<velox::Variant, velox::Variant::Hasher> seen;
   seen.reserve(values.size());
@@ -219,15 +220,15 @@ ExprCP ExprFactory::makeIn(ExprCP value, std::vector<velox::Variant> values) {
   return makeEq(value, makeLiteral(std::move(values.front()), type));
 }
 
-ExprCP ExprFactory::makeLiteral(velox::Variant value, TypeCP type) {
+ExprCP ExprFactory::makeLiteral(velox::Variant value, TypeCP type) const {
   return builder_.makeLiteral(std::move(value), type);
 }
 
-ExprCP ExprFactory::makeNull(TypeCP type) {
+ExprCP ExprFactory::makeNull(TypeCP type) const {
   return makeLiteral(velox::Variant::null(type->kind()), type);
 }
 
-ExprCP ExprFactory::makeLessThanOrEqual(ExprCP lhs, ExprCP rhs) {
+ExprCP ExprFactory::makeLessThanOrEqual(ExprCP lhs, ExprCP rhs) const {
   const Name name = builder_.functionNames().lte;
   VELOX_USER_CHECK_NOT_NULL(
       name,
@@ -237,24 +238,25 @@ ExprCP ExprFactory::makeLessThanOrEqual(ExprCP lhs, ExprCP rhs) {
   return makeBooleanCall(name, {lhs, rhs}, /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeGreaterThan(ExprCP lhs, ExprCP rhs) {
+ExprCP ExprFactory::makeGreaterThan(ExprCP lhs, ExprCP rhs) const {
   return makeBooleanCall(
       builder_.functionNames().gt, {lhs, rhs}, /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeGreaterThanOrEqual(ExprCP lhs, ExprCP rhs) {
+ExprCP ExprFactory::makeGreaterThanOrEqual(ExprCP lhs, ExprCP rhs) const {
   return makeBooleanCall(
       builder_.functionNames().gte, {lhs, rhs}, /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeBetween(ExprCP value, ExprCP lower, ExprCP upper) {
+ExprCP ExprFactory::makeBetween(ExprCP value, ExprCP lower, ExprCP upper)
+    const {
   return makeBooleanCall(
       builder_.functionNames().between,
       {value, lower, upper},
       /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeCardinality(ExprCP value) {
+ExprCP ExprFactory::makeCardinality(ExprCP value) const {
   const Name name = builder_.functionNames().cardinality;
   VELOX_USER_CHECK_NOT_NULL(
       name,
@@ -291,7 +293,7 @@ ExprCP makeRanking(
 
 } // namespace
 
-ExprCP ExprFactory::makeRowNumber() {
+ExprCP ExprFactory::makeRowNumber() const {
   return makeRanking(
       builder_,
       builder_.functionNames().rowNumber,
@@ -299,12 +301,12 @@ ExprCP ExprFactory::makeRowNumber() {
       "registerRowNumber");
 }
 
-ExprCP ExprFactory::makeRank() {
+ExprCP ExprFactory::makeRank() const {
   return makeRanking(
       builder_, builder_.functionNames().rank, "rank", "registerRank");
 }
 
-ExprCP ExprFactory::makeDenseRank() {
+ExprCP ExprFactory::makeDenseRank() const {
   return makeRanking(
       builder_,
       builder_.functionNames().denseRank,
@@ -312,7 +314,7 @@ ExprCP ExprFactory::makeDenseRank() {
       "registerDenseRank");
 }
 
-AggregateCP ExprFactory::makeCountStar(const Value& value) {
+AggregateCP ExprFactory::makeCountStar(const Value& value) const {
   const Name name = builder_.functionNames().count;
   VELOX_USER_CHECK_NOT_NULL(
       name, "The active dialect must register a count aggregate function");
@@ -328,7 +330,8 @@ AggregateCP ExprFactory::makeCountStar(const Value& value) {
       /*orderTypes=*/{});
 }
 
-ExprCP ExprFactory::makeRowConstructor(ExprVector arguments, TypeCP rowType) {
+ExprCP ExprFactory::makeRowConstructor(ExprVector arguments, TypeCP rowType)
+    const {
   return makeCall(
       SpecialFormCallNames::kRowConstructor,
       Value(rowType),
@@ -336,7 +339,7 @@ ExprCP ExprFactory::makeRowConstructor(ExprVector arguments, TypeCP rowType) {
       /*specialForm=*/true);
 }
 
-ExprCP ExprFactory::makeComposite(const ExprVector& fields) {
+ExprCP ExprFactory::makeComposite(const ExprVector& fields) const {
   VELOX_CHECK(!fields.empty());
   if (fields.size() == 1) {
     return fields.front();
@@ -357,7 +360,7 @@ TypeCP ExprFactory::compositeType(const ExprVector& fields) {
   return toType(velox::ROW(std::move(types)));
 }
 
-ExprCP ExprFactory::makeSamplePredicate(double fraction) {
+ExprCP ExprFactory::makeSamplePredicate(double fraction) const {
   const Name randName = builder_.functionNames().random;
   VELOX_USER_CHECK_NOT_NULL(
       randName,
@@ -381,7 +384,7 @@ ExprCP ExprFactory::makeSamplePredicate(double fraction) {
   return makeBooleanCall(ltName, {randCall, threshold}, /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeIsNull(ExprCP arg) {
+ExprCP ExprFactory::makeIsNull(ExprCP arg) const {
   const Name name = builder_.functionNames().isNull;
   VELOX_USER_CHECK_NOT_NULL(
       name,
@@ -391,7 +394,7 @@ ExprCP ExprFactory::makeIsNull(ExprCP arg) {
   return makeBooleanCall(name, {arg}, /*specialForm=*/false);
 }
 
-ExprCP ExprFactory::makeCoalesce(ExprCP value, ExprCP fallback) {
+ExprCP ExprFactory::makeCoalesce(ExprCP value, ExprCP fallback) const {
   return makeCall(
       SpecialFormCallNames::kCoalesce,
       value->value(),
@@ -399,7 +402,7 @@ ExprCP ExprFactory::makeCoalesce(ExprCP value, ExprCP fallback) {
       /*specialForm=*/true);
 }
 
-ExprCP ExprFactory::makeFail(ExprCP message, TypeCP type) {
+ExprCP ExprFactory::makeFail(ExprCP message, TypeCP type) const {
   const Name name = builder_.functionNames().fail;
   VELOX_USER_CHECK_NOT_NULL(
       name,
@@ -417,7 +420,8 @@ ExprCP ExprFactory::makeFail(ExprCP message, TypeCP type) {
       /*specialForm=*/true);
 }
 
-ExprCP ExprFactory::makeIf(ExprCP condition, ExprCP thenExpr, ExprCP elseExpr) {
+ExprCP ExprFactory::makeIf(ExprCP condition, ExprCP thenExpr, ExprCP elseExpr)
+    const {
   return makeCall(
       SpecialFormCallNames::kIf,
       thenExpr->value(),
@@ -427,7 +431,7 @@ ExprCP ExprFactory::makeIf(ExprCP condition, ExprCP thenExpr, ExprCP elseExpr) {
 
 ExprCP ExprFactory::makeSwitch(
     const std::vector<std::pair<ExprCP, ExprCP>>& when,
-    ExprCP elseExpr) {
+    ExprCP elseExpr) const {
   VELOX_CHECK(!when.empty(), "makeSwitch requires at least one condition");
 
   ExprVector arguments;
@@ -453,7 +457,7 @@ using ReplaceMemo = folly::F14FastMap<ExprCP, ExprCP>;
 // Rewrites `expr` under `mapping`. `memo` holds the rewrites already made under
 // the same mapping and records the new ones.
 ExprCP replaceExpr(
-    ExprFactory& factory,
+    const ExprFactory& factory,
     ExprCP expr,
     const ExprFactory::ExprSubstitution& mapping,
     ReplaceMemo& memo);
@@ -461,7 +465,7 @@ ExprCP replaceExpr(
 // Rebuilds `call` with each argument replaced, sharing the original
 // when no argument changed.
 ExprCP replaceInCall(
-    ExprFactory& factory,
+    const ExprFactory& factory,
     const Call* call,
     const ExprFactory::ExprSubstitution& mapping,
     ReplaceMemo& memo) {
@@ -485,7 +489,7 @@ ExprCP replaceInCall(
 // Rebuilds `field` with its base replaced, sharing the original when the
 // base did not change.
 ExprCP replaceInField(
-    ExprFactory& factory,
+    const ExprFactory& factory,
     const Field* field,
     const ExprFactory::ExprSubstitution& mapping,
     ReplaceMemo& memo) {
@@ -499,7 +503,7 @@ ExprCP replaceInField(
 // Rebuilds `lambda` with its body replaced. The lambda's bound args shadow
 // anything outside, so they are dropped from the mapping before recursing.
 ExprCP replaceInLambda(
-    ExprFactory& factory,
+    const ExprFactory& factory,
     const Lambda* lambda,
     const ExprFactory::ExprSubstitution& mapping,
     ReplaceMemo& memo) {
@@ -543,7 +547,7 @@ ExprFactory::ExprSubstitution toSubstitution(
 }
 
 ExprCP replaceExpr(
-    ExprFactory& factory,
+    const ExprFactory& factory,
     ExprCP expr,
     const ExprFactory::ExprSubstitution& mapping,
     ReplaceMemo& memo) {
@@ -581,14 +585,15 @@ ExprCP replaceExpr(
 
 } // namespace
 
-ExprCP ExprFactory::replace(ExprCP expr, const ExprSubstitution& mapping) {
+ExprCP ExprFactory::replace(ExprCP expr, const ExprSubstitution& mapping)
+    const {
   ReplaceMemo memo;
   return replaceExpr(*this, expr, mapping, memo);
 }
 
 ExprVector ExprFactory::replace(
     const ExprVector& exprs,
-    const ExprSubstitution& mapping) {
+    const ExprSubstitution& mapping) const {
   ReplaceMemo memo;
   ExprVector result;
   result.reserve(exprs.size());
@@ -601,29 +606,29 @@ ExprVector ExprFactory::replace(
 ExprCP ExprFactory::substitute(
     ExprCP expr,
     const ColumnVector& sources,
-    const ExprVector& targets) {
+    const ExprVector& targets) const {
   return replace(expr, toSubstitution(sources, targets));
 }
 
 ExprVector ExprFactory::substitute(
     const ExprVector& exprs,
     const ColumnVector& sources,
-    const ExprVector& targets) {
+    const ExprVector& targets) const {
   return replace(exprs, toSubstitution(sources, targets));
 }
 
-ExprCP ExprFactory::rebuildField(const Field* field, ExprCP base) {
+ExprCP ExprFactory::rebuildField(const Field* field, ExprCP base) const {
   if (field->field() != nullptr) {
     return make<Field>(field->value().type, base, field->field());
   }
   return make<Field>(field->value().type, base, field->index());
 }
 
-ExprCP ExprFactory::rebuildLambda(const Lambda* lambda, ExprCP body) {
+ExprCP ExprFactory::rebuildLambda(const Lambda* lambda, ExprCP body) const {
   return make<Lambda>(lambda->args(), lambda->value().type, body);
 }
 
-ExprCP ExprFactory::rebuildCall(const Call* call, ExprVector args) {
+ExprCP ExprFactory::rebuildCall(const Call* call, ExprVector args) const {
   const FunctionSet functions =
       Call::unionArgFunctions(call->functions(), args);
   return builder_.makeCall(
