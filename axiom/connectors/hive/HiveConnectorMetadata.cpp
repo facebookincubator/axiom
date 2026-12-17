@@ -21,6 +21,7 @@
 #include <folly/Conv.h>
 #include <folly/Expected.h>
 #include <folly/String.h>
+#include <folly/container/F14Map.h>
 #include <folly/json/dynamic.h>
 #include <folly/json/json.h>
 #include <algorithm>
@@ -544,9 +545,9 @@ velox::connector::ColumnHandlePtr HiveTableLayout::createColumnHandle(
 }
 
 ConnectorReadHandlePtr HiveTableLayout::createReadHandle(
-    const ConnectorSessionPtr& session,
+    const ConnectorSessionPtr& /*session*/,
     int32_t /*tableReferenceId*/,
-    std::vector<velox::connector::ColumnHandlePtr> /*columnHandles*/,
+    std::vector<velox::connector::ColumnHandlePtr> columnHandles,
     velox::core::ExpressionEvaluator& evaluator,
     std::vector<velox::core::TypedExprPtr> filters,
     std::vector<int32_t>& /*rejectedFilterIndices*/,
@@ -579,13 +580,22 @@ ConnectorReadHandlePtr HiveTableLayout::createReadHandle(
         velox::BOOLEAN(), remainingConjuncts, velox::expression::kAnd);
   }
 
+  folly::F14FastMap<std::string_view, velox::connector::ColumnHandlePtr>
+      handlesByName;
+  for (const auto& handle : columnHandles) {
+    handlesByName.emplace(handle->name(), handle);
+  }
   std::vector<velox::connector::hive::HiveColumnHandlePtr> filterColumnHandles;
   filterColumnHandles.reserve(filterColumnNames.size());
   for (const auto& name : filterColumnNames) {
+    auto it = handlesByName.find(name);
+    VELOX_CHECK(
+        it != handlesByName.end(),
+        "Column handle is missing for a filter column: {}",
+        name);
     filterColumnHandles.emplace_back(
-        std::static_pointer_cast<
-            const velox::connector::hive::HiveColumnHandle>(
-            createColumnHandle(session, name)));
+        velox::checkedPointerCast<
+            const velox::connector::hive::HiveColumnHandle>(it->second));
   }
 
   const auto& tableName = table().name();
@@ -602,7 +612,8 @@ ConnectorReadHandlePtr HiveTableLayout::createReadHandle(
           sampleRate,
           tableName.schema,
           /*dataColumnFieldIds=*/std::vector<int32_t>{},
-          bucketProperty_));
+          bucketProperty_,
+          /*requiredSubfieldsComplete=*/true));
 }
 
 std::vector<const Column*> HiveTableLayout::nonPartitionFilterColumns(
@@ -923,7 +934,7 @@ TablePtr HiveConnectorMetadata::tableFromReadHandle(
   const auto* hiveScan =
       readHandle.veloxHandle()
           ->asChecked<velox::connector::hive::HiveTableHandle>();
-  return findTable({hiveScan->dbName(), hiveScan->tableName()});
+  return findTable({hiveScan->dbName(), hiveScan->name()});
 }
 
 DeleteLayout HiveConnectorMetadata::deleteLayout(
