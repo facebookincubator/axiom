@@ -578,8 +578,8 @@ bool isLambdaSignature(
 
   bool match = true;
   for (size_t i = 0; i < numArguments; ++i) {
-    if (auto lambda = dynamic_cast<const velox::core::LambdaExpr*>(
-            callExpr->inputAt(i).get())) {
+    if (const auto* lambda =
+            callExpr->inputAt(i)->as<velox::core::LambdaExpr>()) {
       const auto numLambdaInputs = lambda->arguments().size();
       const auto& argumentType = signature->argumentTypes()[i];
       if (!isLambdaArgument(argumentType, numLambdaInputs)) {
@@ -686,7 +686,7 @@ bool ExprResolver::resolveLambdaArguments(
     }
 
     resolvedInputs[i] = resolveLambdaExpr(
-        dynamic_cast<const velox::core::LambdaExpr&>(*inputs[i]),
+        *inputs[i]->as<velox::core::LambdaExpr>(),
         lambdaTypes,
         inputNameResolver);
     argTypes[i] = resolvedInputs[i]->type();
@@ -695,18 +695,18 @@ bool ExprResolver::resolveLambdaArguments(
   return true;
 }
 
-ExprPtr ExprResolver::tryResolveCallWithLambdas(
+ExprResolver::Resolution ExprResolver::tryResolveCallWithLambdas(
     const std::shared_ptr<const velox::core::CallExpr>& callExpr,
     const InputNameResolver& inputNameResolver) const {
   if (callExpr == nullptr) {
-    return nullptr;
+    return {};
   }
 
   if (!std::ranges::any_of(callExpr->inputs(), [](const auto& input) {
         return input->is(velox::core::IExpr::Kind::kLambda);
       })) {
     // Not lambda inputs.
-    return nullptr;
+    return {};
   }
 
   auto signature = findLambdaSignature(callExpr);
@@ -716,16 +716,22 @@ ExprPtr ExprResolver::tryResolveCallWithLambdas(
   // Resolve non-lambda arguments first.
   const auto numArgs = callExpr->inputs().size();
   std::vector<ExprPtr> children(numArgs);
+  InputFailures failures;
   for (auto i = 0; i < numArgs; ++i) {
     if (!isLambdaArgument(signature->argumentTypes()[i])) {
-      children[i] = resolveScalarTypes(callExpr->inputAt(i), inputNameResolver);
+      auto child = resolveWithFailure(callExpr->inputAt(i), inputNameResolver);
+      if (child.failure.has_value()) {
+        failures.resize(numArgs);
+        failures[i] = std::move(child.failure);
+      }
+      children[i] = std::move(child.expr);
     }
   }
 
   // Resolve lambda arguments.
   if (!resolveLambdaArguments(
           callExpr->inputs(), *signature, children, inputNameResolver)) {
-    return nullptr;
+    return {};
   }
 
   const auto name = velox::exec::sanitizeName(callExpr->name());
@@ -735,7 +741,7 @@ ExprPtr ExprResolver::tryResolveCallWithLambdas(
     VELOX_CHECK_NOT_NULL(coercer_);
     if (!resolveLambdaArguments(
             callExpr->inputs(), *signature, children, inputNameResolver)) {
-      return nullptr;
+      return {};
     }
 
     returnType =
@@ -743,7 +749,10 @@ ExprPtr ExprResolver::tryResolveCallWithLambdas(
     VELOX_CHECK_NOT_NULL(returnType);
   }
 
-  return std::make_shared<CallExpr>(returnType, name, children);
+  return propagateFailures(
+      std::make_shared<CallExpr>(returnType, name, std::move(children)),
+      std::nullopt,
+      failures);
 }
 
 // static
@@ -785,8 +794,7 @@ ExprPtr toLogicalExpr(const velox::core::TypedExprPtr& expr) {
         !constant->hasValueVector(),
         "Constant to fold must hold a value: {}",
         expr->toString());
-    return std::make_shared<ConstantExpr>(
-        expr->type(), std::make_shared<velox::Variant>(constant->value()));
+    return makeConstantExpr(expr->type(), constant->value());
   }
   if (expr->isCastKind()) {
     return std::make_shared<SpecialFormExpr>(
@@ -832,38 +840,32 @@ velox::core::TypedExprPtr toTypedConstant(const ExprPtr& expr) {
 }
 } // namespace
 
-ExprPtr ExprResolver::tryFold(const velox::core::TypedExprPtr& expr) const {
+ExprResolver::Resolution ExprResolver::tryFold(
+    const velox::core::TypedExprPtr& expr) const {
   velox::Expected<velox::Variant> value = constantEvaluator_(expr);
   if (value.hasError()) {
     if (failFunction_.empty()) {
-      return nullptr;
+      return {};
     }
-    return std::make_shared<SpecialFormExpr>(
-        expr->type(),
-        SpecialForm::kCast,
-        std::make_shared<CallExpr>(
-            velox::UNKNOWN(),
-            failFunction_,
-            makeConstantExpr(velox::VARCHAR(), value.error().message())));
+    return {.failure = value.error().message()};
   }
-  return std::make_shared<ConstantExpr>(
-      expr->type(), std::make_shared<velox::Variant>(std::move(value).value()));
+  return {.expr = makeConstantExpr(expr->type(), std::move(value).value())};
 }
 
-ExprPtr ExprResolver::tryFoldCall(
+ExprResolver::Resolution ExprResolver::tryFoldCall(
     const velox::TypePtr& type,
     const std::string& name,
     const std::vector<ExprPtr>& inputs) const {
   if (!constantEvaluator_) {
-    return nullptr;
+    return {};
   }
   for (const auto& arg : inputs) {
     if (!arg->isConstant()) {
-      return nullptr;
+      return {};
     }
   }
   if (!velox::isDeterministic(name).value_or(false)) {
-    return nullptr;
+    return {};
   }
   std::vector<velox::core::TypedExprPtr> args;
   args.reserve(inputs.size());
@@ -875,11 +877,11 @@ ExprPtr ExprResolver::tryFoldCall(
           type, std::move(args), name));
 }
 
-ExprPtr ExprResolver::tryFoldSpecialForm(
+ExprResolver::Resolution ExprResolver::tryFoldSpecialForm(
     const std::string& name,
     const std::vector<ExprPtr>& inputs) const {
   if (!constantEvaluator_) {
-    return nullptr;
+    return {};
   }
   if (name == "in" && inputs.at(0)->isConstant() &&
       !inputs.at(1)->isSubquery()) {
@@ -889,7 +891,7 @@ ExprPtr ExprResolver::tryFoldSpecialForm(
     arrayElements.reserve(inputs.size() - 1);
     for (size_t i = 1; i < inputs.size(); i++) {
       if (!inputs.at(i)->isConstant()) {
-        return nullptr;
+        return {};
       }
       arrayElements.push_back(*inputs.at(i)->as<ConstantExpr>()->value());
     }
@@ -899,20 +901,148 @@ ExprPtr ExprResolver::tryFoldSpecialForm(
 
     return tryFoldCall(velox::BOOLEAN(), "in", {inputs[0], arrayConstant});
   }
-  return nullptr;
+  return {};
 }
 
-ExprPtr ExprResolver::tryResolveConstantIn(
+namespace {
+// Returns the message of 'expr' if it is a cast of a call to 'failFunction'
+// with a constant message. Returns std::nullopt otherwise.
+std::optional<std::string_view> failureMessage(
+    const Expr& expr,
+    std::string_view failFunction) {
+  if (!expr.isSpecialForm() ||
+      expr.as<SpecialFormExpr>()->form() != SpecialForm::kCast) {
+    return std::nullopt;
+  }
+  const auto& call = expr.inputAt(0);
+  if (!call->isCall() || call->as<CallExpr>()->name() != failFunction ||
+      call->inputs().size() != 1 || !call->inputAt(0)->isConstant()) {
+    return std::nullopt;
+  }
+  const auto& message = *call->inputAt(0)->as<ConstantExpr>()->value();
+  if (message.isNull()) {
+    return std::nullopt;
+  }
+  return message.value<std::string>();
+}
+
+// Returns the number of leading inputs of 'form' whose failure fails 'form'.
+// A later input may be skipped for a row, or have its failure swallowed.
+size_t numFailurePropagatingInputs(SpecialForm form) {
+  switch (form) {
+    // IF and CASE pick a branch, COALESCE stops at the first non-null input,
+    // and NULLIF skips its comparand when the value is NULL.
+    case SpecialForm::kIf:
+    case SpecialForm::kSwitch:
+    case SpecialForm::kCase:
+    case SpecialForm::kCoalesce:
+    case SpecialForm::kNullIf:
+      return 1;
+    // Any input of AND and OR can decide the result: AND(false, 1 / 0) is
+    // false. TRY(1 / 0) is NULL.
+    case SpecialForm::kAnd:
+    case SpecialForm::kOr:
+    case SpecialForm::kTry:
+      return 0;
+    case SpecialForm::kCast:
+    case SpecialForm::kTryCast:
+    case SpecialForm::kDereference:
+    case SpecialForm::kStar:
+    case SpecialForm::kIn:
+    case SpecialForm::kExists:
+    case SpecialForm::kInArray:
+    case SpecialForm::kRowConstructor:
+      return std::numeric_limits<size_t>::max();
+  }
+  VELOX_UNREACHABLE();
+}
+} // namespace
+
+ExprPtr ExprResolver::makeFailCast(
+    const velox::TypePtr& type,
+    std::string message) const {
+  return std::make_shared<SpecialFormExpr>(
+      type,
+      SpecialForm::kCast,
+      std::make_shared<CallExpr>(
+          velox::UNKNOWN(),
+          failFunction_,
+          makeConstantExpr(velox::VARCHAR(), std::move(message))));
+}
+
+ExprResolver::Resolution ExprResolver::propagateFailures(
+    ExprPtr node,
+    std::optional<std::string> failure,
+    const InputFailures& inputFailures) const {
+  if (failure.has_value()) {
+    return {std::move(node), std::move(failure)};
+  }
+
+  const auto& inputs = node->inputs();
+  const auto failureAt = [&](size_t i) -> std::optional<std::string_view> {
+    if (i < inputFailures.size() && inputFailures[i].has_value()) {
+      return inputFailures[i].value();
+    }
+    return failureMessage(*inputs[i], failFunction_);
+  };
+
+  auto numPropagating = std::numeric_limits<size_t>::max();
+  if (node->isSpecialForm()) {
+    const auto form = node->as<SpecialFormExpr>()->form();
+    if (form == SpecialForm::kTry && failureAt(0).has_value()) {
+      return {makeConstantExpr(node->type(), node->type()->kind())};
+    }
+    numPropagating = numFailurePropagatingInputs(form);
+  }
+
+  for (size_t i = 0; i < std::min(numPropagating, inputs.size()); ++i) {
+    if (const auto message = failureAt(i)) {
+      return {std::move(node), std::string(*message)};
+    }
+  }
+
+  // A failure in an input 'node' may not evaluate stops here.
+  std::vector<ExprPtr> guardedInputs;
+  for (size_t i = numPropagating; i < inputFailures.size(); ++i) {
+    if (inputFailures[i].has_value()) {
+      if (guardedInputs.empty()) {
+        guardedInputs = inputs;
+      }
+      guardedInputs[i] = makeFailCast(inputs[i]->type(), *inputFailures[i]);
+    }
+  }
+  if (!guardedInputs.empty()) {
+    node = std::make_shared<SpecialFormExpr>(
+        node->type(),
+        node->as<SpecialFormExpr>()->form(),
+        std::move(guardedInputs));
+  }
+  return {std::move(node)};
+}
+
+std::vector<ExprPtr> ExprResolver::withFailCasts(
+    const std::vector<ExprPtr>& inputs,
+    const InputFailures& inputFailures) const {
+  auto result = inputs;
+  for (size_t i = 0; i < inputFailures.size(); ++i) {
+    if (inputFailures[i].has_value()) {
+      result[i] = makeFailCast(inputs[i]->type(), *inputFailures[i]);
+    }
+  }
+  return result;
+}
+
+ExprResolver::Resolution ExprResolver::tryResolveConstantIn(
     const velox::core::IExpr& expr,
     const InputNameResolver& inputNameResolver) const {
   if (!expr.is(velox::core::IExpr::Kind::kCall)) {
-    return nullptr;
+    return {};
   }
 
   const auto* call = expr.as<velox::core::CallExpr>();
   if (velox::exec::sanitizeName(call->name()) != "in" ||
       call->inputs().size() < 3) {
-    return nullptr;
+    return {};
   }
 
   const auto inListValues = std::span(call->inputs()).subspan(1);
@@ -920,12 +1050,17 @@ ExprPtr ExprResolver::tryResolveConstantIn(
   literals.reserve(inListValues.size());
   for (const auto& input : inListValues) {
     if (!input->is(velox::core::IExpr::Kind::kConstant)) {
-      return nullptr;
+      return {};
     }
     literals.push_back(input->as<velox::core::ConstantExpr>());
   }
 
-  auto value = resolveScalarTypes(call->inputAt(0), inputNameResolver);
+  auto resolvedValue = resolveWithFailure(call->inputAt(0), inputNameResolver);
+  auto value = std::move(resolvedValue.expr);
+  InputFailures failures;
+  if (resolvedValue.failure.has_value()) {
+    failures.push_back(std::move(resolvedValue.failure));
+  }
   auto listInputs = [&]() {
     std::vector<ExprPtr> inputs{value};
     inputs.reserve(literals.size() + 1);
@@ -936,8 +1071,11 @@ ExprPtr ExprResolver::tryResolveConstantIn(
   };
 
   if (hook_ != nullptr) {
-    if (auto rewritten = hook_("in", listInputs())) {
-      return rewritten;
+    if (auto rewritten = hook_(
+            "in",
+            failures.empty() ? listInputs()
+                             : withFailCasts(listInputs(), failures))) {
+      return {std::move(rewritten)};
     }
   }
 
@@ -959,17 +1097,21 @@ ExprPtr ExprResolver::tryResolveConstantIn(
         value = coerce(value, type);
       }
       ExprPtr values = makeConstantExpr(velox::ARRAY(type), std::move(*array));
+      Resolution folded;
       if (value->isConstant()) {
-        if (auto folded =
-                tryFoldCall(velox::BOOLEAN(), "in", {value, values})) {
+        folded = tryFoldCall(velox::BOOLEAN(), "in", {value, values});
+        if (folded.expr != nullptr) {
           return folded;
         }
       }
-      return std::make_shared<SpecialFormExpr>(
-          velox::BOOLEAN(),
-          SpecialForm::kInArray,
-          std::move(value),
-          std::move(values));
+      return propagateFailures(
+          std::make_shared<SpecialFormExpr>(
+              velox::BOOLEAN(),
+              SpecialForm::kInArray,
+              std::move(value),
+              std::move(values)),
+          std::move(folded.failure),
+          failures);
     }
   }
 
@@ -977,18 +1119,19 @@ ExprPtr ExprResolver::tryResolveConstantIn(
   // literal coerces each one, or reports the error.
   auto inputs = listInputs();
   auto in = resolveIn(inputs, coercer_, *this);
-  if (auto folded = tryFoldSpecialForm("in", inputs)) {
+  auto folded = tryFoldSpecialForm("in", inputs);
+  if (folded.expr != nullptr) {
     return folded;
   }
-  return in;
+  return propagateFailures(std::move(in), std::move(folded.failure), failures);
 }
 
-ExprPtr ExprResolver::tryFoldCast(
+ExprResolver::Resolution ExprResolver::tryFoldCast(
     const velox::TypePtr& type,
     const ExprPtr& input,
     bool isTryCast) const {
   if (!constantEvaluator_ || !input->isConstant()) {
-    return nullptr;
+    return {};
   }
   return tryFold(
       std::make_shared<velox::core::CastTypedExpr>(
@@ -1042,7 +1185,8 @@ bool containsSubquery(const ExprPtr& expr) {
 
 ExprPtr ExprResolver::resolveSqlFunction(
     const std::string& name,
-    const std::vector<ExprPtr>& inputs) const {
+    const std::vector<ExprPtr>& inputs,
+    const InputFailures& inputFailures) const {
   if (sqlFunctionResolver_ == nullptr) {
     return nullptr;
   }
@@ -1060,12 +1204,15 @@ ExprPtr ExprResolver::resolveSqlFunction(
     return nullptr;
   }
 
+  // The body reads the arguments as leaves, so a failure must travel in them.
+  const auto arguments = withFailCasts(inputs, inputFailures);
+
   // The resolver selects an overload matching the call's argument count, and
   // returns names and types 1:1, so a mismatch is an internal contract
   // violation, not a user error.
   VELOX_CHECK_EQ(
       resolved->argumentNames.size(),
-      inputs.size(),
+      arguments.size(),
       "SQL function overload arity mismatch: {}",
       name);
   VELOX_CHECK_EQ(
@@ -1084,12 +1231,12 @@ ExprPtr ExprResolver::resolveSqlFunction(
   // call to the signature and verified coercibility, so this only applies the
   // cast and cannot fail here.
   std::vector<ExprPtr> args;
-  args.reserve(inputs.size());
+  args.reserve(arguments.size());
   folly::F14FastMap<std::string, ExprPtr> bindings;
-  for (size_t i = 0; i < inputs.size(); ++i) {
-    auto arg = inputs[i]->type()->equivalent(*resolved->argumentTypes[i])
-        ? inputs[i]
-        : coerce(inputs[i], resolved->argumentTypes[i]);
+  for (size_t i = 0; i < arguments.size(); ++i) {
+    auto arg = arguments[i]->type()->equivalent(*resolved->argumentTypes[i])
+        ? arguments[i]
+        : coerce(arguments[i], resolved->argumentTypes[i]);
     VELOX_USER_CHECK(
         bindings.emplace(resolved->argumentNames[i], arg).second,
         "Duplicate argument name in SQL function: {}: {}",
@@ -1209,6 +1356,17 @@ velox::core::ExprPtr ExprResolver::toDialectCall(
 ExprPtr ExprResolver::resolveScalarTypes(
     const velox::core::ExprPtr& expr,
     const InputNameResolver& inputNameResolver) const {
+  auto resolution = resolveWithFailure(expr, inputNameResolver);
+  if (resolution.failure.has_value()) {
+    return makeFailCast(
+        resolution.expr->type(), std::move(*resolution.failure));
+  }
+  return std::move(resolution.expr);
+}
+
+ExprResolver::Resolution ExprResolver::resolveWithFailure(
+    const velox::core::ExprPtr& expr,
+    const InputNameResolver& inputNameResolver) const {
   // An aggregate reaching scalar resolution is misplaced (e.g. in a WHERE
   // predicate).
   if (expr->is(velox::core::IExpr::Kind::kAggregate)) {
@@ -1218,25 +1376,25 @@ ExprPtr ExprResolver::resolveScalarTypes(
   }
 
   if (const auto* standardCall = expr->as<velox::core::StandardCallExpr>()) {
-    return resolveScalarTypes(toDialectCall(*standardCall), inputNameResolver);
+    return resolveWithFailure(toDialectCall(*standardCall), inputNameResolver);
   }
 
-  if (const auto* fieldAccess =
-          dynamic_cast<const velox::core::FieldAccessExpr*>(expr.get())) {
+  if (const auto* fieldAccess = expr->as<velox::core::FieldAccessExpr>()) {
     const auto& name = fieldAccess->name();
 
     if (fieldAccess->isRootColumn()) {
-      return inputNameResolver(std::nullopt, name);
+      return {inputNameResolver(std::nullopt, name)};
     }
 
     if (const auto* root = velox::core::FieldAccessExpr::tryAsRootColumn(
             fieldAccess->input())) {
       if (auto resolved = inputNameResolver(root->name(), name)) {
-        return resolved;
+        return {std::move(resolved)};
       }
     }
 
-    auto input = resolveScalarTypes(fieldAccess->input(), inputNameResolver);
+    auto [input, failure] =
+        resolveWithFailure(fieldAccess->input(), inputNameResolver);
 
     VELOX_USER_CHECK(
         input->type()->isRow(),
@@ -1255,108 +1413,130 @@ ExprPtr ExprResolver::resolveScalarTypes(
     }
 
     if (index.has_value()) {
-      return std::make_shared<SpecialFormExpr>(
-          inputRowType.childAt(index.value()),
-          SpecialForm::kDereference,
-          input,
-          makeConstantExpr(
-              velox::VARCHAR(), inputRowType.nameOf(index.value())));
+      return propagateFailures(
+          std::make_shared<SpecialFormExpr>(
+              inputRowType.childAt(index.value()),
+              SpecialForm::kDereference,
+              input,
+              makeConstantExpr(
+                  velox::VARCHAR(), inputRowType.nameOf(index.value()))),
+          std::move(failure),
+          {});
     }
 
     const auto ordinal = parseLegacyRowFieldOrdinal(name, inputRowType);
-    return std::make_shared<SpecialFormExpr>(
-        inputRowType.childAt(ordinal),
-        SpecialForm::kDereference,
-        input,
-        makeConstantExpr(velox::INTEGER(), ordinal));
+    return propagateFailures(
+        std::make_shared<SpecialFormExpr>(
+            inputRowType.childAt(ordinal),
+            SpecialForm::kDereference,
+            input,
+            makeConstantExpr(velox::INTEGER(), ordinal)),
+        std::move(failure),
+        {});
   }
 
-  if (const auto& constant =
-          dynamic_cast<const velox::core::ConstantExpr*>(expr.get())) {
-    return makeConstantExpr(constant->type(), constant->value());
+  if (const auto* constant = expr->as<velox::core::ConstantExpr>()) {
+    return {makeConstantExpr(constant->type(), constant->value())};
   }
 
   if (auto lambdaCall = tryResolveCallWithLambdas(
           std::dynamic_pointer_cast<const velox::core::CallExpr>(expr),
-          inputNameResolver)) {
+          inputNameResolver);
+      lambdaCall.expr != nullptr) {
     return lambdaCall;
   }
 
-  if (auto in = tryResolveConstantIn(*expr, inputNameResolver)) {
+  if (auto in = tryResolveConstantIn(*expr, inputNameResolver);
+      in.expr != nullptr) {
     return in;
   }
 
+  const auto numInputs = expr->inputs().size();
   std::vector<ExprPtr> inputs;
-  inputs.reserve(expr->inputs().size());
+  inputs.reserve(numInputs);
+  InputFailures failures;
   for (const auto& input : expr->inputs()) {
-    inputs.push_back(resolveScalarTypes(input, inputNameResolver));
+    auto resolved = resolveWithFailure(input, inputNameResolver);
+    if (resolved.failure.has_value()) {
+      failures.resize(numInputs);
+      failures[inputs.size()] = std::move(resolved.failure);
+    }
+    inputs.push_back(std::move(resolved.expr));
   }
 
-  if (const auto* call =
-          dynamic_cast<const velox::core::CallExpr*>(expr.get())) {
+  if (const auto* call = expr->as<velox::core::CallExpr>()) {
     const auto name = velox::exec::sanitizeName(call->name());
 
     if (hook_ != nullptr) {
-      auto result = hook_(name, inputs);
+      auto result = failures.empty()
+          ? hook_(name, inputs)
+          : hook_(name, withFailCasts(inputs, failures));
       if (result != nullptr) {
-        return result;
+        return {std::move(result)};
       }
     }
 
     if (auto specialForm =
             tryResolveSpecialForm(name, inputs, coercer_, *this)) {
-      if (auto folded = tryFoldSpecialForm(name, inputs)) {
+      auto folded = tryFoldSpecialForm(name, inputs);
+      if (folded.expr != nullptr) {
         return folded;
       }
-      return specialForm;
+      return propagateFailures(
+          std::move(specialForm), std::move(folded.failure), failures);
     }
 
-    if (auto inlined = resolveSqlFunction(name, inputs)) {
-      return inlined;
+    if (auto inlined = resolveSqlFunction(name, inputs, failures)) {
+      return {std::move(inlined)};
     }
 
     auto type = resolveScalarFunction(name, inputs, coercer_, *this);
     VELOX_CHECK_NOT_NULL(type);
 
     auto folded = tryFoldCall(type, name, inputs);
-    if (folded != nullptr) {
+    if (folded.expr != nullptr) {
       return folded;
     }
 
-    return std::make_shared<CallExpr>(type, name, inputs);
+    return propagateFailures(
+        std::make_shared<CallExpr>(type, name, std::move(inputs)),
+        std::move(folded.failure),
+        failures);
   }
 
-  if (const auto* cast =
-          dynamic_cast<const velox::core::CastExpr*>(expr.get())) {
+  if (const auto* cast = expr->as<velox::core::CastExpr>()) {
     auto folded = tryFoldCast(cast->type(), inputs[0], cast->isTryCast());
-    if (folded != nullptr) {
+    if (folded.expr != nullptr) {
       return folded;
     }
 
-    return std::make_shared<SpecialFormExpr>(
-        cast->type(),
-        cast->isTryCast() ? SpecialForm::kTryCast : SpecialForm::kCast,
-        inputs);
+    return propagateFailures(
+        std::make_shared<SpecialFormExpr>(
+            cast->type(),
+            cast->isTryCast() ? SpecialForm::kTryCast : SpecialForm::kCast,
+            std::move(inputs)),
+        std::move(folded.failure),
+        failures);
   }
 
-  if (const auto* subquery =
-          dynamic_cast<const velox::core::SubqueryExpr*>(expr.get())) {
-    return std::make_shared<SubqueryExpr>(subquery->subquery());
+  if (const auto* subquery = expr->as<velox::core::SubqueryExpr>()) {
+    return {std::make_shared<SubqueryExpr>(subquery->subquery())};
   }
 
-  if (const auto* placeholder =
-          dynamic_cast<const velox::core::PlaceholderExpr*>(expr.get())) {
-    return std::make_shared<PlaceholderExpr>(
-        placeholder->type(), placeholder->position());
+  if (const auto* placeholder = expr->as<velox::core::PlaceholderExpr>()) {
+    return {std::make_shared<PlaceholderExpr>(
+        placeholder->type(), placeholder->position())};
   }
 
   // Named ROW constructor: ROW(expr1 AS f1, expr2 AS f2, ...).
-  if (const auto* concat =
-          dynamic_cast<const velox::core::ConcatExpr*>(expr.get())) {
+  if (const auto* concat = expr->as<velox::core::ConcatExpr>()) {
     auto rowType =
         velox::ROW(folly::copy(concat->fieldNames()), toTypes(inputs));
-    return std::make_shared<SpecialFormExpr>(
-        rowType, SpecialForm::kRowConstructor, std::move(inputs));
+    return propagateFailures(
+        std::make_shared<SpecialFormExpr>(
+            rowType, SpecialForm::kRowConstructor, std::move(inputs)),
+        std::nullopt,
+        failures);
   }
 
   VELOX_NYI("Can't resolve {}", expr->toString());
@@ -1368,7 +1548,7 @@ ExprResolver::ResolvedCall ExprResolver::resolveCallTypes(
     const char* label,
     ResolveFunc resolveFunc,
     ResolveWithCoercionsFunc resolveWithCoercionsFunc) const {
-  const auto* call = dynamic_cast<const velox::core::CallExpr*>(expr.get());
+  const auto* call = expr->as<velox::core::CallExpr>();
   VELOX_USER_CHECK_NOT_NULL(
       call, "{} must be a call expression: {}", label, expr->toString());
 
@@ -1492,8 +1672,12 @@ AggregateExprPtr ExprResolver::resolveSpecialFormAgg(
 
 ExprPtr ExprResolver::coerce(const ExprPtr& input, const velox::TypePtr& type)
     const {
-  if (auto folded = tryFoldCast(type, input, /*isTryCast=*/false)) {
-    return folded;
+  auto folded = tryFoldCast(type, input, /*isTryCast=*/false);
+  if (folded.expr != nullptr) {
+    return std::move(folded.expr);
+  }
+  if (folded.failure.has_value()) {
+    return makeFailCast(type, std::move(*folded.failure));
   }
   if (input->isSubquery()) {
     return coerceSubquery(

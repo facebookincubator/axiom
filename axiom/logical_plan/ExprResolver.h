@@ -141,9 +141,11 @@ class ExprResolver {
   /// plans its expressions read. Required when an expression may contain a
   /// subquery; nullptr otherwise.
   /// @param failFunction The dialect's function that raises an error with a
-  /// VARCHAR message and returns UNKNOWN. An expression whose evaluation fails
-  /// becomes a cast of a call to it, with the error's message, to the
-  /// expression's type. Empty to leave such an expression unfolded.
+  /// VARCHAR message and returns UNKNOWN. An expression that always fails
+  /// becomes a fail cast: a cast of a call to this function, with the error's
+  /// message, to the expression's type. An expression fails if its evaluation
+  /// fails, or if it always evaluates an input that fails. TRY of a failing
+  /// input is NULL. Empty to leave failing expressions unfolded.
   /// @param standardFunctionNames The dialect's names for StandardFunctions.
   /// See PlanBuilder::Context::standardFunctionNames. Nullptr when the dialect
   /// names none.
@@ -173,7 +175,9 @@ class ExprResolver {
 
   /// Resolves an untyped scalar expression into a typed expression. Handles
   /// column references, function calls, casts, literals, lambdas, and
-  /// subqueries. Attempts constant folding when all inputs are constants.
+  /// subqueries. Attempts constant folding when all inputs are constants. With
+  /// a fail function, an expression that always fails becomes a fail cast
+  /// (see the 'failFunction' constructor parameter).
   ExprPtr resolveScalarTypes(
       const velox::core::ExprPtr& expr,
       const InputNameResolver& inputNameResolver) const;
@@ -229,6 +233,49 @@ class ExprResolver {
     velox::TypePtr type;
   };
 
+  // The result of resolving or folding an expression. One of:
+  // - 'expr' only: the resolved expression.
+  // - 'expr' and 'failure': 'expr' always fails with the message 'failure'.
+  //   'expr' is left unfolded, without a fail cast.
+  // - 'failure' only: folding the expression failed with this message.
+  // - Neither: the expression does not fold, or the rule does not apply.
+  struct Resolution {
+    ExprPtr expr;
+    std::optional<std::string> failure;
+  };
+
+  // The failures of a call's inputs, by input index. Empty if no input fails.
+  using InputFailures = std::vector<std::optional<std::string>>;
+
+  // Resolves 'expr', reporting a failure in Resolution::failure instead of
+  // building a fail cast.
+  Resolution resolveWithFailure(
+      const velox::core::ExprPtr& expr,
+      const InputNameResolver& inputNameResolver) const;
+
+  // Returns the resolution of 'node', given the failure of evaluating 'node'
+  // itself and the failures of its inputs. A fail cast among the inputs counts
+  // as a failing input.
+  // - 'node' fails with 'failure' if set, or else with the failure of the
+  //   first failing input whose failure fails 'node': any input of a call, or
+  //   a leading input of a special form, such as IF's condition.
+  // - TRY of a failing input is a NULL constant.
+  // - Any other failing input becomes a fail cast, so 'node' is rebuilt with
+  //   that input replaced.
+  Resolution propagateFailures(
+      ExprPtr node,
+      std::optional<std::string> failure,
+      const InputFailures& inputFailures) const;
+
+  // Returns 'inputs' with each input that fails replaced by a fail cast, for
+  // code that reads the inputs without their failures.
+  std::vector<ExprPtr> withFailCasts(
+      const std::vector<ExprPtr>& inputs,
+      const InputFailures& inputFailures) const;
+
+  // Returns a fail cast to 'type' raising 'message'.
+  ExprPtr makeFailCast(const velox::TypePtr& type, std::string message) const;
+
   // Resolves a list of untyped scalar arguments to typed expressions.
   std::vector<ExprPtr> resolveScalarInputs(
       const std::vector<velox::core::ExprPtr>& inputs,
@@ -258,7 +305,8 @@ class ExprResolver {
       const std::vector<velox::TypePtr>& lambdaInputTypes,
       const InputNameResolver& inputNameResolver) const;
 
-  ExprPtr tryResolveCallWithLambdas(
+  // Returns no expression if 'callExpr' has no lambda inputs.
+  Resolution tryResolveCallWithLambdas(
       const std::shared_ptr<const velox::core::CallExpr>& callExpr,
       const InputNameResolver& inputNameResolver) const;
 
@@ -268,7 +316,8 @@ class ExprResolver {
   // type.
   ExprPtr resolveSqlFunction(
       const std::string& name,
-      const std::vector<ExprPtr>& inputs) const;
+      const std::vector<ExprPtr>& inputs,
+      const InputFailures& inputFailures) const;
 
   // Resolves lambda arguments in order, using the already resolved non-lambda
   // arguments and the lambdas before each one. Populates 'resolvedInputs'
@@ -287,22 +336,23 @@ class ExprResolver {
       std::vector<ExprPtr>& resolvedInputs,
       const InputNameResolver& inputNameResolver) const;
 
-  ExprPtr tryFoldCall(
+  // The tryFold* functions return a constant, or only the failure if
+  // evaluation fails, or neither if the expression does not fold.
+  Resolution tryFoldCall(
       const velox::TypePtr& type,
       const std::string& name,
       const std::vector<ExprPtr>& inputs) const;
 
-  ExprPtr tryFoldCast(
+  Resolution tryFoldCast(
       const velox::TypePtr& type,
       const ExprPtr& input,
       bool isTryCast) const;
 
-  // Returns 'expr' folded to a constant, or to a cast of a failFunction_ call
-  // if its evaluation fails. Returns nullptr if it fails and failFunction_ is
-  // empty.
-  ExprPtr tryFold(const velox::core::TypedExprPtr& expr) const;
+  // Returns 'expr' folded to a constant, or only the failure if its evaluation
+  // fails. Returns neither if it fails and failFunction_ is empty.
+  Resolution tryFold(const velox::core::TypedExprPtr& expr) const;
 
-  ExprPtr tryFoldSpecialForm(
+  Resolution tryFoldSpecialForm(
       const std::string& name,
       const std::vector<ExprPtr>& inputs) const;
 
@@ -311,8 +361,8 @@ class ExprResolver {
   // literal converts to the common type unchanged (see
   // ConstantExpr::tryConvert), builds IN_ARRAY with one ARRAY constant and no
   // expression per literal. Otherwise builds IN with one input per literal.
-  // Returns nullptr for any other expression.
-  ExprPtr tryResolveConstantIn(
+  // Returns no expression for any other expression.
+  Resolution tryResolveConstantIn(
       const velox::core::IExpr& expr,
       const InputNameResolver& inputNameResolver) const;
 
