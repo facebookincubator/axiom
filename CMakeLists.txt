@@ -32,6 +32,11 @@ if(POLICY CMP0135)
   set(CMAKE_POLICY_DEFAULT_CMP0135 NEW)
 endif()
 
+# Search the prefix used by the dependency setup scripts.
+if(NOT "$ENV{INSTALL_PREFIX}" STREQUAL "" AND NOT "$ENV{INSTALL_PREFIX}" IN_LIST CMAKE_PREFIX_PATH)
+  list(APPEND CMAKE_PREFIX_PATH "$ENV{INSTALL_PREFIX}")
+endif()
+
 # Use ThirdPartyToolchain dependencies macros from Velox.
 list(
   PREPEND

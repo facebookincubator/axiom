@@ -16,103 +16,56 @@
 
 set -euo pipefail
 
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROOT_DIR=$(cd "${SCRIPT_DIR}/.." && pwd)
+ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+DEPENDENCY_DIR=${DEPENDENCY_DIR:-"${ROOT_DIR}/deps-download"}
+INSTALL_PREFIX=${INSTALL_PREFIX:-"${ICEBERG_CPP_INSTALL_PREFIX:-${ROOT_DIR}/deps-install}"}
+BUILD_THREADS=${BUILD_THREADS:-${NUM_THREADS:-}}
+mkdir -p "${INSTALL_PREFIX}"
+INSTALL_PREFIX=$(cd "${INSTALL_PREFIX}" && pwd -P)
+
+source "${ROOT_DIR}/velox/scripts/setup-helper-functions.sh"
+CURL_OPTIONS="${CURL_OPTIONS} --fail"
 
 ICEBERG_CPP_REVISION=${ICEBERG_CPP_REVISION:-8d812906663a33bfd30a4abee4b951678a3ea263}
 ICEBERG_CPP_SHA256=${ICEBERG_CPP_SHA256:-ed36a1f6df4228767f68d8661343aad4f90e2b92539ba29ce4d6f92770faa05d}
 ICEBERG_CPP_URL=${ICEBERG_CPP_URL:-"https://github.com/apache/iceberg-cpp/archive/${ICEBERG_CPP_REVISION}.tar.gz"}
-# Match the nanoarrow source pinned by the Iceberg C++ revision above.
-NANOARROW_VERSION=0.9.0
+# Match the nanoarrow source pinned by Iceberg C++.
+NANOARROW_RELEASE=apache-arrow-nanoarrow-0.9.0
 NANOARROW_SHA256=801200a0e95e869d5c4bdeb5b535dba58551482bb782b7dc8bd599c8b6e8cacf
-DEPENDENCY_DIR=${DEPENDENCY_DIR:-"${ROOT_DIR}/deps-download"}
-INSTALL_PREFIX=${ICEBERG_CPP_INSTALL_PREFIX:-"${ROOT_DIR}/deps-install/iceberg-cpp"}
-SOURCE_DIR="${DEPENDENCY_DIR}/iceberg-cpp"
-BUILD_DIR="${SOURCE_DIR}/_build"
-ARCHIVE_PATH="${SOURCE_DIR}/iceberg-cpp.tar.gz"
-NUM_THREADS=${NUM_THREADS:-$(getconf _NPROCESSORS_CONF 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)}
 
-# Re-extract the sources on every run, keeping the build directory so its CMake
-# and FetchContent caches survive.
-clean_source_dir() {
-  local source_dir=$1
-  mkdir -p "${source_dir}"
-  find "${source_dir}" -mindepth 1 -maxdepth 1 -not -name _build -exec rm -rf {} +
-}
-
-copy_local_iceberg_source() {
-  local local_source_dir staging_dir
-  local_source_dir=$(cd "${ICEBERG_CPP_SOURCE_DIR}" && pwd -P)
-  mkdir -p "${SOURCE_DIR}"
-  staging_dir=$(cd "${SOURCE_DIR}" && pwd -P)
-  if [[ "${local_source_dir%/}/" == "${staging_dir%/}/"* ||
-        "${staging_dir%/}/" == "${local_source_dir%/}/"* ]]; then
-    echo "ICEBERG_CPP_SOURCE_DIR (${local_source_dir}) overlaps the staging directory (${staging_dir})" >&2
-    exit 1
-  fi
-
-  clean_source_dir "${SOURCE_DIR}"
-  rsync -a --delete --exclude .git --exclude _build/ \
-    "${local_source_dir}/" "${SOURCE_DIR}/"
-}
-
-build_nanoarrow() {
-  local release="apache-arrow-nanoarrow-${NANOARROW_VERSION}"
-  local archive="${BUILD_DIR}/${release}.tar.gz"
-  local source_dir="${BUILD_DIR}/${release}"
-  local build_dir="${BUILD_DIR}/axiom-nanoarrow-build"
-  mkdir -p "${source_dir}"
-
-  if [[ ! -f "${archive}" ]] ||
-    [[ "$(shasum -a 256 "${archive}" | awk '{print $1}')" != "${NANOARROW_SHA256}" ]]; then
-    curl --fail --location --silent --show-error \
-      "https://archive.apache.org/dist/arrow/${release}/${release}.tar.gz" \
-      --output "${archive}"
-    if [[ "$(shasum -a 256 "${archive}" | awk '{print $1}')" != "${NANOARROW_SHA256}" ]]; then
-      echo "nanoarrow archive checksum does not match the pinned release" >&2
-      return 1
-    fi
-  fi
-  tar -xzf "${archive}" --strip-components=1 -C "${source_dir}"
-
-  cmake -S "${source_dir}" -B "${build_dir}" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_LIBDIR=lib \
-    -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
-    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-    -DBUILD_SHARED_LIBS=OFF \
-    -DNANOARROW_INSTALL_SHARED=OFF \
-    -DNANOARROW_NAMESPACE=AxiomNanoarrow
-  cmake --build "${build_dir}" --target nanoarrow_static -j "${NUM_THREADS}"
-  cmake --install "${build_dir}"
-}
-
+ICEBERG_DIR=iceberg-cpp
 if [[ -n "${ICEBERG_CPP_SOURCE_DIR:-}" ]]; then
-  copy_local_iceberg_source
-else
-  clean_source_dir "${SOURCE_DIR}"
-  curl --fail --location --silent --show-error "${ICEBERG_CPP_URL}" --output "${ARCHIVE_PATH}"
-
-  ACTUAL_SHA256=$(shasum -a 256 "${ARCHIVE_PATH}" | awk '{print $1}')
-  if [[ "${ACTUAL_SHA256}" != "${ICEBERG_CPP_SHA256}" ]]; then
-    echo "iceberg-cpp archive checksum does not match the pinned revision" >&2
+  ICEBERG_DIR=iceberg-cpp-local
+  LOCAL_SOURCE=$(cd "${ICEBERG_CPP_SOURCE_DIR}" && pwd -P)
+  mkdir -p "${DEPENDENCY_DIR}/${ICEBERG_DIR}"
+  STAGING_DIR=$(cd "${DEPENDENCY_DIR}/${ICEBERG_DIR}" && pwd -P)
+  if [[ "${LOCAL_SOURCE%/}/" == "${STAGING_DIR%/}/"* ||
+        "${STAGING_DIR%/}/" == "${LOCAL_SOURCE%/}/"* ]]; then
+    echo "ICEBERG_CPP_SOURCE_DIR (${LOCAL_SOURCE}) overlaps the staging directory (${STAGING_DIR})" >&2
     exit 1
   fi
-
-  tar -xzf "${ARCHIVE_PATH}" --strip-components=1 -C "${SOURCE_DIR}"
+  rsync -a --delete --exclude .git --exclude _build/ "${LOCAL_SOURCE}/" "${STAGING_DIR}/"
+else
+  wget_and_untar "${ICEBERG_CPP_URL}" "${ICEBERG_DIR}"
+  printf '%s  %s\n' "${ICEBERG_CPP_SHA256}" "${DEPENDENCY_DIR}/${ICEBERG_DIR}/${ICEBERG_DIR}.tar.gz" |
+    shasum -a 256 --check
 fi
 
-build_nanoarrow
+wget_and_untar \
+  "https://archive.apache.org/dist/arrow/${NANOARROW_RELEASE}/${NANOARROW_RELEASE}.tar.gz" \
+  "${NANOARROW_RELEASE}"
+printf '%s  %s\n' "${NANOARROW_SHA256}" "${DEPENDENCY_DIR}/${NANOARROW_RELEASE}/${NANOARROW_RELEASE}.tar.gz" |
+  shasum -a 256 --check
+cmake_install_dir "${NANOARROW_RELEASE}" \
+  -DBUILD_SHARED_LIBS=OFF \
+  -DNANOARROW_INSTALL_SHARED=OFF \
+  -DNANOARROW_NAMESPACE=AxiomNanoarrow
 
-# Axiom compiles as C++20. ICEBERG_CXX20_COMPAT makes the installed public
-# headers usable from C++20; iceberg-cpp's own sources still build as C++23.
-CONFIGURE_ARGS=(
-  -S "${SOURCE_DIR}"
-  -B "${BUILD_DIR}"
+# Iceberg's sources build as C++23, but Axiom includes its public headers as C++20.
+ICEBERG_CMAKE_ARGS=(
   -DICEBERG_CXX20_COMPAT=ON
   -DICEBERG_BUILD_STATIC=ON
   -DICEBERG_BUILD_SHARED=OFF
-  -DCMAKE_POSITION_INDEPENDENT_CODE=ON
   -DICEBERG_BUILD_TESTS=OFF
   -DICEBERG_BUILD_BENCHMARKS=OFF
   -DICEBERG_BUILD_REST=ON
@@ -126,37 +79,11 @@ CONFIGURE_ARGS=(
   -DICEBERG_SIGV4=OFF
   -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=ALWAYS
   -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON
-  -DCMAKE_PREFIX_PATH="${ROOT_DIR}/deps-install"
-  -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-  -DCMAKE_CXX_FLAGS="${CMAKE_CXX_FLAGS:-} -Wno-deprecated-declarations"
-  -DCMAKE_BUILD_TYPE=Release
-  -DCMAKE_INSTALL_LIBDIR=lib
-  -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}"
 )
-
 if [[ -n "${EXTRA_CMAKE_FLAGS:-}" ]]; then
   read -r -a EXTRA_ARGS <<<"${EXTRA_CMAKE_FLAGS}"
-  CONFIGURE_ARGS+=("${EXTRA_ARGS[@]}")
+  ICEBERG_CMAKE_ARGS+=("${EXTRA_ARGS[@]}")
 fi
 
-# Clear any vendored nanoarrow source left in an existing Iceberg CMake cache.
-CONFIGURE_ARGS+=(
-  -Dnanoarrow_SOURCE_DIR:INTERNAL=
-  -DFETCHCONTENT_SOURCE_DIR_NANOARROW:PATH=
-  -Dnanoarrow_DIR:PATH="${INSTALL_PREFIX}/lib/cmake/nanoarrow"
-)
-
-cmake "${CONFIGURE_ARGS[@]}"
-cmake --build "${BUILD_DIR}" -j "${NUM_THREADS}"
-
-# Installing over an earlier revision would keep the files it no longer ships,
-# such as headers removed upstream. Clear the Iceberg package after the build succeeds.
-rm -rf "${INSTALL_PREFIX}/include/iceberg" \
-  "${INSTALL_PREFIX}/lib/cmake/iceberg" \
-  "${INSTALL_PREFIX}/share/doc/iceberg"
-rm -f "${INSTALL_PREFIX}"/lib/libiceberg*
-cmake --install "${BUILD_DIR}"
-
-echo "iceberg-cpp built in ${BUILD_DIR}"
-echo "iceberg-cpp installed to ${INSTALL_PREFIX}"
-echo "Headers are available under ${INSTALL_PREFIX}/include/iceberg"
+EXTRA_PKG_CXXFLAGS="${EXTRA_PKG_CXXFLAGS} ${CMAKE_CXX_FLAGS:-} -Wno-deprecated-declarations" \
+  cmake_install_dir "${ICEBERG_DIR}" "${ICEBERG_CMAKE_ARGS[@]}"

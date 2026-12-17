@@ -14,32 +14,9 @@
 
 include_guard(GLOBAL)
 
-set(
-  AXIOM_ICEBERG_CPP_PREFIX
-  "${PROJECT_SOURCE_DIR}/deps-install/iceberg-cpp"
-  CACHE PATH
-  "Prefix containing the Iceberg C++ package."
-)
-
-set(iceberg_DIR "${AXIOM_ICEBERG_CPP_PREFIX}/lib/cmake/iceberg")
-if(NOT EXISTS "${iceberg_DIR}/iceberg-config.cmake")
-  message(
-    FATAL_ERROR
-    "Iceberg C++ package not found at ${iceberg_DIR}/iceberg-config.cmake. "
-    "Run scripts/setup-iceberg-cpp.sh or set AXIOM_ICEBERG_CPP_PREFIX to its install prefix."
-  )
-endif()
-set(nanoarrow_DIR "${AXIOM_ICEBERG_CPP_PREFIX}/lib/cmake/nanoarrow")
-if(NOT EXISTS "${nanoarrow_DIR}/nanoarrow-config.cmake")
-  message(
-    FATAL_ERROR
-    "nanoarrow package not found at ${nanoarrow_DIR}/nanoarrow-config.cmake. "
-    "Run scripts/setup-iceberg-cpp.sh to install it alongside Iceberg C++."
-  )
-endif()
-find_package(nanoarrow 0.9.0 EXACT CONFIG REQUIRED NO_DEFAULT_PATH)
+find_package(nanoarrow 0.9.0 EXACT CONFIG REQUIRED)
 set(ICEBERG_CXX20_COMPAT OFF)
-find_package(iceberg CONFIG REQUIRED COMPONENTS REST NO_DEFAULT_PATH)
+find_package(iceberg CONFIG REQUIRED COMPONENTS REST)
 
 if(TARGET iceberg::nanoarrow_static)
   message(
@@ -75,4 +52,4 @@ target_link_libraries(
     ZLIB::ZLIB
 )
 
-message(STATUS "Using iceberg-cpp from ${AXIOM_ICEBERG_CPP_PREFIX}")
+message(STATUS "Using iceberg-cpp from ${iceberg_DIR}")
