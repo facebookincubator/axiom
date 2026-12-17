@@ -34,6 +34,8 @@ class QueryCtx;
 
 namespace facebook::axiom::logical_plan {
 
+class NameAllocator;
+
 /// Resolves untyped expressions (velox::core::IExpr) into typed expressions
 /// (Expr). Performs type inference, signature matching, implicit coercions, and
 /// constant folding.
@@ -132,7 +134,12 @@ class ExprResolver {
   /// or nullptr to disable implicit coercions.
   /// @param hook Optional rewrite hook for special functions.
   /// @param planNodeIdGenerator Plan node ID generator for subquery
-  /// expressions.
+  /// expressions. Required when an expression may contain a subquery;
+  /// nullptr otherwise.
+  /// @param nameAllocator Allocates the column names of the plans this
+  /// resolver builds. Must be the allocator that named the columns of the
+  /// plans its expressions read. Required when an expression may contain a
+  /// subquery; nullptr otherwise.
   /// @param failFunction The dialect's function that raises an error with a
   /// VARCHAR message and returns UNKNOWN. An expression whose evaluation fails
   /// becomes a cast of a call to it, with the error's message, to the
@@ -148,6 +155,7 @@ class ExprResolver {
       const velox::TypeCoercer* coercer,
       FunctionRewriteHook hook,
       std::shared_ptr<velox::core::PlanNodeIdGenerator> planNodeIdGenerator,
+      std::shared_ptr<NameAllocator> nameAllocator,
       std::string failFunction,
       const StandardFunctionNames* standardFunctionNames,
       SqlFunctionResolver sqlFunctionResolver)
@@ -155,6 +163,7 @@ class ExprResolver {
         coercer_{coercer},
         hook_(std::move(hook)),
         planNodeIdGenerator_{std::move(planNodeIdGenerator)},
+        nameAllocator_{std::move(nameAllocator)},
         failFunction_{std::move(failFunction)},
         standardFunctionNames_{standardFunctionNames},
         sqlFunctionResolver_{std::move(sqlFunctionResolver)} {}
@@ -320,6 +329,7 @@ class ExprResolver {
   const velox::TypeCoercer* coercer_;
   FunctionRewriteHook hook_;
   std::shared_ptr<velox::core::PlanNodeIdGenerator> planNodeIdGenerator_;
+  std::shared_ptr<NameAllocator> nameAllocator_;
   std::string failFunction_;
   // Nullable. Not owned.
   const StandardFunctionNames* standardFunctionNames_;

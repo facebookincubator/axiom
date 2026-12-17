@@ -114,6 +114,15 @@ SELECT COALESCE(t.a, (SELECT max(a) FROM u))
 FROM t
 GROUP BY COALESCE(t.a, (SELECT max(a) FROM u))
 ----
+-- The same scalar subquery read as is and coerced to another type, beside an
+-- EXISTS, so the three subquery results are joined side by side.
+SELECT CASE
+  WHEN EXISTS (SELECT a FROM u WHERE a IS NULL) THEN 1
+  WHEN (SELECT count(*) FROM u) = 0 THEN 2
+  WHEN (SELECT count(*) FROM u) * 0.5 > 0.7 THEN 3
+  ELSE 4
+END
+----
 -- A constant computed beside an empty scalar subquery keeps its value when
 -- the subquery computes the same constant before producing its null row.
 SELECT (SELECT 0 FROM v WHERE a > 100) AS scalar_value, 0 AS outer_value
@@ -530,6 +539,7 @@ WITH u AS (
 SELECT
   (SELECT count(*) FROM u WHERE c > 0),
   (SELECT count(*) FROM u WHERE c = 0)
+
 ----
 -- 3 levels with cross-level references and name shadowing.
 -- Level 0 (v): x=20, y=30. Level 1 (u): x=10 (shadows v.x), a=5.

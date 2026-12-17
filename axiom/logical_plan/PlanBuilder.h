@@ -280,6 +280,7 @@ class PlanBuilder {
             context.coercer,
             context.hook,
             context.planNodeIdGenerator,
+            context.nameAllocator,
             context.failFunction,
             context.standardFunctionNames,
             context.sqlFunctionResolver} {
