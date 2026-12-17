@@ -863,6 +863,11 @@ class TableLayout {
   /// additionally specify casting from maps to structs by giving a struct in
   /// the place of a map.
   ///
+  /// 'columnHandles' has a handle for every column the scan reads, including
+  /// columns only 'filters' read. The required subfields of each handle include
+  /// the subfields 'filters' read from its column, so a connector may read only
+  /// those subfields.
+  ///
   /// 'tableReferenceId' identifies the table reference this handle is built
   /// for: one occurrence of a table in the planned query. A self-join reads
   /// two references. A connector can key per-reference query state by it:
