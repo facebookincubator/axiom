@@ -115,8 +115,11 @@ std::optional<float> JoinFanout::estimateJoinCardinality(
   if (keys->leftNdv == 0 || keys->rightNdv == 0) {
     return 0;
   }
-  return *leftCardinality * keys->leftFraction * *rightCardinality *
-      keys->rightFraction / std::max(keys->leftNdv, keys->rightNdv);
+  return mul(
+      *leftCardinality * keys->leftFraction,
+      divide(
+          *rightCardinality * keys->rightFraction,
+          std::max(keys->leftNdv, keys->rightNdv)));
 }
 
 std::optional<JoinFanout::MatchedFractions> JoinFanout::matchedFractions(
