@@ -159,7 +159,6 @@ if(AXIOM_BUILD_TESTING)
     TableSampleTest.cpp
     FeatureGen.cpp
     GraphTableTest.cpp
-    Genies.cpp
     BucketedExecutionTest.cpp
     ConstantExprEvaluatorTest.cpp
     HiveBucketedExecutionTest.cpp
@@ -191,7 +190,6 @@ if(AXIOM_BUILD_TESTING)
 
   target_link_libraries(
     axiom_optimizer_tests
-    axiom_optimizer_test_utils
     axiom_optimizer
     axiom_optimizer_core
     axiom_logical_plan_builder

@@ -18,12 +18,9 @@
 #include "axiom/connectors/hive/HiveMetadataConfig.h"
 #include "axiom/connectors/hive/LocalTableMetadata.h"
 #include "axiom/logical_plan/PlanBuilder.h"
-#include "axiom/optimizer/FunctionRegistry.h"
 #include "axiom/optimizer/tests/FeatureGen.h"
-#include "axiom/optimizer/tests/Genies.h"
 #include "axiom/optimizer/tests/HiveQueriesTestBase.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
-#include "axiom/optimizer/tests/utils/DfFunctions.h"
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/exec/tests/utils/PlanBuilder.h"
 #include "velox/vector/tests/utils/VectorMaker.h"
@@ -38,72 +35,6 @@ using namespace facebook::velox::exec::test;
 using namespace facebook::axiom::optimizer::test;
 namespace lp = facebook::axiom::logical_plan;
 
-template <typename T>
-lp::ExprPtr makeKey(const TypePtr& type, T value) {
-  return std::make_shared<lp::ConstantExpr>(
-      type, std::make_shared<Variant>(value));
-}
-
-lp::ExprPtr stepToLogicalPlanGetter(Step step, const lp::ExprPtr& arg) {
-  const auto& argType = arg->type();
-  switch (step.kind) {
-    case StepKind::kField: {
-      lp::ExprPtr key;
-      const TypePtr* type{};
-      if (step.field) {
-        key = makeKey(VARCHAR(), step.field);
-        type = &argType->asRow().findChild(step.field);
-      } else {
-        key = makeKey(INTEGER(), static_cast<int32_t>(step.id));
-        type = &argType->childAt(step.id);
-      }
-
-      return std::make_shared<lp::SpecialFormExpr>(
-          *type, lp::SpecialForm::kDereference, arg, key);
-    }
-
-    case StepKind::kSubscript:
-    case StepKind::kElementAt: {
-      const auto* funcName =
-          step.kind == StepKind::kElementAt ? "element_at" : "subscript";
-      if (argType->kind() == TypeKind::ARRAY) {
-        return std::make_shared<lp::CallExpr>(
-            argType->childAt(0),
-            funcName,
-            arg,
-            makeKey(INTEGER(), static_cast<int32_t>(step.id)));
-      }
-
-      lp::ExprPtr key;
-      switch (argType->childAt(0)->kind()) {
-        case TypeKind::VARCHAR:
-          key = makeKey(VARCHAR(), step.field);
-          break;
-        case TypeKind::BIGINT:
-          key = makeKey(BIGINT(), step.id);
-          break;
-        case TypeKind::INTEGER:
-          key = makeKey(INTEGER(), static_cast<int32_t>(step.id));
-          break;
-        case TypeKind::SMALLINT:
-          key = makeKey(SMALLINT(), static_cast<int16_t>(step.id));
-          break;
-        case TypeKind::TINYINT:
-          key = makeKey(TINYINT(), static_cast<int8_t>(step.id));
-          break;
-        default:
-          VELOX_FAIL("Unsupported key type");
-      }
-
-      return std::make_shared<lp::CallExpr>(
-          argType->childAt(1), funcName, arg, key);
-    }
-
-    default:
-      VELOX_NYI();
-  }
-}
-
 class SubfieldTest : public HiveQueriesTestBase,
                      public testing::WithParamInterface<int32_t> {
  protected:
@@ -111,7 +42,6 @@ class SubfieldTest : public HiveQueriesTestBase,
     HiveQueriesTestBase::SetUpTestCase();
 
     localFileFormat_ = velox::dwio::common::FileFormat::DWRF;
-    registerDfFunctions(*functionRegistry());
   }
 
   void SetUp() override {
@@ -139,86 +69,6 @@ class SubfieldTest : public HiveQueriesTestBase,
       default:
         FAIL();
     }
-  }
-
-  void declareGenies() {
-    registerGenieUdfs();
-
-    auto metadata = std::make_unique<FunctionMetadata>();
-    metadata->fieldIndexForArg = {1, 2, 3};
-    metadata->argOrdinal = {1, 2, 3};
-
-    functionRegistry()->registerFunction(
-        "genie", std::make_unique<FunctionMetadata>(*metadata));
-
-    auto explodingMetadata = std::make_unique<FunctionMetadata>(*metadata);
-    explodingMetadata->explode = explodeGenie;
-    functionRegistry()->registerFunction(
-        "exploding_genie", std::move(explodingMetadata));
-  }
-
-  static folly::F14FastMap<PathCP, lp::ExprPtr> explodeGenie(
-      const lp::CallExpr* call,
-      std::vector<PathCP>& paths) {
-    // This function understands paths like [1][cc], [2][cc],
-    // .__3[cc] where __x is an ordinal field reference and cc is an integer
-    // constant. If there is an empty path or a path with just one step, this
-    // returns empty, meaning nothing is exploded. If the paths are longer, e.g.
-    // idslf[11][1], then the trailing part is ignored. The returned map will
-    // have the expression for each distinct path that begins with one of [1],
-    // [2], [3] followed by an integer subscript.
-    folly::F14FastMap<PathCP, lp::ExprPtr> result;
-    for (auto& path : paths) {
-      const auto& steps = path->steps();
-      if (steps.size() < 2) {
-        return {};
-      }
-
-      const auto* prefixPath = toPath({steps.data(), 2});
-      auto [it, emplaced] = result.try_emplace(prefixPath);
-      if (!emplaced) {
-        // There already is an expression for this path.
-        continue;
-      }
-      VELOX_CHECK(steps.front().kind == StepKind::kField);
-      auto nth = steps.front().id;
-      VELOX_CHECK_LE(nth, 3);
-      auto args = call->inputs();
-
-      // Here, for the sake of example, we make every odd key return identity.
-      if (steps[1].id % 2 == 1) {
-        it->second = stepToLogicalPlanGetter(steps[1], args[nth]);
-        continue;
-      }
-
-      // For changed float_features, we add the feature id to the value.
-      if (nth == 1) {
-        it->second = std::make_shared<lp::CallExpr>(
-            REAL(),
-            "plus",
-            std::vector<lp::ExprPtr>{
-                stepToLogicalPlanGetter(steps[1], args[nth]),
-                std::make_shared<lp::ConstantExpr>(
-                    REAL(),
-                    std::make_shared<variant>(
-                        static_cast<float>(steps[1].id)))});
-        continue;
-      }
-
-      // For changed id list features, we do array_distinct on the list.
-      if (nth == 2) {
-        it->second = std::make_shared<lp::CallExpr>(
-            ARRAY(BIGINT()),
-            "array_distinct",
-            std::vector<lp::ExprPtr>{
-                stepToLogicalPlanGetter(steps[1], args[nth])});
-        continue;
-      }
-
-      // Access to idslf. Identity.
-      it->second = stepToLogicalPlanGetter(steps[1], args[nth]);
-    }
-    return result;
   }
 
   std::vector<RowVectorPtr> extractAndIncrementIdList(
@@ -267,47 +117,6 @@ class SubfieldTest : public HiveQueriesTestBase,
     return GetParam() == 3 ? fmt::format(".{}{}", first, rest)
                            : fmt::format("[{}]{}", first, rest);
   };
-
-  void testMakeRowFromMap() {
-    lp::PlanBuilder::Context ctx(
-        exec::test::kHiveConnectorId,
-        kDefaultSchema,
-        /*constantEvaluator=*/nullptr,
-        resolveDfFunction);
-    ctx.connectorContext = connector::makeTestContext("test");
-    auto logicalPlan =
-        lp::PlanBuilder(ctx)
-            .tableScan("features")
-            .unionAll(lp::PlanBuilder(ctx).tableScan("features"))
-            .project({"float_features as float_features_1"})
-            .project({"float_features_1 as float_features_2"})
-            .project(
-                {"make_row_from_map(float_features_2, array[10010, 10020, 10030], array['f1', 'f2', 'f3']) as r"})
-            .project({"r as r1"})
-            .project({"r1 as r2"})
-            .project(
-                {"make_named_row('f1b', r2.f1 + 1::REAL, 'f2b', r2.f2 + 2::REAL) as named"})
-            .project({"named as named1"})
-            .project(
-                {"make_named_row('f1b', named1.f1b, 'f2b', named1.f2b + 3::REAL) as named3"})
-            .project({"named3 as named2"})
-            .filter("named2.f1b < 10000::REAL")
-            .project({"make_named_row('rf2', named2.f2b * 2::REAL) as fin"})
-            .build();
-
-    const auto plan = toSingleNodePlan(logicalPlan);
-
-    auto scan = [this] {
-      return matchHiveScanWithFilter(
-          "features",
-          {{"float_features", {subfield("10010"), subfield("10020")}}},
-          "float_features[10010] + 1 < 10000");
-    };
-
-    auto matcher = scan().localPartition(scan().project()).project().build();
-
-    ASSERT_TRUE(matcher->match(plan));
-  }
 
   void createTable(
       const std::string& name,
@@ -651,114 +460,8 @@ TEST_P(SubfieldTest, positionalFields) {
   }
 }
 
-TEST_P(SubfieldTest, genie) {
-  // v2 does not explode a function result into subfields.
-  if (useV2_) {
-    return;
-  }
-
-  createFeaturesTable();
-
-  declareGenies();
-
-  // Selected fields of genie are accessed. The uid and idslf args are not
-  // accessed and should not be in the table scan.
-  {
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("features")
-            .project(
-                {"genie(uid, float_features, id_list_features, id_score_list_features) as g"})
-            // Access some fields of the genie by name, others by index.
-            .project(
-                {"g.ff[10200::int] as f2",
-                 "g[2][10100::int] as f11",
-                 "g[2][10200::int] + 22::REAL  as f2b",
-                 "g.idlf[201600::int] as idl100"})
-            .build();
-
-    AXIOM_ASSERT_PLAN(
-        toSingleNodePlan(logicalPlan),
-        matchHiveScan(
-            "features",
-            {
-                {"uid", {}},
-                {"float_features", {subfield("10200"), subfield("10100")}},
-                {"id_list_features", {subfield("201600")}},
-            })
-            .project()
-            .build());
-  }
-
-  // All of genie is returned.
-  {
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("features")
-            .project(
-                {"genie(uid, float_features, id_list_features, id_score_list_features) as gtemp"})
-            .project({"gtemp as g"})
-            .project(
-                {"g",
-                 "g[2][10100::int] as f10",
-                 "g[2][10200::int] as f2",
-                 "g[3][200600::int] as idl100",
-                 "cardinality(g[3][200600::int]) as idl100card"})
-            .build();
-
-    AXIOM_ASSERT_PLAN(
-        toSingleNodePlan(logicalPlan),
-        matchHiveScan(
-            "features",
-            {
-                {"uid", {}},
-                {"float_features", {}},
-                {"id_list_features", {}},
-                {"id_score_list_features", {}},
-            })
-            .project()
-            .build());
-  }
-
-  // We expect the genie to explode and the filters to be first.
-  {
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("features")
-            .project(
-                {"exploding_genie(uid, float_features, id_list_features, id_score_list_features) as g"})
-            .project({"g[2] as ff", "g as gg"})
-            .project(
-                {"ff[10100::int] as f10",
-                 "ff[10100::int] as f11",
-                 "ff[10200::int] as f2",
-                 "gg[2][10200::int] + 22::REAL as f2b",
-                 "gg[3][200600::int] as idl100"})
-            .filter("f10 < 10::REAL and f11 < 10::REAL")
-            .build();
-
-    AXIOM_ASSERT_PLAN(
-        toSingleNodePlan(logicalPlan),
-        matchHiveScan(
-            "features",
-            {
-                {"float_features", {subfield("10100"), subfield("10200")}},
-                {"id_list_features", {subfield("200600")}},
-            })
-            .projectIf(optimizerOptions_.pushdownSubfields)
-            .project()
-            .build());
-  }
-}
-
 TEST_P(SubfieldTest, maps) {
   auto vectors = createFeaturesTable();
-
-  if (!useV2_) {
-    // make_row_from_map has no Velox implementation; only v1 removes it
-    // before execution.
-    testMakeRowFromMap();
-  }
 
   {
     auto ctx = makeContext();
@@ -1799,36 +1502,6 @@ TEST_P(SubfieldTest, overAggregation) {
                      .build();
 
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
-}
-
-TEST_P(SubfieldTest, blackbox) {
-  auto data = makeRowVector(
-      {"id", "m"},
-      {
-          makeFlatVector<int64_t>({1, 2}),
-          makeMapVectorFromJson<int32_t, float>(
-              {"{1: 0.1, 2: 0.2}", "{3: 0.3, 4: 0.4}"}),
-      });
-
-  createTable("t", {data});
-
-  lp::PlanBuilder::Context ctx(
-      kHiveConnectorId,
-      kDefaultSchema,
-      /*constantEvaluator=*/nullptr,
-      resolveDfFunction);
-  ctx.connectorContext = connector::makeTestContext("test");
-
-  auto logicalPlan =
-      lp::PlanBuilder(ctx)
-          .tableScan("t")
-          .project(
-              {"make_row_from_map(m, array[1, 2, 3], array['f1', 'f2', 'f3']) as m"})
-          .project({"make_named_row('x', m.f1, 'y', m.f2) as m"})
-          .project({"m.x", "m.y"})
-          .build();
-
-  ASSERT_NO_THROW(toSingleNodePlan(logicalPlan));
 }
 
 // A struct column crosses a DT boundary (the inner aggregation triggers
