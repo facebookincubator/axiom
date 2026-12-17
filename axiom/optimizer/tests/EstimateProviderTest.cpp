@@ -78,6 +78,12 @@ class EstimateProviderTest : public optimizer::test::QueryTestBase {
     // No column statistics: every NDV of 'u' is unknown.
     testConnector_->addTable("u", velox::ROW({"c", "d"}, velox::BIGINT()))
         ->setStats(1'000, {});
+    // 1e19 rows: a cross join of three copies exceeds the float range. 'f' has
+    // 5e18 values.
+    testConnector_->addTable("huge", velox::ROW({"f"}, velox::BIGINT()))
+        ->setStats(
+            10'000'000'000'000'000'000ULL,
+            {{"f", {.numDistinct = 5'000'000'000'000'000'000LL}}});
     // 500 distinct rows 'r'. Field 'x' has 100 values from 0 to 99; field 'y'
     // has no statistics.
     testConnector_
@@ -911,6 +917,26 @@ TEST_F(EstimateProviderTest, maxCardinality) {
         estimateRows("SELECT t.a, u.d FROM t JOIN u ON t.a = u.c");
     EXPECT_EQ(cardinality, std::nullopt);
     EXPECT_EQ(maxCardinality, 10'000'000);
+  }
+
+  // A cross join whose pairs exceed the float range saturates to the largest
+  // float.
+  {
+    auto [cardinality, maxCardinality] =
+        estimateRows("SELECT t1.f FROM huge t1, huge t2, huge t3");
+    EXPECT_EQ(cardinality, std::numeric_limits<float>::max());
+    EXPECT_EQ(maxCardinality, std::numeric_limits<float>::max());
+  }
+
+  // A join whose pairs exceed the float range but whose matches do not:
+  // 1e38 * 1e19 / 5e18 = 2e38 rows.
+  {
+    const auto cardinality = estimateRows(
+                                 "SELECT t1.f FROM huge t1 CROSS JOIN huge t2 "
+                                 "JOIN huge t3 ON t1.f = t3.f")
+                                 .first;
+    ASSERT_TRUE(cardinality.has_value());
+    EXPECT_FLOAT_EQ(*cardinality, 2e38f);
   }
 
   // The right side has one row per key, so each row of 't' appears once.
