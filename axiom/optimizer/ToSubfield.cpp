@@ -62,6 +62,10 @@ std::vector<velox::common::Subfield> toSubfields(
         case StepKind::kElementAt:
           elements.push_back(toSubscript(step, mapKeysAsFields && first));
           break;
+        case StepKind::kIsNull:
+          VELOX_UNREACHABLE(
+              "Null check must be resolved before conversion to a subfield: {}",
+              columnName);
       }
       first = false;
     }

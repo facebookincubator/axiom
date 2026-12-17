@@ -192,9 +192,18 @@ using QGF14FastSet =
 /// Elements of subfield paths. The QueryGraphContext holds a dedupped
 /// collection of distinct paths.
 enum class StepKind : uint8_t {
+  /// Reads a struct field: by name in 'field', or by position in 'id' when
+  /// the field has no usable name.
   kField,
+  /// Reads a map value by key or an array element by one-based index. The key
+  /// is in 'field' for a VARCHAR key and in 'id' otherwise.
   kSubscript,
+  /// Same as kSubscript, through element_at. Recorded only by the v1
+  /// optimizer.
   kElementAt,
+  /// Reads only whether the value the earlier steps reach is null. Always the
+  /// last step of a path.
+  kIsNull,
 };
 
 AXIOM_DECLARE_ENUM_NAME(StepKind);
@@ -202,10 +211,13 @@ AXIOM_DECLARE_ENUM_NAME(StepKind);
 struct Step {
   StepKind kind;
 
-  /// Map key if kind is kSubscript. Struct field if kind is kField.
+  /// VARCHAR map key if kind is kSubscript or kElementAt. Struct field name if
+  /// kind is kField. Unused for kIsNull.
   Name field{nullptr};
 
-  /// Integer map key or one-based array index if kind is kSubscript.
+  /// Integer map key or one-based array index if kind is kSubscript or
+  /// kElementAt. Field position if kind is kField and 'field' is null. Unused
+  /// for kIsNull.
   int64_t id{0};
 
   /// True if all fields/keys are accessed at this level but there is a subset
@@ -258,6 +270,12 @@ class Path {
 
   /// True if a step of 'this' is a wildcard subscript.
   bool hasWildcard() const;
+
+  /// True if 'this' reads only whether a value is null: its last step is
+  /// kIsNull.
+  bool isNullCheck() const {
+    return !steps_.empty() && steps_.back().kind == StepKind::kIsNull;
+  }
 
   Path* field(const char* name) {
     VELOX_CHECK(mutable_);

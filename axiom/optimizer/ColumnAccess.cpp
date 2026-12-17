@@ -94,6 +94,38 @@ bool isPositionalField(const Step& step) {
   return step.kind == StepKind::kField && step.field == nullptr;
 }
 
+// True if a path in 'paths' other than 'nullCheck' reads some part of the
+// value 'nullCheck' checks. With 'nullCheck' = [1] IS NULL:
+//  - [1], [1].a and [*].a read part of it.
+//  - [] reads all of it.
+//  - [2].a does not, and neither does [] IS NULL.
+bool readsPartOf(const PathSet& paths, PathCP nullCheck) {
+  const auto checked = std::span<const Step>(nullCheck->steps())
+                           .first(nullCheck->steps().size() - 1);
+  bool found{false};
+  paths.forEachPath([&](PathCP path) {
+    if (found || path == nullCheck) {
+      return;
+    }
+    auto steps = std::span<const Step>(path->steps());
+    const bool pathIsCheck = path->isNullCheck();
+    if (pathIsCheck) {
+      steps = steps.first(steps.size() - 1);
+    }
+    if (steps.size() < checked.size() && pathIsCheck) {
+      return;
+    }
+    const size_t numCompared = std::min(steps.size(), checked.size());
+    for (size_t i = 0; i < numCompared; ++i) {
+      if (!(steps[i] == checked[i]) && !steps[i].allFields) {
+        return;
+      }
+    }
+    found = true;
+  });
+  return found;
+}
+
 } // namespace
 
 void ColumnAccess::add(ExprCP expr) {
@@ -129,17 +161,28 @@ PathSet ColumnAccess::subfieldsOf(ColumnCP column) const {
     return PathSet{};
   }
   PathSet paths;
-  it->second.forEachPath([&](PathCP path) {
-    const auto& steps = path->steps();
-    const auto cut = std::ranges::find_if(steps, isPositionalField);
-    if (cut == steps.end()) {
-      paths.add(path->id());
-      return;
-    }
-    std::vector<Step> prefix(steps.begin(), cut);
+  auto addPath = [&](std::span<const Step> steps) {
+    std::vector<Step> prefix(
+        steps.begin(), std::ranges::find_if(steps, isPositionalField));
     dropTrailingWildcards(prefix);
     paths.add(toPath(prefix)->id());
+  };
+
+  std::vector<PathCP> nullChecks;
+  it->second.forEachPath([&](PathCP path) {
+    if (path->isNullCheck()) {
+      nullChecks.push_back(path);
+    } else {
+      addPath(path->steps());
+    }
   });
+  for (PathCP nullCheck : nullChecks) {
+    if (!readsPartOf(it->second, nullCheck)) {
+      addPath(
+          std::span<const Step>(nullCheck->steps())
+              .first(nullCheck->steps().size() - 1));
+    }
+  }
   Path::subfieldSkyline(paths);
   Path::dropCoveredByWildcards(paths);
   return paths;
@@ -197,7 +240,17 @@ void ColumnAccess::addSteps(
     return;
   }
 
+  if (call->name() == queryCtx()->functionNames().isNull) {
+    std::vector<Step> nullCheck{{.kind = StepKind::kIsNull}};
+    addSteps(call->args()[0], nullCheck, PathSet{});
+    return;
+  }
+
   if (addMapOperator(call, steps, tail)) {
+    return;
+  }
+
+  if (addCast(call, steps, tail)) {
     return;
   }
 
@@ -464,7 +517,11 @@ bool ColumnAccess::addMapOperator(
   };
 
   for (PathCP path : newPaths) {
-    const std::span<const Step> pathSteps = path->steps();
+    std::span<const Step> pathSteps = path->steps();
+    // A null check of the result reads the result whole.
+    if (path->isNullCheck() && pathSteps.size() == 1) {
+      pathSteps = {};
+    }
     if (!pathSteps.empty() && !pathSteps.front().allFields) {
       addMapPath(pathSteps.front(), pathSteps.subspan(1));
       continue;
@@ -492,6 +549,42 @@ bool ColumnAccess::addMapOperator(
       add(arg);
     }
   }
+  return true;
+}
+
+bool ColumnAccess::addCast(
+    const Call* call,
+    const std::vector<Step>& steps,
+    const PathSet& tail) {
+  if (call->name() != SpecialFormCallNames::kCast) {
+    return false;
+  }
+
+  ExprCP input = call->args()[0];
+  const velox::Type& from = *input->value().type;
+  const velox::Type& to = *call->value().type;
+
+  bool keepsValues{false};
+  if (from.isMap() && to.isMap()) {
+    const auto& fromKey = *from.childAt(0);
+    const auto& toKey = *to.childAt(0);
+    if (fromKey != toKey && !(fromKey.isIntegral() && toKey.isIntegral())) {
+      return false;
+    }
+    keepsValues = *from.childAt(1) == *to.childAt(1);
+  } else if (from.isArray() && to.isArray()) {
+    keepsValues = *from.childAt(0) == *to.childAt(0);
+  } else {
+    return false;
+  }
+
+  forEachPathRead(steps, tail, [&](PathCP path) {
+    const auto& pathSteps = path->steps();
+    const size_t numKept =
+        pathSteps.empty() ? 0 : (keepsValues ? pathSteps.size() : 1);
+    std::vector<Step> inputSteps(pathSteps.rend() - numKept, pathSteps.rend());
+    addSteps(input, inputSteps, PathSet{});
+  });
   return true;
 }
 

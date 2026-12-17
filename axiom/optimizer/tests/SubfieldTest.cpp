@@ -910,6 +910,108 @@ TEST_P(SubfieldTest, cardinality) {
   }
 }
 
+TEST_P(SubfieldTest, cast) {
+  createFeaturesTable();
+
+  const auto plan = [&](std::string_view expr) {
+    return toSingleNodePlan(
+        parseSelect(fmt::format("SELECT {} FROM features", expr)));
+  };
+  const auto scan = [](folly::F14FastMap<std::string, std::vector<std::string>>
+                           subfields) {
+    return matchHiveScan("features", std::move(subfields)).project().build();
+  };
+
+  // A cast between maps keeps keys when the key types are equal or both
+  // integers. Each value is read whole unless the value types are equal.
+  AXIOM_ASSERT_PLAN_V2(
+      plan("CAST(float_features AS MAP(BIGINT, REAL))[10100]"),
+      scan({{"float_features", {"[10100]"}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan("CAST(float_features AS MAP(SMALLINT, DOUBLE))[10100]"),
+      scan({{"float_features", {"[10100]"}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan(
+          "CAST(id_score_list_features AS MAP(BIGINT, MAP(BIGINT, REAL)))[200800][100000]"),
+      scan({{"id_score_list_features", {"[200800][100000]"}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan(
+          "CAST(id_score_list_features AS MAP(INTEGER, MAP(INTEGER, DOUBLE)))[200800][100000]"),
+      scan({{"id_score_list_features", {"[200800]"}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan(
+          "CAST(id_score_list_features[200800] AS MAP(INTEGER, DOUBLE))[100000]"),
+      scan({{"id_score_list_features", {"[200800][100000]"}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan("CAST(id_list_features[201800] AS ARRAY(INTEGER))[1]"),
+      scan({{"id_list_features", {"[201800][1]"}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan("CAST(float_features AS MAP(BIGINT, REAL))"),
+      scan({{"float_features", {}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan("CAST(float_features AS MAP(VARCHAR, REAL))['10100']"),
+      scan({{"float_features", {}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan("TRY_CAST(float_features AS MAP(BIGINT, REAL))[10100]"),
+      scan({{"float_features", {}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan("CAST(float_features AS MAP(BIGINT, REAL)) IS NULL"),
+      scan({{"float_features", {}}}));
+}
+
+TEST_P(SubfieldTest, nullCheck) {
+  createFeaturesTable();
+
+  const auto plan = [&](std::string_view expr) {
+    return toSingleNodePlan(
+        parseSelect(fmt::format("SELECT {} FROM features", expr)));
+  };
+  const auto scan = [](folly::F14FastMap<std::string, std::vector<std::string>>
+                           subfields) {
+    return matchHiveScan("features", std::move(subfields)).project().build();
+  };
+
+  // A null check reads a value whole only when nothing else reads part of
+  // it.
+  AXIOM_ASSERT_PLAN_V2(
+      plan("float_features[10100] IS NULL"),
+      scan({{"float_features", {"[10100]"}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan("element_at(id_score_list_features, 200800) IS NULL"),
+      scan({{"id_score_list_features", {"[200800]"}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan(
+          "id_score_list_features[200800] IS NOT NULL AND id_score_list_features[200800][100000] > 0"),
+      scan({{"id_score_list_features", {"[200800][100000]"}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan(
+          "id_score_list_features[200801] IS NULL OR id_score_list_features[200800][100000] > 0"),
+      scan({{"id_score_list_features", {"[200800][100000]", "[200801]"}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan(
+          "id_score_list_features[200800] IS NULL "
+          "OR CAST(id_score_list_features[200800] AS MAP(INTEGER, DOUBLE))[100000] > 0"),
+      scan({{"id_score_list_features", {"[200800][100000]"}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan("id_score_list_features[200800] IS NOT NULL"),
+      scan({{"id_score_list_features", {"[200800]"}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan("float_features[CAST(uid AS INTEGER)] IS NULL"),
+      scan({{"float_features", {}}, {"uid", {}}}));
+  AXIOM_ASSERT_PLAN_V2(
+      plan(
+          "map_filter(id_score_list_features, (k, v) -> k = 200800)[200800] IS NULL "
+          "OR id_score_list_features[200800][100000] > 0"),
+      scan({{"id_score_list_features", {"[200800][100000]"}}}));
+
+  // A null check of a projected column checks the expression behind it.
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(parseSelect(
+          "SELECT x IS NULL OR x[100000] > 0 "
+          "FROM (SELECT id_score_list_features[200800] AS x FROM features)")),
+      scan({{"id_score_list_features", {"[200800][100000]"}}}));
+}
+
 TEST_P(SubfieldTest, mapFunctions) {
   createFeaturesTable();
 
@@ -943,6 +1045,11 @@ TEST_P(SubfieldTest, mapFunctions) {
       },
       {
           "map_filter(float_features, (k, v) -> k IN (10100, NULL))",
+          "float_features",
+          {"[10100]"},
+      },
+      {
+          "map_filter(float_features, (k, v) -> k = 10100) IS NULL",
           "float_features",
           {"[10100]"},
       },

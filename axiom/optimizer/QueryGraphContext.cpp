@@ -32,6 +32,7 @@ const auto& stepKindNames() {
       {StepKind::kField, "FIELD"},
       {StepKind::kSubscript, "SUBSCRIPT"},
       {StepKind::kElementAt, "ELEMENT_AT"},
+      {StepKind::kIsNull, "IS_NULL"},
   };
   return kNames;
 }
@@ -350,6 +351,9 @@ std::string Path::toString() const {
         } else {
           out << "[" << step.id << "]";
         }
+        break;
+      case StepKind::kIsNull:
+        out << " IS NULL";
         break;
     }
   }
