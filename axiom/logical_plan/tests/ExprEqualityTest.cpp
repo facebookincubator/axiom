@@ -35,6 +35,7 @@ ExprResolver makeResolver(const velox::TypeCoercer* coercer) {
       coercer,
       /*hook=*/nullptr,
       /*planNodeIdGenerator=*/nullptr,
+      /*nameAllocator=*/nullptr,
       /*failFunction=*/"",
       /*standardFunctionNames=*/nullptr,
       /*sqlFunctionResolver=*/nullptr);

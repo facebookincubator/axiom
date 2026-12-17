@@ -22,6 +22,7 @@
 
 #include "axiom/logical_plan/ExprApi.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
+#include "axiom/logical_plan/NameAllocator.h"
 #include "velox/core/Expressions.h"
 #include "velox/core/QueryCtx.h"
 #include "velox/exec/Aggregate.h"
@@ -242,33 +243,25 @@ ExprPtr resolveSpecialFormWithCoercions(
   return std::make_shared<SpecialFormExpr>(returnType, form, inputs);
 }
 
-ExprPtr applyCoercion(
-    const ExprPtr& input,
+// Returns a subquery that casts the column of 'input' to 'type'. The cast goes
+// inside the subquery because IN reads a subquery as a set of values.
+ExprPtr coerceSubquery(
+    const SubqueryExpr& input,
     const velox::TypePtr& type,
-    const std::shared_ptr<velox::core::PlanNodeIdGenerator>&
-        planNodeIdGenerator) {
-  if (input->isSubquery()) {
-    const auto* subqueryExpr = input->as<SubqueryExpr>();
-    const auto& subquery = subqueryExpr->subquery();
-
-    VELOX_CHECK_EQ(subquery->outputType()->size(), 1);
-
-    // TODO: The coerced column takes the name of the one it reads, so the plan
-    // holds two columns of that name with different types, one directly above
-    // the other. Names in a plan tree must be unique.
-    return std::make_shared<SubqueryExpr>(std::make_shared<ProjectNode>(
-        planNodeIdGenerator->next(),
-        subquery,
-        std::vector<std::string>{subquery->outputType()->nameOf(0)},
-        std::vector<ExprPtr>{applyCoercion(
-            std::make_shared<InputReferenceExpr>(
-                subquery->outputType()->childAt(0),
-                subquery->outputType()->nameOf(0)),
-            type,
-            planNodeIdGenerator)}));
-  }
-
-  return std::make_shared<SpecialFormExpr>(type, SpecialForm::kCast, input);
+    velox::core::PlanNodeIdGenerator& planNodeIdGenerator,
+    NameAllocator& nameAllocator) {
+  const auto& subquery = input.subquery();
+  VELOX_CHECK_EQ(subquery->outputType()->size(), 1);
+  const auto& name = subquery->outputType()->nameOf(0);
+  return std::make_shared<SubqueryExpr>(std::make_shared<ProjectNode>(
+      planNodeIdGenerator.next(),
+      subquery,
+      std::vector<std::string>{nameAllocator.newName(name)},
+      std::vector<ExprPtr>{std::make_shared<SpecialFormExpr>(
+          type,
+          SpecialForm::kCast,
+          std::make_shared<InputReferenceExpr>(
+              subquery->outputType()->childAt(0), name))}));
 }
 
 namespace {
@@ -1502,7 +1495,14 @@ ExprPtr ExprResolver::coerce(const ExprPtr& input, const velox::TypePtr& type)
   if (auto folded = tryFoldCast(type, input, /*isTryCast=*/false)) {
     return folded;
   }
-  return applyCoercion(input, type, planNodeIdGenerator_);
+  if (input->isSubquery()) {
+    return coerceSubquery(
+        *input->as<SubqueryExpr>(),
+        type,
+        *planNodeIdGenerator_,
+        *nameAllocator_);
+  }
+  return std::make_shared<SpecialFormExpr>(type, SpecialForm::kCast, input);
 }
 
 ExprPtr ExprResolver::coerceToBoolean(
