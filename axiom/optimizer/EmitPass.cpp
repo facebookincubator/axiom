@@ -710,9 +710,11 @@ class Emitter {
     velox::core::Stage fragment;
   };
 
-  // Installs the prepared input's writer-fragment state. Splits the writer into
-  // its own fragment when the input is distributed.
-  void openWriterFragment(NodeCP input, WriterFragmentState& state);
+  // Installs the writer-fragment state for 'tableWrite's prepared input. Splits
+  // the writer into its own fragment when the input is distributed.
+  void openWriterFragment(
+      const TableWrite& tableWrite,
+      WriterFragmentState& state);
 
   // Finalizes the writer fragment and returns its root-side gather when split.
   velox::core::PlanNodePtr closeWriterFragment(
@@ -2363,7 +2365,8 @@ velox::core::PlanNodePtr Emitter::emitObserve(const Observe& node) {
 // pooled with single-task work stays kCoordinator (coordinator dominates
 // single); equal types merge to themselves; nullopt is "no constraint". A
 // kCoordinator with a parallel source (kSource/kFixed) is an invariant
-// violation.
+// violation, and so is a kScaled with any other type, since a scaled writer's
+// fragment reads only its arbitrary exchange.
 std::optional<velox::core::StageType> mergeFragmentTypes(
     std::optional<velox::core::StageType> lhs,
     std::optional<velox::core::StageType> rhs) {
@@ -2394,11 +2397,24 @@ std::optional<velox::core::StageType> mergeFragmentTypes(
       *rhs);
 }
 
+// True for a CREATE or INSERT that reads its input through a global arbitrary
+// exchange. Any number of tasks can share that input, so the writers run in a
+// kScaled stage of their own.
+bool isScaledWriter(const TableWrite& tableWrite) {
+  NodeCP input = tableWrite.input();
+  if (tableWrite.kind() == connector::WriteKind::kDelete ||
+      !input->is(NodeType::kExchange)) {
+    return false;
+  }
+  const auto& partitioning = input->as<Exchange>()->partitioning();
+  return partitioning.isGlobal() && partitioning.is(PartitionKind::kArbitrary);
+}
+
 // The fragment type the subtree at 'node' contributes, walking down to (not
 // across) inner exchanges. An exchange yields its consumer-side type
 // (partitioned → kFixed, gather → kSingle, broadcast/arbitrary → no
 // constraint); a scan yields kSource, or kCoordinator when it reads a
-// coordinator-only layout.
+// coordinator-only layout; a scaled writer yields kScaled.
 std::optional<velox::core::StageType> fragmentTypeContribution(NodeCP node) {
   if (node->is(NodeType::kExchange)) {
     const auto& partitioning = node->as<Exchange>()->partitioning();
@@ -2431,6 +2447,11 @@ std::optional<velox::core::StageType> fragmentTypeContribution(NodeCP node) {
         return velox::core::StageType::kFixed;
       }
       return fragmentTypeContribution(node->as<FixedPoint>()->anchor());
+    case NodeType::kTableWrite:
+      if (isScaledWriter(*node->as<TableWrite>())) {
+        return velox::core::StageType::kScaled;
+      }
+      return fragmentTypeContribution(node->as<TableWrite>()->input());
     default: {
       std::optional<velox::core::StageType> result;
       for (NodeCP input : node->inputs()) {
@@ -2761,9 +2782,12 @@ velox::core::PlanNodePtr Emitter::emitTableWrite(const TableWrite& tableWrite) {
       : emitInsert(tableWrite);
 }
 
-void Emitter::openWriterFragment(NodeCP input, WriterFragmentState& state) {
+void Emitter::openWriterFragment(
+    const TableWrite& tableWrite,
+    WriterFragmentState& state) {
   VELOX_CHECK_NOT_NULL(
       fragmentState_.fragment, "Writer requires an enclosing fragment state");
+  NodeCP input = tableWrite.input();
   // Gathering an input that already runs as a single task would add a
   // redundant exchange.
   state.split = options_.maxRemotePartitions > 1 &&
@@ -2771,7 +2795,7 @@ void Emitter::openWriterFragment(NodeCP input, WriterFragmentState& state) {
   if (state.split) {
     state.fragment = newFragment();
     decideFragmentType(
-        input,
+        &tableWrite,
         options_.maxRemotePartitions,
         hashPartitionCount(),
         state.fragment);
@@ -2873,7 +2897,7 @@ velox::core::PlanNodePtr Emitter::emitDelete(const TableWrite& tableWrite) {
       deleteHandle->veloxHandle(), "A row-level DELETE handle has no writer");
 
   WriterFragmentState writerState;
-  openWriterFragment(tableWrite.input(), writerState);
+  openWriterFragment(tableWrite, writerState);
 
   auto input = emit(tableWrite.input());
   // The connector names the writer columns: the table's row-ID columns, then
@@ -2921,7 +2945,7 @@ velox::core::PlanNodePtr Emitter::emitInsert(const TableWrite& tableWrite) {
       session_.options().explain);
 
   WriterFragmentState writerState;
-  openWriterFragment(tableWrite.input(), writerState);
+  openWriterFragment(tableWrite, writerState);
   const bool distributed = writerState.split;
 
   auto input = emit(tableWrite.input());

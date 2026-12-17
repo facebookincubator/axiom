@@ -102,6 +102,8 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
   static constexpr uint32_t kTraceFlagsDefault = 0;
   static constexpr bool kSyntacticJoinOrderDefault = false;
   static constexpr bool kAlwaysPlanPartialAggregationDefault = false;
+  // TODO: Set kScaleWritersDefault to true after verification testing.
+  static constexpr bool kScaleWritersDefault = false;
 
   /// Constructs with code defaults only.
   OptimizerOptions();
@@ -168,6 +170,11 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
     return hashPartitionCount > 0 ? std::min(hashPartitionCount, numWorkers)
                                   : numWorkers;
   }
+
+  /// Plans scaled writers. A write into a layout without partition columns
+  /// gets a writer stage of its own, and the runtime may add writer tasks
+  /// while the write runs. v2 only.
+  bool scaleWriters{kScaleWritersDefault};
 
   /// Uses CompactRow serialization for internal exchanges whose Presto
   /// encoding has at least this many columnar channels.

@@ -3999,7 +3999,9 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   // A CREATE or INSERT into a bucketed/partitioned layout needs each partition
   // on one worker, else workers race to create the same bucket file.
   // Repartition unless the input is already compatibly bucketed or runs on one
-  // worker.
+  // worker. With 'scaleWriters' enabled, a write into a layout without
+  // partition columns reads its input through an arbitrary exchange, so its
+  // writers run in a stage of their own.
   NodeCP rewriteTableWrite(const TableWrite* node, PhysicalContext& context)
       override {
     NodeCP newInput = rewrite(node->input(), context);
@@ -4007,8 +4009,13 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       return rewriteDelete(*node, newInput);
     }
 
-    newInput =
-        applyWriterRequirements(newInput, resolveInsertRequirements(*node));
+    const auto requirements = resolveInsertRequirements(*node);
+    if (options_.scaleWriters && numWorkers_ > 1 &&
+        requirements.partitionKeys.empty()) {
+      newInput = arbitrary(newInput);
+    } else {
+      newInput = applyWriterRequirements(newInput, requirements);
+    }
     if (newInput == node->input()) {
       return node;
     }
