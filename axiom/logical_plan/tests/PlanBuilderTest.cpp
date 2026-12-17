@@ -178,6 +178,46 @@ TEST_F(PlanBuilderTest, constantFolding) {
   // TRY_CAST folds to NULL even with a fail function.
   expectConstant(
       "try_cast('a' as integer)", Variant::null(TypeKind::INTEGER), INTEGER());
+
+  // So does TRY of an expression whose evaluation fails.
+  expectConstant("try(1 / 0)", Variant::null(TypeKind::BIGINT), BIGINT());
+  expectConstant("try(1 / 0 + 1)", Variant::null(TypeKind::BIGINT), BIGINT());
+
+  const auto expectMatches =
+      [&](const std::vector<std::pair<std::string, std::string>>& cases) {
+        for (const auto& [expr, expected] : cases) {
+          SCOPED_TRACE(expr);
+          test::ExprMatcher::match(project(expr), DuckSql(expected).expr());
+        }
+      };
+
+  // An expression that always evaluates a failing input fails too: a function
+  // call, deterministic or not, a cast, and a special form's first input.
+  expectMatches({
+      {"1 / 0 + a", "cast(fail('division by zero') as bigint)"},
+      {"rand(1 / 0)", "cast(fail('division by zero') as bigint)"},
+      {"cast(1 / 0 as double)", "cast(fail('division by zero') as double)"},
+      {"if(1 / 0 > a, 1, 2)", "cast(fail('division by zero') as bigint)"},
+      {"coalesce(1 / 0, a)", "cast(fail('division by zero') as bigint)"},
+      {"nullif(1 / 0, a)", "cast(fail('division by zero') as bigint)"},
+  });
+
+  // A special form's input that it may not evaluate keeps its failure, and
+  // the special form doesn't fail. Any input of AND and OR may be skipped.
+  expectMatches({
+      {"if(a > 0, 1 / 0, a)",
+       "if(\"any\"(), cast(fail('division by zero') as bigint), \"any\"())"},
+      {"if(a > 0, 1 / 0, a) + 1",
+       "if(\"any\"(), cast(fail('division by zero') as bigint), \"any\"()) + 1"},
+      {"coalesce(a, 1 / 0)",
+       "coalesce(\"any\"(), cast(fail('division by zero') as bigint))"},
+      {"nullif(a, 1 / 0)",
+       "nullif(\"any\"(), cast(fail('division by zero') as bigint))"},
+      {"a > 0 or 1 / 0 > 0",
+       "\"any\"() or cast(fail('division by zero') as boolean)"},
+      {"1 / 0 > 0 and a > 0",
+       "cast(fail('division by zero') as boolean) and \"any\"()"},
+  });
 }
 
 TEST_F(PlanBuilderTest, standardFunctions) {
