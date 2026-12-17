@@ -491,11 +491,8 @@ Translated Translator::translateTableWrite(
 
   const auto* schemaTable =
       schema_.findTable(tableWrite.connectorId(), tableWrite.tableName());
-  VELOX_CHECK_NOT_NULL(
-      schemaTable,
-      "Table not found: {} via connector {}",
-      tableWrite.tableName().toString(),
-      tableWrite.connectorId());
+  VELOX_USER_CHECK_NOT_NULL(
+      schemaTable, "Table not found: {}", tableWrite.tableName().toString());
   const auto* connectorTable = schemaTable->connectorTable;
   VELOX_CHECK_NOT_NULL(connectorTable);
   VELOX_USER_CHECK(
@@ -842,7 +839,8 @@ Translated Translator::translateDeleteScan(
     ColumnVector& rowIdColumns) {
   const auto* schemaTable =
       schema_.findTable(scan.connectorId(), scan.tableName());
-  VELOX_CHECK_NOT_NULL(schemaTable);
+  VELOX_USER_CHECK_NOT_NULL(
+      schemaTable, "Table not found: {}", scan.tableName().toString());
 
   // Each column the scan reads, under its output name. Row identity columns
   // the query does not read get fresh query-wide symbols.
@@ -885,7 +883,8 @@ Translated Translator::translateScan(
     const SchemaTableName& tableName,
     const std::vector<ScanColumn>& columns) {
   const auto* schemaTable = schema_.findTable(connectorId, tableName);
-  VELOX_CHECK_NOT_NULL(schemaTable);
+  VELOX_USER_CHECK_NOT_NULL(
+      schemaTable, "Table not found: {}", tableName.toString());
   connectorPushdownSupported_ = connectorPushdownSupported_ ||
       schemaResolver_.findMetadata(schemaTable->metadataId())
           ->isPushdownSupported();
