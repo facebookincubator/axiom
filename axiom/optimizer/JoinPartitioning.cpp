@@ -30,10 +30,7 @@ std::optional<JoinPartitioning> JoinPartitioning::from(
   std::vector<size_t> positions;
   positions.reserve(partitioning.keys.size());
   for (ExprCP partitionKey : partitioning.keys) {
-    const auto it =
-        std::find_if(joinKeys.begin(), joinKeys.end(), [&](ExprCP joinKey) {
-          return joinKey->sameOrEqual(*partitionKey);
-        });
+    const auto it = std::ranges::find(joinKeys, partitionKey);
     if (it == joinKeys.end()) {
       return std::nullopt;
     }

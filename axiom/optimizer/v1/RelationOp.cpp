@@ -111,7 +111,7 @@ std::optional<float> orderPrefixDistance(
   for (int32_t i = 0; i < input->distribution().orderKeys().size() &&
        i < orderKeys.size() && i < keys.size();
        ++i) {
-    if (input->distribution().orderKeys()[i]->sameOrEqual(*keys[i])) {
+    if (input->distribution().orderKeys()[i]->doNotUseSameOrEqual(*keys[i])) {
       selection = mul(selection, orderKeys[i]->value().cardinality);
     }
   }

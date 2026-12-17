@@ -81,7 +81,7 @@ ExprVector computePreGroupedKeys(
 
   auto isGroupingKey = [&](ExprCP key) {
     for (const auto& groupingKey : groupingKeys) {
-      if (key->sameOrEqual(*groupingKey)) {
+      if (key->doNotUseSameOrEqual(*groupingKey)) {
         return true;
       }
     }
@@ -388,7 +388,7 @@ std::vector<uint32_t> joinKeyPartition(
   for (const auto& partitionKey : partitionKeys) {
     bool found = false;
     for (uint32_t j = 0; j < keys.size(); ++j) {
-      if (keys[j]->sameOrEqual(*partitionKey)) {
+      if (keys[j]->doNotUseSameOrEqual(*partitionKey)) {
         positions.push_back(j);
         found = true;
         break;
@@ -420,7 +420,8 @@ std::pair<RelationOpPtr, PlanCost> maybeRepartition(
 
   // Check if existing partition keys are a subset of desired keys. If
   // partition keys are empty or contain columns not in desired keys, shuffle.
-  // Uses sameOrEqual to account for equivalence classes from join predicates.
+  // Uses doNotUseSameOrEqual to account for equivalence classes from join
+  // predicates.
   bool shuffle = plan->distribution().partitionKeys().empty();
   if (!shuffle) {
     const auto& existingKeys = plan->distribution().partitionKeys();
@@ -430,7 +431,7 @@ std::pair<RelationOpPtr, PlanCost> maybeRepartition(
         [&desiredKeys](const auto& key) {
           return std::none_of(
               desiredKeys.begin(), desiredKeys.end(), [&key](ExprCP desired) {
-                return desired->sameOrEqual(*key);
+                return desired->doNotUseSameOrEqual(*key);
               });
         });
   }

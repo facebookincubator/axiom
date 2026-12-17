@@ -512,13 +512,13 @@ ColumnCP IndexInfo::schemaColumn(ColumnCP keyValue) const {
 
 namespace {
 // Returns true if 'lhs' and 'rhs' have equal length and are pairwise
-// sameOrEqual.
+// doNotUseSameOrEqual.
 bool keysEquivalent(const ExprVector& lhs, const ExprVector& rhs) {
   if (lhs.size() != rhs.size()) {
     return false;
   }
   for (size_t i = 0; i < lhs.size(); ++i) {
-    if (!lhs[i]->sameOrEqual(*rhs[i])) {
+    if (!lhs[i]->doNotUseSameOrEqual(*rhs[i])) {
       return false;
     }
   }
@@ -565,11 +565,11 @@ bool Distribution::isSameOrder(const Distribution& other) const {
 
 namespace {
 
-// Returns the lowest index 'i' such that 'key' is sameOrEqual to 'exprs[i]', or
-// nullopt if none.
+// Returns the lowest index 'i' such that 'key' is doNotUseSameOrEqual to
+// 'exprs[i]', or nullopt if none.
 std::optional<size_t> findEquivalentIndex(ExprCP key, const ExprVector& exprs) {
   for (size_t i = 0; i < exprs.size(); ++i) {
-    if (key->sameOrEqual(*exprs[i])) {
+    if (key->doNotUseSameOrEqual(*exprs[i])) {
       return i;
     }
   }
@@ -591,8 +591,9 @@ Distribution Distribution::rename(
 
   // Each key is remapped onto any output column it is value-equal to, not only
   // the identical column. This is safe because column equivalences come only
-  // from inner-join equalities (see Column::equals): an equi-equal column holds
-  // the same value on every row, so the distribution property is preserved.
+  // from inner-join equalities (see Column::doNotUseEquals): an equi-equal
+  // column holds the same value on every row, so the distribution property is
+  // preserved.
   ExprVector partitionKeys;
   partitionKeys.reserve(partitionKeys_.size());
   for (const auto& key : partitionKeys_) {

@@ -1053,7 +1053,7 @@ constexpr uint32_t kNotFound = ~0U;
 template <typename V>
 uint32_t position(const V& exprs, const Expr& expr) {
   for (auto i = 0; i < exprs.size(); ++i) {
-    if (exprs[i]->sameOrEqual(expr)) {
+    if (exprs[i]->doNotUseSameOrEqual(expr)) {
       return i;
     }
   }
@@ -1067,7 +1067,7 @@ uint32_t position(const V& exprs, const Expr& expr) {
 template <typename V, typename Getter>
 uint32_t position(const V& exprs, Getter getter, const Expr& expr) {
   for (auto i = 0; i < exprs.size(); ++i) {
-    if (getter(exprs[i])->sameOrEqual(expr)) {
+    if (getter(exprs[i])->doNotUseSameOrEqual(expr)) {
       return i;
     }
   }
@@ -1326,7 +1326,7 @@ RelationOpPtr repartitionForWrite(const RelationOpPtr& plan, PlanState& state) {
     // Check that the partition keys of the plan are assigned pairwise to the
     // partition columns of the layout.
     for (auto i = 0; i < keyValues.size(); ++i) {
-      if (!plan->distribution().partitionKeys()[i]->sameOrEqual(
+      if (!plan->distribution().partitionKeys()[i]->doNotUseSameOrEqual(
               *keyValues[i])) {
         shuffle = true;
         break;

@@ -41,9 +41,7 @@ namespace facebook::axiom::optimizer {
 /// passed to `make<T>`; the `Expr` leaves `Literal`, `Call`, and
 /// `optimizer::Aggregate` use `makeLiteral` / `makeCall` / `makeAggregate`
 /// (their `KeyHash` / `KeyEq` live on the `Expr` classes themselves). `Column`
-/// is intentionally NOT hash-consed: `Column::equivalence_` is mutable state
-/// mutated by `Column::equals()`, and dedup would leak equivalence classes
-/// across unrelated subtrees.
+/// is not hash-consed: each column is created once, where it is produced.
 class Builder {
  public:
   /// Snapshots `queryCtx()` and the function registry; the resulting
@@ -234,8 +232,8 @@ class Builder {
 
   // Rewrites 'key' to the canonical form of the node it describes, so two keys
   // that describe one node reach one entry in the dedup set. Runs before the
-  // lookup, and for a join before construction too, since the `Join` ctor
-  // reads the equivalence classes this records.
+  // lookup, and for a join before construction too, since it can add Filters
+  // to the join's inputs.
   void normalizeKey(Join::Key& key);
   void normalizeKey(Filter::Key& key);
 

@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "axiom/optimizer/EquivalenceClasses.h"
 #include "velox/common/base/Exceptions.h"
 
 namespace facebook::axiom::optimizer {
@@ -205,50 +206,6 @@ const DefinedColumn* JoinHypergraph::definition(ColumnCP column) const {
 
 namespace {
 
-// Tracks the transitive closure of equalities over pointer-identity values.
-// The comparator overload keeps the preferred representative when sets merge.
-template <typename T>
-class EquivalenceClosure {
- public:
-  void add(T value) {
-    parents_.try_emplace(value, value);
-  }
-
-  T find(T value) {
-    add(value);
-    T root = value;
-    while (parents_[root] != root) {
-      root = parents_[root];
-    }
-    while (value != root) {
-      T next = parents_[value];
-      parents_[value] = root;
-      value = next;
-    }
-    return root;
-  }
-
-  void merge(T left, T right) {
-    merge(left, right, [](T, T) { return false; });
-  }
-
-  template <typename Better>
-  void merge(T left, T right, Better better) {
-    left = find(left);
-    right = find(right);
-    if (left == right) {
-      return;
-    }
-    if (better(right, left)) {
-      std::swap(left, right);
-    }
-    parents_[right] = left;
-  }
-
- private:
-  folly::F14FastMap<T, T> parents_;
-};
-
 // Whether `edge` proves its equi-key columns hold equal values on every row it
 // emits, so downstream may substitute either for the other.
 //
@@ -303,9 +260,9 @@ std::vector<size_t> JoinHypergraph::canonicalKeyEdges(
   }
   std::ranges::sort(edgeIndices);
 
-  EquivalenceClosure<ExprCP> closure;
+  EquivalenceClasses<ExprCP> classes;
   const auto merge = [&](ExprCP leftExpr, ExprCP rightExpr) {
-    closure.merge(leftExpr, rightExpr);
+    classes.merge(leftExpr, rightExpr);
   };
   forEachEquality(equalities_, edges_, left, nullptr, merge);
   forEachEquality(equalities_, edges_, right, nullptr, merge);
@@ -321,8 +278,8 @@ std::vector<size_t> JoinHypergraph::canonicalKeyEdges(
         edge.nullAsValue());
     bool redundant{!edge.leftKeys().empty()};
     for (size_t i = 0; i < edge.leftKeys().size(); ++i) {
-      if (closure.find(edge.leftKeys()[i]) !=
-          closure.find(edge.rightKeys()[i])) {
+      if (classes.find(edge.leftKeys()[i]) !=
+          classes.find(edge.rightKeys()[i])) {
         redundant = false;
       }
     }
@@ -331,7 +288,7 @@ std::vector<size_t> JoinHypergraph::canonicalKeyEdges(
     }
     result.push_back(edgeIndex);
     for (size_t i = 0; i < edge.leftKeys().size(); ++i) {
-      closure.merge(edge.leftKeys()[i], edge.rightKeys()[i]);
+      classes.merge(edge.leftKeys()[i], edge.rightKeys()[i]);
     }
   }
   VELOX_CHECK(!result.empty(), "Every crossing edge was dropped as redundant");
@@ -339,20 +296,8 @@ std::vector<size_t> JoinHypergraph::canonicalKeyEdges(
 }
 
 folly::F14FastMap<ColumnCP, ColumnCP> JoinHypergraph::keyClasses() const {
-  EquivalenceClosure<ColumnCP> closure;
-  folly::F14FastMap<EquivalenceP, ColumnCP> irClassMembers;
+  EquivalenceClasses<ColumnCP> classes;
   std::vector<ColumnCP> keyColumns;
-  const auto addKeyColumn = [&](ColumnCP keyColumn) {
-    keyColumns.push_back(keyColumn);
-    closure.add(keyColumn);
-    if (const EquivalenceP equivalence = keyColumn->equivalence()) {
-      const auto [it, inserted] =
-          irClassMembers.try_emplace(equivalence, keyColumn);
-      if (!inserted) {
-        closure.merge(it->second, keyColumn);
-      }
-    }
-  };
   for (const auto& edge : edges_) {
     if (!edge.isPlainInner()) {
       continue;
@@ -363,16 +308,27 @@ folly::F14FastMap<ColumnCP, ColumnCP> JoinHypergraph::keyClasses() const {
       if (!left->isColumn() || !right->isColumn()) {
         continue;
       }
-      addKeyColumn(left->as<Column>());
-      addKeyColumn(right->as<Column>());
-      closure.merge(left->as<Column>(), right->as<Column>());
+      keyColumns.push_back(left->as<Column>());
+      keyColumns.push_back(right->as<Column>());
+      classes.merge(left->as<Column>(), right->as<Column>());
     }
   }
-  folly::F14FastMap<ColumnCP, ColumnCP> classes;
-  for (ColumnCP keyColumn : keyColumns) {
-    classes.emplace(keyColumn, closure.find(keyColumn));
+  // An equality a relation's Filter applies holds on every row of that
+  // relation, so it joins the classes of its two key columns. An equality over
+  // several relations holds only where they are joined; it does not.
+  const PlanObjectSet keyColumnSet = PlanObjectSet::fromObjects(keyColumns);
+  for (const auto& equality : equalities_) {
+    if (equality.relations.size() == 1 &&
+        keyColumnSet.contains(equality.left) &&
+        keyColumnSet.contains(equality.right)) {
+      classes.merge(equality.left->as<Column>(), equality.right->as<Column>());
+    }
   }
-  return classes;
+  folly::F14FastMap<ColumnCP, ColumnCP> result;
+  for (ColumnCP keyColumn : keyColumns) {
+    result.emplace(keyColumn, classes.find(keyColumn));
+  }
+  return result;
 }
 
 PlanObjectSet JoinHypergraph::coverColumns(const RelationSet& cover) const {
@@ -421,8 +377,7 @@ folly::F14FastMap<ColumnCP, ColumnCP> JoinHypergraph::coverColumnReps(
   const PlanObjectSet columns = coverColumns(cover);
   PlanObjectSet reachTargets = targetColumns_;
   addSources(edges_, reachTargets);
-  EquivalenceClosure<ColumnCP> closure;
-  columns.forEach<Column>([&](ColumnCP column) { closure.add(column); });
+  EquivalenceClasses<ColumnCP> classes;
 
   auto asColumn = [](ExprCP expr) -> ColumnCP {
     return expr->is(PlanType::kColumnExpr) ? expr->as<Column>() : nullptr;
@@ -460,14 +415,19 @@ folly::F14FastMap<ColumnCP, ColumnCP> JoinHypergraph::coverColumnReps(
         ColumnCP right = asColumn(rightExpr);
         if (left != nullptr && right != nullptr && columns.contains(left) &&
             columns.contains(right)) {
-          closure.merge(left, right, betterRep);
+          ColumnCP leftRep = classes.find(left);
+          ColumnCP rightRep = classes.find(right);
+          if (betterRep(rightRep, leftRep)) {
+            std::swap(leftRep, rightRep);
+          }
+          classes.merge(leftRep, rightRep);
         }
       });
 
   folly::F14FastMap<ColumnCP, ColumnCP> reps;
   reps.reserve(columns.size());
   columns.forEach<Column>(
-      [&](ColumnCP column) { reps[column] = closure.find(column); });
+      [&](ColumnCP column) { reps[column] = classes.find(column); });
   return reps;
 }
 
@@ -541,13 +501,13 @@ void JoinHypergraph::addEdge(JoinEdge edge) {
 
 void JoinHypergraph::checkEdgesEnforced(
     const folly::F14FastSet<size_t>& appliedEdges) const {
-  EquivalenceClosure<ExprCP> closure;
+  EquivalenceClasses<ExprCP> classes;
   forEachEquality(
       equalities_,
       edges_,
       relationIds_,
       &appliedEdges,
-      [&](ExprCP left, ExprCP right) { closure.merge(left, right); });
+      [&](ExprCP left, ExprCP right) { classes.merge(left, right); });
 
   for (size_t index = 0; index < edges_.size(); ++index) {
     const JoinEdge& edge = edges_[index];
@@ -564,7 +524,7 @@ void JoinHypergraph::checkEdgesEnforced(
     }
     for (size_t i = 0; i < edge.leftKeys().size(); ++i) {
       VELOX_CHECK(
-          closure.find(edge.leftKeys()[i]) == closure.find(edge.rightKeys()[i]),
+          classes.find(edge.leftKeys()[i]) == classes.find(edge.rightKeys()[i]),
           "Plan does not enforce a join equality: {} = {}",
           edge.leftKeys()[i]->toString(),
           edge.rightKeys()[i]->toString());

@@ -2779,8 +2779,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       return false;
     }
     for (size_t i = 0; i < keys.size(); ++i) {
-      if (!keys[i]->is(PlanType::kColumnExpr) ||
-          !keys[i]->sameOrEqual(*driverOrder.front().columns[i]) ||
+      if (keys[i] != driverOrder.front().columns[i] ||
           orders[i] != driverOrder.front().orders[i]) {
         return false;
       }
