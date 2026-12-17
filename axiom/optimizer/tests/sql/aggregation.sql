@@ -44,6 +44,20 @@ SELECT 'foo', 'bar', count(*) FROM t GROUP BY 'foo', 'bar'
 -- count 0
 SELECT 'foo', 'bar', count(*) FROM t WHERE false GROUP BY 'foo', 'bar'
 ----
+-- Equality-filtered grouping key collapses to a single constant group.
+SELECT a, count(*), sum(b) FROM t WHERE a = 1 GROUP BY a
+----
+-- Equality-filtered grouping key over empty input produces no groups.
+-- count 0
+SELECT a, count(*) FROM t WHERE a = 99 GROUP BY a
+----
+-- Non-splittable ordered aggregate over an equality-filtered grouping key.
+SELECT a, array_agg(b ORDER BY b) FROM t WHERE a = 1 GROUP BY a
+----
+-- Non-splittable ordered aggregate over empty input produces no groups.
+-- count 0
+SELECT a, array_agg(b ORDER BY b) FROM t WHERE a = 99 GROUP BY a
+----
 -- Grouping keys that include a primary key make each row its own group.
 SELECT k1, k2, g, count(*) AS n FROM v GROUP BY k1, k2, g
 ----
