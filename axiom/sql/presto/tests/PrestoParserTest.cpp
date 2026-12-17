@@ -936,15 +936,53 @@ TEST_F(PrestoParserTest, parseDepthCapped) {
 
   testSelect(sql, matchValues().project().output({"x"}));
 
-  auto parseWithDepth = [&](uint32_t maxExpressionDepth) {
-    ParserOptions options;
-    options.maxExpressionDepth = maxExpressionDepth;
-    PrestoParser parser(
-        kConnectorId, "default", makeParserSession(std::move(options)));
-    return parser.parse(sql);
+  ParserOptions options;
+  options.maxExpressionDepth = 100;
+  auto parseWithLimit = [&](std::string_view query) {
+    PrestoParser parser(kConnectorId, "default", makeParserSession(options));
+    return parser.parse(query);
   };
+
+  // Brackets nested past the parser's limit fail at the first one past it,
+  // before parsing, so they need not form valid SQL. ( and [ count together.
+  const std::string prefix{"SELECT "};
+  const uint32_t limit{options.maxExpressionDepth};
+  for (const std::string_view opens : {"(", "[", "(["}) {
+    SCOPED_TRACE(opens);
+    std::string nested{prefix};
+    for (uint32_t i = 0; i <= limit; ++i) {
+      nested.push_back(opens[i % opens.size()]);
+    }
+    AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+        parseWithLimit(nested),
+        fmt::format(
+            "at 0:{}: Expression exceeds maximum nesting depth",
+            prefix.size() + limit));
+  }
+
+  // A closing bracket with nothing open does not lower the count.
   AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
-      parseWithDepth(10), "Expression exceeds maximum nesting depth");
+      parseWithLimit(prefix + ")" + std::string(limit + 1, '(')),
+      fmt::format(
+          "at 0:{}: Expression exceeds maximum nesting depth",
+          prefix.size() + 1 + limit));
+
+  // Brackets that close before the next one opens do not add up.
+  std::string sequential{prefix};
+  for (uint32_t i = 0; i < limit; ++i) {
+    sequential.append("(ARRAY[1])[1], ");
+  }
+  sequential.append("1");
+  EXPECT_NO_THROW(parseWithLimit(sequential));
+
+  // NOT nests grammar rules without brackets.
+  std::string nots{prefix};
+  for (uint32_t i = 0; i < limit; ++i) {
+    nots.append("NOT ");
+  }
+  nots.append("true");
+  AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
+      parseWithLimit(nots), "Expression exceeds maximum nesting depth");
 }
 
 TEST_F(PrestoParserTest, withShadowingCte) {

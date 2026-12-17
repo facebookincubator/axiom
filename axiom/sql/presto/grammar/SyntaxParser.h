@@ -36,8 +36,8 @@ namespace axiom::sql::presto {
 /// lives.
 class SyntaxParser {
  public:
-  /// @param maxDepth Maximum nesting depth of grammar rules; deeper input
-  /// fails to avoid a stack overflow.
+  /// @param maxDepth Maximum nesting depth of grammar rules and of brackets;
+  /// deeper input fails.
   SyntaxParser(std::string_view sql, uint32_t maxDepth);
 
   ~SyntaxParser();

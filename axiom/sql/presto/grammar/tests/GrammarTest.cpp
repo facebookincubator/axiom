@@ -14,10 +14,15 @@
  * limitations under the License.
  */
 
+#include <optional>
+#include <stdexcept>
+
 #include <gtest/gtest.h>
 
+#include "axiom/sql/NestingDepthLimit.h"
 #include "axiom/sql/presto/ParserOptions.h"
 #include "axiom/sql/presto/PrestoSqlError.h"
+#include "axiom/sql/presto/grammar/PrestoSqlLexer.h"
 #include "axiom/sql/presto/grammar/SyntaxParser.h"
 
 namespace axiom::sql::presto {
@@ -96,6 +101,53 @@ TEST(GrammarTest, selectQueries) {
 
 TEST(GrammarTest, invalidQuery) {
   parseQuery("SELECT a INVALID b", /* isValid= */ false);
+}
+
+constexpr NestingDepthLimit::BracketTypes kBracketTypes{
+    .openParen = PrestoSqlLexer::LEFT_PAREN,
+    .closeParen = PrestoSqlLexer::RIGHT_PAREN,
+    .openBracket = PrestoSqlLexer::LEFT_BRACKET,
+    .closeBracket = PrestoSqlLexer::RIGHT_BRACKET,
+};
+
+// The scan lexes no token past the first bracket that is too deep.
+TEST(GrammarTest, bracketScanStopsLexing) {
+  antlr4::ANTLRInputStream input{"SELECT(((1"};
+  PrestoSqlLexer lexer{&input};
+  antlr4::CommonTokenStream tokens{&lexer};
+  PrestoSqlParser parser{&tokens};
+
+  std::optional<size_t> tooDeep;
+  NestingDepthLimit depthLimit{
+      2, kBracketTypes, [&](const antlr4::Token& start) {
+        tooDeep = start.getTokenIndex();
+        throw std::runtime_error("Too deep");
+      }};
+  EXPECT_THROW(depthLimit.apply(tokens, parser), std::runtime_error);
+  EXPECT_EQ(tooDeep, 3);
+  EXPECT_EQ(tokens.size(), 4);
+}
+
+// 60 NOTs nest between 50 and 100 grammar rules: within a limit of 100 when
+// each rule counts once, past it when each counts twice.
+TEST(GrammarTest, applyTwiceCountsRulesOnce) {
+  std::string sql{"SELECT "};
+  for (int32_t i = 0; i < 60; ++i) {
+    sql.append("NOT ");
+  }
+  sql.append("x");
+  antlr4::ANTLRInputStream input{sql};
+  PrestoSqlLexer lexer{&input};
+  antlr4::CommonTokenStream tokens{&lexer};
+  PrestoSqlParser parser{&tokens};
+
+  NestingDepthLimit depthLimit{
+      100, kBracketTypes, [](const antlr4::Token& /*start*/) {
+        throw std::runtime_error("Too deep");
+      }};
+  depthLimit.apply(tokens, parser);
+  depthLimit.apply(tokens, parser);
+  EXPECT_NO_THROW(parser.singleStatement());
 }
 
 TEST(GrammarTest, graphQueries) {

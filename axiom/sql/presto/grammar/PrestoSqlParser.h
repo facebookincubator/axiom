@@ -33,253 +33,253 @@ class PrestoSqlParser : public antlr4::Parser {
     T__7 = 8,
     T__8 = 9,
     T__9 = 10,
-    T__10 = 11,
-    T__11 = 12,
-    T__12 = 13,
-    T__13 = 14,
-    ENGLISH_TOKEN = 15,
-    ACYCLIC = 16,
-    ADD = 17,
-    ADMIN = 18,
-    ALL = 19,
-    ALTER = 20,
-    ANALYZE = 21,
-    AND = 22,
-    ANY = 23,
-    ARRAY = 24,
-    AS = 25,
-    ASC = 26,
-    AT = 27,
-    BEFORE = 28,
-    BERNOULLI = 29,
-    BETWEEN = 30,
-    BY = 31,
-    CALL = 32,
-    CALLED = 33,
-    CASCADE = 34,
-    CASE = 35,
-    CAST = 36,
-    CATALOGS = 37,
-    COLUMN = 38,
-    COLUMNS = 39,
-    COMMENT = 40,
-    COMMIT = 41,
-    COMMITTED = 42,
-    CONSTRAINT = 43,
-    CREATE = 44,
-    CROSS = 45,
-    CUBE = 46,
-    CURRENT = 47,
-    CURRENT_DATE = 48,
-    CURRENT_ROLE = 49,
-    CURRENT_TIME = 50,
-    CURRENT_TIMESTAMP = 51,
-    CURRENT_USER = 52,
-    DATA = 53,
-    DATE = 54,
-    DAY = 55,
-    DEALLOCATE = 56,
-    DEFINER = 57,
-    DELETE = 58,
-    DESC = 59,
-    DESCRIPTOR = 60,
-    DESCRIBE = 61,
-    DESTINATION = 62,
-    DETERMINISTIC = 63,
-    DISABLED = 64,
-    DISTINCT = 65,
-    DISTRIBUTED = 66,
-    DROP = 67,
-    EDGE = 68,
-    ELSE = 69,
-    ENABLED = 70,
-    END = 71,
-    ENFORCED = 72,
-    ESCAPE = 73,
-    EXCEPT = 74,
-    EXCLUDE = 75,
-    EXCLUDING = 76,
-    EXECUTABLE = 77,
-    EXECUTE = 78,
-    EXISTS = 79,
-    EXPLAIN = 80,
-    EXTRACT = 81,
-    EXTERNAL = 82,
-    FALSE = 83,
-    FETCH = 84,
-    FILTER = 85,
-    FIRST = 86,
-    FOLLOWING = 87,
-    FOR = 88,
-    FORMAT = 89,
-    FROM = 90,
-    FULL = 91,
-    FUNCTION = 92,
-    FUNCTIONS = 93,
-    GRANT = 94,
-    GRANTED = 95,
-    GRANTS = 96,
-    GRAPH = 97,
-    GRAPH_TABLE = 98,
-    GRAPHVIZ = 99,
-    GROUP = 100,
-    GROUPING = 101,
-    GROUPS = 102,
-    HAVING = 103,
-    HOUR = 104,
-    IF = 105,
-    IGNORE = 106,
-    IN = 107,
-    INCLUDING = 108,
-    INDEX = 109,
-    INNER = 110,
-    INPUT = 111,
-    INSERT = 112,
-    INTERSECT = 113,
-    INTERVAL = 114,
-    INTO = 115,
-    INVOKER = 116,
-    IO = 117,
-    IS = 118,
-    ISOLATION = 119,
-    JSON = 120,
-    JOIN = 121,
-    KEY = 122,
-    LABEL = 123,
-    LANGUAGE = 124,
-    LAST = 125,
-    LATERAL = 126,
-    LEFT = 127,
-    LEVEL = 128,
-    LIKE = 129,
-    LIMIT = 130,
-    LOCALTIME = 131,
-    LOCALTIMESTAMP = 132,
-    LOGICAL = 133,
-    MAP = 134,
-    MATCH = 135,
-    MATERIALIZED = 136,
-    MINUTE = 137,
-    MONTH = 138,
-    NAME = 139,
-    NATURAL = 140,
-    NFC = 141,
-    NFD = 142,
-    NFKC = 143,
-    NFKD = 144,
-    NO = 145,
-    NONE = 146,
-    NORMALIZE = 147,
-    NOT = 148,
-    NULL_LITERAL = 149,
-    NULLIF = 150,
-    NULLS = 151,
-    OF = 152,
-    OFFSET = 153,
-    ON = 154,
-    ONLY = 155,
-    OPTIMIZED = 156,
-    OPTION = 157,
-    OR = 158,
-    ORDER = 159,
-    ORDINALITY = 160,
-    OUTER = 161,
-    OUTPUT = 162,
-    OVER = 163,
-    PARTITION = 164,
-    PARTITIONS = 165,
-    PATH = 166,
-    PATHS = 167,
-    POSITION = 168,
-    PRECEDING = 169,
-    PREPARE = 170,
-    PRIMARY = 171,
-    PRIVILEGES = 172,
-    PROPERTIES = 173,
-    RANGE = 174,
-    READ = 175,
-    RECURSIVE = 176,
-    REFERENCES = 177,
-    REFRESH = 178,
-    RELY = 179,
-    RENAME = 180,
-    REPEATABLE = 181,
-    REPLACE = 182,
-    RESET = 183,
-    RESPECT = 184,
-    RESTRICT = 185,
-    RETURN = 186,
-    RETURNS = 187,
-    REVOKE = 188,
-    RIGHT = 189,
-    ROLE = 190,
-    ROLES = 191,
-    ROLLBACK = 192,
-    ROLLUP = 193,
-    ROW = 194,
-    ROWS = 195,
-    SCHEMA = 196,
-    SCHEMAS = 197,
-    SECOND = 198,
-    SECURITY = 199,
-    SELECT = 200,
-    SERIALIZABLE = 201,
-    SESSION = 202,
-    SET = 203,
-    SETS = 204,
-    SHORTEST = 205,
-    SHOW = 206,
-    SIMPLE = 207,
-    SOME = 208,
-    SOURCE = 209,
-    SQL = 210,
-    START = 211,
-    STATS = 212,
-    SUBSTRING = 213,
-    SYSTEM = 214,
-    SYSTEM_TIME = 215,
-    SYSTEM_VERSION = 216,
-    TABLE = 217,
-    TABLES = 218,
-    TABLESAMPLE = 219,
-    TEMPORARY = 220,
-    TEXT = 221,
-    THEN = 222,
-    TIME = 223,
-    TIMESTAMP = 224,
-    TO = 225,
-    TRAIL = 226,
-    TRANSACTION = 227,
-    TRUE = 228,
-    TRUNCATE = 229,
-    TRY_CAST = 230,
-    TYPE = 231,
-    UESCAPE = 232,
-    UNBOUNDED = 233,
-    UNCOMMITTED = 234,
-    UNION = 235,
-    UNIQUE = 236,
-    UNNEST = 237,
-    UPDATE = 238,
-    USE = 239,
-    USER = 240,
-    USING = 241,
-    VALIDATE = 242,
-    VALUES = 243,
-    VECTOR = 244,
-    VERBOSE = 245,
-    VERSION = 246,
-    VERTEX = 247,
-    VIEW = 248,
-    WALK = 249,
-    WHEN = 250,
-    WHERE = 251,
-    WITH = 252,
-    WINDOW = 253,
-    WORK = 254,
-    WRITE = 255,
-    YEAR = 256,
-    ZONE = 257,
+    ENGLISH_TOKEN = 11,
+    ACYCLIC = 12,
+    ADD = 13,
+    ADMIN = 14,
+    ALL = 15,
+    ALTER = 16,
+    ANALYZE = 17,
+    AND = 18,
+    ANY = 19,
+    ARRAY = 20,
+    AS = 21,
+    ASC = 22,
+    AT = 23,
+    BEFORE = 24,
+    BERNOULLI = 25,
+    BETWEEN = 26,
+    BY = 27,
+    CALL = 28,
+    CALLED = 29,
+    CASCADE = 30,
+    CASE = 31,
+    CAST = 32,
+    CATALOGS = 33,
+    COLUMN = 34,
+    COLUMNS = 35,
+    COMMENT = 36,
+    COMMIT = 37,
+    COMMITTED = 38,
+    CONSTRAINT = 39,
+    CREATE = 40,
+    CROSS = 41,
+    CUBE = 42,
+    CURRENT = 43,
+    CURRENT_DATE = 44,
+    CURRENT_ROLE = 45,
+    CURRENT_TIME = 46,
+    CURRENT_TIMESTAMP = 47,
+    CURRENT_USER = 48,
+    DATA = 49,
+    DATE = 50,
+    DAY = 51,
+    DEALLOCATE = 52,
+    DEFINER = 53,
+    DELETE = 54,
+    DESC = 55,
+    DESCRIPTOR = 56,
+    DESCRIBE = 57,
+    DESTINATION = 58,
+    DETERMINISTIC = 59,
+    DISABLED = 60,
+    DISTINCT = 61,
+    DISTRIBUTED = 62,
+    DROP = 63,
+    EDGE = 64,
+    ELSE = 65,
+    ENABLED = 66,
+    END = 67,
+    ENFORCED = 68,
+    ESCAPE = 69,
+    EXCEPT = 70,
+    EXCLUDE = 71,
+    EXCLUDING = 72,
+    EXECUTABLE = 73,
+    EXECUTE = 74,
+    EXISTS = 75,
+    EXPLAIN = 76,
+    EXTRACT = 77,
+    EXTERNAL = 78,
+    FALSE = 79,
+    FETCH = 80,
+    FILTER = 81,
+    FIRST = 82,
+    FOLLOWING = 83,
+    FOR = 84,
+    FORMAT = 85,
+    FROM = 86,
+    FULL = 87,
+    FUNCTION = 88,
+    FUNCTIONS = 89,
+    GRANT = 90,
+    GRANTED = 91,
+    GRANTS = 92,
+    GRAPH = 93,
+    GRAPH_TABLE = 94,
+    GRAPHVIZ = 95,
+    GROUP = 96,
+    GROUPING = 97,
+    GROUPS = 98,
+    HAVING = 99,
+    HOUR = 100,
+    IF = 101,
+    IGNORE = 102,
+    IN = 103,
+    INCLUDING = 104,
+    INDEX = 105,
+    INNER = 106,
+    INPUT = 107,
+    INSERT = 108,
+    INTERSECT = 109,
+    INTERVAL = 110,
+    INTO = 111,
+    INVOKER = 112,
+    IO = 113,
+    IS = 114,
+    ISOLATION = 115,
+    JSON = 116,
+    JOIN = 117,
+    KEY = 118,
+    LABEL = 119,
+    LANGUAGE = 120,
+    LAST = 121,
+    LATERAL = 122,
+    LEFT = 123,
+    LEVEL = 124,
+    LIKE = 125,
+    LIMIT = 126,
+    LOCALTIME = 127,
+    LOCALTIMESTAMP = 128,
+    LOGICAL = 129,
+    MAP = 130,
+    MATCH = 131,
+    MATERIALIZED = 132,
+    MINUTE = 133,
+    MONTH = 134,
+    NAME = 135,
+    NATURAL = 136,
+    NFC = 137,
+    NFD = 138,
+    NFKC = 139,
+    NFKD = 140,
+    NO = 141,
+    NONE = 142,
+    NORMALIZE = 143,
+    NOT = 144,
+    NULL_LITERAL = 145,
+    NULLIF = 146,
+    NULLS = 147,
+    OF = 148,
+    OFFSET = 149,
+    ON = 150,
+    ONLY = 151,
+    OPTIMIZED = 152,
+    OPTION = 153,
+    OR = 154,
+    ORDER = 155,
+    ORDINALITY = 156,
+    OUTER = 157,
+    OUTPUT = 158,
+    OVER = 159,
+    PARTITION = 160,
+    PARTITIONS = 161,
+    PATH = 162,
+    PATHS = 163,
+    POSITION = 164,
+    PRECEDING = 165,
+    PREPARE = 166,
+    PRIMARY = 167,
+    PRIVILEGES = 168,
+    PROPERTIES = 169,
+    RANGE = 170,
+    READ = 171,
+    RECURSIVE = 172,
+    REFERENCES = 173,
+    REFRESH = 174,
+    RELY = 175,
+    RENAME = 176,
+    REPEATABLE = 177,
+    REPLACE = 178,
+    RESET = 179,
+    RESPECT = 180,
+    RESTRICT = 181,
+    RETURN = 182,
+    RETURNS = 183,
+    REVOKE = 184,
+    RIGHT = 185,
+    ROLE = 186,
+    ROLES = 187,
+    ROLLBACK = 188,
+    ROLLUP = 189,
+    ROW = 190,
+    ROWS = 191,
+    SCHEMA = 192,
+    SCHEMAS = 193,
+    SECOND = 194,
+    SECURITY = 195,
+    SELECT = 196,
+    SERIALIZABLE = 197,
+    SESSION = 198,
+    SET = 199,
+    SETS = 200,
+    SHORTEST = 201,
+    SHOW = 202,
+    SIMPLE = 203,
+    SOME = 204,
+    SOURCE = 205,
+    SQL = 206,
+    START = 207,
+    STATS = 208,
+    SUBSTRING = 209,
+    SYSTEM = 210,
+    SYSTEM_TIME = 211,
+    SYSTEM_VERSION = 212,
+    TABLE = 213,
+    TABLES = 214,
+    TABLESAMPLE = 215,
+    TEMPORARY = 216,
+    TEXT = 217,
+    THEN = 218,
+    TIME = 219,
+    TIMESTAMP = 220,
+    TO = 221,
+    TRAIL = 222,
+    TRANSACTION = 223,
+    TRUE = 224,
+    TRUNCATE = 225,
+    TRY_CAST = 226,
+    TYPE = 227,
+    UESCAPE = 228,
+    UNBOUNDED = 229,
+    UNCOMMITTED = 230,
+    UNION = 231,
+    UNIQUE = 232,
+    UNNEST = 233,
+    UPDATE = 234,
+    USE = 235,
+    USER = 236,
+    USING = 237,
+    VALIDATE = 238,
+    VALUES = 239,
+    VECTOR = 240,
+    VERBOSE = 241,
+    VERSION = 242,
+    VERTEX = 243,
+    VIEW = 244,
+    WALK = 245,
+    WHEN = 246,
+    WHERE = 247,
+    WITH = 248,
+    WINDOW = 249,
+    WORK = 250,
+    WRITE = 251,
+    YEAR = 252,
+    ZONE = 253,
+    LEFT_PAREN = 254,
+    RIGHT_PAREN = 255,
+    LEFT_BRACKET = 256,
+    RIGHT_BRACKET = 257,
     EQ = 258,
     NEQ = 259,
     LT = 260,
@@ -654,8 +654,10 @@ class PrestoSqlParser : public antlr4::Parser {
     StatementContext* statement();
     antlr4::tree::TerminalNode* ANALYZE();
     antlr4::tree::TerminalNode* VERBOSE();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<ExplainOptionContext*> explainOption();
     ExplainOptionContext* explainOption(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -1225,6 +1227,8 @@ class PrestoSqlParser : public antlr4::Parser {
     PrestoSqlParser::TypeContext* returnType = nullptr;
     antlr4::tree::TerminalNode* CREATE();
     antlr4::tree::TerminalNode* FUNCTION();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     antlr4::tree::TerminalNode* RETURNS();
     RoutineCharacteristicsContext* routineCharacteristics();
     RoutineBodyContext* routineBody();
@@ -1296,8 +1300,10 @@ class PrestoSqlParser : public antlr4::Parser {
     antlr4::tree::TerminalNode* CREATE();
     antlr4::tree::TerminalNode* TABLE();
     QualifiedNameContext* qualifiedName();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<TableElementContext*> tableElement();
     TableElementContext* tableElement(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     antlr4::tree::TerminalNode* IF();
     antlr4::tree::TerminalNode* NOT();
     antlr4::tree::TerminalNode* EXISTS();
@@ -1334,6 +1340,8 @@ class PrestoSqlParser : public antlr4::Parser {
     QualifiedNameContext* qualifiedName();
     antlr4::tree::TerminalNode* AS();
     QueryContext* query();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     antlr4::tree::TerminalNode* IF();
     antlr4::tree::TerminalNode* NOT();
     antlr4::tree::TerminalNode* EXISTS();
@@ -1452,8 +1460,10 @@ class PrestoSqlParser : public antlr4::Parser {
     antlr4::tree::TerminalNode* TYPE();
     QualifiedNameContext* qualifiedName();
     antlr4::tree::TerminalNode* AS();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<SqlParameterDeclarationContext*> sqlParameterDeclaration();
     SqlParameterDeclarationContext* sqlParameterDeclaration(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     TypeContext* type();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -1496,7 +1506,9 @@ class PrestoSqlParser : public antlr4::Parser {
     antlr4::tree::TerminalNode* SHOW();
     antlr4::tree::TerminalNode* STATS();
     antlr4::tree::TerminalNode* FOR();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     QuerySpecificationContext* querySpecification();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -1560,6 +1572,8 @@ class PrestoSqlParser : public antlr4::Parser {
     QualifiedNameContext* qualifiedName();
     antlr4::tree::TerminalNode* AS();
     QueryContext* query();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     antlr4::tree::TerminalNode* IF();
     antlr4::tree::TerminalNode* NOT();
     antlr4::tree::TerminalNode* EXISTS();
@@ -1741,6 +1755,8 @@ class PrestoSqlParser : public antlr4::Parser {
 
     antlr4::tree::TerminalNode* CALL();
     QualifiedNameContext* qualifiedName();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     std::vector<CallArgumentContext*> callArgument();
     CallArgumentContext* callArgument(size_t i);
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -1934,6 +1950,10 @@ class PrestoSqlParser : public antlr4::Parser {
         antlr4::ParserRuleContext* parent,
         size_t invokingState);
     virtual size_t getRuleIndex() const override;
+    std::vector<antlr4::tree::TerminalNode*> LEFT_PAREN();
+    antlr4::tree::TerminalNode* LEFT_PAREN(size_t i);
+    std::vector<antlr4::tree::TerminalNode*> RIGHT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN(size_t i);
     std::vector<IdentifierContext*> identifier();
     IdentifierContext* identifier(size_t i);
     antlr4::tree::TerminalNode* KEY();
@@ -1994,8 +2014,10 @@ class PrestoSqlParser : public antlr4::Parser {
    public:
     PropertiesContext(antlr4::ParserRuleContext* parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<PropertyContext*> property();
     PropertyContext* property(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -2317,7 +2339,9 @@ class PrestoSqlParser : public antlr4::Parser {
    public:
     SubqueryContext(QueryPrimaryContext* ctx);
 
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     QueryNoWithContext* queryNoWith();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -2425,7 +2449,9 @@ class PrestoSqlParser : public antlr4::Parser {
         size_t invokingState);
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode* AS();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     WindowSpecificationContext* windowSpecification();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     IdentifierContext* identifier();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -2471,8 +2497,10 @@ class PrestoSqlParser : public antlr4::Parser {
 
     antlr4::tree::TerminalNode* GROUPING();
     antlr4::tree::TerminalNode* SETS();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<GroupingSetContext*> groupingSet();
     GroupingSetContext* groupingSet(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -2495,6 +2523,8 @@ class PrestoSqlParser : public antlr4::Parser {
     CubeContext(GroupingElementContext* ctx);
 
     antlr4::tree::TerminalNode* CUBE();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     std::vector<ExpressionContext*> expression();
     ExpressionContext* expression(size_t i);
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -2508,6 +2538,8 @@ class PrestoSqlParser : public antlr4::Parser {
     RollupContext(GroupingElementContext* ctx);
 
     antlr4::tree::TerminalNode* ROLLUP();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     std::vector<ExpressionContext*> expression();
     ExpressionContext* expression(size_t i);
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -2522,6 +2554,8 @@ class PrestoSqlParser : public antlr4::Parser {
    public:
     GroupingSetContext(antlr4::ParserRuleContext* parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     std::vector<ExpressionContext*> expression();
     ExpressionContext* expression(size_t i);
 
@@ -2539,7 +2573,9 @@ class PrestoSqlParser : public antlr4::Parser {
     NamedQueryContext(antlr4::ParserRuleContext* parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode* AS();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     QueryContext* query();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     IdentifierContext* identifier();
     ColumnAliasesContext* columnAliases();
 
@@ -2558,11 +2594,15 @@ class PrestoSqlParser : public antlr4::Parser {
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode* GRAPH();
     antlr4::tree::TerminalNode* AS();
+    std::vector<antlr4::tree::TerminalNode*> LEFT_PAREN();
+    antlr4::tree::TerminalNode* LEFT_PAREN(size_t i);
     antlr4::tree::TerminalNode* VERTEX();
     std::vector<antlr4::tree::TerminalNode*> TABLES();
     antlr4::tree::TerminalNode* TABLES(size_t i);
     std::vector<VertexTableContext*> vertexTable();
     VertexTableContext* vertexTable(size_t i);
+    std::vector<antlr4::tree::TerminalNode*> RIGHT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN(size_t i);
     IdentifierContext* identifier();
     antlr4::tree::TerminalNode* EDGE();
     std::vector<EdgeTableContext*> edgeTable();
@@ -2627,8 +2667,10 @@ class PrestoSqlParser : public antlr4::Parser {
         size_t invokingState);
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode* KEY();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<IdentifierContext*> identifier();
     IdentifierContext* identifier(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -2649,6 +2691,8 @@ class PrestoSqlParser : public antlr4::Parser {
     virtual size_t getRuleIndex() const override;
     GraphElementKeyContext* graphElementKey();
     antlr4::tree::TerminalNode* REFERENCES();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     std::vector<IdentifierContext*> identifier();
     IdentifierContext* identifier(size_t i);
 
@@ -2709,8 +2753,10 @@ class PrestoSqlParser : public antlr4::Parser {
         size_t invokingState);
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode* PROPERTIES();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<GraphElementPropertyContext*> graphElementProperty();
     GraphElementPropertyContext* graphElementProperty(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -2799,6 +2845,8 @@ class PrestoSqlParser : public antlr4::Parser {
     antlr4::Token* pattern = nullptr;
     QualifiedNameContext* qualifiedName();
     antlr4::tree::TerminalNode* COLUMNS();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     antlr4::tree::TerminalNode* STRING();
     StarModifiersContext* starModifiers();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -2835,8 +2883,10 @@ class PrestoSqlParser : public antlr4::Parser {
         size_t invokingState);
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode* EXCLUDE();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<IdentifierContext*> identifier();
     IdentifierContext* identifier(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -2853,8 +2903,10 @@ class PrestoSqlParser : public antlr4::Parser {
         size_t invokingState);
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode* REPLACE();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<ReplaceItemContext*> replaceItem();
     ReplaceItemContext* replaceItem(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -2952,8 +3004,10 @@ class PrestoSqlParser : public antlr4::Parser {
     antlr4::tree::TerminalNode* ON();
     BooleanExpressionContext* booleanExpression();
     antlr4::tree::TerminalNode* USING();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<IdentifierContext*> identifier();
     IdentifierContext* identifier(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -2973,6 +3027,8 @@ class PrestoSqlParser : public antlr4::Parser {
     AliasedRelationContext* aliasedRelation();
     antlr4::tree::TerminalNode* TABLESAMPLE();
     SampleTypeContext* sampleType();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     ExpressionContext* expression();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -3023,8 +3079,10 @@ class PrestoSqlParser : public antlr4::Parser {
         antlr4::ParserRuleContext* parent,
         size_t invokingState);
     virtual size_t getRuleIndex() const override;
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<IdentifierContext*> identifier();
     IdentifierContext* identifier(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -3051,7 +3109,9 @@ class PrestoSqlParser : public antlr4::Parser {
    public:
     SubqueryRelationContext(RelationPrimaryContext* ctx);
 
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     QueryContext* query();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -3062,7 +3122,9 @@ class PrestoSqlParser : public antlr4::Parser {
    public:
     ParenthesizedRelationContext(RelationPrimaryContext* ctx);
 
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     RelationContext* relation();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -3074,12 +3136,16 @@ class PrestoSqlParser : public antlr4::Parser {
     GraphTableContext(RelationPrimaryContext* ctx);
 
     antlr4::tree::TerminalNode* GRAPH_TABLE();
+    std::vector<antlr4::tree::TerminalNode*> LEFT_PAREN();
+    antlr4::tree::TerminalNode* LEFT_PAREN(size_t i);
     QualifiedNameContext* qualifiedName();
     antlr4::tree::TerminalNode* MATCH();
     GraphPatternContext* graphPattern();
     antlr4::tree::TerminalNode* COLUMNS();
     std::vector<GraphColumnContext*> graphColumn();
     GraphColumnContext* graphColumn(size_t i);
+    std::vector<antlr4::tree::TerminalNode*> RIGHT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN(size_t i);
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -3091,8 +3157,10 @@ class PrestoSqlParser : public antlr4::Parser {
     UnnestContext(RelationPrimaryContext* ctx);
 
     antlr4::tree::TerminalNode* UNNEST();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<ExpressionContext*> expression();
     ExpressionContext* expression(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     antlr4::tree::TerminalNode* WITH();
     antlr4::tree::TerminalNode* ORDINALITY();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -3106,7 +3174,9 @@ class PrestoSqlParser : public antlr4::Parser {
     TableFunctionInvocationContext(RelationPrimaryContext* ctx);
 
     antlr4::tree::TerminalNode* TABLE();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     TableFunctionCallContext* tableFunctionCall();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -3118,7 +3188,9 @@ class PrestoSqlParser : public antlr4::Parser {
     LateralContext(RelationPrimaryContext* ctx);
 
     antlr4::tree::TerminalNode* LATERAL();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     QueryContext* query();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -3146,6 +3218,8 @@ class PrestoSqlParser : public antlr4::Parser {
         size_t invokingState);
     virtual size_t getRuleIndex() const override;
     QualifiedNameContext* qualifiedName();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     std::vector<TableFunctionArgumentContext*> tableFunctionArgument();
     TableFunctionArgumentContext* tableFunctionArgument(size_t i);
 
@@ -3194,7 +3268,9 @@ class PrestoSqlParser : public antlr4::Parser {
     TableArgumentQueryContext(TableArgumentContext* ctx);
 
     antlr4::tree::TerminalNode* TABLE();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     QueryContext* query();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     IdentifierContext* identifier();
     antlr4::tree::TerminalNode* AS();
     ColumnAliasesContext* columnAliases();
@@ -3209,7 +3285,9 @@ class PrestoSqlParser : public antlr4::Parser {
     TableArgumentTableContext(TableArgumentContext* ctx);
 
     antlr4::tree::TerminalNode* TABLE();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     QualifiedNameContext* qualifiedName();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     IdentifierContext* identifier();
     antlr4::tree::TerminalNode* AS();
     ColumnAliasesContext* columnAliases();
@@ -3228,8 +3306,10 @@ class PrestoSqlParser : public antlr4::Parser {
         size_t invokingState);
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode* DESCRIPTOR();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<IdentifierContext*> identifier();
     IdentifierContext* identifier(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -3506,7 +3586,9 @@ class PrestoSqlParser : public antlr4::Parser {
         antlr4::ParserRuleContext* parent,
         size_t invokingState);
     virtual size_t getRuleIndex() const override;
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     PathPatternExpressionContext* pathPatternExpression();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     antlr4::tree::TerminalNode* EQ();
     PathModeContext* pathMode();
     antlr4::tree::TerminalNode* WHERE();
@@ -3527,7 +3609,9 @@ class PrestoSqlParser : public antlr4::Parser {
    public:
     NodePatternContext(antlr4::ParserRuleContext* parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     ElementPatternFillerContext* elementPatternFiller();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -3555,7 +3639,9 @@ class PrestoSqlParser : public antlr4::Parser {
     antlr4::tree::TerminalNode* LT();
     std::vector<antlr4::tree::TerminalNode*> MINUS();
     antlr4::tree::TerminalNode* MINUS(size_t i);
+    antlr4::tree::TerminalNode* LEFT_BRACKET();
     ElementPatternFillerContext* elementPatternFiller();
+    antlr4::tree::TerminalNode* RIGHT_BRACKET();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -3568,7 +3654,9 @@ class PrestoSqlParser : public antlr4::Parser {
 
     std::vector<antlr4::tree::TerminalNode*> MINUS();
     antlr4::tree::TerminalNode* MINUS(size_t i);
+    antlr4::tree::TerminalNode* LEFT_BRACKET();
     ElementPatternFillerContext* elementPatternFiller();
+    antlr4::tree::TerminalNode* RIGHT_BRACKET();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -3580,7 +3668,9 @@ class PrestoSqlParser : public antlr4::Parser {
     RightEdgeContext(EdgePatternContext* ctx);
 
     antlr4::tree::TerminalNode* MINUS();
+    antlr4::tree::TerminalNode* LEFT_BRACKET();
     ElementPatternFillerContext* elementPatternFiller();
+    antlr4::tree::TerminalNode* RIGHT_BRACKET();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -3675,7 +3765,9 @@ class PrestoSqlParser : public antlr4::Parser {
    public:
     ParenthesizedLabelExpressionContext(LabelPrimaryContext* ctx);
 
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     LabelExpressionContext* labelExpression();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -3891,7 +3983,9 @@ class PrestoSqlParser : public antlr4::Parser {
     InSubqueryContext(PredicateContext* ctx);
 
     antlr4::tree::TerminalNode* IN();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     QueryContext* query();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     antlr4::tree::TerminalNode* NOT();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -3920,8 +4014,10 @@ class PrestoSqlParser : public antlr4::Parser {
     InListContext(PredicateContext* ctx);
 
     antlr4::tree::TerminalNode* IN();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<ExpressionContext*> expression();
     ExpressionContext* expression(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     antlr4::tree::TerminalNode* NOT();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -3965,7 +4061,9 @@ class PrestoSqlParser : public antlr4::Parser {
 
     ComparisonOperatorContext* comparisonOperator();
     ComparisonQuantifierContext* comparisonQuantifier();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     QueryContext* query();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -4110,6 +4208,8 @@ class PrestoSqlParser : public antlr4::Parser {
     antlr4::Token* precision = nullptr;
     antlr4::tree::TerminalNode* CURRENT_DATE();
     antlr4::tree::TerminalNode* CURRENT_TIME();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     antlr4::tree::TerminalNode* INTEGER_VALUE();
     antlr4::tree::TerminalNode* CURRENT_TIMESTAMP();
     antlr4::tree::TerminalNode* LOCALTIME();
@@ -4125,9 +4225,11 @@ class PrestoSqlParser : public antlr4::Parser {
     SubstringContext(PrimaryExpressionContext* ctx);
 
     antlr4::tree::TerminalNode* SUBSTRING();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<ValueExpressionContext*> valueExpression();
     ValueExpressionContext* valueExpression(size_t i);
     antlr4::tree::TerminalNode* FROM();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     antlr4::tree::TerminalNode* FOR();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -4140,9 +4242,11 @@ class PrestoSqlParser : public antlr4::Parser {
     CastContext(PrimaryExpressionContext* ctx);
 
     antlr4::tree::TerminalNode* CAST();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     ExpressionContext* expression();
     antlr4::tree::TerminalNode* AS();
     TypeContext* type();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     antlr4::tree::TerminalNode* TRY_CAST();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -4157,6 +4261,8 @@ class PrestoSqlParser : public antlr4::Parser {
     std::vector<IdentifierContext*> identifier();
     IdentifierContext* identifier(size_t i);
     ExpressionContext* expression();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -4167,7 +4273,9 @@ class PrestoSqlParser : public antlr4::Parser {
    public:
     ParenthesizedExpressionContext(PrimaryExpressionContext* ctx);
 
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     ExpressionContext* expression();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -4189,7 +4297,9 @@ class PrestoSqlParser : public antlr4::Parser {
     NormalizeContext(PrimaryExpressionContext* ctx);
 
     antlr4::tree::TerminalNode* NORMALIZE();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     ValueExpressionContext* valueExpression();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     NormalFormContext* normalForm();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -4274,8 +4384,10 @@ class PrestoSqlParser : public antlr4::Parser {
    public:
     RowConstructorContext(PrimaryExpressionContext* ctx);
 
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<ExpressionContext*> expression();
     ExpressionContext* expression(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     antlr4::tree::TerminalNode* ROW();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -4288,12 +4400,14 @@ class PrestoSqlParser : public antlr4::Parser {
     NamedRowConstructorContext(PrimaryExpressionContext* ctx);
 
     antlr4::tree::TerminalNode* ROW();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<ExpressionContext*> expression();
     ExpressionContext* expression(size_t i);
     std::vector<antlr4::tree::TerminalNode*> AS();
     antlr4::tree::TerminalNode* AS(size_t i);
     std::vector<IdentifierContext*> identifier();
     IdentifierContext* identifier(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -4306,6 +4420,8 @@ class PrestoSqlParser : public antlr4::Parser {
 
     PrestoSqlParser::PrimaryExpressionContext* value = nullptr;
     PrestoSqlParser::ValueExpressionContext* index = nullptr;
+    antlr4::tree::TerminalNode* LEFT_BRACKET();
+    antlr4::tree::TerminalNode* RIGHT_BRACKET();
     PrimaryExpressionContext* primaryExpression();
     ValueExpressionContext* valueExpression();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -4318,7 +4434,9 @@ class PrestoSqlParser : public antlr4::Parser {
    public:
     SubqueryExpressionContext(PrimaryExpressionContext* ctx);
 
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     QueryContext* query();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -4353,9 +4471,11 @@ class PrestoSqlParser : public antlr4::Parser {
     ExtractContext(PrimaryExpressionContext* ctx);
 
     antlr4::tree::TerminalNode* EXTRACT();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     IdentifierContext* identifier();
     antlr4::tree::TerminalNode* FROM();
     ValueExpressionContext* valueExpression();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -4378,6 +4498,8 @@ class PrestoSqlParser : public antlr4::Parser {
     ArrayConstructorContext(PrimaryExpressionContext* ctx);
 
     antlr4::tree::TerminalNode* ARRAY();
+    antlr4::tree::TerminalNode* LEFT_BRACKET();
+    antlr4::tree::TerminalNode* RIGHT_BRACKET();
     std::vector<ExpressionContext*> expression();
     ExpressionContext* expression(size_t i);
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -4391,7 +4513,9 @@ class PrestoSqlParser : public antlr4::Parser {
     FunctionCallContext(PrimaryExpressionContext* ctx);
 
     QualifiedNameContext* qualifiedName();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     antlr4::tree::TerminalNode* ASTERISK();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     FilterContext* filter();
     OverContext* over();
     std::vector<ExpressionContext*> expression();
@@ -4413,7 +4537,9 @@ class PrestoSqlParser : public antlr4::Parser {
     ExistsContext(PrimaryExpressionContext* ctx);
 
     antlr4::tree::TerminalNode* EXISTS();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     QueryContext* query();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -4425,9 +4551,11 @@ class PrestoSqlParser : public antlr4::Parser {
     PositionContext(PrimaryExpressionContext* ctx);
 
     antlr4::tree::TerminalNode* POSITION();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<ValueExpressionContext*> valueExpression();
     ValueExpressionContext* valueExpression(size_t i);
     antlr4::tree::TerminalNode* IN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
 
@@ -4456,6 +4584,8 @@ class PrestoSqlParser : public antlr4::Parser {
     GroupingOperationContext(PrimaryExpressionContext* ctx);
 
     antlr4::tree::TerminalNode* GROUPING();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     std::vector<QualifiedNameContext*> qualifiedName();
     QualifiedNameContext* qualifiedName(size_t i);
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -4472,6 +4602,8 @@ class PrestoSqlParser : public antlr4::Parser {
     PrestoSqlParser::IdentifierContext* functionName = nullptr;
     PrestoSqlParser::ExpressionContext* expressionContext = nullptr;
     std::vector<ExpressionContext*> arguments;
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     PrimaryExpressionContext* primaryExpression();
     IdentifierContext* identifier();
     std::vector<ExpressionContext*> expression();
@@ -4701,6 +4833,8 @@ class PrestoSqlParser : public antlr4::Parser {
    public:
     TypesContext(antlr4::ParserRuleContext* parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
+    antlr4::tree::TerminalNode* LEFT_PAREN();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     std::vector<TypeContext*> type();
     TypeContext* type(size_t i);
 
@@ -4725,8 +4859,10 @@ class PrestoSqlParser : public antlr4::Parser {
     antlr4::tree::TerminalNode* GT();
     antlr4::tree::TerminalNode* MAP();
     antlr4::tree::TerminalNode* ROW();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     std::vector<IdentifierContext*> identifier();
     IdentifierContext* identifier(size_t i);
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
     BaseTypeContext* baseType();
     std::vector<TypeParameterContext*> typeParameter();
     TypeParameterContext* typeParameter(size_t i);
@@ -4801,8 +4937,10 @@ class PrestoSqlParser : public antlr4::Parser {
     FilterContext(antlr4::ParserRuleContext* parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode* FILTER();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     antlr4::tree::TerminalNode* WHERE();
     BooleanExpressionContext* booleanExpression();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -4818,7 +4956,9 @@ class PrestoSqlParser : public antlr4::Parser {
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode* OVER();
     IdentifierContext* identifier();
+    antlr4::tree::TerminalNode* LEFT_PAREN();
     WindowSpecificationContext* windowSpecification();
+    antlr4::tree::TerminalNode* RIGHT_PAREN();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;

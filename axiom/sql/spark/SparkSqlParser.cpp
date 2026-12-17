@@ -30,7 +30,7 @@
 #include <folly/container/F14Map.h>
 
 #include "axiom/sql/DecimalDigits.h"
-#include "axiom/sql/DepthLimitListener.h"
+#include "axiom/sql/NestingDepthLimit.h"
 #include "axiom/sql/SyntaxErrorListener.h"
 #include "axiom/sql/UpperCaseInputStream.h"
 #include "axiom/sql/spark/SparkFunctions.h"
@@ -191,6 +191,13 @@ constexpr uint32_t kMaxNestingDepth{1'024};
       start.getCharPositionInLine() + 1);
 }
 
+constexpr NestingDepthLimit::BracketTypes kBracketTypes{
+    .openParen = SqlBaseLexer::LEFT_PAREN,
+    .closeParen = SqlBaseLexer::RIGHT_PAREN,
+    .openBracket = SqlBaseLexer::LEFT_BRACKET,
+    .closeBracket = SqlBaseLexer::RIGHT_BRACKET,
+};
+
 // The parser for 'sql' and the objects it reads from. Each member reads from
 // the one declared before it.
 struct ParserState {
@@ -199,12 +206,12 @@ struct ParserState {
         lexer{&input},
         tokens{&lexer},
         parser{&tokens},
-        depthLimit{kMaxNestingDepth, failNestingDepth} {
+        depthLimit{kMaxNestingDepth, kBracketTypes, failNestingDepth} {
     lexer.removeErrorListeners();
     lexer.addErrorListener(&errors);
     parser.removeErrorListeners();
     parser.addErrorListener(&errors);
-    parser.addParseListener(&depthLimit);
+    depthLimit.apply(tokens, parser);
   }
 
   // Fails on the first syntax error, naming its position.
@@ -225,7 +232,7 @@ struct ParserState {
   antlr4::CommonTokenStream tokens;
   SqlBaseParser parser;
   SyntaxErrorListener errors;
-  DepthLimitListener depthLimit;
+  NestingDepthLimit depthLimit;
 };
 
 std::string toName(Parser::IdentifierContext* context) {
