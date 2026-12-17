@@ -207,8 +207,8 @@ void JoinEdge::addEquality(ExprCP left, ExprCP right, bool update) {
   // Drop equivalence-class-redundant keys; sound via attachPredicate's
   // always-attaches invariant.
   for (size_t i = 0; i < leftKeys_.size(); ++i) {
-    if (leftKeys_[i]->sameOrEqual(*left) &&
-        rightKeys_[i]->sameOrEqual(*right)) {
+    if (leftKeys_[i]->doNotUseSameOrEqual(*left) &&
+        rightKeys_[i]->doNotUseSameOrEqual(*right)) {
       return;
     }
   }

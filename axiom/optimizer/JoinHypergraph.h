@@ -71,9 +71,9 @@ struct DefinedColumn {
 };
 
 /// Two expressions equal on every row of a subplan whose cover contains
-/// `relations`: columns a relation holds equal, an equality a relation's
-/// Filter applies, or an equality conjunct over two or more relations. Each
-/// side reads a column, and reads a computed key as its defined column.
+/// `relations`: an equality a relation's Filter applies, or an equality
+/// conjunct over two or more relations. Each side reads a column, and reads a
+/// computed key as its defined column.
 struct Equality {
   ExprCP left{nullptr};
   ExprCP right{nullptr};
@@ -269,9 +269,8 @@ class JoinHypergraph {
 
   /// Maps each column an inner equi-join edge reads as a key to its class
   /// among those columns. Columns of one class hold equal values on every row
-  /// the inner edges between them emit. A class extends the IR's equivalence
-  /// class of its columns with the equalities the inner edges state through
-  /// defined columns.
+  /// the inner edges between them emit, given the equalities within a single
+  /// relation between those columns.
   folly::F14FastMap<ColumnCP, ColumnCP> keyClasses() const;
 
   /// Returns `edgeIndices`, the inner equi-join edges crossing from `left` to

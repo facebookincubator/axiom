@@ -397,8 +397,7 @@ std::optional<PlanObjectSet> remapKeySet(
   ColumnVector mapped;
   mapped.reserve(keys.size());
   for (ColumnCP key : keys.toObjects<Column>()) {
-    const auto it = std::ranges::find_if(
-        sourceExprs, [&](ExprCP expr) { return expr->sameOrEqual(*key); });
+    const auto it = std::ranges::find(sourceExprs, key);
     if (it == sourceExprs.end()) {
       return std::nullopt;
     }
@@ -691,41 +690,33 @@ Partitioning projectPartition(
   ExprVector keys;
   keys.reserve(partitioning.keys.size());
   for (ExprCP key : partitioning.keys) {
-    ExprCP projected = nullptr;
-    for (size_t i = 0; i < exprs.size(); ++i) {
-      if (exprs[i]->sameOrEqual(*key)) {
-        projected = outputColumns[i];
-        break;
-      }
-    }
-    if (projected == nullptr) {
+    const auto it = std::ranges::find(exprs, key);
+    if (it == exprs.end()) {
       return Partitioning::unspecified(partitioning.scope);
     }
-    keys.push_back(projected);
+    keys.push_back(outputColumns[it - exprs.begin()]);
   }
   Partitioning result = partitioning;
   result.keys = std::move(keys);
   return result;
 }
 
-// An output column equal to 'key', or null. Inner-join equalities merge the
-// equated columns into one equivalence class (see Column::equals); every member
-// holds the same value on every output row, so any surviving class member
-// partitions the output exactly as 'key' does. Only columns form equivalence
-// classes, so a non-column key has no substitute.
-ExprCP survivingEquiKey(ExprCP key, const PlanObjectSet& outputColumns) {
-  if (!key->is(PlanType::kColumnExpr)) {
-    return nullptr;
-  }
-
-  if (const auto* equivalence = key->as<Column>()->equivalence()) {
-    for (ColumnCP column : equivalence->columns) {
-      if (outputColumns.contains(column)) {
-        return column;
-      }
+// The key this inner join pairs 'key' with, when it is an output column, or
+// null. The join's output holds equal values in the two keys of a pair, so the
+// one it outputs partitions the output exactly as 'key' does.
+ExprCP pairedOutputKey(
+    ExprCP key,
+    const ExprVector& leftKeys,
+    const ExprVector& rightKeys,
+    const PlanObjectSet& outputColumns) {
+  for (size_t i = 0; i < leftKeys.size(); ++i) {
+    ExprCP paired = leftKeys[i] == key ? rightKeys[i]
+        : rightKeys[i] == key          ? leftKeys[i]
+                                       : nullptr;
+    if (paired != nullptr && outputColumns.containsColumns(paired)) {
+      return paired;
     }
   }
-
   return nullptr;
 }
 
@@ -3386,8 +3377,8 @@ Partitioning fullJoinPartitioning(
   for (size_t i = 0; i < leftPartitioning.keys.size(); ++i) {
     std::optional<size_t> joinKeyIndex;
     for (size_t j = 0; j < leftKeys.size(); ++j) {
-      if (leftPartitioning.keys[i]->sameOrEqual(*leftKeys[j]) &&
-          rightPartitioning.keys[i]->sameOrEqual(*rightKeys[j])) {
+      if (leftPartitioning.keys[i] == leftKeys[j] &&
+          rightPartitioning.keys[i] == rightKeys[j]) {
         joinKeyIndex = j;
         break;
       }
@@ -3500,11 +3491,11 @@ Partitioning Join::outputPartitioning(
       outputKeys.push_back(key);
       continue;
     }
-    ExprCP survivingKey = survivingEquiKey(key, outputColumns);
-    if (survivingKey == nullptr) {
+    ExprCP pairedKey = pairedOutputKey(key, leftKeys, rightKeys, outputColumns);
+    if (pairedKey == nullptr) {
       return Partitioning::unspecified(source.scope);
     }
-    outputKeys.push_back(survivingKey);
+    outputKeys.push_back(pairedKey);
   }
   output.keys = std::move(outputKeys);
   return output;

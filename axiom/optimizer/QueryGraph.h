@@ -59,8 +59,9 @@ class Expr : public PlanObject {
   bool hasAnyTableIn(const PlanObjectSet& tables) const;
 
   /// True if '&other == this' or is recursively equal with column
-  /// leaves either same or in same equivalence.
-  bool sameOrEqual(const Expr& other) const;
+  /// leaves either same or in same equivalence. For v1 only; v2 must not call
+  /// it. See Column::doNotUseEquals.
+  bool doNotUseSameOrEqual(const Expr& other) const;
 
   const PlanObjectSet& columns() const {
     return columns_;
@@ -259,11 +260,16 @@ class Column : public Expr {
   ///
   /// Returns true when this call merged two classes that were separate, so a
   /// caller can act on a newly proved equality exactly once.
-  bool equals(ColumnCP other) const;
+  ///
+  /// For v1 only; v2 must not call it or doNotUseEquivalence. The class is
+  /// shared by the whole query, so code that reads it below the join that
+  /// proves an equality uses an equality that does not hold there.
+  bool doNotUseEquals(ColumnCP other) const;
 
   std::string toString() const override;
 
-  EquivalenceP equivalence() const {
+  /// For v1 only. See doNotUseEquals.
+  EquivalenceP doNotUseEquivalence() const {
     return equivalence_;
   }
 
@@ -293,7 +299,7 @@ class Column : public Expr {
   // Optional alias copied from the the logical plan.
   Name alias_;
 
-  // Equivalence class. See Column::equals.
+  // Equivalence class. See Column::doNotUseEquals.
   mutable EquivalenceP equivalence_{nullptr};
 
   // If this is a column of a BaseTable, points to the corresponding

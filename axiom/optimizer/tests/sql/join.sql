@@ -16,6 +16,10 @@ FROM t_large l CROSS JOIN t multiplier
 CREATE TABLE t_huge_x AS
 SELECT k, if(v < 30, k + 1, k) AS x
 FROM t_huge
+----
+-- Rows where b1 and b2 differ, so joining on one is not joining on the other.
+CREATE TABLE v AS
+SELECT * FROM (VALUES (1, 2, 1), (2, 2, 2), (1, 1, 2)) AS v(a, b1, b2)
 -- end_setup
 
 -- A join condition no row satisfies keeps every left row and reads NULL for
@@ -766,9 +770,8 @@ SELECT t.a
 FROM (SELECT * FROM t WHERE a >= 2) t
 WHERE t.a NOT IN (SELECT x FROM (VALUES (2), (null)) u(x))
 ----
--- Same-table equality from equivalence class: a = b is inferred and pushed
--- as a filter on the left side. Only rows where a = b survive, projecting
--- (a, b): (1, 1), (3, 3), (5, 5).
+-- Join keys that equate two columns of one side keep only the rows where they
+-- are equal: (1, 1), (3, 3), (5, 5).
 SELECT t.a, t.b
 FROM (VALUES (1, 1), (2, 20), (3, 3), (4, 40), (5, 5)) AS t(a, b)
 JOIN (SELECT DISTINCT a FROM (VALUES (1), (2), (3), (4), (5)) AS v(a)) AS u(a)
@@ -1388,6 +1391,41 @@ JOIN (VALUES (1, 1), (1, 2), (2, 2)) AS v(p, q) ON v.p = t.x AND v.q = u.z
 ----
 -- Two columns of one relation equated to the same column of another.
 SELECT count(*) FROM t JOIN t u ON t.a = u.a AND t.b = u.a
+----
+-- A join above a LIMIT that equates two of the subquery's outputs keeps only
+-- the subquery rows where they are equal; the subquery's own join keys still
+-- decide which rows it produces.
+SELECT s.a, s.x
+FROM (
+  SELECT v1.a, v3.a AS x
+  FROM v v1
+  JOIN v v2 ON v1.a = v2.b1
+  JOIN v v3 ON v3.a = v2.b2
+  LIMIT 10) s
+JOIN v v4 ON v4.a = s.a AND v4.a = s.x
+----
+-- The same with ORDER BY ... LIMIT. The two rows the LIMIT keeps both have
+-- a = 1 and x = 2, so the join above matches neither.
+-- count 0
+SELECT s.a, s.x
+FROM (
+  SELECT v1.a, v3.a AS x
+  FROM v v1
+  JOIN v v2 ON v1.a = v2.b1
+  JOIN v v3 ON v3.a = v2.b2
+  ORDER BY v1.a, v3.a
+  LIMIT 2) s
+JOIN v v4 ON v4.a = s.a AND v4.a = s.x
+----
+-- The same with a window function, which counts the subquery's rows before
+-- the join above filters them.
+SELECT s.a, s.x, s.n
+FROM (
+  SELECT v1.a, v3.a AS x, count(*) OVER () AS n
+  FROM v v1
+  JOIN v v2 ON v1.a = v2.b1
+  JOIN v v3 ON v3.a = v2.b2) s
+JOIN v v4 ON v4.a = s.a AND v4.a = s.x
 ----
 -- Set operations match NULL to NULL, so a leg holding NULLs in both of the
 -- columns another leg equates must still be matched.

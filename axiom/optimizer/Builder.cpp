@@ -18,6 +18,7 @@
 
 #include <algorithm>
 
+#include "axiom/optimizer/EquivalenceClasses.h"
 #include "axiom/optimizer/ExprFactory.h"
 #include "axiom/optimizer/FunctionRegistry.h"
 
@@ -382,28 +383,49 @@ NodeCP withNewConjuncts(Builder& builder, NodeCP input, ExprVector conjuncts) {
   return builder.make<Filter>({input, std::move(fresh)});
 }
 
-// Returns `input` with a filter enforcing the equalities it holds implicitly:
-// two of its columns in one class of `classes` are equal only where every join
-// of that class is applied. Making that explicit keeps it enforced when a
-// later step treats the two as interchangeable, and lets pushdown carry it to
-// the source. Records the columns it made equal in `enforced`.
+// The classes of equal columns an inner join's column key pairs form, taken
+// transitively: keys a = c and b = c put a, b and c in one class.
+struct KeyClasses {
+  explicit KeyClasses(const Join::Key& key) {
+    for (size_t i = 0; i < key.leftKeys.size(); ++i) {
+      if (key.leftKeys[i]->isColumn() && key.rightKeys[i]->isColumn()) {
+        const ColumnCP left = key.leftKeys[i]->as<Column>();
+        const ColumnCP right = key.rightKeys[i]->as<Column>();
+        columns.add(left);
+        columns.add(right);
+        classes.merge(left, right);
+      }
+    }
+  }
+
+  // The key columns in 'classes'.
+  PlanObjectSet columns;
+  EquivalenceClasses<ColumnCP> classes;
+};
+
+// Returns `input` with a filter enforcing the equalities the join's keys imply
+// within it: two of its columns in one class of `keyClasses` are equal on every
+// row the join outputs. Making that explicit keeps it enforced when a later
+// step treats the two as interchangeable, and lets pushdown carry it to the
+// source. Records the columns it made equal in `enforced`.
 NodeCP withImpliedEqualities(
     Builder& builder,
     NodeCP input,
-    const folly::F14FastSet<EquivalenceP>& classes,
+    KeyClasses& keyClasses,
     ColumnAnchors& enforced) {
   // Insertion-ordered: the conjuncts below are part of the Filter's identity,
   // so their order must not depend on pointer values.
-  std::vector<std::pair<EquivalenceP, ColumnVector>> byClass;
+  std::vector<std::pair<ColumnCP, ColumnVector>> byClass;
   for (ColumnCP column : input->outputColumns()) {
-    const EquivalenceP equivalence = column->equivalence();
-    if (equivalence == nullptr || !classes.contains(equivalence)) {
+    if (!keyClasses.columns.contains(column)) {
       continue;
     }
-    auto it = std::ranges::find_if(
-        byClass, [&](const auto& entry) { return entry.first == equivalence; });
+    ColumnCP representative = keyClasses.classes.find(column);
+    auto it = std::ranges::find_if(byClass, [&](const auto& entry) {
+      return entry.first == representative;
+    });
     if (it == byClass.end()) {
-      byClass.emplace_back(equivalence, ColumnVector{});
+      byClass.emplace_back(representative, ColumnVector{});
       it = byClass.end() - 1;
     }
     it->second.push_back(column);
@@ -413,7 +435,7 @@ NodeCP withImpliedEqualities(
   // against that first one in `enforced`.
   ExprVector conjuncts;
   ExprFactory factory{builder};
-  for (const auto& [equivalence, columns] : byClass) {
+  for (const auto& [representative, columns] : byClass) {
     for (size_t i = 1; i < columns.size(); ++i) {
       conjuncts.push_back(factory.makeEq(columns[0], columns[i]));
       enforced[columns[0]] = columns[0];
@@ -445,33 +467,21 @@ void Builder::normalizeKey(Filter::Key& key) {
 void Builder::normalizeKey(Join::Key& key) {
   dropRepeatedKeyPairs(key);
 
-  // Only an inner join's output has classes: after another join type these
-  // columns are not equal.
+  // Only an inner join's keys hold equal values in its output.
   if (key.joinType != velox::core::JoinType::kInner) {
     return;
   }
 
-  // Classes this join's keys newly merged. A chain of joins sharing one class
-  // must derive its equality once, at the join that proves it.
-  folly::F14FastSet<EquivalenceP> merged;
-  for (size_t i = 0; i < key.leftKeys.size(); ++i) {
-    ExprCP leftKey = key.leftKeys[i];
-    ExprCP rightKey = key.rightKeys[i];
-    if (leftKey->isColumn() && rightKey->isColumn()) {
-      ColumnCP leftColumn = leftKey->as<Column>();
-      if (leftColumn->equals(rightKey->as<Column>())) {
-        merged.insert(leftColumn->equivalence());
-      }
-    }
-  }
-  if (merged.empty() || Join::nullKeysMatch(key.nullAware, key.nullAsValue)) {
+  if (Join::nullKeysMatch(key.nullAware, key.nullAsValue)) {
     return;
   }
 
+  KeyClasses keyClasses{key};
   ColumnAnchors leftEnforced;
   ColumnAnchors rightEnforced;
-  key.left = withImpliedEqualities(*this, key.left, merged, leftEnforced);
-  key.right = withImpliedEqualities(*this, key.right, merged, rightEnforced);
+  key.left = withImpliedEqualities(*this, key.left, keyClasses, leftEnforced);
+  key.right =
+      withImpliedEqualities(*this, key.right, keyClasses, rightEnforced);
   dropEnforcedKeyPairs(key, leftEnforced, rightEnforced);
 }
 

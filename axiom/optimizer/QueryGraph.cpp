@@ -154,7 +154,7 @@ ColumnCP Column::create(std::string_view prefix, const Value& value) {
   return make<Column>(queryCtx()->newName(prefix), /*relation=*/nullptr, value);
 }
 
-bool Column::equals(ColumnCP other) const {
+bool Column::doNotUseEquals(ColumnCP other) const {
   if (!equivalence_ && !other->equivalence_) {
     auto* equiv = make<Equivalence>();
     equiv->columns.push_back(this);
@@ -169,7 +169,7 @@ bool Column::equals(ColumnCP other) const {
     return true;
   }
   if (!equivalence_) {
-    return other->equals(this);
+    return other->doNotUseEquals(this);
   }
   // Already in one class: merging would iterate and grow the same vector.
   if (equivalence_ == other->equivalence_) {
@@ -602,7 +602,7 @@ const FunctionSet& Expr::functions() const {
   return empty;
 }
 
-bool Expr::sameOrEqual(const Expr& other) const {
+bool Expr::doNotUseSameOrEqual(const Expr& other) const {
   if (this == &other) {
     return true;
   }
@@ -611,15 +611,16 @@ bool Expr::sameOrEqual(const Expr& other) const {
   }
   switch (type()) {
     case PlanType::kColumnExpr:
-      return as<Column>()->equivalence() &&
-          as<Column>()->equivalence() == other.as<Column>()->equivalence();
+      return as<Column>()->doNotUseEquivalence() &&
+          as<Column>()->doNotUseEquivalence() ==
+          other.as<Column>()->doNotUseEquivalence();
     case PlanType::kAggregateExpr: {
       auto a = as<Aggregate>();
       auto b = other.as<Aggregate>();
       if (a->isDistinct() != b->isDistinct() ||
           (a->condition() != b->condition() &&
            (!a->condition() || !b->condition() ||
-            !a->condition()->sameOrEqual(*b->condition())))) {
+            !a->condition()->doNotUseSameOrEqual(*b->condition())))) {
         return false;
       }
     }
@@ -633,7 +634,8 @@ bool Expr::sameOrEqual(const Expr& other) const {
         return false;
       }
       for (auto i = 0; i < numArgs; ++i) {
-        if (!as<Call>()->argAt(i)->sameOrEqual(*other.as<Call>()->argAt(i))) {
+        if (!as<Call>()->argAt(i)->doNotUseSameOrEqual(
+                *other.as<Call>()->argAt(i))) {
           return false;
         }
       }

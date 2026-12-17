@@ -114,7 +114,7 @@ void addImpliedSemiEdge(
   if (!leftKey->isColumn()) {
     return;
   }
-  auto* equivalence = leftKey->as<Column>()->equivalence();
+  auto* equivalence = leftKey->as<Column>()->doNotUseEquivalence();
   if (!equivalence) {
     return;
   }
@@ -683,8 +683,8 @@ void DerivedTable::addImpliedJoins() {
         const auto* leftKey = join->leftKeys()[i];
         const auto* rightKey = join->rightKeys()[i];
         if (leftKey->isColumn() && rightKey->isColumn()) {
-          auto leftEq = leftKey->as<Column>()->equivalence();
-          auto rightEq = rightKey->as<Column>()->equivalence();
+          auto leftEq = leftKey->as<Column>()->doNotUseEquivalence();
+          auto rightEq = rightKey->as<Column>()->doNotUseEquivalence();
           if (rightEq && leftEq) {
             for (auto& left : leftEq->columns) {
               fillJoins(left, *rightEq, edges, this);
@@ -722,7 +722,7 @@ void collectImpliedPredicates(
     return;
   }
   auto* source = filter->columns().onlyObject<Column>();
-  auto* equivalence = source->equivalence();
+  auto* equivalence = source->doNotUseEquivalence();
   if (!equivalence) {
     return;
   }
@@ -803,7 +803,7 @@ void collectImpliedSameTableEqualities(
       continue;
     }
     for (auto* column : TableObject::columnsOf(table)) {
-      if (auto* equivalence = column->equivalence()) {
+      if (auto* equivalence = column->doNotUseEquivalence()) {
         processEquivalence(equivalence);
       }
     }
@@ -856,7 +856,7 @@ void collectImpliedOuterJoinSlotEqualities(
             rightColJ->containsNonDeterministic()) {
           continue;
         }
-        if (!leftColI->sameOrEqual(*leftColJ)) {
+        if (!leftColI->doNotUseSameOrEqual(*leftColJ)) {
           continue;
         }
         impliedPredicatesOut.emplace_back(
@@ -903,7 +903,7 @@ void DerivedTable::attachPredicate(PlanObjectP target, ExprCP expr) {
   // Pushdown blocked (LIMIT/window DT, ValuesTable, UnnestTable). Land
   // 'expr' on this DT's conjuncts so it's applied above 'target'.
   if (std::ranges::any_of(conjuncts, [&](ExprCP candidate) {
-        return candidate->sameOrEqual(*expr);
+        return candidate->doNotUseSameOrEqual(*expr);
       })) {
     return;
   }
@@ -2505,7 +2505,7 @@ void DerivedTable::distributeConjuncts() {
         if (join->isInner() && !join->isUnnest()) {
           if (left->is(PlanType::kColumnExpr) &&
               right->is(PlanType::kColumnExpr)) {
-            left->as<Column>()->equals(right->as<Column>());
+            left->as<Column>()->doNotUseEquals(right->as<Column>());
           }
           if (join->leftTable() == tables[0]) {
             join->addEquality(left, right);

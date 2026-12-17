@@ -176,15 +176,10 @@ bool Partitioning::coLocates(const ExprVector& columns) const {
 
 bool Partitioning::isBucketedOn(const ExprVector& otherKeys) const {
   if (otherKeys.empty() || kind != PartitionKind::kPartitioned ||
-      partitionType == nullptr || keys.size() != otherKeys.size()) {
+      partitionType == nullptr) {
     return false;
   }
-  for (size_t i = 0; i < keys.size(); ++i) {
-    if (!keys[i]->sameOrEqual(*otherKeys[i])) {
-      return false;
-    }
-  }
-  return true;
+  return keys == otherKeys;
 }
 
 bool Partitioning::satisfiesWritePartitioning(

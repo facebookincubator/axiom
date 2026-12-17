@@ -1212,12 +1212,7 @@ ExprVector computePreGroupedKeys(
   }
 
   const auto isGroupingKey = [&](ColumnCP column) {
-    for (ExprCP key : groupingKeys) {
-      if (column->sameOrEqual(*key)) {
-        return true;
-      }
-    }
-    return false;
+    return std::ranges::find(groupingKeys, column) != groupingKeys.end();
   };
 
   for (const auto* keys :

@@ -321,7 +321,7 @@ struct Distribution {
 
   /// Re-expresses this distribution's keys over a projection's output. 'exprs'
   /// and 'names' are parallel arrays: a key matching 'exprs[i]' (by
-  /// sameOrEqual, value-equivalence) is re-pointed to 'names[i]'. Per property:
+  /// doNotUseSameOrEqual) is re-pointed to 'names[i]'. Per property:
   ///   - partition keys survive all-or-nothing,
   ///   - order keys survive as the leading prefix with a surviving equivalent,
   ///   - cluster keys survive individually.

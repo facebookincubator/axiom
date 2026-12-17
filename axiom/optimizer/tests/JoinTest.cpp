@@ -856,18 +856,18 @@ TEST_P(JoinTest, nonNullJoinKey) {
             .hashJoinLeft(matchScan("small_table"), {.keys = {{"x = k"}}})
             .build());
 
+    // The inner join's output is partitioned on 'key', which equals 'x', so
+    // the left join reads it without a shuffle.
     AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
         planVelox(logicalPlan).plan,
         matchScan("large_table")
             .project({"a", "coalesce(a, 0) as key"})
             .shuffle({"key"})
             .hashJoinInner(
-                matchScan("medium_table")
-                    .shuffle({"x"})
-                    .hashJoinLeft(
-                        matchScan("small_table").shuffle({"k"}),
-                        {.keys = {{"x = k"}}}),
+                matchScan("medium_table").shuffle({"x"}),
                 {.keys = {{"key = x"}}})
+            .hashJoinLeft(
+                matchScan("small_table").shuffle({"k"}), {.keys = {{"x = k"}}})
             .gather()
             .build());
   }
@@ -2410,34 +2410,36 @@ TEST_P(JoinTest, joinWithComputedKeys) {
   }
 
   {
-    SCOPED_TRACE("Reordered joins");
+    SCOPED_TRACE("Left join above a join on a computed key");
     addTableWithStats("t", {"t_k"}, 10'000);
     addTableWithStats("u", {"u_k"}, 1'000);
     addTableWithStats("v", {"k"}, 100);
     optimizerOptions_.broadcastSizeLimit = 1;
 
-    const auto reordered = parseSelect(
+    const auto logicalPlan = parseSelect(
         "SELECT u_k, k "
         "FROM (t JOIN u ON coalesce(t_k, 0) = u_k) "
         "LEFT JOIN v ON coalesce(u_k, 0) = k");
 
     AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(reordered),
+        toSingleNodePlan(logicalPlan),
         matchScan("t")
             .project({"coalesce(t_k, 0) AS key"})
             .hashJoinInner(matchScan("u"), {.keys = {{"key = u_k"}}})
             .hashJoinLeft(matchScan("v"), {.keys = {{"u_k = k"}}})
             .build());
 
+    // The inner join's output is partitioned on 'key', which equals 'u_k', so
+    // the left join reads it without a shuffle.
     AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(reordered).plan,
+        planVelox(logicalPlan).plan,
         matchScan("t")
             .project({"coalesce(t_k, 0) AS key"})
             .shuffle({"key"})
             .hashJoinInner(
-                matchScan("u").shuffle({"u_k"}).hashJoinLeft(
-                    matchScan("v").shuffle({"k"}), {.keys = {{"u_k = k"}}}),
-                {.keys = {{"key = u_k"}}})
+                matchScan("u").shuffle({"u_k"}), {.keys = {{"key = u_k"}}})
+            .hashJoinLeft(
+                matchScan("v").shuffle({"k"}), {.keys = {{"u_k = k"}}})
             .gather()
             .build());
   }
@@ -4335,10 +4337,9 @@ TEST_P(JoinTest, impliedSemiJoinPropagation) {
   testConnector_->addTable("v", ROW({"n", "m"}, BIGINT()))
       ->setStats(100, {{"n", {.numDistinct = 100}}});
 
-  // t.a = u.x creates equivalence class {t.a, u.x}. The IN subquery
-  // produces a semi-join on u.x → v.n. The implied edge t.a → v.n has
-  // fanout 100/10000 = 0.01, so the semi-join is placed before the inner
-  // join with u.
+  // t.a = u.x lets the semi-join on u.x → v.n apply to t.a. That semi-join
+  // has fanout 100/10000 = 0.01, so it is placed before the inner join with
+  // u.
   auto query =
       "SELECT * FROM t, u "
       "WHERE t.a = u.x AND u.x IN (SELECT n FROM v)";
