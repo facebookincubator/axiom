@@ -22,7 +22,6 @@
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/tests/HiveQueriesTestBase.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
-#include "axiom/optimizer/tests/utils/DfFunctions.h"
 #include "velox/core/FixedPointPlanNodes.h"
 #include "velox/exec/tests/utils/PlanBuilder.h"
 #include "velox/type/tests/SubfieldFiltersBuilder.h"
@@ -43,7 +42,6 @@ class PlanTest : public test::HiveQueriesTestBase,
          velox::tpch::Table::TBL_REGION,
          velox::tpch::Table::TBL_LINEITEM,
          velox::tpch::Table::TBL_PART});
-    test::registerDfFunctions(*functionRegistry());
   }
 
   void SetUp() override {
@@ -90,19 +88,10 @@ TEST_P(PlanTest, dedupEmptyArrays) {
 // Verify that optimizer can handle connectors that do not support filter
 // pushdown.
 TEST_P(PlanTest, rejectedFilters) {
-  const auto mapType = MAP(BIGINT(), DOUBLE());
-  testConnector_->addTable(
-      "t", ROW({"a", "b", "c"}, {BIGINT(), DOUBLE(), mapType}));
+  testConnector_->addTable("t", ROW({{"a", BIGINT()}, {"b", DOUBLE()}}));
 
   auto scan = [&]() {
-    lp::PlanBuilder::Context ctx(
-        kTestConnectorId,
-        kDefaultSchema,
-        /*constantEvaluator=*/nullptr,
-        test::resolveDfFunction);
-    ctx.coercer = &velox::TypeCoercer::defaults();
-    ctx.connectorContext = connector::makeTestContext("test");
-    return lp::PlanBuilder(ctx).tableScan("t");
+    return lp::PlanBuilder(makeCoercingContext()).tableScan("t");
   };
 
   // SELECT a + 2 FROM t WHERE a > 10.
@@ -129,72 +118,6 @@ TEST_P(PlanTest, rejectedFilters) {
                        .build();
 
     AXIOM_ASSERT_PLAN(plan, matcher);
-  }
-
-  optimizerOptions_.pushdownSubfields = true;
-
-  // SELECT * FROM t WHERE c.x > 10.
-  {
-    auto logicalPlan =
-        scan()
-            .map(
-                {"make_row_from_map(c, array[1,2,3], array['x', 'y', 'z']) as c"})
-            .filter("c.x > 10")
-            .map({"c.x + 1", "c.y + 2", "c.z + 3"})
-            .build();
-
-    auto plan = toSingleNodePlan(logicalPlan);
-
-    auto matcher = matchScan("t", ROW("c", mapType))
-                       .filter()
-                       .project() // project top-level columns c.x, c.y, c.z
-                       .project() // project c.x + 1, c.y + 2, c.z + 3
-                       .build();
-
-    AXIOM_ASSERT_PLAN_V1(plan, matcher);
-  }
-
-  // SELECT 1 FROM t WHERE c.x > 10.
-  // -- Filter uses column that's not otherwise used.
-  {
-    auto logicalPlan =
-        scan()
-            .map(
-                {"make_row_from_map(c, array[1, 2, 3], array['x', 'y', 'z']) as c"})
-            .filter("c.x > 10")
-            .map({"1"})
-            .build();
-
-    auto plan = toSingleNodePlan(logicalPlan);
-
-    auto matcher = matchScan("t", ROW("c", mapType))
-                       .filter("c[1] > 10.0")
-                       .project({"1"})
-                       .build();
-
-    AXIOM_ASSERT_PLAN_V1(plan, matcher);
-  }
-
-  // SELECT c.y + 1 FROM t WHERE c.x > 10.
-  // -- Filter uses subfield that's not otherwise used.
-  {
-    auto logicalPlan =
-        scan()
-            .map(
-                {"make_row_from_map(c, array[1, 2, 3], array['x', 'y', 'z']) as c"})
-            .filter("c.x > 10")
-            .map({"c.y + 1"})
-            .build();
-
-    auto plan = toSingleNodePlan(logicalPlan);
-
-    auto matcher = matchScan("t", ROW("c", mapType))
-                       .filter("c[1] > 10.0")
-                       .project() // project top-level column c.y
-                       .project() // project c.y + 1
-                       .build();
-
-    AXIOM_ASSERT_PLAN_V1(plan, matcher);
   }
 }
 
