@@ -45,6 +45,13 @@ namespace facebook::axiom::optimizer {
 ///    `m[k].x`, with a key computed at run time, reads `[*].x`.
 ///  - Functions that declare a `FunctionMetadata::MapOperator`, which pass
 ///    map keys through. `transform_values(m, f)[1]` reads `[1]` of `m`.
+///  - A CAST between maps whose key types are equal or both integers, or
+///    between arrays. `CAST(m AS MAP(INTEGER, DOUBLE))[1]` reads `[1]` of `m`.
+///    This assumes a cast to a narrower integer fails on overflow, as ANSI SQL
+///    requires, so only key 1 casts to 1.
+///  - `x IS NULL` reads only whether `x` is null. Reading any part of `x`
+///    tells that, so the check reads `x` whole only when nothing else reads
+///    part of it. `m[1] IS NOT NULL` with `m[1].a` reads `[1].a` of `m`.
 ///
 /// Anything else reads the whole of every column it reaches, which is always
 /// safe. An unrecognized call gives up only its own result: its arguments are
@@ -102,19 +109,23 @@ class ColumnAccess {
   /// The paths read from 'column', in the form a connector takes. A connector
   /// addresses struct fields by name, so a path ends before its first field
   /// read by position, together with any every-entry steps just before it. A
-  /// path covered by another is dropped (best effort). Empty means the whole
-  /// column is read, which is also what an unrecorded column reports.
+  /// path covered by another is dropped (best effort). A null check becomes a
+  /// read of the value it checks, unless another path reads part of that
+  /// value. Empty means the whole column is read, which is also what an
+  /// unrecorded column reports.
   PathSet subfieldsOf(ColumnCP column) const;
 
   /// The paths recorded on 'column', as recorded. Returns nothing for an
   /// unrecorded column, which is read whole. A whole read records the empty
-  /// path, so a returned set is never empty.
+  /// path, so a returned set is never empty. A null check is returned as a path
+  /// ending in a kIsNull step.
   std::optional<PathSet> recordedPaths(ColumnCP column) const;
 
   /// Groups 'paths', read from a row of 'rowType', by the field each starts
   /// with. Each field index maps to the paths read below that field. Returns
   /// nothing if a path reads the whole row, that is, it has no steps or starts
-  /// with a step that is not a field.
+  /// with a step that is not a field. A null check of the row counts as a
+  /// whole read.
   static std::optional<folly::F14FastMap<int32_t, PathSet>> pathsByField(
       const PathSet& paths,
       const velox::RowType& rowType);
@@ -157,6 +168,17 @@ class ColumnAccess {
   // Every other argument is read whole. Returns false if 'call' declares no
   // MapOperator.
   bool addMapOperator(
+      const Call* call,
+      const std::vector<Step>& steps,
+      const PathSet& tail);
+
+  // Records the paths a CAST reads from its input, for a cast between maps
+  // whose key types are equal or both integers, or between arrays. A read at a
+  // key or index reads the same key or index of the input, with the path below
+  // it when the value types are equal. A null check of the result checks the
+  // input. Returns false for any other cast. TRY_CAST is one: a failure on one
+  // key nulls the whole result.
+  bool addCast(
       const Call* call,
       const std::vector<Step>& steps,
       const PathSet& tail);
