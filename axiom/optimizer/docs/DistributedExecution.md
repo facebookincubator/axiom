@@ -73,8 +73,12 @@ Exchanges are needed for:
 
 5. **Distributing writes** — parallel writing distributes rows across
    writer tasks. Arbitrary exchange spreads the work without requiring
-   any particular partitioning. Bucketed writes use hash-partitioned
-   exchange to ensure rows land in the correct bucket.
+   any particular partitioning. With `scaleWriters`, a write into a
+   layout without partition columns reads its input through one, in a
+   kScaled stage whose task count the runtime may grow (see Task count in
+   Section 2).
+   Bucketed writes use hash-partitioned exchange to ensure rows land in
+   the correct bucket.
 
 #### Data sources
 
@@ -210,6 +214,7 @@ enum class StageType {
     kFixed,        /// Exactly 'numRemotePartitions' tasks.
     kSingle,       /// Exactly 1 task, any worker.
     kCoordinator,  /// Exactly 1 task, on coordinator.
+    kScaled,       /// Task count decided by the runtime while the stage runs.
 };
 
 struct Stage {
@@ -239,6 +244,13 @@ The runtime determines task count based on `StageType`:
   as a recommended task count. The runtime may use this as a starting point
   but is not bound by it — it may adjust based on actual split count
   and available workers.
+- **kScaled** — runtime decides while the stage runs. The stage reads all
+  its rows through arbitrary exchanges, which any number of tasks can
+  share, and has no `numRemotePartitions`.
+  - A runtime that grows stages starts it with 1 task and adds tasks while
+    its producers back up. It tells the producers how many consumers there
+    are only once it stops adding tasks.
+  - Any other runtime runs it at the width it gives a kSource stage.
 
 > **Future work: cardinality-based width selection.** The optimizer sets a
 > kFixed fragment's `numRemotePartitions` to the number of workers, capped by
@@ -370,7 +382,8 @@ scans of the stage. The `MultiFragmentPlan` constructor checks that:
   `numRemotePartitions`.
 
 A kSingle fragment has no scans: its data arrives through exchanges or is
-embedded in the plan (e.g., Values). A kCoordinator fragment runs the scans of
+embedded in the plan (e.g., Values). A kScaled fragment has no scans: its data
+arrives through arbitrary exchanges. A kCoordinator fragment runs the scans of
 coordinator-only connectors, such as SystemConnector. kFixed fragments typically have no scans, but may have them in grouped execution (see Section 3) or when a scan leg is co-located in a kFixed UNION ALL fragment (see [UnionAllPlanning.md](UnionAllPlanning.md)).
 
 In single-node mode (`maxRemotePartitions == 1`), the entire plan runs in a
@@ -409,6 +422,20 @@ The runtime wires:
 - Fragment 1: creates N tasks (kFixed). Reads scan splits for TableScan(t) (each task gets a share). Adds remote splits from fragment 0 (hash-partitioned) — task `i` reads bucket `i`.
 
 The FINAL aggregation lives in the same fragment as the UNION ALL because A6 (kSource + kFixed N) co-locates the kFixed leg with the union — see [UnionAllPlanning.md](UnionAllPlanning.md).
+
+**Scaled writers:**
+
+`CREATE TABLE w AS SELECT * FROM t` with `scaleWriters`. The optimizer produces:
+
+- Fragment 0 (kSource): TableScan(t), output via arbitrary.
+- Fragment 1 (kScaled): TableWrite of the rows from fragment 0, then a TableWriteMerge of its drivers' results. Output via gather.
+- Fragment 2 (kSingle): the final TableWriteMerge.
+
+The runtime wires:
+
+- Fragment 0: creates tasks based on available splits for TableScan(t).
+- Fragment 1: a runtime that grows stages starts 1 task and adds tasks while fragment 0's output backs up; another runtime creates as many tasks as for a kSource fragment. Each task gets a remote split from every fragment 0 task and pulls data on demand.
+- Fragment 2: creates 1 task.
 
 ### 3. Grouped Execution (Bucketed Tables)
 
