@@ -1118,6 +1118,11 @@ WRITE: 'WRITE';
 YEAR: 'YEAR';
 ZONE: 'ZONE';
 
+LEFT_PAREN: '(';
+RIGHT_PAREN: ')';
+LEFT_BRACKET: '[';
+RIGHT_BRACKET: ']';
+
 EQ  : '=';
 NEQ : '<>' | '!=';
 LT  : '<';

@@ -166,7 +166,30 @@ TEST_F(SparkSqlParserTest, errors) {
       parse("a IN (SELECT 1)"), "Spark SQL IN subquery is not supported yet");
   VELOX_ASSERT_USER_THROW(
       parse(std::string(2'000, '(') + "1" + std::string(2'000, ')')),
-      "Expression exceeds maximum nesting depth");
+      "Expression exceeds maximum nesting depth at line 1, position 1025");
+  std::string subscripts;
+  for (int32_t i = 0; i < 1'025; ++i) {
+    subscripts.append("a[");
+  }
+  subscripts.append("a").append(1'025, ']');
+  VELOX_ASSERT_USER_THROW(
+      parse(subscripts),
+      "Expression exceeds maximum nesting depth at line 1, position 2050");
+  // NOT nests grammar rules without brackets.
+  std::string nots;
+  for (int32_t i = 0; i < 1'025; ++i) {
+    nots.append("NOT ");
+  }
+  nots.append("a");
+  VELOX_ASSERT_USER_THROW(
+      parse(nots), "Expression exceeds maximum nesting depth");
+  // Brackets that close before the next one opens do not add up.
+  std::string sequential{"concat("};
+  for (int32_t i = 0; i < 1'024; ++i) {
+    sequential.append("(a)[1], ");
+  }
+  sequential.append("a)");
+  EXPECT_NO_THROW(parse(sequential));
   VELOX_ASSERT_USER_THROW(
       parse("DATE '2025-13-01'"), "Date literal is not valid");
 }

@@ -16,7 +16,7 @@
 
 #include "axiom/sql/presto/grammar/SyntaxParser.h"
 
-#include "axiom/sql/DepthLimitListener.h"
+#include "axiom/sql/NestingDepthLimit.h"
 #include "axiom/sql/SyntaxErrorListener.h"
 #include "axiom/sql/UpperCaseInputStream.h"
 #include "axiom/sql/presto/PrestoSqlError.h"
@@ -25,6 +25,13 @@
 namespace axiom::sql::presto {
 
 namespace {
+
+constexpr NestingDepthLimit::BracketTypes kBracketTypes{
+    .openParen = PrestoSqlLexer::LEFT_PAREN,
+    .closeParen = PrestoSqlLexer::RIGHT_PAREN,
+    .openBracket = PrestoSqlLexer::LEFT_BRACKET,
+    .closeBracket = PrestoSqlLexer::RIGHT_BRACKET,
+};
 
 [[noreturn]] void failDepthLimit(const antlr4::Token& start) {
   static const std::string kMessage{"Expression exceeds maximum nesting depth"};
@@ -45,13 +52,12 @@ struct SyntaxParser::Impl {
         lexer{&input},
         tokens{&lexer},
         parser{&tokens},
-        depthListener{maxDepth, failDepthLimit} {
+        depthLimit{maxDepth, kBracketTypes, failDepthLimit} {
     lexer.removeErrorListeners();
     lexer.addErrorListener(&errorListener);
 
     parser.removeErrorListeners();
     parser.addErrorListener(&errorListener);
-    parser.addParseListener(&depthListener);
 
     // Use SLL prediction mode for faster parsing. SLL is much faster than LL
     // mode and works for most SQL queries. If SLL fails, we fall back to LL.
@@ -65,7 +71,7 @@ struct SyntaxParser::Impl {
   antlr4::CommonTokenStream tokens;
   PrestoSqlParser parser;
   SyntaxErrorListener errorListener;
-  DepthLimitListener depthListener;
+  NestingDepthLimit depthLimit;
 };
 
 SyntaxParser::SyntaxParser(std::string_view sql, uint32_t maxDepth)
@@ -74,6 +80,8 @@ SyntaxParser::SyntaxParser(std::string_view sql, uint32_t maxDepth)
 SyntaxParser::~SyntaxParser() = default;
 
 PrestoSqlParser::StatementContext* SyntaxParser::parse() {
+  impl_->depthLimit.apply(impl_->tokens, impl_->parser);
+
   // Try SLL mode first (fast path).
   try {
     auto ctx = impl_->parser.singleStatement();
@@ -94,7 +102,7 @@ PrestoSqlParser::StatementContext* SyntaxParser::parse() {
   // valid AST, or it fails and we capture fresh LL error info.
   impl_->parser.reset();
   impl_->errorListener.reset();
-  impl_->depthListener.reset();
+  impl_->depthLimit.reset();
   impl_->parser.getInterpreter<antlr4::atn::ParserATNSimulator>()
       ->setPredictionMode(antlr4::atn::PredictionMode::LL);
 
