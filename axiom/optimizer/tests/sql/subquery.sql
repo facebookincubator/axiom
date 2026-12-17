@@ -123,6 +123,14 @@ SELECT CASE
   ELSE 4
 END
 ----
+-- A scalar subquery read twice, each time implicitly cast to the column's
+-- type. Its value is TRY of a failing cast, which is NULL, so COALESCE falls
+-- back to 1.
+-- duckdb: SELECT a >= 1, a < 1 FROM u
+WITH m AS (SELECT coalesce(try(cast('x' AS integer)), 1) AS d)
+SELECT CAST(a AS double) >= (SELECT d FROM m), CAST(a AS double) < (SELECT d FROM m)
+FROM u
+----
 -- A constant computed beside an empty scalar subquery keeps its value when
 -- the subquery computes the same constant before producing its null row.
 SELECT (SELECT 0 FROM v WHERE a > 100) AS scalar_value, 0 AS outer_value
