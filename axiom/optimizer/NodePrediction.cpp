@@ -23,7 +23,8 @@ namespace facebook::axiom::optimizer {
 std::string NodePrediction::toString() const {
   std::string result = fmt::format("{:g} rows", cardinality);
   if (numRawInputRows.has_value()) {
-    result += fmt::format(", {} raw input rows", *numRawInputRows);
+    result += fmt::format(
+        ", {:g} raw input rows", static_cast<double>(*numRawInputRows));
   }
   return result;
 }
