@@ -74,6 +74,17 @@ TEST_P(AggregationTest, constantGroupingKeys) {
             .singleAggregation({"a", "b"}, {"count(*) as c"})
             .project({"a", "b", R"('foo' as label)", "c"})
             .build());
+
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        planVelox(logicalPlan).plan,
+        matchScan("cg_t")
+            .partialAggregation({"a", "b"}, {"count(*) as c"})
+            .shuffle({"a", "b"})
+            .localPartition({"a", "b"})
+            .finalAggregation({"a", "b"}, {"count(c) as c"})
+            .project({"a", "b", R"('foo' as label)", "c"})
+            .gather()
+            .build());
   }
 
   {
@@ -86,6 +97,27 @@ TEST_P(AggregationTest, constantGroupingKeys) {
         matchScan("cg_t")
             .project({R"('foo' as x)"})
             .singleAggregation({"x"}, {"count(*) as c"})
+            .project({R"('foo' as x)", R"('bar' as y)", "c"})
+            .build());
+
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchScan("cg_t")
+            .project({R"('foo' as x)"})
+            .partialAggregation({"x"}, {"count(*) as c"})
+            .localGather()
+            .finalAggregation({"x"}, {"count(c) as c"})
+            .project({R"('foo' as x)", R"('bar' as y)", "c"})
+            .build());
+
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        planVelox(logicalPlan).plan,
+        matchScan("cg_t")
+            .project({R"('foo' as x)"})
+            .partialAggregation({"x"}, {"count(*) as c"})
+            .gather()
+            .localGather()
+            .finalAggregation({"x"}, {"count(c) as c"})
             .project({R"('foo' as x)", R"('bar' as y)", "c"})
             .build());
   }
@@ -103,6 +135,49 @@ TEST_P(AggregationTest, constantGroupingKeys) {
             .project({"1 as a"})
             .singleAggregation({"a"}, {})
             .project({"10"})
+            .build());
+
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        planVelox(logicalPlan).plan,
+        matchScan("cg_t", ROW("a", BIGINT()))
+            .filter("a = 1")
+            .project({"1 as a"})
+            .partialAggregation({"a"}, {})
+            .gather()
+            .localGather()
+            .finalAggregation({"a"}, {})
+            .project({"10"})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("Non-splittable aggregate over constant grouping key");
+    const auto logicalPlan = parseSelect(
+        "SELECT a, array_agg(b ORDER BY b) AS bs "
+        "FROM cg_t "
+        "WHERE a = 1 "
+        "GROUP BY a");
+
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchScan("cg_t")
+            .filter("a = 1")
+            .project({"1 as a", "b"})
+            .localGather()
+            .singleAggregation({"a"}, {"array_agg(b ORDER BY b) as bs"})
+            .project({"1 as a", "bs"})
+            .build());
+
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        planVelox(logicalPlan).plan,
+        matchScan("cg_t")
+            .filter("a = 1")
+            .project({"b"})
+            .gather()
+            .project({"1 as a", "b"})
+            .localGather()
+            .singleAggregation({"a"}, {"array_agg(b ORDER BY b) as bs"})
+            .project({"1 as a", "bs"})
             .build());
   }
 
@@ -138,6 +213,20 @@ TEST_P(AggregationTest, constantGroupingKeys) {
             .groupId({{"fixed_a"}, {}}, {}, "group_id")
             .singleAggregation({"fixed_a", "group_id"}, {})
             .project({"if(fixed_a = 1, 10, 20)"})
+            .build());
+
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        planVelox(logicalPlan).plan,
+        matchScan("cg_t", ROW("a", BIGINT()))
+            .filter("a = 1")
+            .project({"1 as fixed_a"})
+            .groupId({{"fixed_a"}, {}}, {}, "group_id")
+            .partialAggregation({"fixed_a", "group_id"}, {})
+            .shuffle({"fixed_a", "group_id"})
+            .localPartition({"fixed_a", "group_id"})
+            .finalAggregation({"fixed_a", "group_id"}, {})
+            .project({"if(fixed_a = 1, 10, 20)"})
+            .gather()
             .build());
   }
 }

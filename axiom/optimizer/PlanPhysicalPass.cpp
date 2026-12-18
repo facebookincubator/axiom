@@ -2594,15 +2594,37 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
              PropertyScope::kDriver, orderKeys, orderTypes)});
   }
 
+  // Returns the elements of 'materializedKeys' whose corresponding expression
+  // in 'logicalKeys' is not a literal. An empty result means every key takes a
+  // single constant value across all rows, so all rows belong on one partition.
+  static ExprVector nonLiteralExchangeKeys(
+      const ExprVector& logicalKeys,
+      const ExprVector& materializedKeys) {
+    VELOX_DCHECK_EQ(logicalKeys.size(), materializedKeys.size());
+    ExprVector result;
+    result.reserve(logicalKeys.size());
+    for (size_t i = 0; i < logicalKeys.size(); ++i) {
+      if (!logicalKeys[i]->isLiteral()) {
+        result.push_back(materializedKeys[i]);
+      }
+    }
+    return result;
+  }
+
+  static ExprVector nonLiteralExchangeKeys(const ExprVector& keys) {
+    return nonLiteralExchangeKeys(keys, keys);
+  }
+
   // True when rows of 'input' that agree on 'keys' may be on different drivers
   // of a task.
   bool needsDriverExchange(NodeCP input, const ExprVector& keys) const {
     return numDrivers_ > 1 &&
-        !input->physicalProperties().coLocates(PropertyScope::kDriver, keys);
+        !input->physicalProperties().coLocates(
+            PropertyScope::kDriver, nonLiteralExchangeKeys(keys));
   }
 
   // Co-locates rows on one driver and returns any materialized key columns.
-  // Existing placement proofs pass through; empty keys otherwise gather.
+  // Existing placement proofs pass through; empty or all-literal keys gather.
   std::pair<NodeCP, ExprVector> ensureDriverCoLocated(
       NodeCP input,
       const ExprVector& keys,
@@ -2615,7 +2637,9 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     }
     auto [keyed, columnKeys] = PrecomputeProjections::materializeKeys(
         input, keys, builder(), simplifier_, keyAliases);
-    return {driverPartition(keyed, columnKeys), columnKeys};
+    return {
+        driverPartition(keyed, nonLiteralExchangeKeys(keys, columnKeys)),
+        columnKeys};
   }
 
   NodeCP broadcast(NodeCP input) {
@@ -2720,8 +2744,8 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   // Ensures every group of equal 'keys' is co-located on one task so a grouping
   // / partition / per-key-assertion consumer can run per group on one task:
   // reuse when 'input' already keeps each group on one task or can be read
-  // grouped to do so, else a remote hash exchange. Empty 'keys' is one global
-  // group, satisfied by a gather. A no-op at a single worker.
+  // grouped to do so, else a remote hash exchange. Empty or all-literal 'keys'
+  // form one global group, satisfied by a gather. A no-op at a single worker.
   // 'readColumns' are the columns of 'input' the consumer reads, including the
   // columns 'keys' read. An exchange this places carries only those columns.
   // Returns the co-located input and the keys it is co-located on: a shuffle
@@ -2751,15 +2775,24 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     }
 
     ExprVector columnKeys;
+    ExprVector exchangeKeys;
     columnKeys.reserve(keys.size());
+    exchangeKeys.reserve(keys.size());
     for (size_t i = 0; i < keys.size(); ++i) {
-      columnKeys.push_back(precompute.toColumn(
-          keys[i], keyAliases.empty() ? nullptr : keyAliases[i]));
+      if (keys[i]->isLiteral()) {
+        columnKeys.push_back(keys[i]);
+      } else {
+        ExprCP column = precompute.toColumn(
+            keys[i], keyAliases.empty() ? nullptr : keyAliases[i]);
+        columnKeys.push_back(column);
+        exchangeKeys.push_back(column);
+      }
     }
 
     NodeCP narrowed = std::move(precompute).narrowedNode();
     return {
-        keys.empty() ? gather(narrowed) : partition(narrowed, columnKeys),
+        exchangeKeys.empty() ? gather(narrowed)
+                             : partition(narrowed, exchangeKeys),
         std::move(columnKeys)};
   }
 
@@ -2834,8 +2867,9 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   // agree on 'keys' may be on different tasks, and reading 'input' grouped
   // would not put them on one.
   bool needsRemoteExchange(NodeCP input, const ExprVector& keys) {
-    return numWorkers_ > 1 && needsShuffle(input, keys) &&
-        !readsGrouped(input, keys, Alignment::kCoLocated);
+    const ExprVector nonLiteralKeys = nonLiteralExchangeKeys(keys);
+    return numWorkers_ > 1 && needsShuffle(input, nonLiteralKeys) &&
+        !readsGrouped(input, nonLiteralKeys, Alignment::kCoLocated);
   }
 
   // Returns 'input' read grouped when that co-locates 'keys' across tasks, and
@@ -2910,11 +2944,9 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
 
     auto [distinctInput, distinctKeys, aggregates] =
         expandDistinct(node, coLocatedInput, std::move(groupingKeys), keySets);
-    const ColumnVector groupingAliases{
-        node->outputColumns().begin(),
-        node->outputColumns().begin() + distinctKeys.size()};
-    std::tie(distinctInput, distinctKeys) =
-        ensureDriverCoLocated(distinctInput, distinctKeys, groupingAliases);
+    std::tie(distinctInput, std::ignore) = ensureDriverCoLocated(
+        distinctInput,
+        nonLiteralExchangeKeys(node->groupingKeys(), distinctKeys));
 
     return builder().make<Aggregation>(
         {.input = distinctInput,
@@ -3232,18 +3264,20 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     if (holdsAllRows(input)) {
       return false;
     }
-    if (keys.empty()) {
+    const ExprVector nonLiteralKeys = nonLiteralExchangeKeys(keys);
+    if (nonLiteralKeys.empty()) {
       return true;
     }
-    return !input->physicalProperties().coLocates(PropertyScope::kGlobal, keys);
+    return !input->physicalProperties().coLocates(
+        PropertyScope::kGlobal, nonLiteralKeys);
   }
 
   // Lowers an aggregate to partial → exchange → final so the remote shuffle
   // carries the per-task partials (one row per group per task) rather than the
   // whole input. The partial pre-aggregates per task and emits the grouping
   // keys followed by one intermediate accumulator per aggregate; the exchange
-  // partitions those partials on the grouping keys (gather when there are none
-  // — the global case); the final combines them into the result.
+  // partitions those partials on the non-literal grouping keys (gather when
+  // none remain); the final combines them into the result.
   NodeCP rewriteAggregateSplit(
       const Aggregation* node,
       NodeCP input,
@@ -3304,6 +3338,8 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     for (size_t i = 0; i < numKeys; ++i) {
       finalKeys.push_back(finalColumns[i]);
     }
+    const ExprVector finalExchangeKeys =
+        nonLiteralExchangeKeys(node->groupingKeys(), finalKeys);
 
     // A FILTER is applied by the partial, and its mask column is not among the
     // partial's outputs, so the final must not carry one.
@@ -3315,10 +3351,10 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     }
 
     NodeCP finalInput = !remoteExchange ? partial
-        : finalKeys.empty()             ? gather(partial)
-                                        : partition(partial, finalKeys);
-    std::tie(finalInput, finalKeys) =
-        ensureDriverCoLocated(finalInput, finalKeys);
+        : finalExchangeKeys.empty()     ? gather(partial)
+                                        : partition(partial, finalExchangeKeys);
+    std::tie(finalInput, std::ignore) =
+        ensureDriverCoLocated(finalInput, finalExchangeKeys);
 
     return builder().make<Aggregation>(
         {.input = finalInput,
@@ -3546,9 +3582,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       const auto& keys = distinct->groupingKeys();
       const bool taskCoLocated =
           numWorkers_ == 1 || !needsShuffle(distinctInput, keys);
-      const bool driverCoLocated = numDrivers_ == 1 ||
-          distinctInput->physicalProperties().coLocates(
-              PropertyScope::kDriver, keys);
+      const bool driverCoLocated = !needsDriverExchange(distinctInput, keys);
       if (node->isBounded() && !(taskCoLocated && driverCoLocated)) {
         return distributeDistinctLimit(node, distinct, distinctInput);
       }
