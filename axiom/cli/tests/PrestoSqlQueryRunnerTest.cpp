@@ -682,7 +682,8 @@ TEST_F(PrestoSqlQueryRunnerTest, tokenProvider) {
           std::string_view,
           std::optional<std::string_view>,
           const auto&,
-          const auto&) { return checked; });
+          const auto&,
+          const auto*) { return checked; });
   testConnector_->addTable("t", ROW("a", BIGINT()));
 
   std::vector<std::shared_ptr<TokenProvider>> providers;
@@ -705,6 +706,66 @@ TEST_F(PrestoSqlQueryRunnerTest, tokenProvider) {
   runner->runUnchecked(*statements[0], {.tokenProvider = caller});
 
   EXPECT_THAT(providers, ::testing::ElementsAre(granted, nullptr, caller));
+}
+
+TEST_F(PrestoSqlQueryRunnerTest, callerCredentials) {
+  struct TestCredentials : CallerCredentials {
+    explicit TestCredentials(std::string value) : value{std::move(value)} {}
+
+    const std::string value;
+  };
+
+  std::vector<std::optional<std::string>> received;
+  auto runner = makeRunner(
+      "test_credentials",
+      {},
+      [&](std::string_view,
+          std::string_view,
+          std::string_view,
+          std::optional<std::string_view>,
+          const auto&,
+          const auto&,
+          const CallerCredentials* credentials) {
+        if (credentials == nullptr) {
+          received.emplace_back(std::nullopt);
+        } else {
+          received.emplace_back(
+              dynamic_cast<const TestCredentials&>(*credentials).value);
+        }
+        return nullptr;
+      });
+  testConnector_->addTable("t", ROW("a", BIGINT()));
+
+  runner->run(
+      "SELECT a FROM t",
+      {.callerCredentials = std::make_shared<const TestCredentials>("first")});
+  runner->run(
+      "SELECT a FROM t",
+      {.callerCredentials = std::make_shared<const TestCredentials>("second")});
+  runner->run("SELECT a FROM t", {});
+  EXPECT_THAT(
+      received, ::testing::ElementsAre("first", "second", std::nullopt));
+}
+
+// Each way to run a query that skips the permission check rejects caller
+// credentials.
+TEST_F(PrestoSqlQueryRunnerTest, callerCredentialsWithoutPermissionCheck) {
+  auto runner = makeRunner("test_unchecked_credentials");
+  testConnector_->addTable("t", ROW("a", BIGINT()));
+  const auto credentials = std::make_shared<const CallerCredentials>();
+
+  VELOX_ASSERT_THROW(
+      runner->run("SELECT a FROM t", {.callerCredentials = credentials}),
+      "run() must not get caller credentials without a permission check");
+  const auto statements = runner->parseMultiple(
+      "SELECT a FROM t", {}, /*context=*/nullptr, /*queryCtx=*/nullptr);
+  VELOX_ASSERT_THROW(
+      runner->runUnchecked(*statements[0], {.callerCredentials = credentials}),
+      "runUnchecked() must not get caller credentials");
+  VELOX_ASSERT_THROW(
+      runner->executeSelectOrInsert(
+          *statements[0], {.callerCredentials = credentials}),
+      "executeSelectOrInsert() must not get caller credentials");
 }
 
 TEST_F(PrestoSqlQueryRunnerTest, multipleRunnerInstances) {
@@ -1401,7 +1462,8 @@ TEST_F(PrestoSqlQueryRunnerTest, totalTimingIncludesAllPhases) {
           std::string_view /*catalog*/,
           std::optional<std::string_view> /*schema*/,
           const auto& /*views*/,
-          const auto& /*referencedTables*/) {
+          const auto& /*referencedTables*/,
+          const auto* /*callerCredentials*/) {
         // Block ~10ms without a fixed sleep: an unposted baton times out after
         // the wall-clock interval, giving the timer a nonzero span to record.
         folly::Baton<> gate;
@@ -1513,7 +1575,8 @@ TEST_F(PrestoSqlQueryRunnerTest, completionCallbackOnPermissionCheckFailure) {
          std::string_view,
          std::optional<std::string_view>,
          const auto&,
-         const auto&)
+         const auto&,
+         const auto*)
           -> std::shared_ptr<facebook::velox::filesystems::TokenProvider> {
         throw std::runtime_error("permission denied");
       });
@@ -1545,7 +1608,8 @@ TEST_F(PrestoSqlQueryRunnerTest, completionCallbackOnNonStandardFailure) {
          std::string_view,
          std::optional<std::string_view>,
          const auto&,
-         const auto&)
+         const auto&,
+         const auto*)
           -> std::shared_ptr<facebook::velox::filesystems::TokenProvider> {
         // Exercises telemetry for exceptions outside std::exception.
         // NOLINTNEXTLINE(facebook-hte-ThrowNonStdExceptionIssue)
