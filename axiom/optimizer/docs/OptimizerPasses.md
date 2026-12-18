@@ -258,14 +258,20 @@ Other physical planning:
   exchange when groups must move between tasks and a local exchange when they
   must move between drivers.
 - Deduplicates DISTINCT aggregates on every driver first when bringing the
-  groups together would move rows, and either the aggregation has no grouping
-  keys or a global grouping set, or its groups are too few to occupy the plan's
-  drivers. Aggregates that share their arguments run in two levels: an
-  inner aggregation on the grouping keys and those arguments, then an outer
-  aggregation without DISTINCT. Other aggregations that can split get a
-  MarkDistinct per set of arguments, after an exchange on its keys, and read
-  the markers as masks. In every other case each group is brought together and
-  deduplicated where it lands.
+  groups together would move rows and any of these holds:
+  - The aggregation has no grouping keys, or a global grouping set.
+  - Its groups are too few to occupy the plan's drivers.
+  - Every aggregate is DISTINCT with no FILTER, over grouping keys and
+    literals.
+- Uses two levels to deduplicate first when every aggregate is DISTINCT with no
+  FILTER and all share one key set that is not empty: an inner aggregation on
+  that key set, then an outer aggregation without DISTINCT. An aggregate's key
+  set is the grouping keys with its column arguments. Other aggregations that
+  can split deduplicate first with a MarkDistinct per key set, after an
+  exchange on its keys, and read the markers as masks.
+- Otherwise brings each group together and deduplicates it where it lands. An
+  ordered DISTINCT aggregate over grouping keys and literals gets a MarkDistinct
+  on the grouping keys there, since Velox cannot sort unique values.
 - Co-locates window partitions, row numbering, and distinct checks on their
   keys; keyless global operations gather to one task.
 - Distributes global sort as local sorts followed by a merge gather.
