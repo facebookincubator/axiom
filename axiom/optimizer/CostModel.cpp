@@ -26,6 +26,7 @@
 #include "axiom/optimizer/PlanUtils.h"
 #include "axiom/optimizer/Schema.h"
 #include "velox/common/base/Exceptions.h"
+#include "velox/common/base/RuntimeMetrics.h"
 
 namespace facebook::axiom::optimizer {
 
@@ -68,6 +69,57 @@ std::optional<float> sideRowCount(
   return rows;
 }
 
+// The selectivity bound of an inner equi-edge whose key NDVs are unknown, from
+// uniqueness: when one endpoint is a single relation with a global unique
+// key-set made only of its join keys, each row of the other side matches at
+// most one of its rows, so the join yields at most the other side's rows —
+// 1 / that relation's rows of the cross product. A global aggregate is unique
+// on the empty set, so it bounds any equi-join to the other side's rows. A
+// bound, not an NDV estimate: it overstates a join that matches fewer rows.
+std::optional<float> uniqueSideSelectivityBound(
+    const JoinEdge& edge,
+    const JoinHypergraph& graph) {
+  const auto bound = [&](const RelationSet& side,
+                         const ExprVector& keys) -> std::optional<float> {
+    if (side.size() != 1) {
+      return std::nullopt;
+    }
+    std::optional<float> result;
+    side.forEach([&](int32_t id) {
+      const Relation& relation = graph.relation(id);
+      const auto rows = relation.cardinality();
+      if (!rows.has_value() || *rows < 1) {
+        return;
+      }
+      PlanObjectSet keySet;
+      for (ExprCP key : keys) {
+        keySet.add(key);
+      }
+      const auto* node = relation.node();
+      const auto& uniqueKeys = node->placed()
+          ? node->physicalProperties().globalUnique
+          : node->relationalProperties().unique;
+      for (const PlanObjectSet& unique : uniqueKeys) {
+        if (unique.isSubset(keySet)) {
+          result = 1.0f / *rows;
+          return;
+        }
+      }
+    });
+    return result;
+  };
+  const auto left = bound(edge.leftEndpoints(), edge.leftKeys());
+  const auto right = bound(edge.rightEndpoints(), edge.rightKeys());
+  const std::optional<float> result = left.has_value() && right.has_value()
+      ? std::optional<float>{std::min(*left, *right)}
+      : (left.has_value() ? left : right);
+  if (result.has_value()) {
+    velox::addThreadLocalRuntimeStat(
+        "joinEdgesUniqueSideBound", velox::RuntimeCounter(1));
+  }
+  return result;
+}
+
 // Selectivity of an inner equi-edge relative to the cross product of its
 // operands: leftMatchable * rightMatchable / max(jointNdvLeft, jointNdvRight).
 // Each side's matchable fraction is `JoinFanout::matchableFraction`, and its
@@ -94,17 +146,22 @@ std::optional<float> innerEdgeSelectivity(
   const auto& rightKeys = edge.rightKeys();
   float jointNdvLeft{1};
   float jointNdvRight{1};
+  bool hasUnknown{false};
+  bool hasKnown{false};
   for (size_t i = 0; i < leftKeys.size(); ++i) {
     const std::optional<float> leftNdv =
         value(constraints, leftKeys[i]).cardinality;
     const std::optional<float> rightNdv =
         value(constraints, rightKeys[i]).cardinality;
-    if (!leftNdv.has_value() || !rightNdv.has_value()) {
-      return std::nullopt;
-    }
-    if (*leftNdv == 0 || *rightNdv == 0) {
+    if ((leftNdv.has_value() && *leftNdv == 0) ||
+        (rightNdv.has_value() && *rightNdv == 0)) {
       return 0.0f;
     }
+    if (!leftNdv.has_value() || !rightNdv.has_value()) {
+      hasUnknown = true;
+      continue;
+    }
+    hasKnown = true;
     jointNdvLeft *= *leftNdv;
     jointNdvRight *= *rightNdv;
   }
@@ -117,6 +174,23 @@ std::optional<float> innerEdgeSelectivity(
   }
   if (const auto rightRows = sideRowCount(edge.rightEndpoints(), graph)) {
     jointNdvRight = std::min(jointNdvRight, *rightRows * rightMatchable);
+  }
+  if (hasUnknown) {
+    if (leftMatchable == 0 || rightMatchable == 0) {
+      return 0.0f;
+    }
+    const auto uniqueBound = uniqueSideSelectivityBound(edge, graph);
+    if (!uniqueBound.has_value()) {
+      return std::nullopt;
+    }
+    if (hasKnown) {
+      const float knownMax = std::max(jointNdvLeft, jointNdvRight);
+      if (knownMax > 0) {
+        return std::min(
+            *uniqueBound, leftMatchable * rightMatchable / knownMax);
+      }
+    }
+    return uniqueBound;
   }
   if (jointNdvLeft == 0 || jointNdvRight == 0) {
     return 0.0f;

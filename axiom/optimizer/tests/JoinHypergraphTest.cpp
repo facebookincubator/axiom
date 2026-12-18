@@ -19,6 +19,7 @@
 #include <array>
 
 #include "axiom/optimizer/Builder.h"
+#include "axiom/optimizer/CostModel.h"
 #include "axiom/optimizer/EstimateProvider.h"
 #include "axiom/optimizer/HypergraphBuilder.h"
 #include "axiom/optimizer/tests/UnitTestBase.h"
@@ -85,7 +86,113 @@ class JoinHypergraphTest : public UnitTestBase {
         .sourceColumns = std::move(sourceColumns),
     });
   }
+
+  Cost costOfEqualityJoin(NodeCP left, NodeCP right) {
+    EstimateProvider estimateProvider;
+    JoinHypergraph graph;
+    const auto leftId = graph.addRelation(
+        left,
+        estimateProvider.estimate(left).cardinality,
+        PlanObjectSet::fromObjects(left->outputColumns()));
+    const auto rightId = graph.addRelation(
+        right,
+        estimateProvider.estimate(right).cardinality,
+        PlanObjectSet::fromObjects(right->outputColumns()));
+    const auto leftSet = RelationSet::singleton(leftId);
+    const auto rightSet = RelationSet::singleton(rightId);
+    graph.addEdge(
+        JoinEdge{
+            leftSet,
+            rightSet,
+            leftSet,
+            rightSet,
+            ExprVector{left->outputColumns().front()},
+            ExprVector{right->outputColumns().front()},
+            ExprVector{},
+            velox::core::JoinType::kInner,
+            /*nullAware=*/false,
+            /*nullAsValue=*/false,
+            /*markColumn=*/nullptr,
+            /*outputColumns=*/{},
+            /*sourceColumns=*/{},
+            /*keyShippingEndpoints=*/RelationSet{}});
+    DefaultCostModel model(estimateProvider);
+    LeafOp leftLeaf(Cost{}, leftId);
+    LeafOp rightLeaf(Cost{}, rightId);
+    leftLeaf.cost = model.cost(&leftLeaf, graph);
+    rightLeaf.cost = model.cost(&rightLeaf, graph);
+    JoinOp join(
+        Cost{}, &leftLeaf, &rightLeaf, 0, velox::core::JoinType::kInner);
+    return model.cost(&join, graph);
+  }
 };
+
+TEST_F(JoinHypergraphTest, uniqueSideCostPropertyDomains) {
+  using velox::Variant;
+  for (const auto placement :
+       {Placement::kUnplaced, Placement::kSingleThread}) {
+    SCOPED_TRACE(placement == Placement::kUnplaced ? "logical" : "physical");
+    const auto makeValues = [&](ColumnCP column, std::vector<Variant> rows) {
+      const auto* values = builder_->makeValues(std::move(rows), {column});
+      return builder_->make<Values>(Values::Key{
+          .source = nullptr,
+          .rows = values->rows(),
+          .outputColumns = values->outputColumns(),
+          .channels = values->channels(),
+          .placement = placement});
+    };
+    Value leftValue(optimizer::queryCtx()->toType(velox::BIGINT()));
+    leftValue.cardinality = 1;
+    auto* leftKey = Column::create("left", leftValue);
+    auto* rightKey = makeColumn("right", velox::BIGINT());
+    const auto* left = makeValues(
+        leftKey,
+        {Variant::row({Variant(int64_t{1})}),
+         Variant::row({Variant(int64_t{1})})});
+    const auto* right = makeValues(
+        rightKey,
+        {Variant::row({Variant(int64_t{2})}),
+         Variant::row({Variant(int64_t{2})})});
+    EXPECT_EQ(costOfEqualityJoin(left, right).cardinality, std::nullopt);
+
+    const auto* grouped = builder_->make<Aggregation>(Aggregation::Key{
+        .input = left, .groupingKeys = {leftKey}, .outputColumns = {leftKey}});
+    EXPECT_EQ(costOfEqualityJoin(grouped, right).cardinality, 2);
+
+    auto* countOutput = makeColumn("count", velox::BIGINT());
+    const auto* count = builder_->makeAggregate(
+        optimizer::queryCtx()->toName("count"),
+        countOutput->value(),
+        {},
+        {},
+        false,
+        nullptr,
+        countOutput->value().type,
+        {},
+        {});
+    const auto* global = builder_->make<Aggregation>(Aggregation::Key{
+        .input = left, .aggregates = {count}, .outputColumns = {countOutput}});
+    const auto& unique = global->placed()
+        ? global->physicalProperties().globalUnique
+        : global->relationalProperties().unique;
+    ASSERT_EQ(unique.size(), 1);
+    EXPECT_TRUE(unique.front().empty());
+    EXPECT_EQ(costOfEqualityJoin(global, right).cardinality, 2);
+
+    auto* array = makeColumn("array", velox::ARRAY(velox::BIGINT()));
+    auto* element = makeColumn("element", velox::BIGINT());
+    const auto* arrays = makeValues(
+        array,
+        {Variant::row({Variant::array({Variant(int64_t{1})})}),
+         Variant::row({Variant::array({Variant(int64_t{2})})})});
+    const auto* unnest = builder_->make<Unnest>(Unnest::Key{
+        .input = arrays,
+        .unnestExpressions = {array},
+        .unnestColumns = {{element}},
+        .outputColumns = {element}});
+    EXPECT_EQ(costOfEqualityJoin(unnest, right).cardinality, std::nullopt);
+  }
+}
 
 // Builds a 3-relation hypergraph and verifies that checkConsistency
 // rejects it until enough edges connect every relation.
