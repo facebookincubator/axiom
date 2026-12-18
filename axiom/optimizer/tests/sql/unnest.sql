@@ -10,6 +10,13 @@ CREATE TABLE elements AS
 SELECT * FROM (VALUES (10), (40)) AS _(v)
 -- end_setup
 
+-- DISTINCT over an UNNEST whose output it does not read keeps the rows with a
+-- non-empty array.
+-- duckdb: VALUES (1), (3)
+SELECT DISTINCT k
+FROM (VALUES (1, ARRAY[1, 2]), (2, ARRAY[]), (3, ARRAY[3])) AS _(k, a)
+CROSS JOIN UNNEST(a)
+----
 -- One row per element of the unnested array; 'x' is replicated.
 SELECT x, y FROM arrays CROSS JOIN UNNEST(ys) AS _(y)
 ----

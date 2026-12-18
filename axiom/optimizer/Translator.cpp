@@ -4639,8 +4639,7 @@ Translator::tryEvaluateOverDiscreteValues(const Aggregation::Key& aggregate) {
   // ignore duplicate inputs (e.g. max/min) or be over distinct inputs.
   // Grouping itself also ignores duplicate input rows.
   for (const optimizer::Aggregate* call : aggregate.aggregates) {
-    if (!call->functions().contains(FunctionSet::kIgnoreDuplicatesAggregate) &&
-        !call->isDistinct()) {
+    if (!call->ignoresDuplicates()) {
       return std::nullopt;
     }
   }

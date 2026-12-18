@@ -1117,7 +1117,7 @@ TEST_F(FixedPointTest, partitionedLoop) {
                                lp::PlanBuilder(context)
                                    .fixedPointState("r", anchor)
                                    .aggregate({"n"}, {})
-                                   .aggregate({}, {"max(n) AS m"})
+                                   .aggregate({}, {"sum(n) AS m"})
                                    .project({"m + 1 AS n"}))
                            .build();
     auto makeMatcher = [](bool distributed) {
@@ -1129,8 +1129,8 @@ TEST_F(FixedPointTest, partitionedLoop) {
                                .singleAggregationIf(!distributed, {"n"}, {})
                                .localAggregationIf(distributed, {"n"}, {})
                                .singleAggregationIf(
-                                   !distributed, {}, {"max(n) AS m"})
-                               .localAggregationIf(distributed, {}, {"max(n)"})
+                                   !distributed, {}, {"sum(n) AS m"})
+                               .localAggregationIf(distributed, {}, {"sum(n)"})
                                .project({"m + 1"}))
                      .convergeOnEmpty())
           .project({"a AS n"})
@@ -1498,10 +1498,7 @@ TEST_F(FixedPointTest, shuffleOnBuildSide) {
                         .hashJoin(
                             matchDelta("r", {"n AS source"})
                                 .stateHashJoin({"source"})
-                                .partialAggregation()
-                                .shuffle({"dst"})
-                                .localPartition()
-                                .finalAggregation(),
+                                .shuffle({"dst"}),
                             core::JoinType::kLeftSemiFilter,
                             {.keys = {{"n = dst"}}})
                         .project({"n + 1 AS next"})

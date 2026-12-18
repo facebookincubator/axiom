@@ -564,7 +564,6 @@ TEST_P(SubqueryTest, repeatedUncorrelatedScalarInUnion) {
                               .aliases({"union_region_name"})
                               .project({"union_region_name as union_name"}))
           .aliases({"union_name"})
-          .singleAggregation({"union_name"}, {})
           .hashJoinRightSemiFilter(
               matchHiveScan("nation")
                   .aliases({"outer_name"})

@@ -568,7 +568,7 @@ TEST_P(AggregationTest, repartitionForAggPartitionSubset) {
                            .tableScan("t")
                            .aggregate({"a", "b"}, {})
                            .with({"a + b as d"})
-                           .aggregate({"a", "b", "d"}, {})
+                           .aggregate({"a", "b", "d"}, {"count(1)"})
                            .build();
     // The projection preserves partitioning on [a, b], which also co-locates
     // the second aggregation's groups on [a, b, d].
@@ -578,7 +578,7 @@ TEST_P(AggregationTest, repartitionForAggPartitionSubset) {
                        .localPartition({"a", "b"})
                        .finalAggregation({"a", "b"}, {})
                        .project({"a", "b", "a + b as d"})
-                       .streamingAggregation({"a", "b", "d"}, {})
+                       .streamingAggregation({"a", "b", "d"}, {"count(1)"})
                        .gather()
                        .build();
     AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
@@ -1987,6 +1987,125 @@ TEST_P(AggregationTest, orderInsensitiveOrderByNotTranslated) {
     auto logicalPlan =
         parseSelect("SELECT sum(a ORDER BY (SELECT max(x) FROM u)) FROM t");
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
+  }
+}
+
+// A DISTINCT whose rows reach only a consumer that ignores duplicates is
+// removed: an aggregation that ignores duplicates, or a semi-join's build side.
+TEST_P(AggregationTest, redundantDistinct) {
+  testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
+  testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()));
+
+  {
+    SCOPED_TRACE("UNION of DISTINCT inputs");
+    auto logicalPlan = parseSelect(
+        "SELECT DISTINCT a + 1 AS k, b AS v FROM t "
+        "UNION "
+        "SELECT DISTINCT x + 1, y FROM u");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .project({"a + 1 as k", "b as v"})
+            .localPartition(matchScan("u").project({"x + 1", "y"}))
+            .singleAggregation({"k", "v"}, {})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        planVelox(logicalPlan).plan,
+        matchScan("t")
+            .project({"a + 1 as k", "b as v"})
+            .localPartition(matchScan("u").project({"x + 1", "y"}))
+            .distributedAggregation({"k", "v"}, {})
+            .gather()
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("max ignores duplicates");
+    auto logicalPlan = parseSelect(
+        "SELECT a, max(b) FROM (SELECT DISTINCT a, b FROM t) GROUP BY a");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t").singleAggregation({"a"}, {"max(b)"}).build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        planVelox(logicalPlan).plan,
+        matchScan("t")
+            .distributedAggregation({"a"}, {"max(b)"})
+            .gather()
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("DISTINCT aggregate ignores duplicates");
+    auto logicalPlan = parseSelect(
+        "SELECT a, count(DISTINCT b) FROM (SELECT DISTINCT a, b FROM t) "
+        "GROUP BY a");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t").singleAggregation({"a"}, {"count(DISTINCT b)"}).build());
+  }
+
+  {
+    SCOPED_TRACE("HAVING reads an aggregate result");
+    auto logicalPlan = parseSelect(
+        "SELECT DISTINCT a FROM ("
+        "  SELECT a FROM t GROUP BY a, b HAVING count(*) > 1)");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .singleAggregation({"a", "b"}, {"count(*) as c"})
+            .filter("c > 1")
+            .singleAggregation({"a"}, {})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("The consumer reads an aggregate result");
+    auto logicalPlan = parseSelect(
+        "SELECT DISTINCT a, c FROM ("
+        "  SELECT a, b, count(*) AS c FROM t GROUP BY a, b)");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .singleAggregation({"a", "b"}, {"count(*) as c"})
+            .singleAggregation({"a", "c"}, {})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("Semi-join build side");
+    auto logicalPlan =
+        parseSelect("SELECT a FROM t WHERE a IN (SELECT DISTINCT x FROM u)");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .hashJoinLeftSemiFilter(matchScan("u"), {.keys = {{"a = x"}}})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("sum counts each duplicate");
+    auto logicalPlan = parseSelect(
+        "SELECT a, sum(b) FROM (SELECT DISTINCT a, b FROM t) GROUP BY a");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .singleAggregation({"a", "b"}, {})
+            .singleAggregation({"a"}, {"sum(b)"})
+            .build());
+  }
+
+  {
+    SCOPED_TRACE("Each copy of a row draws its own rand()");
+    auto logicalPlan = parseSelect(
+        "SELECT DISTINCT a FROM (SELECT DISTINCT a, b FROM t) "
+        "WHERE b > rand()");
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .singleAggregation({"a", "b"}, {})
+            .filter("cast(b as double) > rand()")
+            .singleAggregation({"a"}, {})
+            .build());
   }
 }
 
