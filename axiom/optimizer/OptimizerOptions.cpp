@@ -40,6 +40,14 @@ int32_t parsePositiveInt(std::string_view name, std::string_view value) {
   return result;
 }
 
+// Parses a capacity string such as "100MB" into bytes.
+uint64_t parseCapacityBytes(const std::string& value) {
+  auto bytes =
+      velox::config::tryToCapacity(value, velox::config::CapacityUnit::BYTE);
+  VELOX_USER_CHECK(bytes.hasValue(), "{}: {}", bytes.error().message(), value);
+  return bytes.value();
+}
+
 std::vector<ConfigProperty> buildProperties(
     const std::unordered_map<std::string, std::string>& configOverrides) {
   std::vector<ConfigProperty> props = {
@@ -266,9 +274,7 @@ std::string OptimizerOptions::normalize(
   } else if (
       name == kBroadcastSizeLimit || name == kMaxDuplicatedLiteralBytes ||
       name == kSmallQueryMaxScanBytes) {
-    // Throws if 'value' is not a valid capacity string (e.g. "100MB").
-    velox::config::toCapacity(
-        std::string(value), velox::config::CapacityUnit::BYTE);
+    parseCapacityBytes(std::string(value));
   } else if (
       name == kRecursionLimit || name == kMaxPlanObjects ||
       name == kMinColumnarChannelsForCompactRow) {
@@ -310,8 +316,7 @@ OptimizerOptions OptimizerOptions::from(
   auto setCapacity = [&](std::string_view key, int64_t& field) {
     auto it = properties.find(key);
     if (it != properties.end()) {
-      field = static_cast<int64_t>(velox::config::toCapacity(
-          it->second, velox::config::CapacityUnit::BYTE));
+      field = static_cast<int64_t>(parseCapacityBytes(it->second));
     }
   };
 
