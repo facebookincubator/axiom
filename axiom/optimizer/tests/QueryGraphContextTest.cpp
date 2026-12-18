@@ -369,5 +369,35 @@ TEST_F(QueryGraphContextTest, planObjectLimit) {
       "Query is too complex to plan: it exceeds the plan object limit. Most plan objects by type: LiteralExpr: 8");
 }
 
+TEST_F(QueryGraphContextTest, planningStackLimitThrows) {
+  const auto* saved = planningStackLimit();
+  // Set limit above the real frame pointer so this also works under ASAN's
+  // fake-stack allocation of local variables.
+  planningStackLimit() =
+      static_cast<const char*>(__builtin_frame_address(0)) + 1'048'576;
+  VELOX_ASSERT_USER_THROW(
+      checkPlanningStack(),
+      "Query is too complex to plan: it exceeds the planning stack limit");
+  planningStackLimit() = saved;
+  EXPECT_NO_THROW(checkPlanningStack());
+}
+
+TEST_F(QueryGraphContextTest, planningInterruptRunsNowAndPeriodically) {
+  const auto* saved = planningInterrupt();
+  int32_t calls = 0;
+  std::function<void()> check = [&] { ++calls; };
+  planningInterrupt() = &check;
+
+  checkPlanningInterrupt(/*now=*/true);
+  EXPECT_EQ(calls, 1);
+
+  for (int32_t i = 0; i < 300; ++i) {
+    checkPlanningInterrupt();
+  }
+  EXPECT_GE(calls, 2);
+
+  planningInterrupt() = saved;
+}
+
 } // namespace
 } // namespace facebook::axiom::optimizer

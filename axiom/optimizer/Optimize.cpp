@@ -193,18 +193,21 @@ NodeCP Optimizer::planTo(
     return translated.root;
   }
 
+  checkPlanningInterrupt(/*now=*/true);
   NodeCP node = DecorrelatePass::run(translated.root, builder_, evaluator_);
   notifyAfterPass(Pass::kDecorrelate, node);
   if (pass == Pass::kDecorrelate) {
     return node;
   }
 
+  checkPlanningInterrupt(/*now=*/true);
   node = LimitAndOrderPass::run(node, builder_);
   notifyAfterPass(Pass::kLimitAndOrder, node);
   if (pass == Pass::kLimitAndOrder) {
     return node;
   }
 
+  checkPlanningInterrupt(/*now=*/true);
   auto pushed = PushdownAndPrunePass::run(
       node,
       translated.outputColumns,
@@ -220,6 +223,7 @@ NodeCP Optimizer::planTo(
     return node;
   }
 
+  checkPlanningInterrupt(/*now=*/true);
   node = FoldMetadataAggregatePass::run(node, builder_, session_, evaluator_);
   notifyAfterPass(Pass::kFoldMetadataAggregate, node);
   if (pass == Pass::kFoldMetadataAggregate) {
@@ -265,6 +269,7 @@ NodeCP Optimizer::planTo(
         node, session_.options(), options->maxRemotePartitions);
   }
 
+  checkPlanningInterrupt(/*now=*/true);
   node = PlanPhysicalPass::run(
       node,
       builder_,

@@ -561,6 +561,7 @@ ExprCP replaceExpr(
   if (auto it = memo.find(expr); it != memo.end()) {
     return it->second;
   }
+  checkPlanningStack();
   ExprCP result{nullptr};
   switch (expr->type()) {
     case PlanType::kColumnExpr:
