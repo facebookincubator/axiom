@@ -1225,12 +1225,6 @@ class PlanMatcherBuilder {
   /// scheduling).
   PlanMatcherBuilder& notBucketed();
 
-  /// Asserts the current fragment is bucketed when 'expected', and is not when
-  /// it is false. For a suite where the two optimizers differ.
-  PlanMatcherBuilder& bucketed(bool expected) {
-    return expected ? bucketed() : notBucketed();
-  }
-
   /// What the fragment holding the current node must look like. An unset field
   /// is not checked.
   struct FragmentDetails {
@@ -1247,12 +1241,6 @@ class PlanMatcherBuilder {
   /// Asserts the fragment holding the current node runs as 'width' tasks.
   PlanMatcherBuilder& fragmentWidth(int32_t width) {
     return fragment({.width = width});
-  }
-
-  /// Adds a width assertion (see `fragmentWidth()`) only when 'condition' is
-  /// true; otherwise a no-op.
-  PlanMatcherBuilder& fragmentWidthIf(bool condition, int32_t width) {
-    return condition ? fragmentWidth(width) : *this;
   }
 
   /// Asserts the type of the root (output) fragment. Use as the final call in
