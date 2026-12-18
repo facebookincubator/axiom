@@ -20,6 +20,7 @@
 #include "axiom/connectors/tests/TestConnector.h"
 #include "axiom/connectors/tests/TestConnectorContext.h"
 #include "axiom/functions/prestosql/PrestoFunctions.h"
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
 #include "axiom/sql/presto/PrestoStandardFunctions.h"
 #include "axiom/sql/presto/tests/ExprMatcher.h"
@@ -37,6 +38,10 @@ using Name = PlanBuilder::OutputColumnName;
 
 class PlanBuilderTest : public testing::Test {
  public:
+  static PlanBuilder makePlanBuilder() {
+    return PlanBuilder(DuckSql::context());
+  }
+
   static void SetUpTestCase() {
     memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
   }
@@ -88,9 +93,9 @@ class PlanBuilderTest : public testing::Test {
     return names;
   }
 
-  PlanBuilder::Context context_{
+  PlanBuilder::Context context_{DuckSql::context(
       kConnectorId,
-      std::string{connector::TestConnector::kDefaultSchema}};
+      std::string{connector::TestConnector::kDefaultSchema})};
   std::shared_ptr<connector::TestConnector> connector_;
 
   PlanBuilder makeEmptyValues(
@@ -107,7 +112,7 @@ class PlanBuilderTest : public testing::Test {
 
 TEST_F(PlanBuilderTest, anonymousOutputNames) {
   auto builder =
-      PlanBuilder()
+      makePlanBuilder()
           .values(
               ROW({"a"}, BIGINT()), std::vector<Variant>{Variant::row({123LL})})
           .project({"a + 1", "a + 2 as b"});
@@ -128,8 +133,14 @@ TEST_F(PlanBuilderTest, anonymousOutputNames) {
           Name{std::nullopt, "expr_0"}));
 }
 
+TEST_F(PlanBuilderTest, defaultSqlParser) {
+  auto builder = PlanBuilder(PlanBuilder::Context{})
+                     .values(ROW("a", BIGINT()), {Variant::row({int64_t{1}})});
+  VELOX_ASSERT_THROW(builder.filter("a > 0"), "SQL parsing is not supported");
+}
+
 TEST_F(PlanBuilderTest, constantFolding) {
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
   context.constantEvaluator =
       ExprResolver::makeConstantEvaluator(core::QueryCtx::create());
   const auto project = [&](const std::string& expr) {
@@ -158,20 +169,21 @@ TEST_F(PlanBuilderTest, constantFolding) {
   EXPECT_FALSE(project("a + 1")->isConstant());
 
   // Evaluation fails: without a fail function, the expression stays.
-  test::ExprMatcher::match(project("1 / 0"), DuckSql("1 / 0").expr());
+  test::ExprMatcher::match(project("1 / 0"), DuckSql::parse("1 / 0").expr());
   test::ExprMatcher::match(
-      project("cast('a' as integer)"), DuckSql("cast('a' as integer)").expr());
+      project("cast('a' as integer)"),
+      DuckSql::parse("cast('a' as integer)").expr());
 
   // With one, it becomes cast(fail(<message>) AS <type>).
   context.failFunction = "fail";
   test::ExprMatcher::match(
       project("1 / 0"),
-      DuckSql("cast(fail('division by zero') as bigint)").expr());
+      DuckSql::parse("cast(fail('division by zero') as bigint)").expr());
 
   // The message is kept verbatim, braces included.
   test::ExprMatcher::match(
       project("cast('{a}' as integer)"),
-      DuckSql(
+      DuckSql::parse(
           "cast(fail('Cannot cast VARCHAR ''{a}'' to INTEGER. Invalid leading character: \"\"') as integer)")
           .expr());
 
@@ -187,7 +199,8 @@ TEST_F(PlanBuilderTest, constantFolding) {
       [&](const std::vector<std::pair<std::string, std::string>>& cases) {
         for (const auto& [expr, expected] : cases) {
           SCOPED_TRACE(expr);
-          test::ExprMatcher::match(project(expr), DuckSql(expected).expr());
+          test::ExprMatcher::match(
+              project(expr), DuckSql::parse(expected).expr());
         }
       };
 
@@ -221,7 +234,7 @@ TEST_F(PlanBuilderTest, constantFolding) {
 }
 
 TEST_F(PlanBuilderTest, standardFunctions) {
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
   const auto values = [&]() {
     return PlanBuilder(context).values(
         ROW({"a", "b"}, BIGINT()), {Variant::row({int64_t{1}, int64_t{2}})});
@@ -230,7 +243,7 @@ TEST_F(PlanBuilderTest, standardFunctions) {
   const auto expectResolvesTo = [&](const ExprApi& expr,
                                     const std::string& sql) {
     SCOPED_TRACE(sql);
-    const auto plan = values().project({expr, DuckSql(sql)}).build();
+    const auto plan = values().project({expr, DuckSql::parse(sql)}).build();
     const auto* project = plan->as<ProjectNode>();
     EXPECT_EQ(
         project->expressionAt(0)->toString(),
@@ -331,7 +344,7 @@ TEST_F(PlanBuilderTest, projectWithHiddenColumns) {
 // Verifies that findOrAssignOutputNames returns aliases for all ambiguous
 // column names from a join where both sides have the same columns.
 TEST_F(PlanBuilderTest, ambiguousOutputNamesFullOverlap) {
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
 
   auto buildValues = [&](const std::string& alias) {
     return PlanBuilder(context, /*allowAmbiguousOutputNames=*/true)
@@ -358,7 +371,7 @@ TEST_F(PlanBuilderTest, ambiguousOutputNamesFullOverlap) {
 // Verifies that findOrAssignOutputNames returns aliases only for ambiguous
 // columns when tables partially overlap.
 TEST_F(PlanBuilderTest, ambiguousOutputNamesPartialOverlap) {
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
 
   auto buildValues = [&](const std::string& alias) {
     return PlanBuilder(context, /*allowAmbiguousOutputNames=*/true)
@@ -392,7 +405,7 @@ TEST_F(PlanBuilderTest, ambiguousOutputNamesPartialOverlap) {
 }
 
 TEST_F(PlanBuilderTest, duplicateAliasAllowed) {
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
 
   auto makeBuilder = [&context]() {
     return PlanBuilder(context, /*allowAmbiguousOutputNames=*/true);
@@ -503,7 +516,7 @@ TEST_F(PlanBuilderTest, duplicateAliasAllowed) {
 }
 
 TEST_F(PlanBuilderTest, emptyAliasAllowed) {
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
 
   auto makeValues = [&context](const RowTypePtr& rowType) {
     return PlanBuilder(context, /*allowAmbiguousOutputNames=*/true)
@@ -536,7 +549,7 @@ TEST_F(PlanBuilderTest, emptyAliasAllowed) {
 }
 
 TEST_F(PlanBuilderTest, qualifiedNameAfterAggregate) {
-  auto builder = PlanBuilder()
+  auto builder = makePlanBuilder()
                      .emptyValues(ROW({"ds", "v"}, BIGINT()))
                      .as("e")
                      .aggregate({"ds"}, {"sum(v) as total"});
@@ -553,7 +566,7 @@ TEST_F(PlanBuilderTest, qualifiedNameAfterAggregate) {
 TEST_F(PlanBuilderTest, duplicateAliasThrows) {
   // Duplicate aliases throw by default in project/aggregate operations.
   VELOX_ASSERT_THROW(
-      PlanBuilder()
+      makePlanBuilder()
           .emptyValues(ROW({"a", "b"}, BIGINT()))
           .with({"a as x", "b as x"}),
       "Duplicate name: x");
@@ -568,7 +581,7 @@ TEST_F(PlanBuilderTest, unnestOrdinality) {
   };
 
   auto makeValues = [] {
-    return PlanBuilder().emptyValues(ROW("a", ARRAY(BIGINT())));
+    return makePlanBuilder().emptyValues(ROW("a", ARRAY(BIGINT())));
   };
 
   // Without alias.
@@ -586,7 +599,7 @@ TEST_F(PlanBuilderTest, unnestOrdinality) {
 // UNNEST(...) AS u(c1, c2, ...) does.
 TEST_F(PlanBuilderTest, unnestColumnList) {
   auto makeValues = [] {
-    return PlanBuilder().emptyValues(
+    return makePlanBuilder().emptyValues(
         ROW({"a", "m"}, {ARRAY(BIGINT()), MAP(BIGINT(), BIGINT())}));
   };
   auto outputNames = [](PlanBuilder builder) {
@@ -648,7 +661,7 @@ TEST_F(PlanBuilderTest, unnestColumnList) {
 TEST_F(PlanBuilderTest, setOperationTypeCoercion) {
   // (INTEGER, REAL) + (BIGINT, DOUBLE) -> (BIGINT, DOUBLE)
   {
-    PlanBuilder::Context context;
+    auto context = DuckSql::context();
     context.coercer = &velox::TypeCoercer::defaults();
     auto plan = PlanBuilder(context)
                     .setOperation(
@@ -672,7 +685,7 @@ TEST_F(PlanBuilderTest, setOperationTypeCoercion) {
 
   // Same types stay the same. No project nodes needed.
   {
-    PlanBuilder::Context context;
+    auto context = DuckSql::context();
     context.coercer = &velox::TypeCoercer::defaults();
     auto plan = PlanBuilder(context)
                     .setOperation(
@@ -683,7 +696,7 @@ TEST_F(PlanBuilderTest, setOperationTypeCoercion) {
                         })
                     .build();
 
-    EXPECT_EQ(*plan->outputType(), *ROW({"c0"}, {BIGINT()}));
+    EXPECT_EQ(*plan->outputType(), *ROW("c0", BIGINT()));
 
     auto matcher =
         matchValues()
@@ -694,7 +707,7 @@ TEST_F(PlanBuilderTest, setOperationTypeCoercion) {
 
   // Incompatible types fail.
   {
-    PlanBuilder::Context context;
+    auto context = DuckSql::context();
     context.coercer = &velox::TypeCoercer::defaults();
     VELOX_ASSERT_THROW(
         PlanBuilder(context)
@@ -710,7 +723,7 @@ TEST_F(PlanBuilderTest, setOperationTypeCoercion) {
 
   // Mismatched types fail when coercions are disabled.
   {
-    PlanBuilder::Context context;
+    auto context = DuckSql::context();
     VELOX_ASSERT_THROW(
         PlanBuilder(context)
             .setOperation(
@@ -737,7 +750,7 @@ TEST_F(PlanBuilderTest, vectorSearchErrors) {
   auto searchWith = [](const PlanBuilder::VectorSearch& search,
                        const std::string& condition = "c = d",
                        JoinType joinType = JoinType::kInner) {
-    PlanBuilder::Context context;
+    auto context = DuckSql::context();
     PlanBuilder(context)
         .emptyValues(
             ROW({{"a", BIGINT()}, {"b", ARRAY(REAL())}, {"c", VARCHAR()}}))
@@ -801,10 +814,10 @@ TEST_F(PlanBuilderTest, joinHints) {
       [&](const std::optional<std::string>& condition,
           JoinType joinType,
           std::vector<std::pair<std::string, std::string>> hints) {
-        return PlanBuilder()
+        return makePlanBuilder()
             .values({"x"}, rows)
             .join(
-                PlanBuilder().values({"a"}, rows),
+                makePlanBuilder().values({"a"}, rows),
                 condition.value_or(""),
                 joinType,
                 std::move(hints));
@@ -857,7 +870,7 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
 
   // INTEGER vs BIGINT -> BIGINT.
   {
-    PlanBuilder::Context context;
+    auto context = DuckSql::context();
     auto [left, right] = makeBuilders(
         context,
         ROW({"c0", "c1"}, {INTEGER(), VARCHAR()}),
@@ -876,7 +889,7 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
 
   // Same types on both sides.
   {
-    PlanBuilder::Context context;
+    auto context = DuckSql::context();
     auto [left, right] = makeBuilders(
         context,
         ROW({"c0", "c1"}, {BIGINT(), VARCHAR()}),
@@ -894,7 +907,7 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
 
   // Incompatible types (VARCHAR vs INTEGER) fail even with coercions enabled.
   {
-    PlanBuilder::Context context;
+    auto context = DuckSql::context();
     auto [left, right] = makeBuilders(
         context,
         ROW({"c0", "c1"}, {VARCHAR(), BIGINT()}),
@@ -907,7 +920,7 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
 
   // Mismatched types fail when coercions are disabled.
   {
-    PlanBuilder::Context context;
+    auto context = DuckSql::context();
     auto [left, right] = makeBuilders(
         context,
         ROW({"c0", "c1"}, {INTEGER(), VARCHAR()}),
@@ -921,7 +934,7 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
 
   // RIGHT JOIN with coercion.
   {
-    PlanBuilder::Context context;
+    auto context = DuckSql::context();
     auto [left, right] = makeBuilders(
         context,
         ROW({"c0", "c1"}, {INTEGER(), VARCHAR()}),
@@ -940,7 +953,7 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
 
   // FULL OUTER JOIN with coercion.
   {
-    PlanBuilder::Context context;
+    auto context = DuckSql::context();
     auto [left, right] = makeBuilders(
         context,
         ROW({"c0", "c1"}, {INTEGER(), VARCHAR()}),
@@ -959,7 +972,7 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
 
   // Nested ROW field names are reconciled in join keys and USING outputs.
   for (const auto joinType : {JoinType::kInner, JoinType::kFull}) {
-    PlanBuilder::Context context;
+    auto context = DuckSql::context();
     auto [left, right] = makeBuilders(
         context,
         ROW("c0", ROW("x", INTEGER())),
@@ -976,7 +989,7 @@ TEST_F(PlanBuilderTest, joinUsingTypeCoercion) {
 
   // Multiple USING columns with mixed match/mismatch.
   {
-    PlanBuilder::Context context;
+    auto context = DuckSql::context();
     auto [left, right] = makeBuilders(
         context,
         ROW({"c0", "c1", "c2"}, {INTEGER(), VARCHAR(), REAL()}),
@@ -1020,7 +1033,7 @@ TEST_F(PlanBuilderTest, groupingSetsEmptyAggregatesAndKeys) {
   };
 
   VELOX_ASSERT_THROW(
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .aggregate(
               std::vector<std::vector<std::string>>{{}},
@@ -1037,35 +1050,35 @@ TEST_F(PlanBuilderTest, observeErrors) {
   };
 
   VELOX_ASSERT_THROW(
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .observe("stats", {"sum(a) AS total"}, {"total"})
           .build(),
       "Observed value must have an alias: \"total\"");
 
   VELOX_ASSERT_THROW(
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .observe("stats", {"sum(a) AS total"}, {"b AS v"})
           .build(),
       "Observed value must read the observation's aggregates: b");
 
   VELOX_ASSERT_THROW(
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .observe("stats", {"sum(a) AS total"}, {"total AS v", "total AS v"})
           .build(),
       "Observation value names must be unique: v");
 
   VELOX_ASSERT_THROW(
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .observe("stats", {"count(DISTINCT a) AS n"}, {"n AS n"})
           .build(),
       "DISTINCT is not supported in observed aggregates");
 
   VELOX_ASSERT_THROW(
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .observe("stats", {"array_agg(a ORDER BY b) AS a"}, {"a AS a"})
           .build(),
@@ -1079,7 +1092,7 @@ TEST_F(PlanBuilderTest, groupingSetsOutOfBoundIndices) {
   };
 
   VELOX_ASSERT_THROW(
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .aggregate(
               {"a", "b"},
@@ -1097,7 +1110,7 @@ TEST_F(PlanBuilderTest, groupingSetsDuplicateKeys) {
   };
 
   VELOX_ASSERT_THROW(
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .aggregate(
               {"a", "a"}, {{0, 1}}, {"sum(c) as total"}, "$grouping_set_id")
@@ -1111,7 +1124,7 @@ TEST_F(PlanBuilderTest, groupingSetsWithIndices) {
       Variant::row({1, 10, 100, 1000}),
   };
 
-  auto plan = PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(rowType, data)
                   .aggregate(
                       {"a", "b", "c"},
@@ -1138,7 +1151,7 @@ TEST_F(PlanBuilderTest, rollup) {
       Variant::row({1, 10, 100}),
   };
 
-  auto plan = PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(rowType, data)
                   .rollup({"a", "b"}, {"sum(c) as total"}, "$grouping_set_id")
                   .build();
@@ -1165,7 +1178,7 @@ TEST_F(PlanBuilderTest, cube) {
       Variant::row({1, 10, 100}),
   };
 
-  auto plan = PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(rowType, data)
                   .cube({"a", "b"}, {"sum(c) as total"}, "$grouping_set_id")
                   .build();
@@ -1194,7 +1207,7 @@ TEST_F(PlanBuilderTest, cubeThreeKeys) {
   };
 
   auto plan =
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .cube({"a", "b", "c"}, {"sum(d) as total"}, "$grouping_set_id")
           .build();
@@ -1220,7 +1233,7 @@ LogicalPlanNodePtr buildValues(
     const std::vector<std::string>& columns,
     const std::vector<std::vector<std::string>>& rows,
     bool enableCoercions = true) {
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
   if (enableCoercions) {
     context.coercer = &velox::TypeCoercer::defaults();
   }
@@ -1246,7 +1259,7 @@ TEST_F(PlanBuilderTest, valuesTypeCoercion) {
            {"CAST(2 AS bigint)"},
            {"CAST(3.0 AS double)"}})
           ->outputType(),
-      ROW({"x"}, {DOUBLE()}));
+      ROW("x", DOUBLE()));
 
   // Complex type with mixed-direction coercion per child.
   // MAP(INTEGER, DOUBLE) + MAP(BIGINT, REAL): key widens INT→BIGINT,
@@ -1293,7 +1306,7 @@ namespace {
 // Values with an INTEGER column 'a' and a null literal column, which types as
 // UNKNOWN.
 PlanBuilder makeValuesWithNull(bool enableCoercions = true) {
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
   if (enableCoercions) {
     context.coercer = &velox::TypeCoercer::defaults();
   }
@@ -1303,7 +1316,7 @@ PlanBuilder makeValuesWithNull(bool enableCoercions = true) {
 }
 
 PlanBuilder makeBooleanValues() {
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
   context.coercer = &velox::TypeCoercer::defaults();
   const std::vector<std::vector<std::string>> rows{{"true"}};
   return PlanBuilder(context).values({"m"}, rows);
@@ -1344,7 +1357,7 @@ TEST_F(PlanBuilderTest, conjunctTypeCoercion) {
 }
 
 TEST_F(PlanBuilderTest, fixedPoint) {
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
   context.standardFunctionNames =
       &::axiom::sql::presto::PrestoStandardFunctions::names();
   auto anchor = PlanBuilder(context).values(

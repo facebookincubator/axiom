@@ -21,6 +21,7 @@
 #include "axiom/connectors/tests/TestConnector.h"
 #include "axiom/connectors/tests/TestConnectorContext.h"
 #include "axiom/functions/prestosql/PrestoFunctions.h"
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/GraphBuilder.h"
 #include "axiom/logical_plan/GraphMatchBuilder.h"
 #include "axiom/logical_plan/PlanBuilder.h"
@@ -33,6 +34,10 @@ namespace {
 
 class PlanPrinterTest : public testing::Test {
  protected:
+  static PlanBuilder makePlanBuilder() {
+    return PlanBuilder(DuckSql::context());
+  }
+
   static constexpr auto kTestConnectorId = "test";
   static constexpr auto kDefaultSchema =
       connector::TestConnector::kDefaultSchema;
@@ -94,22 +99,22 @@ class PlanPrinterTest : public testing::Test {
 
   std::shared_ptr<connector::TestConnector> connector_;
 
-  PlanBuilder::Context context_{
+  PlanBuilder::Context context_{DuckSql::context(
       std::string(kTestConnectorId),
-      std::string(kDefaultSchema)};
+      std::string(kDefaultSchema))};
 };
 
 TEST_F(PlanPrinterTest, values) {
-  auto plan = PlanBuilder()
-                  .values(
-                      ROW({"a"}, {BIGINT()}),
-                      std::vector<Variant>{Variant::row({123LL})})
-                  .filter("a > 10")
-                  .with({"a + 2 as b"})
-                  .project({"a + b as c"})
-                  .sort({"c DESC"})
-                  .limit(5)
-                  .build();
+  auto plan =
+      makePlanBuilder()
+          .values(
+              ROW("a", BIGINT()), std::vector<Variant>{Variant::row({123LL})})
+          .filter("a > 10")
+          .with({"a + 2 as b"})
+          .project({"a + b as c"})
+          .sort({"c DESC"})
+          .limit(5)
+          .build();
 
   auto lines = toLines(plan);
 
@@ -168,7 +173,9 @@ TEST_F(PlanPrinterTest, values) {
           testing::Eq("")));
 
   // Empty variant vector - zero rows:
-  plan = PlanBuilder().emptyValues(ROW({"a", "b"}, {BIGINT(), REAL()})).build();
+  plan = makePlanBuilder()
+             .emptyValues(ROW({"a", "b"}, {BIGINT(), REAL()}))
+             .build();
   lines = toLines(plan);
 
   EXPECT_THAT(
@@ -358,7 +365,7 @@ TEST_F(PlanPrinterTest, aggregate) {
   };
 
   auto plan =
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .aggregate(
               {"a"}, {"sum(b) as total", "avg(b) as mean", "min(b + 1::int)"})
@@ -420,7 +427,7 @@ TEST_F(PlanPrinterTest, distinctAgg) {
       Variant::row({2, 20}),
   };
 
-  auto plan = PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(rowType, data)
                   .aggregate({"a"}, {"sum(distinct b) as distinct_sum"})
                   .build();
@@ -445,7 +452,7 @@ TEST_F(PlanPrinterTest, sortedAgg) {
   };
 
   auto plan =
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .aggregate({"a"}, {"array_agg(b order by c desc) as ordered_array"})
           .build();
@@ -470,7 +477,7 @@ TEST_F(PlanPrinterTest, maskedAgg) {
       Variant::row({2, 30, true}),
   };
 
-  auto plan = PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(rowType, data)
                   .aggregate({"a"}, {"sum(b) filter (where d) as filtered_sum"})
                   .build();
@@ -497,7 +504,7 @@ TEST_F(PlanPrinterTest, distinctSortedMaskedAgg) {
   };
 
   auto plan =
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .aggregate(
               {"a"},
@@ -524,7 +531,7 @@ TEST_F(PlanPrinterTest, aggregateGroupingSets) {
   };
 
   auto plan =
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .aggregate(
               {{"a", "b"}, {"a"}, {}}, {"sum(c) as total"}, "$grouping_set_id")
@@ -550,7 +557,7 @@ TEST_F(PlanPrinterTest, groupingSetsDistinctAgg) {
       Variant::row({2, 20, 200}),
   };
 
-  auto plan = PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(rowType, data)
                   .aggregate(
                       {{"a", "b"}, {"a"}, {}},
@@ -578,7 +585,7 @@ TEST_F(PlanPrinterTest, groupingSetsSortedAgg) {
       Variant::row({2, 30, 300}),
   };
 
-  auto plan = PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(rowType, data)
                   .aggregate(
                       {{"a"}, {}},
@@ -607,7 +614,7 @@ TEST_F(PlanPrinterTest, groupingSetsMaskedAgg) {
       Variant::row({2, 30, 300, true}),
   };
 
-  auto plan = PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(rowType, data)
                   .aggregate(
                       {{"a", "b"}, {"a"}, {}},
@@ -638,7 +645,7 @@ TEST_F(PlanPrinterTest, groupingSetsDistinctSortedMaskedAgg) {
   };
 
   auto plan =
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .aggregate(
               {{"a", "b"}, {"a"}, {}},
@@ -667,7 +674,7 @@ TEST_F(PlanPrinterTest, window) {
       Variant::row({3, 30}),
   };
 
-  auto plan = PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(rowType, data)
                   .with({"row_number() over (order by a) as rn"})
                   .build();
@@ -715,7 +722,7 @@ TEST_F(PlanPrinterTest, windowWithPartitionBy) {
   };
 
   auto plan =
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .with({"row_number() over (partition by a order by b desc) as rn"})
           .build();
@@ -757,7 +764,7 @@ TEST_F(PlanPrinterTest, windowWithPartitionBy) {
 
 TEST_F(PlanPrinterTest, unnest) {
   {
-    auto plan = PlanBuilder().unnest({"array[1, 2, 3]"}).build();
+    auto plan = makePlanBuilder().unnest({"array[1, 2, 3]"}).build();
 
     auto lines = toLines(plan);
 
@@ -771,7 +778,7 @@ TEST_F(PlanPrinterTest, unnest) {
   }
 
   {
-    auto plan = PlanBuilder()
+    auto plan = makePlanBuilder()
                     .unnest({Lit(Variant::array({1, 2, 3})).unnestAs("x")})
                     .with({"x + 1::int"})
                     .build();
@@ -791,7 +798,7 @@ TEST_F(PlanPrinterTest, unnest) {
   }
 
   {
-    auto plan = PlanBuilder()
+    auto plan = makePlanBuilder()
                     .unnest({"map(array[1, 2, 3], array[10, 20, 30])"})
                     .build();
 
@@ -808,13 +815,14 @@ TEST_F(PlanPrinterTest, unnest) {
   }
 
   {
-    PlanBuilder::Context context;
+    auto context = DuckSql::context();
     context.coercer = &velox::TypeCoercer::defaults();
-    auto plan = PlanBuilder(context)
-                    .unnest({DuckSql("map(array[1, 2, 3], array[10, 20, 30])")
-                                 .unnestAs("x", "y")})
-                    .project({"x + y"})
-                    .build();
+    auto plan =
+        PlanBuilder(context)
+            .unnest({DuckSql::parse("map(array[1, 2, 3], array[10, 20, 30])")
+                         .unnestAs("x", "y")})
+            .project({"x + y"})
+            .build();
 
     auto lines = toLines(plan);
 
@@ -864,7 +872,7 @@ TEST_F(PlanPrinterTest, sort) {
       Variant::row({2, 3.4}),
   };
 
-  auto plan = PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(type, data)
                   .sort({
                       SortKey(Col("a"), DESC),
@@ -895,7 +903,7 @@ TEST_F(PlanPrinterTest, union) {
       Variant::row({4, 4.4}),
   };
 
-  auto context = PlanBuilder::Context();
+  auto context = DuckSql::context();
   auto plan = PlanBuilder(context)
                   .values(type, data1)
                   .unionAll(PlanBuilder(context).values(type, data2))
@@ -958,7 +966,7 @@ TEST_F(PlanPrinterTest, subquery) {
       Variant::row({2, 20}),
   };
 
-  auto context = PlanBuilder::Context();
+  auto context = DuckSql::context();
   context.standardFunctionNames =
       &::axiom::sql::presto::PrestoStandardFunctions::names();
 
@@ -966,7 +974,7 @@ TEST_F(PlanPrinterTest, subquery) {
   PlanBuilder::Scope scope;
   auto plan =
       PlanBuilder(context)
-          .values(ROW({"a"}, {INTEGER()}), data)
+          .values(ROW("a", INTEGER()), data)
           .as("l")
           .captureScope(scope)
           .with({
@@ -1025,12 +1033,12 @@ TEST_F(PlanPrinterTest, subquery) {
           testing::Eq("- VALUES [0]: 1 fields"), testing::Eq("")));
 
   // Subquery in a filter.
-  context = PlanBuilder::Context();
+  context = DuckSql::context();
   context.standardFunctionNames =
       &::axiom::sql::presto::PrestoStandardFunctions::names();
   plan =
       PlanBuilder(context)
-          .values(ROW({"a"}, {INTEGER()}), data)
+          .values(ROW("a", INTEGER()), data)
           .as("l")
           .captureScope(scope)
           .filter(
@@ -1094,10 +1102,10 @@ TEST_F(PlanPrinterTest, inSubquery) {
 
   PlanBuilder::Scope scope;
   // In subquery
-  auto context = PlanBuilder::Context();
+  auto context = DuckSql::context();
   auto plan =
       PlanBuilder(context)
-          .values(ROW({"a"}, {INTEGER()}), data)
+          .values(ROW("a", INTEGER()), data)
           .as("l")
           .captureScope(scope)
           .filter(In(
@@ -1161,10 +1169,10 @@ TEST_F(PlanPrinterTest, existsSubquery) {
 
   PlanBuilder::Scope scope;
   // Exists subquery
-  auto context = PlanBuilder::Context();
+  auto context = DuckSql::context();
   auto plan =
       PlanBuilder(context)
-          .values(ROW({"a"}, {INTEGER()}), data)
+          .values(ROW("a", INTEGER()), data)
           .as("l")
           .captureScope(scope)
           .filter(Exists(Subquery(
@@ -1225,7 +1233,7 @@ TEST_F(PlanPrinterTest, join) {
       Variant::row({2, 22}),
   };
 
-  auto context = PlanBuilder::Context();
+  auto context = DuckSql::context();
   auto plan = PlanBuilder(context)
                   .values(leftType, leftData)
                   .as("l")
@@ -1283,7 +1291,7 @@ TEST_F(PlanPrinterTest, join) {
 }
 
 TEST_F(PlanPrinterTest, vectorSearch) {
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
   auto plan =
       PlanBuilder(context)
           .emptyValues(
@@ -1334,7 +1342,7 @@ TEST_F(PlanPrinterTest, crossJoin) {
       Variant::row({2, 22}),
   };
 
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
   auto plan =
       PlanBuilder(context)
           .values(leftType, leftData)
@@ -1402,7 +1410,7 @@ TEST_F(PlanPrinterTest, specialForms) {
   };
 
   auto plan =
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, data)
           .map({
               "a > b AND b > 10::int as a",
@@ -1510,7 +1518,7 @@ TEST_F(PlanPrinterTest, lambda) {
       Variant::row({2LL, 20LL}),
   };
 
-  auto plan = PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(rowType, data)
                   .map({"filter(sequence(1::bigint, a), x -> (x > b))"})
                   .build();
@@ -1560,7 +1568,7 @@ TEST_F(PlanPrinterTest, coercions) {
       Variant::row({2, 20LL}),
   };
 
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
   context.coercer = &velox::TypeCoercer::defaults();
   auto plan = PlanBuilder(context)
                   .values(rowType, data)
@@ -1599,8 +1607,8 @@ TEST_F(PlanPrinterTest, tableWrite) {
           {std::string(kDefaultSchema), "output_table"});
     };
 
-    PlanBuilder::Context context{
-        std::string(kTestConnectorId), std::string(kDefaultSchema)};
+    PlanBuilder::Context context{DuckSql::context(
+        std::string(kTestConnectorId), std::string(kDefaultSchema))};
     context.connectorContext = context_.connectorContext;
     auto plan = PlanBuilder(context)
                     .tableScan("test", {"a", "b"})
@@ -1709,7 +1717,7 @@ TEST_F(PlanPrinterTest, fixedPointCounter) {
   //   SELECT n + 1 FROM t
   // )
   auto rowType = ROW("n", BIGINT());
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
 
   auto anchor = PlanBuilder(context).values(
       rowType, std::vector<Variant>{Variant::row({1LL})});
@@ -1732,7 +1740,7 @@ TEST_F(PlanPrinterTest, fixedPointCounter) {
 
 TEST_F(PlanPrinterTest, fixedPointReplace) {
   auto rowType = ROW("n", BIGINT());
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
 
   auto anchor = PlanBuilder(context).values(
       rowType, std::vector<Variant>{Variant::row({1LL})});
@@ -1816,7 +1824,7 @@ TEST_F(PlanPrinterTest, fixedPointSelfJoin) {
   //     SELECT r1.n FROM r r1 JOIN r r2 ON r1.n = r2.n
   //   )
   auto rowType = ROW("n", BIGINT());
-  PlanBuilder::Context context;
+  auto context = DuckSql::context();
 
   auto anchor = PlanBuilder(context).values(
       rowType, std::vector<Variant>{Variant::row({1LL})});

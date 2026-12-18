@@ -37,6 +37,7 @@ add_library(axiom_optimizer_tests_query_test_base QueryTestBase.cpp)
 target_link_libraries(
   axiom_optimizer_tests_query_test_base
   axiom_logical_plan_test_table_functions
+  axiom_logical_plan_duck_sql
   axiom_optimizer_core
   axiom_optimizer_v1
   velox_functions_axiom
@@ -195,6 +196,7 @@ if(AXIOM_BUILD_TESTING)
     axiom_optimizer
     axiom_optimizer_core
     axiom_logical_plan_builder
+    axiom_logical_plan_duck_sql
     axiom_optimizer_tests_hive_queries_test_base
     axiom_optimizer_tests_tpch_data_generator
     axiom_optimizer_tests_plan_matcher

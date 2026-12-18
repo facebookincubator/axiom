@@ -210,10 +210,13 @@ class JoinHypergraph {
   /// define it.
   const DefinedColumn* definition(ColumnCP column) const;
 
-  /// The columns a subplan over `cover` can supply: the output columns of every
-  /// relation in `cover`, each output of an edge within `cover` that differs
-  /// from its source column, the copy a join makes of a column it null-extends,
-  /// and each defined column whose relations `cover` contains.
+  /// The columns a subplan over `cover` can supply:
+  /// - the output columns of every relation in `cover`;
+  /// - each output of an edge within `cover` that differs from its source
+  ///   column, such as the copy an outer join makes of a column it
+  ///   null-extends;
+  /// - the mark column of each semi-project edge within `cover`;
+  /// - each defined column whose relations `cover` contains.
   PlanObjectSet coverColumns(const RelationSet& cover) const;
 
   /// Maps each column of `cover` to the representative of its equivalence group

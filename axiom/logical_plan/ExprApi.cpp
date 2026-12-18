@@ -17,7 +17,6 @@
 #include "axiom/logical_plan/LogicalPlanNode.h"
 #include "velox/common/base/Exceptions.h"
 #include "velox/parse/Expressions.h"
-#include "velox/parse/ExpressionsParser.h"
 
 namespace facebook::axiom::logical_plan {
 
@@ -240,10 +239,6 @@ ExprApi MetadataNonNullCount(const ExprApi& input) {
       SpecialAggregateKind::kMetadataNonNullCount,
       std::vector<velox::core::ExprPtr>{input.expr()},
       /*allowFallback=*/false)};
-}
-
-ExprApi DuckSql(const std::string& sql) {
-  return ExprApi{velox::parse::DuckSqlExpressionsParser().parseExpr(sql)};
 }
 
 ExprApi Ordinality() {

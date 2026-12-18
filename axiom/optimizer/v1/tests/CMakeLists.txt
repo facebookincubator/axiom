@@ -34,6 +34,7 @@ target_link_libraries(
   axiom_functions_prestosql
   axiom_logical_plan_builder
   axiom_optimizer_v1
+  axiom_logical_plan_duck_sql
   axiom_optimizer_tests_plan_matcher
   axiom_optimizer_tests_query_test_base
   axiom_optimizer_tests_tpch_queries

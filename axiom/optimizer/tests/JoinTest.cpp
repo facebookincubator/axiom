@@ -438,7 +438,7 @@ TEST_P(JoinTest, computedKeyInCondition) {
 // it.
 TEST_P(JoinTest, computedKeyUnderSemiProject) {
   addTableWithStats("t", {"t_k", "t_x"}, 25);
-  addTableWithStats("u", {"u_k"}, 150'000);
+  addTableWithStats("u", {"u_k"}, 150'000, {{"u_k", 100}});
   addTableWithStats("v", {"k", "x"}, 10'000);
 
   AXIOM_ASSERT_PLAN_V2(

@@ -41,6 +41,7 @@ add_test(axiom_logical_plan_tests axiom_logical_plan_tests)
 target_link_libraries(
   axiom_logical_plan_tests
   axiom_logical_plan_builder
+  axiom_logical_plan_duck_sql
   axiom_logical_plan
   axiom_logical_plan_test_table_functions
   axiom_logical_plan_matcher

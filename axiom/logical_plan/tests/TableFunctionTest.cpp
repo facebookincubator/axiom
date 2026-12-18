@@ -20,6 +20,7 @@
 #include "axiom/connectors/tests/TestConnector.h"
 #include "axiom/connectors/tests/TestConnectorContext.h"
 #include "axiom/functions/prestosql/PrestoFunctions.h"
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/tests/TestTableFunctions.h"
 #include "axiom/sql/presto/tests/LogicalPlanMatcher.h"
 #include "velox/common/base/tests/GTestUtils.h"
@@ -108,9 +109,9 @@ class TableFunctionTest : public testing::Test {
         .build();
   }
 
-  PlanBuilder::Context context_{
+  PlanBuilder::Context context_{DuckSql::context(
       kConnectorId,
-      std::string{connector::TestConnector::kDefaultSchema}};
+      std::string{connector::TestConnector::kDefaultSchema})};
   std::shared_ptr<TableFunctionRegistry> registry_;
   std::shared_ptr<connector::TestConnector> connector_;
 };
@@ -158,7 +159,8 @@ TEST_F(TableFunctionTest, invalidArguments) {
 
   // A constant argument must fold to a constant.
   const auto threshold = [&](const std::string& sql) {
-    return call("above_then_all", {{.value = input}, {.value = DuckSql(sql)}});
+    return call(
+        "above_then_all", {{.value = input}, {.value = DuckSql::parse(sql)}});
   };
   VELOX_ASSERT_USER_THROW(
       threshold("k"), "Argument must not read a column: above_then_all(#2): k");
@@ -314,7 +316,7 @@ TEST_F(TableFunctionTest, constantTypes) {
   expectConstant("scaled", {{.value = decimal(125, DECIMAL(10, 2))}}, "1.25");
   expectConstant("scaled", {{.value = decimal(15, DECIMAL(4, 1))}}, "1.50");
   expectConstant("echo", {}, "7");
-  expectConstant("echo", {{.value = DuckSql("3 + 4")}}, "7");
+  expectConstant("echo", {{.value = DuckSql::parse("3 + 4")}}, "7");
 }
 
 TEST_F(TableFunctionTest, hints) {
@@ -344,7 +346,7 @@ TEST_F(TableFunctionTest, hints) {
   const auto hints = [](std::string_view map) {
     return TableFunctionCall::Argument{
         .name = std::string(TableFunctionSignature::kHints),
-        .value = DuckSql(std::string(map))};
+        .value = DuckSql::parse(std::string(map))};
   };
 
   // Expects a call of 'name' with 'arguments' to read 'a', 'b' and 'c'.

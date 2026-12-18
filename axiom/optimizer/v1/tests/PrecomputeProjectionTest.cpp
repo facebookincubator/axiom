@@ -19,6 +19,7 @@
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/connectors/tests/TestConnectorContext.h"
 #include "axiom/functions/prestosql/PrestoFunctions.h"
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/OptimizerOptions.h"
 #include "axiom/optimizer/v1/Optimization.h"
@@ -101,7 +102,7 @@ class PrecomputeProjectionTest : public ::testing::Test {
 };
 
 TEST_F(PrecomputeProjectionTest, basic) {
-  lp::PlanBuilder::Context context;
+  auto context = lp::DuckSql::context();
   context.coercer = &velox::TypeCoercer::defaults();
   auto logicalPlan = lp::PlanBuilder{context}
                          .values(

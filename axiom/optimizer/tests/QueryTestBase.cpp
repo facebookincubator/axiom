@@ -16,6 +16,7 @@
 
 #include "axiom/optimizer/tests/QueryTestBase.h"
 #include "axiom/connectors/tests/TestConnectorContext.h"
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/optimizer/OptimizerOptions.h"
 
 #include <folly/coro/BlockingWait.h>
@@ -155,7 +156,7 @@ void QueryTestBase::TearDown() {
 // static
 logical_plan::PlanBuilder::Context QueryTestBase::makeContext(
     const std::string& connectorId) {
-  logical_plan::PlanBuilder::Context context{connectorId, kDefaultSchema};
+  auto context = logical_plan::DuckSql::context(connectorId, kDefaultSchema);
   context.connectorContext = connector::makeTestContext("test");
   context.tableFunctions = tableFunctions_;
   context.standardFunctionNames =

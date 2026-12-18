@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 
 #include "axiom/connectors/tests/TestConnector.h"
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/ExprApi.h"
 #include "axiom/optimizer/tests/ExprMatcher.h"
 #include "axiom/optimizer/tests/QueryTestBase.h"
@@ -80,7 +81,8 @@ class ConnectorPushdownTest : public QueryTestBase {
       const std::vector<std::string>& expected) {
     ASSERT_EQ(actual.size(), expected.size());
     for (size_t i = 0; i < actual.size(); ++i) {
-      core::ExprMatcher::match(actual[i], lp::DuckSql(expected[i]).expr());
+      core::ExprMatcher::match(
+          actual[i], lp::DuckSql::parse(expected[i]).expr());
     }
   }
 };
