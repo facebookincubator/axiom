@@ -21,6 +21,7 @@
 #include "axiom/connectors/tests/TestConnector.h"
 #include "axiom/connectors/tests/TestConnectorContext.h"
 #include "axiom/functions/prestosql/PrestoFunctions.h"
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/GraphBuilder.h"
 #include "axiom/logical_plan/GraphMatchBuilder.h"
 #include "axiom/logical_plan/PlanBuilder.h"
@@ -95,8 +96,7 @@ class ReferencedTableCollectorTest : public testing::Test {
   std::shared_ptr<connector::TestConnector> otherConnector_;
 
   PlanBuilder::Context context_{
-      std::string(kConnectorId),
-      std::string(kSchema)};
+      DuckSql::context(std::string(kConnectorId), std::string(kSchema))};
 
  private:
   static std::shared_ptr<connector::TestConnector> addConnector(

@@ -20,6 +20,7 @@
 #include "axiom/connectors/tests/TestConnector.h"
 #include "axiom/connectors/tests/TestConnectorContext.h"
 #include "axiom/functions/prestosql/PrestoFunctions.h"
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/Expr.h"
 #include "axiom/logical_plan/ExprApi.h"
 #include "axiom/logical_plan/GraphBuilder.h"
@@ -37,6 +38,10 @@ namespace {
 
 class LogicalPlanNodeSerdeTest : public testing::Test {
  protected:
+  static PlanBuilder makePlanBuilder() {
+    return PlanBuilder(DuckSql::context());
+  }
+
   static constexpr auto kTestConnectorId = "test_connector";
 
   static void SetUpTestSuite() {
@@ -89,17 +94,17 @@ class LogicalPlanNodeSerdeTest : public testing::Test {
   std::shared_ptr<memory::MemoryPool> pool_;
   std::shared_ptr<connector::TestConnector> connector_;
 
-  PlanBuilder::Context context_{
+  PlanBuilder::Context context_{DuckSql::context(
       std::string(kTestConnectorId),
-      std::string(connector::TestConnector::kDefaultSchema)};
+      std::string(connector::TestConnector::kDefaultSchema))};
 };
 
 TEST_F(LogicalPlanNodeSerdeTest, valuesNodeWithVariants) {
-  auto plan = PlanBuilder()
-                  .values(
-                      ROW({"a"}, {BIGINT()}),
-                      std::vector<Variant>{Variant::row({123LL})})
-                  .build();
+  auto plan =
+      makePlanBuilder()
+          .values(
+              ROW("a", BIGINT()), std::vector<Variant>{Variant::row({123LL})})
+          .build();
   testRoundTrip(plan);
 }
 
@@ -164,27 +169,27 @@ TEST_F(LogicalPlanNodeSerdeTest, tableScanNode) {
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, filterNode) {
-  auto plan = PlanBuilder()
-                  .values(
-                      ROW({"a"}, {BIGINT()}),
-                      std::vector<Variant>{Variant::row({123LL})})
-                  .filter("a > 10")
-                  .build();
+  auto plan =
+      makePlanBuilder()
+          .values(
+              ROW("a", BIGINT()), std::vector<Variant>{Variant::row({123LL})})
+          .filter("a > 10")
+          .build();
   testRoundTrip(plan);
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, projectNode) {
-  auto plan = PlanBuilder()
-                  .values(
-                      ROW({"a"}, {BIGINT()}),
-                      std::vector<Variant>{Variant::row({123LL})})
-                  .project({"a", "a + 1 as b"})
-                  .build();
+  auto plan =
+      makePlanBuilder()
+          .values(
+              ROW("a", BIGINT()), std::vector<Variant>{Variant::row({123LL})})
+          .project({"a", "a + 1 as b"})
+          .build();
   testRoundTrip(plan);
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, aggregateNode) {
-  auto plan = PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(
                       ROW({"a", "b"}, {BIGINT(), BIGINT()}),
                       std::vector<Variant>{Variant::row({1LL, 2LL})})
@@ -194,21 +199,19 @@ TEST_F(LogicalPlanNodeSerdeTest, aggregateNode) {
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, joinNode) {
-  auto right = PlanBuilder().values(
-      ROW({"b"}, {BIGINT()}), std::vector<Variant>{Variant::row({1LL})});
+  auto right = makePlanBuilder().values(
+      ROW("b", BIGINT()), std::vector<Variant>{Variant::row({1LL})});
 
   auto plan =
-      PlanBuilder()
-          .values(
-              ROW({"a"}, {BIGINT()}), std::vector<Variant>{Variant::row({1LL})})
+      makePlanBuilder()
+          .values(ROW("a", BIGINT()), std::vector<Variant>{Variant::row({1LL})})
           .innerJoin(right, "a = b")
           .build();
   testRoundTrip(plan);
 
   auto hinted =
-      PlanBuilder()
-          .values(
-              ROW({"a"}, {BIGINT()}), std::vector<Variant>{Variant::row({1LL})})
+      makePlanBuilder()
+          .values(ROW("a", BIGINT()), std::vector<Variant>{Variant::row({1LL})})
           .leftJoin(
               right,
               "a = b",
@@ -219,47 +222,44 @@ TEST_F(LogicalPlanNodeSerdeTest, joinNode) {
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, joinNodeCrossJoin) {
-  auto right = PlanBuilder().values(
-      ROW({"b"}, {BIGINT()}), std::vector<Variant>{Variant::row({1LL})});
+  auto right = makePlanBuilder().values(
+      ROW("b", BIGINT()), std::vector<Variant>{Variant::row({1LL})});
 
   auto plan =
-      PlanBuilder()
-          .values(
-              ROW({"a"}, {BIGINT()}), std::vector<Variant>{Variant::row({1LL})})
+      makePlanBuilder()
+          .values(ROW("a", BIGINT()), std::vector<Variant>{Variant::row({1LL})})
           .crossJoin(right)
           .build();
   testRoundTrip(plan);
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, lateralJoinNode) {
-  auto right = PlanBuilder().values(
-      ROW({"b"}, {BIGINT()}), std::vector<Variant>{Variant::row({1LL})});
+  auto right = makePlanBuilder().values(
+      ROW("b", BIGINT()), std::vector<Variant>{Variant::row({1LL})});
 
   auto plan =
-      PlanBuilder()
-          .values(
-              ROW({"a"}, {BIGINT()}), std::vector<Variant>{Variant::row({1LL})})
+      makePlanBuilder()
+          .values(ROW("a", BIGINT()), std::vector<Variant>{Variant::row({1LL})})
           .lateralJoin(right, "a = b", JoinType::kLeft)
           .build();
   testRoundTrip(plan);
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, lateralJoinNodeCross) {
-  auto right = PlanBuilder().values(
-      ROW({"b"}, {BIGINT()}), std::vector<Variant>{Variant::row({1LL})});
+  auto right = makePlanBuilder().values(
+      ROW("b", BIGINT()), std::vector<Variant>{Variant::row({1LL})});
 
   auto plan =
-      PlanBuilder()
-          .values(
-              ROW({"a"}, {BIGINT()}), std::vector<Variant>{Variant::row({1LL})})
+      makePlanBuilder()
+          .values(ROW("a", BIGINT()), std::vector<Variant>{Variant::row({1LL})})
           .lateralJoin(right, std::nullopt, JoinType::kInner)
           .build();
   testRoundTrip(plan);
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, vectorSearchNode) {
-  auto build =
-      PlanBuilder().emptyValues(ROW({{"d", VARCHAR()}, {"e", ARRAY(REAL())}}));
+  auto build = makePlanBuilder().emptyValues(
+      ROW({{"d", VARCHAR()}, {"e", ARRAY(REAL())}}));
 
   for (const auto joinType : {JoinType::kInner, JoinType::kLeft}) {
     for (const auto& hints :
@@ -269,7 +269,7 @@ TEST_F(LogicalPlanNodeSerdeTest, vectorSearchNode) {
           fmt::format(
               "{}, {} hints", JoinTypeName::toName(joinType), hints.size()));
       auto plan =
-          PlanBuilder()
+          makePlanBuilder()
               .emptyValues(ROW(
                   {{"a", BIGINT()}, {"b", ARRAY(REAL())}, {"c", VARCHAR()}}))
               .vectorSearch(
@@ -288,7 +288,7 @@ TEST_F(LogicalPlanNodeSerdeTest, vectorSearchNode) {
 
   // A search without a condition or a score.
   testRoundTrip(
-      PlanBuilder()
+      makePlanBuilder()
           .emptyValues(ROW("b", ARRAY(REAL())))
           .vectorSearch(
               build,
@@ -299,33 +299,32 @@ TEST_F(LogicalPlanNodeSerdeTest, vectorSearchNode) {
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, sortNode) {
-  auto plan = PlanBuilder()
-                  .values(
-                      ROW({"a"}, {BIGINT()}),
-                      std::vector<Variant>{Variant::row({123LL})})
-                  .sort({"a ASC NULLS FIRST"})
-                  .build();
+  auto plan =
+      makePlanBuilder()
+          .values(
+              ROW("a", BIGINT()), std::vector<Variant>{Variant::row({123LL})})
+          .sort({"a ASC NULLS FIRST"})
+          .build();
   testRoundTrip(plan);
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, limitNode) {
-  auto plan = PlanBuilder()
-                  .values(
-                      ROW({"a"}, {BIGINT()}),
-                      std::vector<Variant>{Variant::row({123LL})})
-                  .limit(10, 100)
-                  .build();
+  auto plan =
+      makePlanBuilder()
+          .values(
+              ROW("a", BIGINT()), std::vector<Variant>{Variant::row({123LL})})
+          .limit(10, 100)
+          .build();
   testRoundTrip(plan);
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, unionAllNode) {
-  auto other = PlanBuilder().values(
-      ROW({"a"}, {BIGINT()}), std::vector<Variant>{Variant::row({2LL})});
+  auto other = makePlanBuilder().values(
+      ROW("a", BIGINT()), std::vector<Variant>{Variant::row({2LL})});
 
   auto plan =
-      PlanBuilder()
-          .values(
-              ROW({"a"}, {BIGINT()}), std::vector<Variant>{Variant::row({1LL})})
+      makePlanBuilder()
+          .values(ROW("a", BIGINT()), std::vector<Variant>{Variant::row({1LL})})
           .unionAll(other)
           .build();
   testRoundTrip(plan);
@@ -348,25 +347,25 @@ TEST_F(LogicalPlanNodeSerdeTest, unnestNodeWithOrdinality) {
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, sampleNode) {
-  auto plan = PlanBuilder()
-                  .values(
-                      ROW({"a"}, {BIGINT()}),
-                      std::vector<Variant>{Variant::row({123LL})})
-                  .sample(50.0, SampleNode::SampleMethod::kBernoulli)
-                  .build();
+  auto plan =
+      makePlanBuilder()
+          .values(
+              ROW("a", BIGINT()), std::vector<Variant>{Variant::row({123LL})})
+          .sample(50.0, SampleNode::SampleMethod::kBernoulli)
+          .build();
   testRoundTrip(plan);
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, observeNode) {
-  auto plan = PlanBuilder()
-                  .values(
-                      ROW({"a"}, {BIGINT()}),
-                      std::vector<Variant>{Variant::row({123LL})})
-                  .observe(
-                      "stats",
-                      {"count(1) AS n", "sum(a) AS total"},
-                      {"n AS rows", "total * 2 AS doubled"})
-                  .build();
+  auto plan =
+      makePlanBuilder()
+          .values(
+              ROW("a", BIGINT()), std::vector<Variant>{Variant::row({123LL})})
+          .observe(
+              "stats",
+              {"count(1) AS n", "sum(a) AS total"},
+              {"n AS rows", "total * 2 AS doubled"})
+          .build();
   testRoundTrip(plan);
 }
 
@@ -384,11 +383,11 @@ TEST_F(LogicalPlanNodeSerdeTest, tableWriteNode) {
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, fixedPointNode) {
-  auto anchor = PlanBuilder().values(
+  auto anchor = makePlanBuilder().values(
       ROW("n", BIGINT()), std::vector<Variant>{Variant::row({1LL})});
   auto step =
-      PlanBuilder().fixedPointState("t", anchor).project({"n + 1 as n"});
-  auto convergence = PlanBuilder()
+      makePlanBuilder().fixedPointState("t", anchor).project({"n + 1 as n"});
+  auto convergence = makePlanBuilder()
                          .fixedPointState("t", anchor)
                          .aggregate({}, {"max(n) as m"})
                          .project({"m >= 10"});
@@ -457,10 +456,10 @@ TEST_F(LogicalPlanNodeSerdeTest, graphMatchNode) {
 }
 
 TEST_F(LogicalPlanNodeSerdeTest, recursiveReferenceNode) {
-  auto anchor = PlanBuilder().values(
+  auto anchor = makePlanBuilder().values(
       ROW({"x", "y"}, {BIGINT(), VARCHAR()}),
       std::vector<Variant>{Variant::row({1LL, "a"})});
-  auto ref = PlanBuilder().fixedPointState("cte", anchor).planNode();
+  auto ref = makePlanBuilder().fixedPointState("cte", anchor).planNode();
   testRoundTrip(ref);
 }
 
@@ -489,7 +488,7 @@ TEST_F(LogicalPlanNodeSerdeTest, coexistsWithPhysicalPlanSerde) {
   // And a logical plan still resolves to a logical node rather than the
   // physical one of the same shape.
   auto logicalPlan =
-      PlanBuilder()
+      makePlanBuilder()
           .values(rowType, std::vector<Variant>{Variant::row({1LL, "x"})})
           .build();
   auto logicalCopy = ISerializable::deserialize<LogicalPlanNode>(

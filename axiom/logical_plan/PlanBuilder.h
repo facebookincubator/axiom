@@ -23,8 +23,8 @@
 #include "axiom/logical_plan/ExprResolver.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
 #include "axiom/logical_plan/NameAllocator.h"
-#include "velox/parse/ExpressionsParser.h"
 #include "velox/parse/PlanNodeIdGenerator.h"
+#include "velox/parse/SqlExpressionsParser.h"
 
 namespace facebook::axiom::logical_plan {
 
@@ -100,10 +100,10 @@ class ThrowingSqlExpressionsParser : public velox::parse::SqlExpressionsParser {
 /// Most methods come in two flavors:
 ///
 /// - **SQL-based** — accept SQL expression strings, e.g. "a + b AS c",
-///   "sum(x) filter (where y > 0)". Parsed using DuckDB SQL dialect by
-///   default. Callers can provide a custom SQL parser via Context.
+///   "sum(x) filter (where y > 0)". Parsed by the Context's SQL parser, which
+///   the examples below assume 'ctx' has.
 /// - **ExprApi-based** — accept ExprApi objects built programmatically with
-///   Col(), Lit(), DuckSql(), Subquery(), etc. Required for subqueries.
+///   Col(), Lit(), DuckSql::parse(), Subquery(), etc. Required for subqueries.
 ///
 /// Example using SQL strings:
 ///
@@ -118,7 +118,7 @@ class ThrowingSqlExpressionsParser : public velox::parse::SqlExpressionsParser {
 ///   PlanBuilder(ctx)
 ///     .tableScan("orders")
 ///     .filter(Col("o_totalprice") > 100)
-///     .aggregate({Col("o_custkey")}, {DuckSql("sum(o_totalprice)")})
+///     .aggregate({Col("o_custkey")}, {DuckSql::parse("sum(o_totalprice)")})
 ///     .build();
 ///
 /// Share a Context across multiple PlanBuilder instances when building queries
@@ -127,6 +127,7 @@ class ThrowingSqlExpressionsParser : public velox::parse::SqlExpressionsParser {
 /// individual tableScan calls:
 ///
 ///   PlanBuilder::Context ctx(connectorId);
+///   ctx.sqlParser = sqlParser;
 ///   auto plan = PlanBuilder(ctx)
 ///     .tableScan("orders")
 ///     .innerJoin(
@@ -154,7 +155,8 @@ class PlanBuilder {
     /// Schema to use when tableScan receives a plain table name string.
     std::optional<std::string> defaultSchema;
 
-    /// Parses SQL expression strings. Defaults to DuckDB dialect.
+    /// Parses SQL expression strings. The default parser fails on every
+    /// string; set a parser to use the methods that take strings.
     std::shared_ptr<velox::parse::SqlExpressionsParser> sqlParser;
 
     /// Generates unique plan-node IDs across all builders sharing this Context.
@@ -228,8 +230,7 @@ class PlanBuilder {
         ExprResolver::ConstantEvaluator constantEvaluator = nullptr,
         ExprResolver::FunctionRewriteHook hook = nullptr,
         std::shared_ptr<velox::parse::SqlExpressionsParser> sqlParser =
-            std::make_shared<velox::parse::DuckSqlExpressionsParser>(
-                velox::parse::ParseOptions{.parseInListAsArray = false}),
+            std::make_shared<ThrowingSqlExpressionsParser>(),
         const velox::TypeCoercer* coercer = nullptr)
         : defaultConnectorId{defaultConnectorId},
           defaultSchema{defaultSchema},
@@ -248,12 +249,6 @@ class PlanBuilder {
   using Scope = std::function<ExprPtr(
       const std::optional<std::string>& alias,
       const std::string& name)>;
-
-  explicit PlanBuilder(Scope outerScope = nullptr)
-      : PlanBuilder{
-            Context{},
-            /*allowAmbiguousOutputNames=*/false,
-            std::move(outerScope)} {}
 
   /// @param context Shared state for plan-node IDs and column names. Set
   ///     context.coercer to a non-null TypeCoercer to enable implicit
@@ -566,7 +561,7 @@ class PlanBuilder {
   ///
   /// Examples, where column 'a' of 't' is an array:
   ///
-  ///     PlanBuilder().unnest({"array[1, 2, 3]"}).build();
+  ///     PlanBuilder(context).unnest({"array[1, 2, 3]"}).build();
   ///
   ///     PlanBuilder(context).tableScan("t").unnest({"a"}).build();
   ///
@@ -587,7 +582,7 @@ class PlanBuilder {
   ///
   /// Examples, where column 'a' of 't' is an array:
   ///
-  ///     PlanBuilder()
+  ///     PlanBuilder(context)
   ///       .unnest({Lit(Variant::array({1, 2, 3})).unnestAs("x")})
   ///       .build();
   ///

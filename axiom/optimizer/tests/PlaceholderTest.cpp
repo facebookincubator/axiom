@@ -30,7 +30,7 @@ class PlaceholderTest : public test::QueryTestBase {};
 // placeholder with no value, or a value of another type, fails.
 TEST_F(PlaceholderTest, bind) {
   auto logicalPlan =
-      lp::PlanBuilder()
+      makePlanBuilder()
           .values(
               {makeNamedRowVector({{"a", makeFlatVector<int64_t>({1, 2})}})})
           .project({"a + ?2::BIGINT AS x", "?1::VARCHAR AS y"})
@@ -62,7 +62,7 @@ TEST_F(PlaceholderTest, bind) {
 
 TEST_F(PlaceholderTest, values) {
   // VALUES (?1 + 1), (?2)
-  auto logicalPlan = lp::PlanBuilder()
+  auto logicalPlan = makePlanBuilder()
                          .values({"x"}, {{"?1::BIGINT + 1"}, {"?2::BIGINT"}})
                          .build();
 

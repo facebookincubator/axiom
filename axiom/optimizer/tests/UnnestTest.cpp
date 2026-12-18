@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include <fmt/format.h>
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
 #include "axiom/optimizer/tests/QueryTestBase.h"
@@ -95,11 +96,11 @@ TEST_F(UnnestTest, unnest) {
     SCOPED_TRACE("unnest");
 
     auto logicalPlan =
-        lp::PlanBuilder{}
+        makePlanBuilder()
             .values({rowVector_})
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .build();
 
@@ -111,15 +112,15 @@ TEST_F(UnnestTest, unnest) {
     SCOPED_TRACE("unnest after unnest");
 
     auto logicalPlan =
-        lp::PlanBuilder{}
+        makePlanBuilder()
             .values({rowVector_})
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .unnest({
-                lp::DuckSql("array_distinct(a_y)").unnestAs("y"),
-                lp::DuckSql("array_distinct(a_z)").unnestAs("z"),
+                lp::DuckSql::parse("array_distinct(a_y)").unnestAs("y"),
+                lp::DuckSql::parse("array_distinct(a_z)").unnestAs("z"),
             })
             .build();
 
@@ -133,15 +134,15 @@ TEST_F(UnnestTest, unnest) {
     const std::vector<std::string> expectedNames{"x", "y"};
 
     auto logicalPlan =
-        lp::PlanBuilder{}
+        makePlanBuilder()
             .values({rowVector_})
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .unnest({
-                lp::DuckSql("array_distinct(a_y)").unnestAs("y"),
-                lp::DuckSql("array_distinct(a_z)").unnestAs("z"),
+                lp::DuckSql::parse("array_distinct(a_y)").unnestAs("y"),
+                lp::DuckSql::parse("array_distinct(a_z)").unnestAs("z"),
             })
             .project(expectedNames)
             .build();
@@ -166,10 +167,10 @@ TEST_F(UnnestTest, unnest) {
     SCOPED_TRACE("unnest without replicated columns");
 
     auto logicalPlan =
-        lp::PlanBuilder{}
+        makePlanBuilder()
             .values({rowVector_})
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
             })
             .project({"a_y"})
             .build();
@@ -181,12 +182,13 @@ TEST_F(UnnestTest, unnest) {
   {
     SCOPED_TRACE("unnest constant array");
 
-    auto logicalPlan = lp::PlanBuilder{}
-                           .unnest({
-                               lp::DuckSql("array[1, 2, 3]").unnestAs("e"),
-                           })
-                           .project({"e"})
-                           .build();
+    auto logicalPlan =
+        makePlanBuilder()
+            .unnest({
+                lp::DuckSql::parse("array[1, 2, 3]").unnestAs("e"),
+            })
+            .project({"e"})
+            .build();
 
     auto plan = toSingleNodePlan(logicalPlan);
     auto matcher = matchValues().unnest().build();
@@ -196,10 +198,10 @@ TEST_F(UnnestTest, unnest) {
     SCOPED_TRACE("unnest array and map");
 
     auto logicalPlan =
-        lp::PlanBuilder{}
+        makePlanBuilder()
             .unnest({
-                lp::DuckSql("array[1, 2, 3]").unnestAs("e"),
-                lp::DuckSql("map(array['1', '2'], array[10, 20])")
+                lp::DuckSql::parse("array[1, 2, 3]").unnestAs("e"),
+                lp::DuckSql::parse("map(array['1', '2'], array[10, 20])")
                     .unnestAs("k", "v"),
             })
             .project({"v", "e"})
@@ -213,7 +215,7 @@ TEST_F(UnnestTest, unnest) {
 
 TEST_F(UnnestTest, project) {
   auto startLogicalPlan = [&]() {
-    return lp::PlanBuilder{}.values({rowVector_});
+    return makePlanBuilder().values({rowVector_});
   };
 
   {
@@ -247,8 +249,8 @@ TEST_F(UnnestTest, project) {
     auto logicalPlan =
         startLogicalPlan()
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .project({"x + 1 AS x1", "a_y"})
             .build();
@@ -265,8 +267,8 @@ TEST_F(UnnestTest, project) {
     auto logicalPlan =
         startLogicalPlan()
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .project({"x", "array_distinct(a_y) AS a_y_d"})
             .build();
@@ -279,7 +281,7 @@ TEST_F(UnnestTest, project) {
 
 TEST_F(UnnestTest, filter) {
   auto startLogicalPlan = [&]() {
-    return lp::PlanBuilder{}.values({rowVector_});
+    return makePlanBuilder().values({rowVector_});
   };
 
   {
@@ -289,8 +291,8 @@ TEST_F(UnnestTest, filter) {
         startLogicalPlan()
             .filter("x % 2 = 0")
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .project({"x", "a_y"})
             .build();
@@ -305,8 +307,8 @@ TEST_F(UnnestTest, filter) {
     auto logicalPlan =
         startLogicalPlan()
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .filter("x % 2 = 0")
             .project({"x", "a_y"})
@@ -322,12 +324,12 @@ TEST_F(UnnestTest, filter) {
     auto logicalPlan =
         startLogicalPlan()
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .unnest({
-                lp::DuckSql("array_distinct(a_y)").unnestAs("y"),
-                lp::DuckSql("array_distinct(a_z)").unnestAs("z"),
+                lp::DuckSql::parse("array_distinct(a_y)").unnestAs("y"),
+                lp::DuckSql::parse("array_distinct(a_z)").unnestAs("z"),
             })
             .filter("y % 2 = 0")
             .project({"x", "y"})
@@ -350,13 +352,13 @@ TEST_F(UnnestTest, filter) {
     auto logicalPlan =
         startLogicalPlan()
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .filter("x % 2 = 0")
             .unnest({
-                lp::DuckSql("array_distinct(a_y)").unnestAs("y"),
-                lp::DuckSql("array_distinct(a_z)").unnestAs("z"),
+                lp::DuckSql::parse("array_distinct(a_y)").unnestAs("y"),
+                lp::DuckSql::parse("array_distinct(a_z)").unnestAs("z"),
             })
             .project({"x", "y"})
             .build();
@@ -378,13 +380,13 @@ TEST_F(UnnestTest, filter) {
     auto logicalPlan =
         startLogicalPlan()
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .filter("cardinality(a_z) % 2 = 0")
             .unnest({
-                lp::DuckSql("array_distinct(a_y)").unnestAs("y"),
-                lp::DuckSql("array_distinct(a_z)").unnestAs("z"),
+                lp::DuckSql::parse("array_distinct(a_y)").unnestAs("y"),
+                lp::DuckSql::parse("array_distinct(a_z)").unnestAs("z"),
             })
             .project({"x", "y"})
             .build();
@@ -406,7 +408,7 @@ TEST_F(UnnestTest, groupBy) {
   const auto names = rowVector_->rowType()->names();
 
   auto startLogicalPlan = [&]() {
-    return lp::PlanBuilder{}.values({rowVector_});
+    return makePlanBuilder().values({rowVector_});
   };
 
   {
@@ -416,8 +418,8 @@ TEST_F(UnnestTest, groupBy) {
         startLogicalPlan()
             .aggregate(names, {})
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .project({"x", "a_y", "a_z"})
             .build();
@@ -432,8 +434,8 @@ TEST_F(UnnestTest, groupBy) {
     auto logicalPlan =
         startLogicalPlan()
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .aggregate({"x", "a_y", "a_z"}, {})
             .build();
@@ -448,7 +450,7 @@ TEST_F(UnnestTest, orderBy) {
   const std::vector<std::string> names{"x", "a_a_y", "a_a_z"};
 
   auto startLogicalPlan = [&]() {
-    return lp::PlanBuilder{}.values({rowVector_});
+    return makePlanBuilder().values({rowVector_});
   };
 
   {
@@ -458,8 +460,8 @@ TEST_F(UnnestTest, orderBy) {
         startLogicalPlan()
             .orderBy(names)
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .project({"x", "a_y", "a_z"})
             .build();
@@ -474,8 +476,8 @@ TEST_F(UnnestTest, orderBy) {
     auto logicalPlan =
         startLogicalPlan()
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .project({"x", "a_y", "a_z"})
             .orderBy({"x"})
@@ -491,8 +493,8 @@ TEST_F(UnnestTest, orderBy) {
     auto logicalPlan =
         startLogicalPlan()
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .project({"x", "a_y", "a_z"})
             .orderBy({"x", "a_y", "a_z"})
@@ -508,7 +510,7 @@ TEST_F(UnnestTest, orderBy) {
 
 TEST_F(UnnestTest, limit) {
   auto startLogicalPlan = [&]() {
-    return lp::PlanBuilder{}.values({rowVector_});
+    return makePlanBuilder().values({rowVector_});
   };
 
   {
@@ -518,8 +520,8 @@ TEST_F(UnnestTest, limit) {
         startLogicalPlan()
             .limit(1, 1)
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .project({"x", "a_y", "a_z"})
             .build();
@@ -534,8 +536,8 @@ TEST_F(UnnestTest, limit) {
     auto logicalPlan =
         startLogicalPlan()
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .project({"x", "a_y", "a_z"})
             .limit(1, 1)
@@ -558,7 +560,7 @@ TEST_F(UnnestTest, join) {
 
     const std::vector<std::string> expectedNames{"x1", "a_y1", "a_z2"};
 
-    lp::PlanBuilder::Context ctx;
+    auto ctx = lp::DuckSql::context();
     auto logicalPlan =
         startLogicalPlan(ctx)
             .project({"x AS x1", "a_a_y AS a_a_y1", "a_a_z AS a_a_z1"})
@@ -567,12 +569,12 @@ TEST_F(UnnestTest, join) {
                     {"x AS x2", "a_a_y AS a_a_y2", "a_a_z AS a_a_z2"}),
                 "x1 = x2")
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y1)").unnestAs("a_y1"),
-                lp::DuckSql("array_distinct(a_a_z1)").unnestAs("a_z1"),
+                lp::DuckSql::parse("array_distinct(a_a_y1)").unnestAs("a_y1"),
+                lp::DuckSql::parse("array_distinct(a_a_z1)").unnestAs("a_z1"),
             })
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y2)").unnestAs("a_y2"),
-                lp::DuckSql("array_distinct(a_a_z2)").unnestAs("a_z2"),
+                lp::DuckSql::parse("array_distinct(a_a_y2)").unnestAs("a_y2"),
+                lp::DuckSql::parse("array_distinct(a_a_z2)").unnestAs("a_z2"),
             })
             .project(expectedNames)
             .build();
@@ -594,7 +596,7 @@ TEST_F(UnnestTest, join) {
 
     const std::vector<std::string> expectedNames{"x1", "a_y1", "a_z2"};
 
-    lp::PlanBuilder::Context ctx;
+    auto ctx = lp::DuckSql::context();
     auto logicalPlan =
         startLogicalPlan(ctx)
             .project({"x AS x1", "a_a_y AS a_a_y1", "a_a_z AS a_a_z1"})
@@ -603,12 +605,12 @@ TEST_F(UnnestTest, join) {
                     {"x AS x2", "a_a_y AS a_a_y2", "a_a_z AS a_a_z2"}),
                 "a_a_y1 = a_a_y2")
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y1)").unnestAs("a_y1"),
-                lp::DuckSql("array_distinct(a_a_z1)").unnestAs("a_z1"),
+                lp::DuckSql::parse("array_distinct(a_a_y1)").unnestAs("a_y1"),
+                lp::DuckSql::parse("array_distinct(a_a_z1)").unnestAs("a_z1"),
             })
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y2)").unnestAs("a_y2"),
-                lp::DuckSql("array_distinct(a_a_z2)").unnestAs("a_z2"),
+                lp::DuckSql::parse("array_distinct(a_a_y2)").unnestAs("a_y2"),
+                lp::DuckSql::parse("array_distinct(a_a_z2)").unnestAs("a_z2"),
             })
             .project(expectedNames)
             .build();
@@ -630,19 +632,21 @@ TEST_F(UnnestTest, join) {
 
     const std::vector<std::string> expectedNames{"x1", "a_y1", "a_z2"};
 
-    lp::PlanBuilder::Context ctx;
+    auto ctx = lp::DuckSql::context();
     auto logicalPlan =
         startLogicalPlan(ctx)
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                lp::DuckSql::parse("array_distinct(a_a_y)").unnestAs("a_y"),
+                lp::DuckSql::parse("array_distinct(a_a_z)").unnestAs("a_z"),
             })
             .as("t")
             .innerJoin(
                 startLogicalPlan(ctx)
                     .unnest({
-                        lp::DuckSql("array_distinct(a_a_y)").unnestAs("a_y"),
-                        lp::DuckSql("array_distinct(a_a_z)").unnestAs("a_z"),
+                        lp::DuckSql::parse("array_distinct(a_a_y)")
+                            .unnestAs("a_y"),
+                        lp::DuckSql::parse("array_distinct(a_a_z)")
+                            .unnestAs("a_z"),
                     })
                     .as("u"),
                 "t.x = u.x")
@@ -669,20 +673,22 @@ TEST_F(UnnestTest, join) {
 
     const std::vector<std::string> expectedNames{"x1", "a_y1", "x2", "a_z2"};
 
-    lp::PlanBuilder::Context ctx;
+    auto ctx = lp::DuckSql::context();
     auto logicalPlan =
         startLogicalPlan(ctx)
             .project({"x AS x1", "a_a_y AS a_a_y1", "a_a_z AS a_a_z1"})
             .unnest({
-                lp::DuckSql("array_distinct(a_a_y1)").unnestAs("a_y1"),
-                lp::DuckSql("array_distinct(a_a_z1)").unnestAs("a_z1"),
+                lp::DuckSql::parse("array_distinct(a_a_y1)").unnestAs("a_y1"),
+                lp::DuckSql::parse("array_distinct(a_a_z1)").unnestAs("a_z1"),
             })
             .innerJoin(
                 startLogicalPlan(ctx)
                     .project({"x AS x2", "a_a_y AS a_a_y2", "a_a_z AS a_a_z2"})
                     .unnest({
-                        lp::DuckSql("array_distinct(a_a_y2)").unnestAs("a_y2"),
-                        lp::DuckSql("array_distinct(a_a_z2)").unnestAs("a_z2"),
+                        lp::DuckSql::parse("array_distinct(a_a_y2)")
+                            .unnestAs("a_y2"),
+                        lp::DuckSql::parse("array_distinct(a_a_z2)")
+                            .unnestAs("a_z2"),
                     }),
                 "a_y1 = a_y2")
             .project(expectedNames)
@@ -905,7 +911,7 @@ TEST_F(UnnestTest, leftJoinFilterOnSingleRowSubquerySmallPreservedSide) {
 }
 
 TEST_F(UnnestTest, crossJoinUnnestOnWindowFunctionOutput) {
-  testConnector_->addTable("t", ROW({"a"}, {INTEGER()}));
+  testConnector_->addTable("t", ROW("a", INTEGER()));
 
   auto query =
       "SELECT x "

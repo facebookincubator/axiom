@@ -506,11 +506,6 @@ ExprApi MetadataNullCount(const ExprApi& input);
 /// (SpecialAggregateKind::kMetadataNonNullCount) over 'input'.
 ExprApi MetadataNonNullCount(const ExprApi& input);
 
-/// Parses 'sql' into an untyped expression. The core syntax, such as literals,
-/// operators and CAST, follows the DuckDB SQL dialect. Function names are kept
-/// as written.
-ExprApi DuckSql(const std::string& sql);
-
 /// Placeholder for an ordinality column in unnest operations. Use with
 /// ExprApi::as() to specify a custom alias.
 ///

@@ -16,6 +16,7 @@
 
 #include <fmt/format.h>
 #include <gtest/gtest.h>
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
 #include "axiom/optimizer/tests/QueryTestBase.h"
@@ -40,7 +41,7 @@ class FixedPointTest : public test::QueryTestBase {
     return matchScan("t").aliases({"n"});
   }
 
-  lp::PlanBuilder::Context context_;
+  lp::PlanBuilder::Context context_{lp::DuckSql::context()};
 };
 
 TEST_F(FixedPointTest, recursiveCte) {

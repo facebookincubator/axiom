@@ -59,9 +59,12 @@ target_link_libraries(
   velox_functions_prestosql
   velox_aggregates
   velox_parse_expression
-  velox_parse_parser
   velox_parse_utils
 )
+
+add_library(axiom_logical_plan_duck_sql DuckSql.cpp)
+
+target_link_libraries(axiom_logical_plan_duck_sql axiom_logical_plan_builder velox_parse_parser)
 
 if(AXIOM_BUILD_TESTING)
   add_subdirectory(tests)
