@@ -48,8 +48,15 @@ class RelationOp;
 
 namespace axiom::sql {
 
+/// Credentials the caller supplies with one query, such as a token. The
+/// application subclasses it and casts it back in its permission check.
+struct CallerCredentials {
+  virtual ~CallerCredentials() = default;
+};
+
 /// Checks permissions before query execution. Throws on denial and may return
-/// a per-query token provider. No-op (nullptr) by default.
+/// a per-query token provider. No-op (nullptr) by default. `callerCredentials`
+/// is the run's RunOptions::callerCredentials, or null.
 using PermissionCheck =
     std::function<std::shared_ptr<facebook::velox::filesystems::TokenProvider>(
         std::string_view queryId,
@@ -57,8 +64,8 @@ using PermissionCheck =
         std::string_view catalog,
         std::optional<std::string_view> schema,
         const presto::ViewMap& views,
-        const facebook::axiom::logical_plan::ReferencedTables&
-            referencedTables)>;
+        const facebook::axiom::logical_plan::ReferencedTables& referencedTables,
+        const CallerCredentials* callerCredentials)>;
 
 /// Validates a logical plan before optimization and throws to reject a query
 /// the deployment cannot execute. Runs before the optimizer, so it observes
@@ -343,6 +350,11 @@ class PrestoSqlQueryRunner {
     /// query's context hands out. Same default.
     facebook::axiom::connector::StatWriterProvider connectorStatWriterProvider{
         facebook::axiom::connector::ConnectorContext::noopStatWriterProvider()};
+
+    /// Passed to the permission check. Must be null for runUnchecked(),
+    /// executeSelectOrInsert(), and a runner without a permission check, which
+    /// all skip the check.
+    std::shared_ptr<const CallerCredentials> callerCredentials;
   };
 
   /// Represents one increment of a streamed query result from co_run().

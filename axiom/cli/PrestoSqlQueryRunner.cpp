@@ -898,6 +898,11 @@ PrestoSqlQueryRunner::co_run(std::string sql, RunOptions options) {
   VELOX_CHECK_NULL(
       initialRunOptions.tokenProvider,
       "run() must not get a token provider: the permission check provides it");
+  if (initialRunOptions.callerCredentials != nullptr) {
+    VELOX_CHECK_NOT_NULL(
+        permissionCheck_,
+        "run() must not get caller credentials without a permission check");
+  }
   const auto context =
       makeConnectorContext(*initialRunOptions.queryId, initialRunOptions);
   const auto queryCtx = newQuery(initialRunOptions);
@@ -1100,6 +1105,9 @@ presto::SqlStatementPtr PrestoSqlQueryRunner::parseSingle(
 PrestoSqlQueryRunner::SqlResult PrestoSqlQueryRunner::runUnchecked(
     const presto::SqlStatement& sqlStatement,
     const RunOptions& options) {
+  VELOX_CHECK_NULL(
+      options.callerCredentials,
+      "runUnchecked() must not get caller credentials: it skips the permission check");
   QueryTiming timing;
   std::string planString;
   auto runOptions = options;
@@ -2015,6 +2023,9 @@ std::shared_ptr<facebook::axiom::runner::LocalRunner>
 PrestoSqlQueryRunner::executeSelectOrInsert(
     const presto::SqlStatement& statement,
     const RunOptions& options) {
+  VELOX_CHECK_NULL(
+      options.callerCredentials,
+      "executeSelectOrInsert() must not get caller credentials: it skips the permission check");
   logical_plan::LogicalPlanNodePtr logicalPlan;
   if (statement.isSelect()) {
     logicalPlan = statement.as<presto::SelectStatement>()->plan();
@@ -2586,7 +2597,8 @@ PrestoSqlQueryRunner::checkPermission(
             ? std::optional<std::string_view>{*options.defaultSchema}
             : std::optional<std::string_view>{defaultSchema_},
         views,
-        referencedTables);
+        referencedTables,
+        options.callerCredentials.get());
   }
   return nullptr;
 }

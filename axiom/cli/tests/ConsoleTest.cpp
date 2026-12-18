@@ -126,7 +126,8 @@ TEST_F(ConsoleTest, permissionCheckCalledBeforeExecution) {
                                std::string_view catalog,
                                std::optional<std::string_view> /*schema*/,
                                const auto& /*views*/,
-                               const auto& /*referencedTables*/) {
+                               const auto& /*referencedTables*/,
+                               const auto* /*callerCredentials*/) {
     called = true;
     capturedSql = std::string(sql);
     capturedCatalog = std::string(catalog);
