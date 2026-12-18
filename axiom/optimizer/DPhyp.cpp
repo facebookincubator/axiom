@@ -557,6 +557,7 @@ class Enumerator {
   }
 
   void emitCsgCmp(RelationSet subgraph, RelationSet complement) {
+    checkPlanningInterrupt();
     if (budget_.consume()) {
       return;
     }

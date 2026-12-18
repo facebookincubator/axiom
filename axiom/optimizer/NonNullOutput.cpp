@@ -36,6 +36,7 @@ const PlanObjectSet& NonNullOutput::get(NodeCP node) {
   if (const auto it = cache_.find(node); it != cache_.end()) {
     return it->second;
   }
+  checkPlanningStack();
 
   PlanObjectSet result;
   if (node->is(NodeType::kProject)) {

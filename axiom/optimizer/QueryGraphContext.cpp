@@ -97,6 +97,36 @@ QueryGraphContext*& queryCtx() {
   return context;
 }
 
+const char*& planningStackLimit() {
+  static thread_local const char* limit;
+  return limit;
+}
+
+void checkPlanningStack() {
+  const auto* limit = planningStackLimit();
+  if (limit != nullptr &&
+      static_cast<const char*>(__builtin_frame_address(0)) < limit) {
+    VELOX_USER_FAIL(
+        "Query is too complex to plan: it exceeds the planning stack limit");
+  }
+  checkPlanningInterrupt();
+}
+
+const std::function<void()>*& planningInterrupt() {
+  static thread_local const std::function<void()>* check;
+  return check;
+}
+
+void checkPlanningInterrupt(bool now) {
+  static thread_local uint32_t countdown{0};
+  const auto* check = planningInterrupt();
+  if (check == nullptr || (!now && countdown-- != 0)) {
+    return;
+  }
+  countdown = 256;
+  (*check)();
+}
+
 const char* QueryGraphContext::toName(std::string_view str) {
   auto it = names_.find(str);
   if (it != names_.end()) {

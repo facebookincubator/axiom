@@ -22,6 +22,7 @@
 #include <folly/container/F14Map.h>
 #include <folly/container/F14Set.h>
 #include <folly/hash/Hash.h>
+#include <functional>
 #include "axiom/common/Enums.h"
 #include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/optimizer/ArenaCache.h"
@@ -682,6 +683,25 @@ class QueryGraphContext {
 
 /// Returns a mutable reference to the calling thread's QueryGraphContext.
 QueryGraphContext*& queryCtx();
+
+/// The lowest stack address the calling thread's planning may reach (stacks
+/// grow down), or null for no bound.
+const char*& planningStackLimit();
+
+/// Throws a VeloxUserError when the calling frame lies below
+/// planningStackLimit(): a pass recursing once per plan node calls it so a
+/// plan too deep for the stack is refused rather than overflowing it. It also
+/// runs checkPlanningInterrupt().
+void checkPlanningStack();
+
+/// The calling thread's planning interruption check, or null for none. It
+/// throws to abandon planning, e.g. when the statement was cancelled.
+const std::function<void()>*& planningInterrupt();
+
+/// Runs planningInterrupt(), if set: at once when 'now' (between passes),
+/// else at most once every 256 calls on this thread (per recursion step and
+/// per enumerated join set).
+void checkPlanningInterrupt(bool now = false);
 
 template <class T>
 T* QGAllocator<T>::allocate(std::size_t n) {
