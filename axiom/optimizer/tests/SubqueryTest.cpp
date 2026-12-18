@@ -194,6 +194,7 @@ TEST_P(SubqueryTest, uncorrelatedInConstantLeftSide) {
   auto distributedMatcher =
       matchHiveScan("region")
           .filter("r_regionkey IS NULL OR r_regionkey = 1")
+          .partialAggregation({"r_regionkey"}, {})
           .gather()
           .hashJoin(
               matchValues<int64_t>({{1}}),
@@ -3250,13 +3251,25 @@ TEST_P(SubqueryTest, nullAwareDistribution) {
     std::vector<std::string> projection;
     // Whether the case runs under syntactic join order too.
     bool correlated{false};
+    // Whether the join filter is nondeterministic, which keeps the existence
+    // side's duplicate rows.
+    bool nondeterministic{false};
   };
 
   const auto matcher =
       [&](const Case& testCase, bool distributed, bool syntacticJoinOrder) {
         const auto& distribution = testCase.distribution;
         const bool broadcast = distribution.uKeys.empty();
+        // The v2 optimizer drops the existence side's duplicate rows before
+        // its exchange. A right semi join tests t for a match, the others u.
+        const bool partialAggregation =
+            distributed && useV2_ && !testCase.nondeterministic;
+        const bool testsT =
+            testCase.joinType == velox::core::JoinType::kRightSemiProject;
         auto build = matchScan("u");
+        if (partialAggregation && !testsT) {
+          build.partialAggregation();
+        }
         build
             .shuffleIf(
                 distributed && !broadcast,
@@ -3271,6 +3284,9 @@ TEST_P(SubqueryTest, nullAwareDistribution) {
             (distributed || !syntacticJoinOrder)) {
           builder.project(distribution.tProjection);
           join.filter = distribution.filter;
+        }
+        if (partialAggregation && testsT) {
+          builder.partialAggregation();
         }
         builder
             .shuffleIf(
@@ -3376,6 +3392,7 @@ TEST_P(SubqueryTest, nullAwareDistribution) {
           .distribution = broadcastU,
           .projection = {"a", "m"},
           .correlated = true,
+          .nondeterministic = true,
       },
       {
           .query =

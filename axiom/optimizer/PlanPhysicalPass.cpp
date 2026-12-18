@@ -1306,24 +1306,26 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   }
 
   NodeCP rewriteScan(const Scan* node, PhysicalContext& /*context*/) override {
-    return builder().make<Scan>(
-        {.baseTable = node->baseTable(),
-         .outputColumns = node->outputColumns(),
-         .scanHandle = node->scanHandle(),
-         .groupedPartitionType = node->groupedPartitionType(),
-         .placement = Node::toPlacement(
-             oneTask_ || node->baseTable()->layout()->runsOnCoordinator(),
-             numDrivers_ == 1)});
+    return builder().make<Scan>({
+        .baseTable = node->baseTable(),
+        .outputColumns = node->outputColumns(),
+        .scanHandle = node->scanHandle(),
+        .groupedPartitionType = node->groupedPartitionType(),
+        .placement = Node::toPlacement(
+            oneTask_ || node->baseTable()->layout()->runsOnCoordinator(),
+            numDrivers_ == 1),
+    });
   }
 
   NodeCP rewriteValues(const Values* node, PhysicalContext& /*context*/)
       override {
-    return builder().make<Values>(
-        {.source = node->source(),
-         .rows = node->rows(),
-         .outputColumns = node->outputColumns(),
-         .channels = node->channels(),
-         .placement = Node::toPlacement(/*oneTask=*/true, numDrivers_ == 1)});
+    return builder().make<Values>({
+        .source = node->source(),
+        .rows = node->rows(),
+        .outputColumns = node->outputColumns(),
+        .channels = node->channels(),
+        .placement = Node::toPlacement(/*oneTask=*/true, numDrivers_ == 1),
+    });
   }
 
   NodeCP rewriteWorkingTable(
@@ -1350,13 +1352,14 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     const Partitioning& inputPartition =
         it->node->physicalProperties().globalPartition;
     const bool oneTask = oneTask_ || inputPartition.is(PartitionKind::kGather);
-    return builder().make<InvariantTable>(
-        {.name = node->name(),
-         .outputColumns = node->outputColumns(),
-         .partitioning = oneTask ? Partitioning::gather(PropertyScope::kGlobal)
-                                 : InvariantTable::claimedPartitioning(
-                                       inputPartition, node->outputColumns()),
-         .placement = Node::toPlacement(oneTask, numDrivers_ == 1)});
+    return builder().make<InvariantTable>({
+        .name = node->name(),
+        .outputColumns = node->outputColumns(),
+        .partitioning = oneTask ? Partitioning::gather(PropertyScope::kGlobal)
+                                : InvariantTable::claimedPartitioning(
+                                      inputPartition, node->outputColumns()),
+        .placement = Node::toPlacement(oneTask, numDrivers_ == 1),
+    });
   }
 
   // With several workers, the loop is one partitioned loop when it cannot run
@@ -1779,20 +1782,22 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     for (ColumnCP column : node->outputColumns()) {
       deltaColumns.push_back(Column::createWithUnknownValue(column));
     }
-    NodeCP delta = builder().make<WorkingTable>(
-        {.name = node->name(),
-         .stateColumns = node->outputColumns(),
-         .presentedColumns = node->outputColumns(),
-         .keyColumns = node->keyColumns(),
-         .outputColumns = std::move(deltaColumns),
-         .readMode = WorkingTableReadMode::kLatestDelta});
+    NodeCP delta = builder().make<WorkingTable>({
+        .name = node->name(),
+        .stateColumns = node->outputColumns(),
+        .presentedColumns = node->outputColumns(),
+        .keyColumns = node->keyColumns(),
+        .outputColumns = std::move(deltaColumns),
+        .readMode = WorkingTableReadMode::kLatestDelta,
+    });
     const TypeCP bigint = toType(velox::BIGINT());
     const Value oneRow{bigint, 1};
     ColumnCP numRows = Column::create("num_rows", oneRow);
-    NodeCP count = builder().make<Aggregation>(
-        {.input = delta,
-         .aggregates = {exprFactory_.makeCountStar(oneRow)},
-         .outputColumns = {numRows}});
+    NodeCP count = builder().make<Aggregation>({
+        .input = delta,
+        .aggregates = {exprFactory_.makeCountStar(oneRow)},
+        .outputColumns = {numRows},
+    });
     return builder().make<Project>(
         {count,
          {exprFactory_.makeEq(
@@ -1936,8 +1941,10 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
         join.joinType,
         !join.leftKeys.empty(),
         join.nullAsValue,
-        {.left = !join.left->requiredStates().empty(),
-         .right = !join.right->requiredStates().empty()});
+        {
+            .left = !join.left->requiredStates().empty(),
+            .right = !join.right->requiredStates().empty(),
+        });
     if (loopInvariant.right) {
       return join;
     }
@@ -2033,6 +2040,42 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
         std::move(join), inputsWithParts, builder(), simplifier_);
   }
 
+  // See 'JoinTreeEmitter::Factory::makePartialAggregation'. Skips an input
+  // whose rows are unique. Skips an input without columns: grouping on no keys
+  // would aggregate globally and emit a row from empty input.
+  NodeCP partialAggregation(NodeCP input) {
+    const ExprVector columns = toExprs(input->outputColumns());
+    if (columns.empty() || !mayRepeat(input, columns)) {
+      return input;
+    }
+    return builder().make<Aggregation>({
+        .input = input,
+        .groupingKeys = columns,
+        .outputColumns = input->outputColumns(),
+        .step = AggregateStep::kPartial,
+    });
+  }
+
+  // True when 'input' may have several rows with the same values of 'keys' on
+  // one driver: no unique key of 'input', across tasks or within a driver,
+  // lies within the column keys. A partial aggregation on 'keys' combines rows
+  // only then. The decision reads no estimate: Velox abandons a partial
+  // aggregation that does not reduce its input.
+  static bool mayRepeat(NodeCP input, const ExprVector& keys) {
+    PlanObjectSet columns;
+    for (ExprCP key : keys) {
+      if (key->is(PlanType::kColumnExpr)) {
+        columns.add(key);
+      }
+    }
+    const auto withinKeys = [&](const PlanObjectSet& unique) {
+      return unique.isSubset(columns);
+    };
+    const PhysicalProperties& properties = input->physicalProperties();
+    return std::ranges::none_of(properties.globalUnique, withinKeys) &&
+        std::ranges::none_of(properties.driverUnique, withinKeys);
+  }
+
   // Returns the inputs of 'join' that compute the parts of its filter that
   // read only them: those with fewer rows than the pairs the join matches on
   // its keys, on each of which it evaluates its filter. A join without keys
@@ -2079,7 +2122,8 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   // Adds the exchanges that bring the rows a join of 'joinType' matches to the
   // same worker: the inputs of a join and of a vector search, whose output
   // rows are each tied to one row of each input. Rewrites 'filter' to read the
-  // partition keys it computes.
+  // partition keys it computes. An existence side hash partitioned or
+  // broadcast here gets a partial aggregation below its exchange.
   void placeJoinInputs(
       velox::core::JoinType joinType,
       bool nullAware,
@@ -2095,8 +2139,10 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       placeReplicatedInputs(joinType, left, right);
       return;
     }
+    const Join::Sides existence =
+        Join::existenceSide(joinType, leftKeys, rightKeys, filter);
     if (leftKeys.empty()) {
-      placeUnpartitionedInputs(joinType, left, right);
+      placeUnpartitionedInputs(joinType, existence, left, right);
       return;
     }
     // An already partitioned side can co-locate the join without a full
@@ -2125,13 +2171,20 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
         PlanObjectSet::fromObjects(left->outputColumns()),
         PlanObjectSet::fromObjects(right->outputColumns()));
     if (!partitionKeys.has_value()) {
-      placeUnpartitionedInputs(joinType, left, right);
+      placeUnpartitionedInputs(joinType, existence, left, right);
       return;
     }
     const bool rightIsBuild = Join::canBroadcastBuild(joinType);
     if (rightIsBuild && broadcastFits(right)) {
-      right = replicate(right, left);
+      right =
+          replicate(existence.right ? partialAggregation(right) : right, left);
       return;
+    }
+    if (existence.left) {
+      left = partialAggregation(left);
+    }
+    if (existence.right) {
+      right = partialAggregation(right);
     }
     ExprVector leftPartitionKeys;
     ExprVector rightPartitionKeys;
@@ -2157,13 +2210,16 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   }
 
   // Places the inputs of a join that cannot be hash partitioned: replicates
-  // the build when the join allows it, else runs the join on one task.
+  // the build when the join allows it, else runs the join on one task. A
+  // replicated existence side gets a partial aggregation below its exchange.
   void placeUnpartitionedInputs(
       velox::core::JoinType joinType,
+      const Join::Sides& existence,
       NodeCP& left,
       NodeCP& right) {
     if (Join::canBroadcastBuild(joinType)) {
-      right = replicate(right, left);
+      right =
+          replicate(existence.right ? partialAggregation(right) : right, left);
     } else {
       left = ensureGathered(left);
       right = ensureGathered(right);
@@ -2200,6 +2256,59 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     return makePhysicalJoin(chooseBuildSide(rewriteJoinInputs(node, context)));
   }
 
+  // Builds the joins and partial aggregations of the tree 'emitJoinTree'
+  // emits:
+  //   - For a tree DPhyp chose, a join within a component uses the exchanges
+  //     DPhyp placed, and a join that combines components places its inputs.
+  //   - For the written join order, every join chooses its build side and
+  //     places its inputs.
+  class JoinStepFactory : public JoinTreeEmitter::Factory {
+   public:
+    JoinStepFactory(PhysicalPlanRewriter& rewriter, bool writtenOrder)
+        : rewriter_{rewriter}, writtenOrder_{writtenOrder} {}
+
+    NodeCP makeJoin(Join::Key join) override {
+      return writtenOrder_ ? rewriter_.makePhysicalJoin(
+                                 rewriter_.chooseBuildSide(std::move(join)))
+                           : rewriter_.makeDriverPhysicalJoin(std::move(join));
+    }
+
+    NodeCP makeCrossJoin(Join::Key join) override {
+      return writtenOrder_ ? makeJoin(std::move(join))
+                           : rewriter_.makePhysicalJoin(std::move(join));
+    }
+
+    NodeCP makePartialAggregation(NodeCP input) override {
+      return rewriter_.partialAggregation(input);
+    }
+
+   private:
+    PhysicalPlanRewriter& rewriter_;
+    const bool writtenOrder_;
+  };
+
+  // Emits the join tree rooted at 'roots', one root per connected component.
+  // 'writtenOrder' says the roots join in the written order. Its joins place
+  // their inputs, so the emitter runs with one worker when combining
+  // components and adds no replication of its own.
+  NodeCP emitJoinTree(
+      const JoinHypergraph& graph,
+      const std::vector<MemoOpCP>& roots,
+      const ColumnVector& outputColumns,
+      bool writtenOrder) {
+    JoinStepFactory factory{*this, writtenOrder};
+    const bool combinesComponents = roots.size() > 1;
+    JoinTreeEmitter emitter{
+        graph,
+        builder(),
+        simplifier_,
+        writtenOrder && combinesComponents ? 1 : numWorkers_,
+        /*oneDriverPerTask=*/numDrivers_ == 1,
+        factory};
+    return combinesComponents ? emitter.emitComponents(roots, outputColumns)
+                              : emitter.emit(roots.front(), outputColumns);
+  }
+
   // Plans a graph with DPhyp, falling back to written-order planning when
   // enumeration does not produce a root. A connected graph ends on the plan
   // that is cheapest once hash-partitioned on 'preferredKeys', when given.
@@ -2231,65 +2340,14 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       roots = dphyp.enumerate(components);
     }
 
-    const auto joinFactory = [&](Join::Key join) {
-      return makeDriverPhysicalJoin(std::move(join));
-    };
-    if (roots.size() == 1) {
-      return JoinTreeEmitter::emit(
-          roots.front(),
-          graph,
-          outputColumns,
-          builder(),
-          simplifier_,
-          numWorkers_,
-          /*oneDriverPerTask=*/numDrivers_ == 1,
-          joinFactory);
-    }
     if (!roots.empty()) {
-      const auto crossJoinFactory = [&](Join::Key join) {
-        return makePhysicalJoin(std::move(join));
-      };
-      return JoinTreeEmitter::emitComponents(
-          roots,
-          graph,
-          outputColumns,
-          builder(),
-          simplifier_,
-          numWorkers_,
-          /*oneDriverPerTask=*/numDrivers_ == 1,
-          joinFactory,
-          crossJoinFactory);
+      return emitJoinTree(graph, roots, outputColumns, /*writtenOrder=*/false);
     }
-
     roots = dphyp.joinInWrittenOrder(components);
-    const auto fallbackJoinFactory = [&](Join::Key join) {
-      return makePhysicalJoin(chooseBuildSide(std::move(join)));
-    };
-    if (roots.size() == 1) {
-      return JoinTreeEmitter::emit(
-          roots.front(),
-          graph,
-          outputColumns,
-          builder(),
-          simplifier_,
-          numWorkers_,
-          /*oneDriverPerTask=*/numDrivers_ == 1,
-          fallbackJoinFactory);
-    }
     if (roots.empty()) {
       return nullptr;
     }
-    // 'fallbackJoinFactory' adds distribution to component and cross joins.
-    return JoinTreeEmitter::emitComponents(
-        roots,
-        graph,
-        outputColumns,
-        builder(),
-        simplifier_,
-        /*numWorkers=*/1,
-        /*oneDriverPerTask=*/numDrivers_ == 1,
-        fallbackJoinFactory,
-        fallbackJoinFactory);
+    return emitJoinTree(graph, roots, outputColumns, /*writtenOrder=*/true);
   }
 
   // A Filter directly above a join is planned with the cluster under that join.
@@ -2866,7 +2924,8 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
         dedupsFirst(node, input, keys)) {
       return distributeMarked(node, input, keySets);
     }
-    if (isSplittableAggregate(node) && shouldSplitAggregate(node)) {
+    if (isSplittableAggregate(node) && shouldSplitAggregate(node) &&
+        mayRepeat(input, node->groupingKeys())) {
       // Remote two-stage: the input must shuffle across workers to co-locate
       // its groups, so the partial reduces rows before that remote exchange.
       bool needsExchange{false};
@@ -2908,14 +2967,15 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     std::tie(distinctInput, distinctKeys) =
         ensureDriverCoLocated(distinctInput, distinctKeys, groupingAliases);
 
-    return builder().make<Aggregation>(
-        {.input = distinctInput,
-         .groupingKeys = distinctKeys,
-         .aggregates = std::move(aggregates),
-         .outputColumns = node->outputColumns(),
-         .step = node->step(),
-         .groupId = node->groupId(),
-         .globalGroupingSets = node->globalGroupingSets()});
+    return builder().make<Aggregation>({
+        .input = distinctInput,
+        .groupingKeys = distinctKeys,
+        .aggregates = std::move(aggregates),
+        .outputColumns = node->outputColumns(),
+        .step = node->step(),
+        .groupId = node->groupId(),
+        .globalGroupingSets = node->globalGroupingSets(),
+    });
   }
 
   // True when 'node' dedups its DISTINCT aggregates on every driver before it
@@ -3278,14 +3338,15 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
         node->aggregates(), AggregateStep::kPartial, precompute, builder());
     input = std::move(precompute).node();
 
-    NodeCP partial = builder().make<Aggregation>(
-        {.input = input,
-         .groupingKeys = std::move(partialKeys),
-         .aggregates = partialAggregates,
-         .outputColumns = std::move(partialColumns),
-         .step = AggregateStep::kPartial,
-         .groupId = node->groupId(),
-         .globalGroupingSets = node->globalGroupingSets()});
+    NodeCP partial = builder().make<Aggregation>({
+        .input = input,
+        .groupingKeys = std::move(partialKeys),
+        .aggregates = partialAggregates,
+        .outputColumns = std::move(partialColumns),
+        .step = AggregateStep::kPartial,
+        .groupId = node->groupId(),
+        .globalGroupingSets = node->globalGroupingSets(),
+    });
 
     // The final groups the exchanged partials by their output grouping-key
     // columns (the partial already evaluated any compound grouping
@@ -3312,14 +3373,15 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     std::tie(finalInput, finalKeys) =
         ensureDriverCoLocated(finalInput, finalKeys);
 
-    return builder().make<Aggregation>(
-        {.input = finalInput,
-         .groupingKeys = finalKeys,
-         .aggregates = std::move(finalAggregates),
-         .outputColumns = finalColumns,
-         .step = AggregateStep::kFinal,
-         .groupId = node->groupId(),
-         .globalGroupingSets = node->globalGroupingSets()});
+    return builder().make<Aggregation>({
+        .input = finalInput,
+        .groupingKeys = finalKeys,
+        .aggregates = std::move(finalAggregates),
+        .outputColumns = finalColumns,
+        .step = AggregateStep::kFinal,
+        .groupId = node->groupId(),
+        .globalGroupingSets = node->globalGroupingSets(),
+    });
   }
 
   // Distributes a window: its input must be co-located on the PARTITION BY
@@ -3599,24 +3661,26 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       driverKeys.push_back(
           precompute.toColumn(distinct->groupingKeys()[i], outputColumns[i]));
     }
-    NodeCP result = builder().make<Aggregation>(
-        {.input = std::move(precompute).node(),
-         .groupingKeys = std::move(driverKeys),
-         .outputColumns = outputColumns,
-         .groupId = distinct->groupId(),
-         .globalGroupingSets = distinct->globalGroupingSets()});
+    NodeCP result = builder().make<Aggregation>({
+        .input = std::move(precompute).node(),
+        .groupingKeys = std::move(driverKeys),
+        .outputColumns = outputColumns,
+        .groupId = distinct->groupId(),
+        .globalGroupingSets = distinct->globalGroupingSets(),
+    });
     result = builder().make<Limit>(
         {result, /*offset=*/0, node->offsetPlusCount(), /*partial=*/true});
     result = ensureGathered(result);
     std::tie(result, std::ignore) = ensureDriverCoLocated(result, {});
 
-    result = builder().make<Aggregation>(
-        {.input = result,
-         .groupingKeys =
-             ExprVector{outputColumns.begin(), outputColumns.begin() + numKeys},
-         .outputColumns = outputColumns,
-         .groupId = distinct->groupId(),
-         .globalGroupingSets = distinct->globalGroupingSets()});
+    result = builder().make<Aggregation>({
+        .input = result,
+        .groupingKeys =
+            ExprVector{outputColumns.begin(), outputColumns.begin() + numKeys},
+        .outputColumns = outputColumns,
+        .groupId = distinct->groupId(),
+        .globalGroupingSets = distinct->globalGroupingSets(),
+    });
     return builder().make<Limit>({result, node->offset(), node->count()});
   }
 

@@ -53,6 +53,10 @@ class JoinTest : public test::QueryTestBase,
     return QueryTestBase::toSingleNodePlan(parseSelect(sql));
   }
 
+  MultiFragmentPlanPtr toDistributedPlan(std::string_view sql) {
+    return planVelox(parseSelect(sql)).plan;
+  }
+
   void SetUp() override {
     test::QueryTestBase::SetUp();
     useV2_ = GetParam();
@@ -92,9 +96,8 @@ TEST_P(JoinTest, derivedCompositeEdgePreservesAllEqualities) {
             .build());
 
     optimizerOptions_.broadcastSizeLimit = 1;
-    const auto distributedPlan = planVelox(parseSelect(query));
     AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        distributedPlan.plan,
+        toDistributedPlan(query),
         matchScan("u")
             .shuffle({"x", "y"})
             .hashJoinInner(
@@ -126,9 +129,8 @@ TEST_P(JoinTest, derivedCompositeEdgePreservesAllEqualities) {
             .build());
 
     optimizerOptions_.broadcastSizeLimit = 1;
-    const auto distributedPlan = planVelox(parseSelect(query));
     AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        distributedPlan.plan,
+        toDistributedPlan(query),
         matchScan("u")
             .shuffle({"x"})
             .hashJoinInner(
@@ -3165,10 +3167,198 @@ TEST_P(JoinTest, nullAwareJoinUsesReplicatingShuffle) {
           .shuffle({"a"})
           .hashJoinInner(matchScan("u").shuffle({"x"}), {.keys = {{"a = x"}}})
           .hashJoinAnti(
-              matchScan("v").shuffle({"k"}, /*replicateNullsAndAny=*/true),
+              matchScan("v").partialAggregation({"k"}, {}).shuffle(
+                  {"k"}, /*replicateNullsAndAny=*/true),
               {.nullAware = true, .keys = {{"a = k"}}})
           .gather()
           .build());
+}
+
+// The existence side of a semi or anti join drops its duplicate rows before it
+// crosses an exchange, unless its rows are unique or the join reads a
+// nondeterministic expression.
+TEST_P(JoinTest, existenceSidePartialAggregation) {
+  addTableWithStats("t", {"a", "b"}, 10'000);
+  addTableWithStats("u", {"x", "y"}, 100'000, {{"x", 1'000}, {"y", 10}});
+  testConnector_->addTable("w", ROW("z", BIGINT()))->setStats(1'000, {});
+  optimizerOptions_.broadcastSizeLimit = 1;
+
+  {
+    const std::string query = "SELECT a FROM t WHERE a IN (SELECT x FROM u)";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(query),
+        matchScan("u")
+            .hashJoinRightSemiFilter(matchScan("t"), {.keys = {{"x = a"}}})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        toDistributedPlan(query),
+        matchScan("u")
+            .partialAggregation({"x"}, {})
+            .shuffle({"x"})
+            .hashJoinRightSemiFilter(
+                matchScan("t").shuffle({"a"}), {.keys = {{"x = a"}}})
+            .gather()
+            .build());
+  }
+  {
+    const std::string query =
+        "SELECT a FROM t WHERE a NOT IN (SELECT x FROM u)";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(query),
+        matchScan("u")
+            .hashJoinRightSemiProject(
+                matchScan("t"), {.nullAware = true, .keys = {{"x = a"}}})
+            .aliases({"a", "matched"})
+            .filter("not(matched)")
+            .project({"a"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        toDistributedPlan(query),
+        matchScan("u")
+            .partialAggregation({"x"}, {})
+            .shuffle({"x"}, /*replicateNullsAndAny=*/true)
+            .hashJoinRightSemiProject(
+                matchScan("t").shuffle({"a"}),
+                {.nullAware = true, .keys = {{"x = a"}}})
+            .aliases({"a", "matched"})
+            .filter("not(matched)")
+            .project({"a"})
+            .gather()
+            .build());
+  }
+  {
+    const std::string query =
+        "SELECT a FROM t "
+        "WHERE EXISTS (SELECT 1 FROM u WHERE x = a AND y > b)";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(query),
+        matchScan("u")
+            .hashJoinRightSemiFilter(
+                matchScan("t"), {.keys = {{"x = a"}}, .filter = "b < y"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        toDistributedPlan(query),
+        matchScan("u")
+            .partialAggregation({"x", "y"}, {})
+            .shuffle({"x"})
+            .hashJoinRightSemiFilter(
+                matchScan("t").shuffle({"a"}),
+                {.keys = {{"x = a"}}, .filter = "b < y"})
+            .gather()
+            .build());
+  }
+  {
+    const std::string query =
+        "SELECT a FROM t "
+        "WHERE NOT EXISTS (SELECT 1 FROM u WHERE x = a)";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(query),
+        matchScan("u")
+            .hashJoinRightSemiProject(matchScan("t"), {.keys = {{"x = a"}}})
+            .aliases({"a", "matched"})
+            .filter("not(matched)")
+            .project({"a"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        toDistributedPlan(query),
+        matchScan("u")
+            .partialAggregation({"x"}, {})
+            .shuffle({"x"})
+            .hashJoinRightSemiProject(
+                matchScan("t").shuffle({"a"}), {.keys = {{"x = a"}}})
+            .aliases({"a", "matched"})
+            .filter("not(matched)")
+            .project({"a"})
+            .gather()
+            .build());
+  }
+  if (useV2_) {
+    const std::string query =
+        "SELECT a FROM t "
+        "WHERE EXISTS (SELECT 1 FROM u WHERE x = a AND y > b * rand())";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(query),
+        matchScan("t")
+            .project()
+            .hashJoinLeftSemiFilter(matchScan("u"))
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        toDistributedPlan(query),
+        matchScan("t")
+            .project()
+            .shuffle({"a"})
+            .hashJoinLeftSemiFilter(matchScan("u").shuffle({"x"}))
+            .gather()
+            .build());
+  }
+  {
+    const std::string query =
+        "SELECT a FROM t WHERE EXISTS (SELECT 1 FROM "
+        "(SELECT x, max(y) AS m FROM u GROUP BY x) "
+        "WHERE m = a AND x > b)";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(query),
+        matchScan("t")
+            .hashJoinLeftSemiFilter(
+                matchScan("u").singleAggregation({"x"}, {"max(y)"}),
+                {.keys = {{"a = m"}}, .filter = "b < x"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        toDistributedPlan(query),
+        matchScan("t")
+            .shuffle({"a"})
+            .hashJoinLeftSemiFilter(
+                matchScan("u")
+                    .distributedAggregation({"x"}, {"max(y)"})
+                    .shuffle({"m"}),
+                {.keys = {{"a = m"}}, .filter = "b < x"})
+            .gather()
+            .build());
+  }
+  {
+    const std::string query = "SELECT a FROM t WHERE a IN (SELECT x FROM u)";
+    SCOPED_TRACE(query);
+    optimizerOptions_.syntacticJoinOrder = true;
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(query),
+        matchScan("t")
+            .hashJoinLeftSemiFilter(matchScan("u"), {.keys = {{"a = x"}}})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        toDistributedPlan(query),
+        matchScan("t")
+            .shuffle({"a"})
+            .hashJoinLeftSemiFilter(
+                matchScan("u").partialAggregation({"x"}, {}).shuffle({"x"}),
+                {.keys = {{"a = x"}}})
+            .gather()
+            .build());
+  }
+  {
+    const std::string query = "SELECT a FROM t WHERE a IN (SELECT z FROM w)";
+    SCOPED_TRACE(query);
+    optimizerOptions_.broadcastSizeLimit =
+        OptimizerOptions::kBroadcastSizeLimitDefaultBytes;
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(query),
+        matchScan("t")
+            .hashJoinLeftSemiFilter(matchScan("w"), {.keys = {{"a = z"}}})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        toDistributedPlan(query),
+        matchScan("t")
+            .hashJoinLeftSemiFilter(
+                matchScan("w").partialAggregation({"z"}, {}).broadcast(),
+                {.keys = {{"a = z"}}})
+            .gather()
+            .build());
+  }
 }
 
 TEST_P(JoinTest, syntacticJoinAlignsPartitioning) {
@@ -3302,7 +3492,7 @@ TEST_P(JoinTest, fullJoinPartitioning) {
             .build());
 
     AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(parseSelect(query)).plan,
+        toDistributedPlan(query),
         matchScan("t")
             .shuffle({"z"})
             .hashJoinFull(matchScan("u").shuffle({"a"}), {.keys = {{"z = a"}}})
@@ -3331,7 +3521,7 @@ TEST_P(JoinTest, fullJoinPartitioning) {
             .build());
 
     AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(parseSelect(query)).plan,
+        toDistributedPlan(query),
         matchScan("u")
             .shuffle({"a"})
             .hashJoinFull(matchScan("t").shuffle({"z"}), {.keys = {{"a = z"}}})

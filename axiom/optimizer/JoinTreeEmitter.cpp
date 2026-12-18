@@ -146,13 +146,13 @@ struct EmitState {
       ExprSimplifier& simplifier,
       int32_t numWorkers,
       bool oneDriverPerTask,
-      JoinTreeEmitter::JoinFactory joinFactory)
+      JoinTreeEmitter::Factory& factory)
       : graph{graph},
         builder{builder},
         simplifier{simplifier},
         numWorkers{numWorkers},
         oneDriverPerTask{oneDriverPerTask},
-        joinFactory{joinFactory},
+        factory{factory},
         exprs{builder},
         fired(graph.filterConjuncts().size(), false) {}
 
@@ -161,12 +161,14 @@ struct EmitState {
   ExprSimplifier& simplifier;
   const int32_t numWorkers;
   const bool oneDriverPerTask;
-  JoinTreeEmitter::JoinFactory joinFactory;
+  JoinTreeEmitter::Factory& factory;
   ExprFactory exprs;
   std::vector<bool> fired;
 };
 
 NodeCP emitOp(MemoOpCP op, EmitState& state);
+
+NodeCP emitExchange(const ExchangeOp* exchange, NodeCP input, EmitState& state);
 
 // A join's children each emit one representative per equivalence group, so a
 // column equated and collapsed in a child is gone from that child's output.
@@ -741,7 +743,7 @@ NodeCP buildJoin(
     sourceColumns.push_back(source);
   }
 
-  NodeCP node = state.joinFactory(
+  NodeCP node = state.factory.makeJoin(
       {left,
        right,
        join->joinType,
@@ -815,7 +817,7 @@ NodeCP buildReversedAnti(
 
   // edge.leftKeys reference the preserved (build) side, rightKeys the probe
   // side. The IR Join's leftKeys must reference its left (probe) input.
-  NodeCP marked = state.joinFactory(
+  NodeCP marked = state.factory.makeJoin(
       {probe,
        buildNode,
        JoinOp::emittedJoinType(join->joinType, join->reversedAnti),
@@ -936,7 +938,7 @@ emitReplies(const KeyShippingJoinOp* join, NodeCP build, EmitState& state) {
       state);
   ColumnVector matchedColumns{returnColumn};
   appendAll(matchedColumns, build->outputColumns());
-  NodeCP matched = state.joinFactory(
+  NodeCP matched = state.factory.makeJoin(
       {requests,
        build,
        velox::core::JoinType::kInner,
@@ -961,8 +963,24 @@ NodeCP emitJoin(
     const JoinOp* join,
     EmitState& state,
     const ColumnVector* rootOutputColumns) {
-  NodeCP left = emitOp(join->left, state);
-  NodeCP right = emitOp(join->right, state);
+  const auto& edge = state.graph.edges()[join->edgeIndex];
+  const Join::Sides existence = Join::existenceSide(
+      JoinOp::emittedJoinType(join->joinType, join->reversedAnti),
+      edge.leftKeys(),
+      edge.rightKeys(),
+      edge.filter());
+  const auto emitInput = [&](MemoOpCP input, bool isExistenceSide) {
+    if (!isExistenceSide || !input->is(MemoOpKind::kExchange)) {
+      return emitOp(input, state);
+    }
+    const auto* exchange = input->as<ExchangeOp>();
+    return emitExchange(
+        exchange,
+        state.factory.makePartialAggregation(emitOp(exchange->input, state)),
+        state);
+  };
+  NodeCP left = emitInput(join->left, existence.left);
+  NodeCP right = emitInput(join->right, existence.right);
   if (join->is(MemoOpKind::kKeyShippingJoin)) {
     right = emitReplies(join->as<KeyShippingJoinOp>(), right, state);
   }
@@ -978,7 +996,6 @@ NodeCP emitJoin(
 
   // The join edge records each output's source as the column it was before
   // the children collapsed it.
-  const auto& edge = state.graph.edges()[join->edgeIndex];
   ColumnVector sources;
   sources.reserve(edge.sourceColumns().size());
   for (ColumnCP source : edge.sourceColumns()) {
@@ -1040,7 +1057,9 @@ NodeCP emitUnnest(
 
 // A shuffle partitions on columns of the row it shuffles. A key that reads
 // columns is a column of the graph, so only a constant key is computed here.
-NodeCP emitExchange(const ExchangeOp* exchange, EmitState& state) {
+// `input` is the emitted input of `exchange`.
+NodeCP
+emitExchange(const ExchangeOp* exchange, NodeCP input, EmitState& state) {
   Partitioning partitioning = exchange->outputPartitioning();
   for (ExprCP key : partitioning.keys) {
     VELOX_CHECK(
@@ -1049,10 +1068,7 @@ NodeCP emitExchange(const ExchangeOp* exchange, EmitState& state) {
         key->toString());
   }
   auto [keyed, columnKeys] = PrecomputeProjections::materializeKeys(
-      emitOp(exchange->input, state),
-      partitioning.keys,
-      state.builder,
-      state.simplifier);
+      input, partitioning.keys, state.builder, state.simplifier);
   partitioning.keys = std::move(columnKeys);
   return makeExchange(keyed, std::move(partitioning), state);
 }
@@ -1068,7 +1084,10 @@ NodeCP emitOp(MemoOpCP op, EmitState& state) {
       return emitUnnest(
           op->as<UnnestOp>(), state, /*rootOutputColumns=*/nullptr);
     case MemoOpKind::kExchange:
-      return emitExchange(op->as<ExchangeOp>(), state);
+      return emitExchange(
+          op->as<ExchangeOp>(),
+          emitOp(op->as<ExchangeOp>()->input, state),
+          state);
   }
   VELOX_UNREACHABLE();
 }
@@ -1077,16 +1096,10 @@ NodeCP emitOp(MemoOpCP op, EmitState& state) {
 
 NodeCP JoinTreeEmitter::emit(
     MemoOpCP root,
-    const JoinHypergraph& graph,
-    const ColumnVector& rootOutputColumns,
-    Builder& builder,
-    ExprSimplifier& simplifier,
-    int32_t numWorkers,
-    bool oneDriverPerTask,
-    JoinFactory joinFactory) {
+    const ColumnVector& rootOutputColumns) {
   VELOX_CHECK_NOT_NULL(root);
   EmitState state{
-      graph, builder, simplifier, numWorkers, oneDriverPerTask, joinFactory};
+      graph_, builder_, simplifier_, numWorkers_, oneDriverPerTask_, factory_};
   NodeCP result{nullptr};
   switch (root->kind()) {
     case MemoOpKind::kLeaf:
@@ -1112,20 +1125,13 @@ NodeCP JoinTreeEmitter::emit(
 
 NodeCP JoinTreeEmitter::emitComponents(
     const std::vector<MemoOpCP>& componentRoots,
-    const JoinHypergraph& graph,
-    const ColumnVector& rootOutputColumns,
-    Builder& builder,
-    ExprSimplifier& simplifier,
-    int32_t numWorkers,
-    bool oneDriverPerTask,
-    JoinFactory joinFactory,
-    JoinFactory crossJoinFactory) {
+    const ColumnVector& rootOutputColumns) {
   VELOX_CHECK_GE(
       componentRoots.size(),
       2,
       "emitComponents requires at least two components");
   EmitState state{
-      graph, builder, simplifier, numWorkers, oneDriverPerTask, joinFactory};
+      graph_, builder_, simplifier_, numWorkers_, oneDriverPerTask_, factory_};
 
   // Emit each component subtree first, sharing one `fired` vector so a
   // cross-component conjunct is placed once, at a fold below.
@@ -1143,7 +1149,7 @@ NodeCP JoinTreeEmitter::emitComponents(
   for (MemoOpCP root : componentRoots) {
     fullCover.unionSet(root->cover());
   }
-  const auto rootReps = graph.coverColumnReps(fullCover);
+  const auto rootReps = graph_.coverColumnReps(fullCover);
   const bool collapsed = hasCollapsedTarget(rootReps, rootOutputColumns);
 
   // A subtree of the fold and the relations it covers.
@@ -1159,16 +1165,16 @@ NodeCP JoinTreeEmitter::emitComponents(
     // partitioning and a single-task (Values / global-aggregate) or scan build
     // is isolated in its own fragment instead of co-locating with a parallel
     // probe.
-    if (numWorkers > 1) {
+    if (numWorkers_ > 1) {
       const Partitioning replicated = Partitioning::globalReplicatedTo(
           probe.node->physicalProperties().globalPartition);
       if (!build.node->physicalProperties().globalPartition.sameClassAs(
               replicated)) {
-        build.node = builder.make<Exchange>(
+        build.node = builder_.make<Exchange>(
             {build.node,
              replicated,
              Exchange::placementAfter(
-                 build.node, replicated, oneDriverPerTask)});
+                 build.node, replicated, oneDriverPerTask_)});
       }
     }
     RelationSet cover = probe.cover;
@@ -1188,8 +1194,8 @@ NodeCP JoinTreeEmitter::emitComponents(
           output->toString());
       sourceColumns.push_back(output);
     }
-    const auto substitution = collapsedColumns(graph.coverColumnReps(cover));
-    NodeCP node = crossJoinFactory(
+    const auto substitution = collapsedColumns(graph_.coverColumnReps(cover));
+    NodeCP node = factory_.makeCrossJoin(
         {probe.node,
          build.node,
          velox::core::JoinType::kInner,
@@ -1249,7 +1255,7 @@ NodeCP JoinTreeEmitter::emitComponents(
   for (size_t i : order) {
     fold(result, component(i));
     if (singleRow.has_value() &&
-        connects(graph, result->cover, singleRow->cover, state.fired)) {
+        connects(graph_, result->cover, singleRow->cover, state.fired)) {
       fold(result, *singleRow);
       singleRow.reset();
     }

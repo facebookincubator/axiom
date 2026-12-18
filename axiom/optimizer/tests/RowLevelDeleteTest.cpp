@@ -580,6 +580,7 @@ TEST_F(RowLevelDeleteTest, virtualTablePushdown) {
                     .aliases({"row_id"})
                     .project({"row_id"})
                     .aliases({"selected_row_id"})
+                    .partialAggregation({"selected_row_id"}, {})
                     .broadcast(),
                 velox::core::JoinType::kLeftSemiFilter,
                 {.keys = {{"target_row_id = selected_row_id"}}})

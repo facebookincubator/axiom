@@ -1363,8 +1363,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     return context;
   }
 
-  // Allows the non-output side of a filtering join to drop duplicates when
-  // every join expression is deterministic.
+  // Allows the existence side of the join to drop duplicates.
   static void allowJoinInputDeduplication(
       velox::core::JoinType joinType,
       const ExprVector& leftKeys,
@@ -1372,24 +1371,13 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       const ExprVector& filter,
       PushdownContext& leftContext,
       PushdownContext& rightContext) {
-    if (Expr::hasNonDeterministic(leftKeys) ||
-        Expr::hasNonDeterministic(rightKeys) ||
-        Expr::hasNonDeterministic(filter)) {
-      return;
+    const Join::Sides existence =
+        Join::existenceSide(joinType, leftKeys, rightKeys, filter);
+    if (existence.left) {
+      leftContext.mayDropDuplicates = true;
     }
-    switch (joinType) {
-      case velox::core::JoinType::kLeftSemiFilter:
-      case velox::core::JoinType::kLeftSemiProject:
-      case velox::core::JoinType::kAnti:
-        rightContext.mayDropDuplicates = true;
-        break;
-      case velox::core::JoinType::kRightSemiFilter:
-      case velox::core::JoinType::kRightSemiProject:
-      case velox::core::JoinType::kRightAnti:
-        leftContext.mayDropDuplicates = true;
-        break;
-      default:
-        break;
+    if (existence.right) {
+      rightContext.mayDropDuplicates = true;
     }
   }
 

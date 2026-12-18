@@ -2619,6 +2619,39 @@ Join::Sides Join::preservedSides(velox::core::JoinType joinType) {
   VELOX_UNREACHABLE();
 }
 
+Join::Sides Join::existenceSide(
+    velox::core::JoinType joinType,
+    const ExprVector& leftKeys,
+    const ExprVector& rightKeys,
+    const ExprVector& filter) {
+  if (Expr::hasNonDeterministic(leftKeys) ||
+      Expr::hasNonDeterministic(rightKeys) ||
+      Expr::hasNonDeterministic(filter)) {
+    return {};
+  }
+  using JoinType = velox::core::JoinType;
+  switch (joinType) {
+    case JoinType::kLeftSemiFilter:
+    case JoinType::kLeftSemiProject:
+    case JoinType::kAnti:
+      return {.right = true};
+    case JoinType::kRightSemiFilter:
+    case JoinType::kRightSemiProject:
+    case JoinType::kRightAnti:
+      return {.left = true};
+    case JoinType::kInner:
+    case JoinType::kLeft:
+    case JoinType::kRight:
+    case JoinType::kFull:
+    case JoinType::kCountingLeftSemiFilter:
+    case JoinType::kCountingAnti:
+      return {};
+    case JoinType::kNumJoinTypes:
+      break;
+  }
+  VELOX_UNREACHABLE();
+}
+
 namespace {
 // True when some unique key of 'node' satisfies 'matches'. Reads the relational
 // unique keys before placement and the global ones after.

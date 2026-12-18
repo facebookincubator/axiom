@@ -633,6 +633,7 @@ TEST_P(AggregationTest, rightSemiJoinPartitioning) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
       planVelox(logicalPlan).plan,
       matchScan("u")
+          .partialAggregation({"b"}, {})
           .shuffle({"b"})
           .hashJoinRightSemiFilter(
               matchScan("t").shuffle({"a"}),
@@ -672,6 +673,7 @@ TEST_P(AggregationTest, reversedAntiJoinPartitioning) {
     AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
         planVelox(logicalPlan).plan,
         matchScan("u")
+            .partialAggregation({"b"}, {})
             .shuffle({"b"})
             .hashJoinRightSemiProject(
                 matchScan("t").shuffle({"a"}),
@@ -708,6 +710,7 @@ TEST_P(AggregationTest, reversedAntiJoinPartitioning) {
     AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
         planVelox(logicalPlan).plan,
         matchScan("u")
+            .partialAggregation({"b"}, {})
             .shuffle({"b"}, /*replicateNullsAndAny=*/true)
             .hashJoinRightSemiProject(
                 matchScan("t").shuffle({"a"}),

@@ -1498,6 +1498,7 @@ TEST_F(FixedPointTest, shuffleOnBuildSide) {
                         .hashJoin(
                             matchDelta("r", {"n AS source"})
                                 .stateHashJoin({"source"})
+                                .partialAggregation({"dst"}, {})
                                 .shuffle({"dst"}),
                             core::JoinType::kLeftSemiFilter,
                             {.keys = {{"n = dst"}}})
