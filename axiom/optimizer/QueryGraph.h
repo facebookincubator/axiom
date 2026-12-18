@@ -892,6 +892,15 @@ class Aggregate : public Call {
     return isDistinct_;
   }
 
+  /// True if duplicate argument values cannot change the result: the aggregate
+  /// is DISTINCT or its function ignores duplicates, such as min or max.
+  /// Nondeterministic arguments, condition or order keys are the caller's
+  /// concern.
+  bool ignoresDuplicates() const {
+    return isDistinct_ ||
+        ownFunctions().contains(FunctionSet::kIgnoreDuplicatesAggregate);
+  }
+
   const velox::Type* intermediateType() const {
     return intermediateType_;
   }

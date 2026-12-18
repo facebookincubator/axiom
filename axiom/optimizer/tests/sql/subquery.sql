@@ -34,6 +34,12 @@ SELECT a, b FROM t WHERE a IN ((SELECT max(a) FROM t), 1)
 -- IN list with two scalar subqueries.
 SELECT a, b FROM t WHERE a IN ((SELECT max(a) FROM t), (SELECT min(a) FROM t))
 ----
+-- IN over a DISTINCT and over a UNION whose inputs share rows.
+SELECT a, b FROM t WHERE a IN (SELECT DISTINCT a + 1 FROM t)
+----
+SELECT a, b FROM t
+WHERE a IN (SELECT a FROM t WHERE b < 50 UNION SELECT a + 1 FROM t)
+----
 -- Equal constant semi-join keys retain the probe rows when the build has rows.
 SELECT b
 FROM (VALUES (1, 10), (1, 20)) AS probe(a, b)

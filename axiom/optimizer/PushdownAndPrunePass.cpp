@@ -1035,8 +1035,12 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     for (ExprCP predicate : node->predicates()) {
       ExprFactory::flattenAnd(predicate, context.pending);
     }
-    // Forwards 'context' unchanged: this Filter dissolves into 'pending', so
-    // whatever consumes the result is the consumer this node had.
+    // Each copy of a row draws its own value of a nondeterministic predicate.
+    if (Expr::hasNonDeterministic(node->predicates())) {
+      context.mayDropDuplicates = false;
+    }
+    // Forwards 'context': this Filter dissolves into 'pending', so whatever
+    // consumes the result is the consumer this node had.
     return rewrite(node->input(), context);
   }
 
@@ -1162,12 +1166,29 @@ class Pushdown : public NodeRewriter<PushdownContext> {
         std::move(simplified), std::move(blocked), context);
   }
 
+  // True if duplicate input rows cannot change the result of grouping by
+  // 'keys' and computing 'aggregates': each aggregate ignores duplicates, and
+  // every expression is deterministic, so each copy of a row evaluates the
+  // same.
+  static bool allowInputDeduplication(
+      const ExprVector& keys,
+      const AggregateCallVector& aggregates) {
+    return Expr::allDeterministic(keys) &&
+        std::ranges::all_of(aggregates, [](const Aggregate* aggregate) {
+             return aggregate->ignoresDuplicates() &&
+                 !aggregate->containsNonDeterministic();
+           });
+  }
+
   // Aggregate: pushes the conjuncts Aggregation::canFilterBelow admits,
   // substituted to the grouping-key expressions; the rest stay above as a
   // HAVING-equivalent Filter. A predicate on a key that GroupId NULLs for some
   // set is handled by the GroupId barrier (see rewriteGroupId), not here.
   //
   // Grouping keys stay; dropping one would re-shape the groups.
+  //
+  // When the consumer may drop duplicates and reads no aggregate result, the
+  // aggregation only dedups, so it becomes a projection of its keys.
   NodeCP rewriteAggregate(const Aggregation* node, PushdownContext& context)
       override {
     if (node->producesRowOnEmptyInput()) {
@@ -1184,6 +1205,8 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       }
       childContext.requiredAbove = childContext.required;
       childContext.nonNullColumns = context.nonNullColumns;
+      childContext.mayDropDuplicates =
+          allowInputDeduplication(node->groupingKeys(), node->aggregates());
       NodeCP newInput = rewrite(node->input(), childContext);
       auto simplified = nodeSimplifier_.make(
           Aggregation::Key{
@@ -1233,6 +1256,12 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       }
     }
 
+    if (context.mayDropDuplicates && survivingAggregates.empty()) {
+      NodeCP project = builder().make<Project>(
+          {node->input(), node->groupingKeys(), groupingKeyOutputs});
+      return rewrite(project, context);
+    }
+
     for (const auto* aggregate : survivingAggregates) {
       access_.add(aggregate);
     }
@@ -1246,6 +1275,8 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     childContext.requiredAbove = childContext.required;
     childContext.required.unionColumns(childContext.pending);
     childContext.nonNullColumns = context.nonNullColumns;
+    childContext.mayDropDuplicates =
+        allowInputDeduplication(node->groupingKeys(), survivingAggregates);
     NodeCP newInput = rewrite(node->input(), childContext);
     auto simplified = nodeSimplifier_.make(
         Aggregation::Key{
@@ -2628,6 +2659,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       legContext.required.unionColumns(legContext.pending);
       legContext.requiredAbove = legContext.required;
       legContext.nonNullColumns = context.nonNullColumns;
+      legContext.mayDropDuplicates = context.mayDropDuplicates;
       NodeCP newLeg = rewrite(node->inputs()[legIndex], legContext);
       newInputs.push_back(newLeg);
       newLegColumns.push_back(std::move(newLegCols));

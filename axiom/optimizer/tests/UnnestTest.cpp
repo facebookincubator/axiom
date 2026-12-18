@@ -1092,6 +1092,22 @@ TEST_F(UnnestTest, unusedOutputUnderExists) {
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
 }
 
+// SELECT DISTINCT over an UNNEST whose outputs it does not read keeps each
+// input row that unnests to at least one row.
+TEST_F(UnnestTest, unusedOutputUnderDistinct) {
+  testConnector_->addTable("t", ROW({"t_k", "t_csv"}, VARCHAR()));
+
+  auto logicalPlan = parseSelect(
+      "SELECT DISTINCT t_k FROM t CROSS JOIN UNNEST(split(t_csv, ','))");
+
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan),
+      matchScan("t")
+          .filter("cardinality(split(t_csv, ',')) >= 1")
+          .singleAggregation({"t_k"}, {})
+          .build());
+}
+
 // NOT EXISTS over an UNNEST of an input with no rows keeps every outer row.
 TEST_F(UnnestTest, emptyInputUnderExists) {
   testConnector_->addTable(

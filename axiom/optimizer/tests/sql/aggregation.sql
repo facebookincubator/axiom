@@ -175,6 +175,15 @@ SELECT DISTINCT a, COUNT(*) AS cnt FROM t GROUP BY a ORDER BY a
 -- duckdb: SELECT max(b) FROM t GROUP BY b
 SELECT MAX(b) AS b FROM t GROUP BY b
 ----
+-- Aggregations over DISTINCT rows, where the input has duplicate rows.
+SELECT a, max(c), count(DISTINCT c)
+FROM (SELECT DISTINCT a, b % 30 AS c FROM t)
+GROUP BY a
+----
+SELECT a, sum(c)
+FROM (SELECT DISTINCT a, b % 30 AS c FROM t)
+GROUP BY a
+----
 -- ORDER BY over a global aggregation: the sort key resolves to the aggregate
 -- output, whether written as the aggregate expression or the SELECT alias.
 SELECT count(*) AS c FROM t ORDER BY count(*) DESC

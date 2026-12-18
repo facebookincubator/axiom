@@ -210,6 +210,11 @@ SELECT * FROM (VALUES (1, null, 'b')) t(x, y, z)
 -- reduces the constant leg to zero rows; dedup still applies.
 SELECT k FROM (SELECT 1 AS k UNION SELECT a AS k FROM t) WHERE k > 1
 ----
+-- UNION of DISTINCT inputs that share rows, within and across inputs.
+SELECT DISTINCT a, b % 3 FROM t
+UNION
+SELECT DISTINCT a + 1, b % 2 FROM t
+----
 -- UNION ALL where each leg filters on a column absent from the output: the
 -- filter-only column is pruned from every leg, including the first.
 SELECT a FROM t WHERE b > 50
