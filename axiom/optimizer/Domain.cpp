@@ -379,7 +379,7 @@ ColumnCP domainColumn(ExprCP expr) {
   if (expr->is(PlanType::kColumnExpr)) {
     return expr->as<Column>();
   }
-  if (!expr->is(PlanType::kCallExpr)) {
+  if (!expr->isCall()) {
     return nullptr;
   }
 
@@ -527,7 +527,7 @@ std::optional<Domain> exprToDomain(
     ColumnCP column,
     PredicateResult result,
     bool skipUnconverted) {
-  if (!expr->is(PlanType::kCallExpr)) {
+  if (!expr->isCall()) {
     return std::nullopt;
   }
 

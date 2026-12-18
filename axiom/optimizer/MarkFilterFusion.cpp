@@ -22,7 +22,7 @@ namespace facebook::axiom::optimizer {
 namespace {
 
 bool isNot(ExprCP expression, ExprCP& argument) {
-  if (!expression->is(PlanType::kCallExpr)) {
+  if (!expression->isCall()) {
     return false;
   }
   const Call* call = expression->as<Call>();

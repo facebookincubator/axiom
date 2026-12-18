@@ -213,7 +213,7 @@ struct ExprSelectivityPolicy {
   }
 
   bool isCall(ExprCP expr) const {
-    return expr->is(PlanType::kCallExpr);
+    return expr->isCall();
   }
 
   bool isColumn(ExprCP expr) const {

@@ -854,7 +854,7 @@ namespace {
 
 template <typename Visitor>
 void forEachExprChild(ExprCP expr, Visitor&& visitor) {
-  if (expr->is(PlanType::kCallExpr)) {
+  if (expr->isCall()) {
     for (ExprCP arg : expr->as<Call>()->args()) {
       visitor(arg);
     }

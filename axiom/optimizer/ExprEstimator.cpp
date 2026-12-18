@@ -401,7 +401,7 @@ Value ExprEstimator::estimate(ExprCP expr, bool update) {
         field->field() != nullptr
             ? base.type->asRow().getChildIdx(field->field())
             : field->index());
-  } else if (expr->is(PlanType::kCallExpr)) {
+  } else if (expr->isCall()) {
     result = estimateCall(*expr->as<Call>(), update);
   }
 

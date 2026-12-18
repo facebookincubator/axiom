@@ -93,6 +93,10 @@ class PlanObject {
     return type_ == PlanType::kLiteralExpr;
   }
 
+  bool isCall() const {
+    return type_ == PlanType::kCallExpr;
+  }
+
   bool is(PlanType type) const {
     return type_ == type;
   }

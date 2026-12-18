@@ -346,7 +346,7 @@ ExprCP ToGraph::splitCorrelatedProjection(ExprCP expr, DerivedTableP dt) {
     return column;
   }
 
-  if (expr->is(PlanType::kCallExpr)) {
+  if (expr->isCall()) {
     const auto* call = expr->as<Call>();
     ExprVector newArgs;
     newArgs.reserve(call->args().size());
@@ -910,8 +910,7 @@ ExprCP ToGraph::makeGetter(const Step& step, ExprCP base) {
   // null behavior (e.g. from COALESCE) is not lost when wrapping with a
   // getter.
   auto baseFuncs = [&]() {
-    return base->is(PlanType::kCallExpr) ? base->as<Call>()->functions()
-                                         : FunctionSet();
+    return base->isCall() ? base->as<Call>()->functions() : FunctionSet();
   };
 
   switch (step.kind) {
@@ -1097,7 +1096,7 @@ bool isJoinEquality(
     PlanObjectCP rightTable,
     ExprCP& left,
     ExprCP& right) {
-  if (expr->is(PlanType::kCallExpr)) {
+  if (expr->isCall()) {
     auto call = expr->as<Call>();
     if (call->name() == funcs.equality) {
       left = call->argAt(0);
@@ -1531,7 +1530,7 @@ ExprCP ToGraph::makeSubfieldCall(
     if (allUsed || usedArgs.contains(i)) {
       args[i] = translateExpr(input);
       cardinality = maxOf(cardinality, args[i]->value().cardinality);
-      if (args[i]->is(PlanType::kCallExpr)) {
+      if (args[i]->isCall()) {
         functions = functions | args[i]->as<Call>()->functions();
       }
     } else {
@@ -2023,7 +2022,7 @@ void extractNonInnerJoinEqualities(
     PlanObjectSet& allLeft) {
   for (auto i = 0; i < conjuncts.size(); ++i) {
     const auto* conjunct = conjuncts[i];
-    if (isCallExpr(conjunct, eq)) {
+    if (conjunct->isCall(eq)) {
       const auto* eq = conjunct->as<Call>();
       const auto leftTables = eq->argAt(0)->allTables();
       const auto rightTables = eq->argAt(1)->allTables();

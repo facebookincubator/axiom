@@ -79,7 +79,7 @@ folly::dynamic domainToJson(const Domain& domain) {
 Domain columnDomain(ColumnCP column, const ExprVector& columnFilters) {
   Domain domain = Domain::all();
   for (auto* filterExpr : columnFilters) {
-    if (!filterExpr->is(PlanType::kCallExpr)) {
+    if (!filterExpr->isCall()) {
       continue;
     }
 
@@ -105,7 +105,7 @@ Domain columnDomain(ColumnCP column, const ExprVector& columnFilters) {
 // intersects, an atom on 'column' converts via exprToDomain, anything else is
 // all(). Hence all() unless every disjunct constrains 'column'.
 Domain projectToColumn(ExprCP expr, ColumnCP column) {
-  if (expr->is(PlanType::kCallExpr)) {
+  if (expr->isCall()) {
     const auto* call = expr->as<Call>();
     if (call->name() == SpecialFormCallNames::kAnd) {
       Domain domain = Domain::all();

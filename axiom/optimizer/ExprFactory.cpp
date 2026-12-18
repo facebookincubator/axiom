@@ -60,7 +60,7 @@ namespace {
 // Recursively appends conjuncts/disjuncts of `expr` to `out` by
 // descending through calls named `targetName`.
 void flattenInto(ExprCP expr, Name targetName, ExprVector& out) {
-  if (expr->is(PlanType::kCallExpr) && expr->as<Call>()->name() == targetName) {
+  if (expr->isCall(targetName)) {
     for (ExprCP arg : expr->as<Call>()->args()) {
       flattenInto(arg, targetName, out);
     }
@@ -122,7 +122,7 @@ ExprCP ExprFactory::makeNotDistinctFrom(ExprCP lhs, ExprCP rhs) const {
 }
 
 std::optional<std::pair<ExprCP, ExprCP>> ExprFactory::equality(ExprCP expr) {
-  if (expr->isNot(PlanType::kCallExpr)) {
+  if (!expr->isCall()) {
     return std::nullopt;
   }
   const auto* call = expr->as<Call>();
@@ -135,11 +135,11 @@ std::optional<std::pair<ExprCP, ExprCP>> ExprFactory::equality(ExprCP expr) {
 std::optional<std::pair<ExprCP, ExprCP>> ExprFactory::notDistinctFrom(
     ExprCP expr) {
   const auto& names = queryCtx()->functionNames();
-  if (!isCallExpr(expr, names.negation)) {
+  if (!expr->isCall(names.negation)) {
     return std::nullopt;
   }
   ExprCP negated = expr->as<Call>()->args()[0];
-  if (!isCallExpr(negated, names.distinctFrom)) {
+  if (!negated->isCall(names.distinctFrom)) {
     return std::nullopt;
   }
   const auto* call = negated->as<Call>();

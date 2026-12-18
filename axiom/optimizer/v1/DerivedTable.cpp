@@ -1793,7 +1793,7 @@ bool dtHasLimit(const DerivedTable& dt) {
 }
 
 void flattenAll(ExprCP expr, Name func, ExprVector& flat) {
-  if (expr->isNot(PlanType::kCallExpr) || expr->as<Call>()->name() != func) {
+  if (!expr->isCall(func)) {
     flat.push_back(expr);
     return;
   }
@@ -1986,7 +1986,7 @@ void expandConjuncts(ExprVector& conjuncts) {
     auto end = conjuncts.size();
     for (auto i = firstUnprocessed; i < end; ++i) {
       const auto& conjunct = conjuncts[i];
-      if (isCallExpr(conjunct, SpecialFormCallNames::kOr) &&
+      if (conjunct->isCall(SpecialFormCallNames::kOr) &&
           !conjunct->containsNonDeterministic()) {
         ExprVector flat;
         flattenAll(conjunct, SpecialFormCallNames::kOr, flat);
@@ -2139,7 +2139,7 @@ RankingPredicate analyzeRankingPredicate(
     const FunctionNames& names,
     ColumnCP windowColumn,
     WindowFunctionCP windowFunction) {
-  if (!expr->is(PlanType::kCallExpr)) {
+  if (!expr->isCall()) {
     return {};
   }
 

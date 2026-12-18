@@ -190,7 +190,7 @@ std::optional<RankFusion> rankFusionFromPredicate(
     velox::core::TopNRowNumberNode::RankFunction rankFunction,
     const FunctionNames& names,
     ExprFactory& exprs) {
-  if (!predicate->is(PlanType::kCallExpr)) {
+  if (!predicate->isCall()) {
     return std::nullopt;
   }
   const Call* comparison = predicate->as<Call>();
@@ -253,7 +253,7 @@ std::optional<RankFusion> detectRankFusion(
     return std::nullopt;
   }
   const ExprCP call = node->functions()[0].call;
-  if (!call->is(PlanType::kCallExpr)) {
+  if (!call->isCall()) {
     return std::nullopt;
   }
   const Name functionName = call->as<Call>()->name();
@@ -316,7 +316,7 @@ ColumnCP constantRankColumn(const Window* node, const FunctionNames& names) {
     return nullptr;
   }
   const ExprCP call = node->functions()[0].call;
-  if (!call->is(PlanType::kCallExpr)) {
+  if (!call->isCall()) {
     return nullptr;
   }
   const Name name = call->as<Call>()->name();
@@ -334,7 +334,7 @@ bool holdsAtRankOne(
     ExprCP conjunct,
     ColumnCP rankColumn,
     const FunctionNames& names) {
-  if (!conjunct->is(PlanType::kCallExpr)) {
+  if (!conjunct->isCall()) {
     return false;
   }
   const Call* comparison = conjunct->as<Call>();
@@ -1044,8 +1044,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
   }
 
   static bool isRowConstructor(ExprCP expr) {
-    return expr->is(PlanType::kCallExpr) &&
-        expr->as<Call>()->isRowConstructor();
+    return expr->isCall() && expr->as<Call>()->isRowConstructor();
   }
 
   // Keeps the arguments of a ROW constructor at the fields 'paths' reads, and
