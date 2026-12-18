@@ -174,11 +174,17 @@ struct DistinctKeySets {
     return sharedSignature && !ordered;
   }
 
-  // True when an inner aggregation on the one key set can dedup every
-  // aggregate: they share one signature, with a column argument outside the
-  // grouping keys.
+  // True when an inner aggregation on 'sharedKeySet' can dedup every
+  // aggregate: within a group, each aggregate's distinct argument tuples match
+  // the inner's rows one to one. The key set must not be empty, so that the
+  // inner emits no row on empty input.
   bool twoLevel() const {
-    return sharedSignature && numKeySets == 1;
+    return sharedKeySet.has_value() && !sharedKeySet->empty();
+  }
+
+  // True when the shared key set is the grouping keys.
+  bool dedupsOnGroupingKeys() const {
+    return twoLevel() && keysOnly;
   }
 
   // True when the aggregates have no two-level form and markers can replace
@@ -190,14 +196,17 @@ struct DistinctKeySets {
   }
 
   // Per aggregate, the index of its key set, or -1 when the aggregate is not
-  // DISTINCT or its key set is the grouping keys. Key sets are numbered in the
-  // order their first aggregate appears.
+  // DISTINCT, or is unordered and its key set is the grouping keys. Key sets
+  // are numbered in the order their first aggregate appears.
   std::vector<int32_t> keySetOf;
   // The number of key sets 'keySetOf' refers to.
   int32_t numKeySets{0};
   // True when every aggregate is DISTINCT with no FILTER and all have the same
   // column arguments.
   bool sharedSignature{true};
+  // The key set all aggregates share, set when there is at least one aggregate
+  // and each is DISTINCT with no FILTER.
+  std::optional<PlanObjectSet> sharedKeySet;
   // True when an aggregate has an ORDER BY.
   bool ordered{false};
   // True when a DISTINCT aggregate's key set is the grouping keys.
@@ -210,12 +219,17 @@ DistinctKeySets::DistinctKeySets(
   const PlanObjectSet groupingKeySet = PlanObjectSet::fromObjects(groupingKeys);
   folly::F14FastMap<PlanObjectSet, int32_t> indices;
   std::optional<PlanObjectSet> commonArgs;
+  std::optional<PlanObjectSet> commonKeySet;
+  bool distinctOnly{true};
+  bool sameKeySet{true};
   keySetOf.reserve(aggregates.size());
   for (const auto* aggregate : aggregates) {
     ordered = ordered || !aggregate->orderKeys().empty();
     const PlanObjectSet columnArgs =
         PlanObjectSet::fromObjects(unionColumnArgs({}, aggregate->args()));
-    if (!aggregate->isDistinct() || aggregate->condition() != nullptr ||
+    distinctOnly = distinctOnly && aggregate->isDistinct() &&
+        aggregate->condition() == nullptr;
+    if (!distinctOnly ||
         (commonArgs.has_value() && columnArgs != *commonArgs)) {
       sharedSignature = false;
     }
@@ -224,18 +238,27 @@ DistinctKeySets::DistinctKeySets(
     }
     PlanObjectSet keySet = groupingKeySet;
     keySet.unionSet(columnArgs);
+    if (!commonKeySet.has_value()) {
+      commonKeySet = keySet;
+    }
+    sameKeySet = sameKeySet && keySet == *commonKeySet;
     if (!aggregate->isDistinct()) {
       keySetOf.push_back(-1);
       continue;
     }
     if (keySet == groupingKeySet) {
       keysOnly = true;
-      keySetOf.push_back(-1);
-      continue;
+      if (aggregate->orderKeys().empty()) {
+        keySetOf.push_back(-1);
+        continue;
+      }
     }
     keySetOf.push_back(
         indices.try_emplace(std::move(keySet), numKeySets).first->second);
     numKeySets = static_cast<int32_t>(indices.size());
+  }
+  if (distinctOnly && sameKeySet) {
+    sharedKeySet = std::move(commonKeySet);
   }
 }
 
@@ -2863,12 +2886,12 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     const ExprVector keys = node->globalGroupingSets().empty()
         ? node->groupingKeys()
         : ExprVector{};
-    if (keySets.twoLevel() && dedupsFirst(node, input, keys)) {
+    if (keySets.twoLevel() && dedupsFirst(node, input, keys, keySets)) {
       return distributeTwoLevel(node, input);
     }
     // Markers pay off only when the aggregation they mask then splits.
     if (keySets.marked() && shouldSplitAggregate(node) &&
-        dedupsFirst(node, input, keys)) {
+        dedupsFirst(node, input, keys, keySets)) {
       return distributeMarked(node, input, keySets);
     }
     if (isSplittableAggregate(node) && shouldSplitAggregate(node)) {
@@ -2927,16 +2950,25 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   }
 
   // True when 'node' dedups its DISTINCT aggregates on every driver before it
-  // aggregates: bringing each group together over 'input' would move rows, and
-  // either a single step would put every row on one task or the groups are too
-  // few to occupy the plan's drivers. 'keys' are the keys a single-step 'node'
-  // co-locates across tasks. A fixed heuristic, not a cost: an unknown group
-  // estimate counts as enough groups.
-  bool
-  dedupsFirst(const Aggregation* node, NodeCP input, const ExprVector& keys) {
+  // aggregates: bringing each group together over 'input' must move rows, and
+  // either its aggregates dedup on the grouping keys alone, a single step would
+  // put every row on one task, or the groups are too few to occupy the plan's
+  // drivers. 'keys' are the keys a single-step 'node' co-locates across tasks,
+  // and 'keySets' groups its aggregates. A fixed heuristic, not a cost: an
+  // unknown group estimate counts as enough groups.
+  bool dedupsFirst(
+      const Aggregation* node,
+      NodeCP input,
+      const ExprVector& keys,
+      const DistinctKeySets& keySets) {
     if (!needsRemoteExchange(input, keys) &&
         !needsDriverExchange(input, node->groupingKeys())) {
       return false;
+    }
+    // An inner on the grouping keys alone leaves each group where the outer
+    // reads it, so deduplicating first only removes rows before the exchange.
+    if (keySets.dedupsOnGroupingKeys()) {
+      return true;
     }
     // Without keys, or with a global grouping set, a single step puts every
     // row on one task.
@@ -2955,9 +2987,10 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   // natively the aggregates are left as-is. Otherwise each key set gets a
   // `MarkDistinct`, after the rows of each of its tuples are brought to one
   // driver of one task, and its aggregates are rewritten as non-distinct with
-  // the marker as their FILTER. Distinct aggregates whose args are all
-  // grouping keys are redundant (GROUP BY already dedups) and keep a native
-  // distinct flag without a marker.
+  // the marker as their FILTER. A DISTINCT aggregate over grouping keys and
+  // literals has one argument tuple per group, so Velox dedups it natively
+  // when it is unordered. An ordered one gets a marker on the grouping keys,
+  // since Velox cannot sort unique values.
   //
   // Every position the aggregate reads becomes a column here rather than in a
   // later pass: a grouping key is also part of each MarkDistinct key set, and
@@ -3055,9 +3088,8 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
                 it->second,
                 aggregate->orderKeys()));
       } else {
-        // Either non-distinct, or distinct whose args are all in
-        // `groupingKeys` (per-group dedup is implicit; Velox handles
-        // `distinct=true` natively for the trivial case).
+        // Either non-distinct, or an unordered DISTINCT over grouping keys and
+        // literals, which needs no marker.
         newAggregates.push_back(aggregate);
       }
     }
@@ -3087,13 +3119,12 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     return distributeAggregate(masked, markedInput);
   }
 
-  // Plans 'node', whose aggregates are DISTINCT over the same column arguments,
-  // as two aggregations over 'input'. The inner groups by the grouping keys and
-  // those arguments, so it emits each distinct tuple once. The outer computes
-  // the aggregates without DISTINCT over the inner's rows. Only the outer
-  // carries the grouping sets: the inner groups by a column argument outside
-  // the grouping keys, so it emits no row on empty input. Each is distributed
-  // as any aggregation.
+  // Plans 'node', whose aggregates are DISTINCT with no FILTER and share one
+  // key set, as two aggregations over 'input'. The inner groups by that key
+  // set, so it emits each distinct tuple once. The outer computes the
+  // aggregates without DISTINCT over the inner's rows. Only the outer carries
+  // the grouping sets: the inner has at least one key, so it emits no row on
+  // empty input. Each is distributed as any aggregation.
   NodeCP distributeTwoLevel(const Aggregation* node, NodeCP input) {
     const auto& groupingKeys = node->groupingKeys();
     const auto& outputColumns = node->outputColumns();
