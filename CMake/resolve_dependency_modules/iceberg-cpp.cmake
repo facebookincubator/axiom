@@ -16,7 +16,9 @@ include_guard(GLOBAL)
 
 find_package(nanoarrow 0.9.0 EXACT CONFIG REQUIRED)
 set(ICEBERG_CXX20_COMPAT OFF)
-find_package(iceberg CONFIG REQUIRED COMPONENTS REST)
+# Iceberg 0.5.0 installs icebergconfig-version.cmake, which CMake does not
+# recognize as the package version file.
+find_package(iceberg CONFIG REQUIRED COMPONENTS DATA REST)
 
 if(TARGET iceberg::nanoarrow_static)
   message(
@@ -42,7 +44,7 @@ if(
 endif()
 
 add_library(axiom_iceberg_cpp INTERFACE)
-# The Iceberg static export omits the zlib dependency used by its gzip code.
+# Iceberg 0.5.0's static export omits its zlib dependency.
 target_link_libraries(
   axiom_iceberg_cpp
   INTERFACE
