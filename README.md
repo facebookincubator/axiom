@@ -32,12 +32,11 @@ Axiom requires a C++20 compiler. Supported platforms:
 
 ### Setting up Dependencies
 
-Axiom uses Velox's dependency setup scripts. On macOS, dependencies are
-installed to `deps-install/` by default. Set `INSTALL_PREFIX` to control
-the installation directory:
+Axiom uses Velox's dependency setup scripts. Export `INSTALL_PREFIX` to choose
+where the scripts install dependencies and where Axiom looks for them:
 
-```
-export INSTALL_PREFIX=$(pwd)/deps-install
+```sh
+export INSTALL_PREFIX="$PWD/deps-install"
 ```
 
 Then run the appropriate script for your platform:
@@ -59,10 +58,10 @@ which is required by the Velox mono library used in Axiom.
 
 ### Building
 
-On macOS, pass the path to the installed dependencies via `EXTRA_CMAKE_FLAGS`:
+With `INSTALL_PREFIX` still exported, build Axiom:
 
-```
-EXTRA_CMAKE_FLAGS="-DCMAKE_PREFIX_PATH=$(pwd)/deps-install" make debug
+```sh
+make debug
 ```
 
 Other build targets:
@@ -71,6 +70,21 @@ Other build targets:
 make release                        # optimized build
 make unittest                       # build and run tests
 ```
+
+### Enable Iceberg C++
+
+Building Iceberg C++ requires a C++23-capable compiler (GCC 14+ or Clang 18+).
+The setup script installs C++20-compatible Iceberg headers, and Axiom builds as
+C++20. After installing the standard dependencies, run these commands from the
+repository root.
+
+```sh
+scripts/setup-iceberg-cpp.sh
+EXTRA_CMAKE_FLAGS="-DAXIOM_ENABLE_ICEBERG_CPP=ON" make debug
+```
+
+The setup script installs nanoarrow and the static Iceberg core, data, and REST
+libraries in `INSTALL_PREFIX`, with the Iceberg bundle disabled.
 
 ### Running Tests
 

@@ -32,6 +32,11 @@ if(POLICY CMP0135)
   set(CMAKE_POLICY_DEFAULT_CMP0135 NEW)
 endif()
 
+# Search the prefix used by the dependency setup scripts.
+if(NOT "$ENV{INSTALL_PREFIX}" STREQUAL "" AND NOT "$ENV{INSTALL_PREFIX}" IN_LIST CMAKE_PREFIX_PATH)
+  list(APPEND CMAKE_PREFIX_PATH "$ENV{INSTALL_PREFIX}")
+endif()
+
 # Use ThirdPartyToolchain dependencies macros from Velox.
 list(
   PREPEND
@@ -54,6 +59,7 @@ option(AXIOM_ENABLE_CCACHE "Use ccache if installed." ON)
 option(AXIOM_ENABLE_COLLAGEN "Build Collagen (Spark Connect server)." OFF)
 option(AXIOM_BUILD_TESTING "Enable Axiom tests." ON)
 option(AXIOM_BUILD_TEST_UTILS "Build Axiom test-support libraries." OFF)
+option(AXIOM_ENABLE_ICEBERG_CPP "Enable the Apache Iceberg C++ dependency." OFF)
 
 # Collagen runs Velox's Spark SQL functions and Python UDFs.
 if(AXIOM_ENABLE_COLLAGEN)
@@ -199,6 +205,10 @@ if("${CMAKE_CXX_COMPILER_ID}" MATCHES "GNU")
 endif()
 
 add_subdirectory(velox)
+if(AXIOM_ENABLE_ICEBERG_CPP)
+  include(iceberg-cpp)
+endif()
+
 add_subdirectory(axiom/common)
 add_subdirectory(axiom/application)
 add_subdirectory(axiom/sql)
