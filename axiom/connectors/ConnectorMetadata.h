@@ -520,6 +520,20 @@ struct FilteredTableStats {
   /// Estimated number of splits the scan produces. std::nullopt when unknown.
   std::optional<uint64_t> numSplits;
 
+  /// Estimated stored (compressed) bytes the scan reads to examine
+  /// `numRawInputRows` for the projected columns. Nullopt when unknown.
+  std::optional<uint64_t> numRawInputStoredBytes;
+
+  /// Estimated fraction of `numRawInputStoredBytes` not cached in memory and
+  /// read from storage. Nullopt when unknown, which costs as all bytes.
+  std::optional<float> storedBytesMissFraction;
+
+  /// Cost, in optimizer cost units, of the physical read the connector chose
+  /// for the scan when that read is not a sequential scan of `numRawInputRows`
+  /// rows (for example, a secondary index range whose entries fetch rows by
+  /// primary-key lookup). When set, overrides the sequential row and byte cost.
+  std::optional<float> readCost;
+
   /// Per-column statistics corresponding 1:1 to the 'columns' parameter of
   /// co_estimateStats. Either empty (no column stats available) or has the
   /// same size as 'columns', in the same order.

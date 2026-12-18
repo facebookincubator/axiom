@@ -777,6 +777,15 @@ struct BaseTable : public PlanObject {
                                               : static_cast<uint64_t>(bytes);
   }
 
+  /// Stored bytes the scan reads and the fraction not cached; see
+  /// `connector::FilteredTableStats::numRawInputStoredBytes`.
+  std::optional<uint64_t> numRawInputStoredBytes;
+  std::optional<float> storedBytesMissFraction;
+
+  /// Connector cost of a non-sequential physical read; see
+  /// `connector::FilteredTableStats::readCost`.
+  std::optional<float> readCost;
+
   SubfieldSet controlSubfields;
 
   SubfieldSet payloadSubfields;

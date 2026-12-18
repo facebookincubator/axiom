@@ -50,6 +50,9 @@ struct NodePrediction {
   /// variable-width output column is unknown.
   std::optional<float> numOutputBytesPerRow;
 
+  /// Connector cost of a non-sequential physical table read, when known.
+  std::optional<float> readCost;
+
   /// Returns a human-readable summary of the estimate for annotating plan
   /// output.
   std::string toString() const;
