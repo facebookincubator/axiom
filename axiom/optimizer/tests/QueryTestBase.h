@@ -155,6 +155,11 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
   static logical_plan::PlanBuilder::Context makeContext(
       const std::string& connectorId = kTestConnectorId);
 
+  /// Returns a PlanBuilder over makeContext().
+  static logical_plan::PlanBuilder makePlanBuilder() {
+    return logical_plan::PlanBuilder(makeContext());
+  }
+
   /// Parses 'sql' using 'defaultConnectorId_' to resolve unqualified table
   /// names.
   logical_plan::LogicalPlanNodePtr parseSelect(std::string_view sql) {

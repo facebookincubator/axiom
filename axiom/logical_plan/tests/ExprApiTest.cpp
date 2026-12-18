@@ -17,6 +17,7 @@
 #include "axiom/logical_plan/ExprApi.h"
 #include <gtest/gtest.h>
 #include "axiom/functions/prestosql/PrestoFunctions.h"
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 
 using namespace facebook::velox;
@@ -37,9 +38,11 @@ class ExprApiTest : public testing::Test {
 
 TEST_F(ExprApiTest, arithmetic) {
   EXPECT_EQ(
-      toString(Call("mod", {Col("a"), Lit(3)})), toString(DuckSql("a % 3")));
+      toString(Call("mod", {Col("a"), Lit(3)})),
+      toString(DuckSql::parse("a % 3")));
   EXPECT_EQ(
-      toString(Call("plus", Col("a"), Lit(10))), toString(DuckSql("a + 10")));
+      toString(Call("plus", Col("a"), Lit(10))),
+      toString(DuckSql::parse("a + 10")));
 }
 
 TEST_F(ExprApiTest, standardFunctions) {
@@ -94,40 +97,40 @@ TEST_F(ExprApiTest, standardFunctionEquality) {
 }
 
 TEST_F(ExprApiTest, call) {
-  EXPECT_EQ(toString(Call("rand")), toString(DuckSql("rand()")));
-  EXPECT_EQ(toString(Call("abs", Col("a"))), toString(DuckSql("abs(a)")));
+  EXPECT_EQ(toString(Call("rand")), toString(DuckSql::parse("rand()")));
   EXPECT_EQ(
-      toString(Call("gt", Col("a"), DuckSql("b * c"))),
-      toString(DuckSql("a > b * c")));
+      toString(Call("abs", Col("a"))), toString(DuckSql::parse("abs(a)")));
+  EXPECT_EQ(
+      toString(Call("gt", Col("a"), DuckSql::parse("b * c"))),
+      toString(DuckSql::parse("a > b * c")));
 }
 
 TEST_F(ExprApiTest, cast) {
   EXPECT_EQ(
       toString(Cast(BIGINT(), Col("a"))),
-      toString(DuckSql("cast(a as bigint)")));
-  EXPECT_EQ(toString(Cast(DOUBLE(), 1)), toString(DuckSql("1::double")));
+      toString(DuckSql::parse("cast(a as bigint)")));
+  EXPECT_EQ(toString(Cast(DOUBLE(), 1)), toString(DuckSql::parse("1::double")));
 }
 
 TEST_F(ExprApiTest, lambda) {
   EXPECT_EQ(
       toString(Call(
           "filter", Col("a"), Lambda({"x"}, Call("gt", Col("x"), Lit(0))))),
-      toString(DuckSql("filter(a, x -> x > 0)")));
+      toString(DuckSql::parse("filter(a, x -> x > 0)")));
 
   EXPECT_EQ(
       toString(Call(
           "transform_values",
           Col("m"),
           Lambda({"k", "v"}, Call("plus", Col("k"), Lit(10))))),
-      toString(DuckSql("transform_values(m, (k, v) -> k + 10)")));
+      toString(DuckSql::parse("transform_values(m, (k, v) -> k + 10)")));
 }
 
 TEST_F(ExprApiTest, subquery) {
   auto subquery = Subquery(
-      PlanBuilder()
+      PlanBuilder(DuckSql::context())
           .values(
-              ROW({"a"}, {BIGINT()}),
-              std::vector<Variant>{Variant::row({123LL})})
+              ROW("a", BIGINT()), std::vector<Variant>{Variant::row({123LL})})
           .aggregate({}, {"sum(a) as x"})
           .build());
 
@@ -148,20 +151,18 @@ TEST_F(ExprApiTest, alias) {
 
 TEST_F(ExprApiTest, inSubquery) {
   auto subquery = Subquery(
-      PlanBuilder()
+      PlanBuilder(DuckSql::context())
           .values(
-              ROW({"a"}, {BIGINT()}),
-              std::vector<Variant>{Variant::row({123LL})})
+              ROW("a", BIGINT()), std::vector<Variant>{Variant::row({123LL})})
           .build());
   EXPECT_EQ(toString(In(Col("a"), subquery)), "in(\"a\",<subquery>)");
 }
 
 TEST_F(ExprApiTest, existsSubquery) {
   auto subquery = Subquery(
-      PlanBuilder()
+      PlanBuilder(DuckSql::context())
           .values(
-              ROW({"a"}, {BIGINT()}),
-              std::vector<Variant>{Variant::row({123LL})})
+              ROW("a", BIGINT()), std::vector<Variant>{Variant::row({123LL})})
           .build());
   EXPECT_EQ(toString(Exists(subquery)), "exists(<subquery>)");
 }

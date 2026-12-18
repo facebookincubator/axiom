@@ -17,6 +17,7 @@
 #include <gmock/gmock.h>
 #include "axiom/connectors/hive/HiveMetadataConfig.h"
 #include "axiom/connectors/hive/LocalTableMetadata.h"
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/FunctionRegistry.h"
 #include "axiom/optimizer/tests/FeatureGen.h"
@@ -269,11 +270,9 @@ class SubfieldTest : public HiveQueriesTestBase,
   };
 
   void testMakeRowFromMap() {
-    lp::PlanBuilder::Context ctx(
-        exec::test::kHiveConnectorId,
-        kDefaultSchema,
-        /*constantEvaluator=*/nullptr,
-        resolveDfFunction);
+    auto ctx =
+        lp::DuckSql::context(exec::test::kHiveConnectorId, kDefaultSchema);
+    ctx.hook = resolveDfFunction;
     ctx.connectorContext = connector::makeTestContext("test");
     auto logicalPlan =
         lp::PlanBuilder(ctx)
@@ -1812,11 +1811,8 @@ TEST_P(SubfieldTest, blackbox) {
 
   createTable("t", {data});
 
-  lp::PlanBuilder::Context ctx(
-      kHiveConnectorId,
-      kDefaultSchema,
-      /*constantEvaluator=*/nullptr,
-      resolveDfFunction);
+  auto ctx = lp::DuckSql::context(kHiveConnectorId, kDefaultSchema);
+  ctx.hook = resolveDfFunction;
   ctx.connectorContext = connector::makeTestContext("test");
 
   auto logicalPlan =

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
 
 #include <gtest/gtest.h>
@@ -33,6 +34,10 @@ namespace {
 
 class LogicalPlanNodeEqualityTest : public testing::Test {
  protected:
+  static PlanBuilder makePlanBuilder() {
+    return PlanBuilder(DuckSql::context());
+  }
+
   static void SetUpTestSuite() {
     memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
     functions::prestosql::PrestoFunctions::registerVeloxFunctions();
@@ -46,13 +51,13 @@ class LogicalPlanNodeEqualityTest : public testing::Test {
 TEST_F(LogicalPlanNodeEqualityTest, values) {
   std::vector<std::vector<std::string>> rows = {{"1", "10"}, {"2", "20"}};
   auto makeNode = [&rows] {
-    return PlanBuilder().values({"x", "y"}, rows).planNode();
+    return makePlanBuilder().values({"x", "y"}, rows).planNode();
   };
 
   EXPECT_EQ(*makeNode(), *makeNode());
 
   // Different id — still equal because id_ is not compared.
-  PlanBuilder::Context ctx;
+  auto ctx = DuckSql::context();
   ctx.planNodeIdGenerator->next();
   auto differentId = PlanBuilder(ctx).values({"x", "y"}, rows).planNode();
   EXPECT_EQ(*makeNode(), *differentId);
@@ -61,25 +66,25 @@ TEST_F(LogicalPlanNodeEqualityTest, values) {
   std::vector<std::vector<std::string>> differentRows = {
       {"99", "10"}, {"2", "20"}};
   auto differentData =
-      PlanBuilder().values({"x", "y"}, differentRows).planNode();
+      makePlanBuilder().values({"x", "y"}, differentRows).planNode();
   EXPECT_NE(*makeNode(), *differentData);
 
   // Different cardinality.
   std::vector<std::vector<std::string>> moreRowsData = {
       {"1", "10"}, {"2", "20"}, {"3", "30"}};
-  auto moreRows = PlanBuilder().values({"x", "y"}, moreRowsData).planNode();
+  auto moreRows = makePlanBuilder().values({"x", "y"}, moreRowsData).planNode();
   EXPECT_NE(*makeNode(), *moreRows);
 
   // Variant-based ValuesNode equality.
   auto makeVariantValues = [] {
-    return PlanBuilder()
+    return makePlanBuilder()
         .values(ROW("a", BIGINT()), {Variant::row({Variant(int64_t{1})})})
         .planNode();
   };
   EXPECT_EQ(*makeVariantValues(), *makeVariantValues());
 
   auto variantValuesDifferent =
-      PlanBuilder()
+      makePlanBuilder()
           .values(ROW("a", BIGINT()), {Variant::row({Variant(int64_t{99})})})
           .planNode();
   EXPECT_NE(*makeVariantValues(), *variantValuesDifferent);
@@ -88,13 +93,14 @@ TEST_F(LogicalPlanNodeEqualityTest, values) {
   auto makeVectorValues = [this] {
     auto vec = maker_.rowVector(
         {"a"}, {maker_.flatVectorNullable<int64_t>({1, std::nullopt, 3})});
-    return PlanBuilder().values({vec}).planNode();
+    return makePlanBuilder().values({vec}).planNode();
   };
   EXPECT_EQ(*makeVectorValues(), *makeVectorValues());
 
   auto vectorDifferent =
       maker_.rowVector({"a"}, {maker_.flatVector<int64_t>({99})});
-  auto valuesNodeDifferent = PlanBuilder().values({vectorDifferent}).planNode();
+  auto valuesNodeDifferent =
+      makePlanBuilder().values({vectorDifferent}).planNode();
   EXPECT_NE(*makeVectorValues(), *valuesNodeDifferent);
 }
 
@@ -126,20 +132,23 @@ TEST_F(LogicalPlanNodeEqualityTest, tableScan) {
 TEST_F(LogicalPlanNodeEqualityTest, filter) {
   std::vector<std::vector<std::string>> rows = {{"1", "10"}, {"2", "20"}};
   auto makeNode = [&rows] {
-    return PlanBuilder().values({"x", "y"}, rows).filter("x > 0").planNode();
+    return makePlanBuilder()
+        .values({"x", "y"}, rows)
+        .filter("x > 0")
+        .planNode();
   };
 
   EXPECT_EQ(*makeNode(), *makeNode());
 
   // Different predicate.
   auto filterDifferent =
-      PlanBuilder().values({"x", "y"}, rows).filter("x > 5").planNode();
+      makePlanBuilder().values({"x", "y"}, rows).filter("x > 5").planNode();
   EXPECT_NE(*makeNode(), *filterDifferent);
 
   // Different input.
   std::vector<std::vector<std::string>> differentRows = {
       {"99", "10"}, {"2", "20"}};
-  auto filterDifferentInput = PlanBuilder()
+  auto filterDifferentInput = makePlanBuilder()
                                   .values({"x", "y"}, differentRows)
                                   .filter("x > 0")
                                   .planNode();
@@ -149,7 +158,7 @@ TEST_F(LogicalPlanNodeEqualityTest, filter) {
 TEST_F(LogicalPlanNodeEqualityTest, project) {
   std::vector<std::vector<std::string>> rows = {{"1", "10"}, {"2", "20"}};
   auto makeNode = [&rows] {
-    return PlanBuilder()
+    return makePlanBuilder()
         .values({"x", "y"}, rows)
         .project({"x + y as result"})
         .planNode();
@@ -158,14 +167,14 @@ TEST_F(LogicalPlanNodeEqualityTest, project) {
   EXPECT_EQ(*makeNode(), *makeNode());
 
   // Different expression.
-  auto projectDifferent = PlanBuilder()
+  auto projectDifferent = makePlanBuilder()
                               .values({"x", "y"}, rows)
                               .project({"x - y as result"})
                               .planNode();
   EXPECT_NE(*makeNode(), *projectDifferent);
 
   // Different names.
-  auto projectDifferentName = PlanBuilder()
+  auto projectDifferentName = makePlanBuilder()
                                   .values({"x", "y"}, rows)
                                   .project({"x + y as other"})
                                   .planNode();
@@ -175,7 +184,7 @@ TEST_F(LogicalPlanNodeEqualityTest, project) {
 TEST_F(LogicalPlanNodeEqualityTest, aggregate) {
   std::vector<std::vector<std::string>> rows = {{"1", "10"}, {"2", "20"}};
   auto makeNode = [&rows] {
-    return PlanBuilder()
+    return makePlanBuilder()
         .values({"x", "y"}, rows)
         .aggregate({"x"}, {"sum(y) as total"})
         .planNode();
@@ -184,14 +193,14 @@ TEST_F(LogicalPlanNodeEqualityTest, aggregate) {
   EXPECT_EQ(*makeNode(), *makeNode());
 
   // Different aggregate function.
-  auto aggregateDifferent = PlanBuilder()
+  auto aggregateDifferent = makePlanBuilder()
                                 .values({"x", "y"}, rows)
                                 .aggregate({"x"}, {"avg(y) as total"})
                                 .planNode();
   EXPECT_NE(*makeNode(), *aggregateDifferent);
 
   // Different output names.
-  auto aggregateDifferentNames = PlanBuilder()
+  auto aggregateDifferentNames = makePlanBuilder()
                                      .values({"x", "y"}, rows)
                                      .aggregate({"x"}, {"sum(y) as value"})
                                      .planNode();
@@ -203,9 +212,9 @@ TEST_F(LogicalPlanNodeEqualityTest, join) {
   std::vector<std::vector<std::string>> rightRows = {{"1", "2"}};
 
   auto makeJoin = [&rows, &rightRows] {
-    return PlanBuilder()
+    return makePlanBuilder()
         .values({"x", "y"}, rows)
-        .innerJoin(PlanBuilder().values({"a", "b"}, rightRows), "x = a")
+        .innerJoin(makePlanBuilder().values({"a", "b"}, rightRows), "x = a")
         .planNode();
   };
 
@@ -213,17 +222,17 @@ TEST_F(LogicalPlanNodeEqualityTest, join) {
 
   // Different join type.
   auto joinLeft =
-      PlanBuilder()
+      makePlanBuilder()
           .values({"x", "y"}, rows)
-          .leftJoin(PlanBuilder().values({"a", "b"}, rightRows), "x = a")
+          .leftJoin(makePlanBuilder().values({"a", "b"}, rightRows), "x = a")
           .planNode();
   EXPECT_NE(*makeJoin(), *joinLeft);
 
   // No condition (cross join) vs with condition.
   auto makeCrossJoin = [&rows, &rightRows] {
-    return PlanBuilder()
+    return makePlanBuilder()
         .values({"x", "y"}, rows)
-        .crossJoin(PlanBuilder().values({"a", "b"}, rightRows))
+        .crossJoin(makePlanBuilder().values({"a", "b"}, rightRows))
         .planNode();
   };
   EXPECT_NE(*makeJoin(), *makeCrossJoin());
@@ -232,10 +241,10 @@ TEST_F(LogicalPlanNodeEqualityTest, join) {
   EXPECT_EQ(*makeCrossJoin(), *makeCrossJoin());
 
   // A hint vs none.
-  auto hinted = PlanBuilder()
+  auto hinted = makePlanBuilder()
                     .values({"x", "y"}, rows)
                     .innerJoin(
-                        PlanBuilder().values({"a", "b"}, rightRows),
+                        makePlanBuilder().values({"a", "b"}, rightRows),
                         "x = a",
                         {{std::string(JoinNode::kDistribution),
                           std::string(JoinNode::kShipLeftKeys)}})
@@ -248,10 +257,10 @@ TEST_F(LogicalPlanNodeEqualityTest, lateralJoin) {
   std::vector<std::vector<std::string>> rightRows = {{"1", "2"}};
 
   auto makeLateral = [&rows, &rightRows] {
-    return PlanBuilder()
+    return makePlanBuilder()
         .values({"x", "y"}, rows)
         .lateralJoin(
-            PlanBuilder().values({"a", "b"}, rightRows),
+            makePlanBuilder().values({"a", "b"}, rightRows),
             "x = a",
             JoinType::kInner)
         .planNode();
@@ -260,10 +269,10 @@ TEST_F(LogicalPlanNodeEqualityTest, lateralJoin) {
   EXPECT_EQ(*makeLateral(), *makeLateral());
 
   // Different join type.
-  auto lateralLeft = PlanBuilder()
+  auto lateralLeft = makePlanBuilder()
                          .values({"x", "y"}, rows)
                          .lateralJoin(
-                             PlanBuilder().values({"a", "b"}, rightRows),
+                             makePlanBuilder().values({"a", "b"}, rightRows),
                              "x = a",
                              JoinType::kLeft)
                          .planNode();
@@ -271,10 +280,10 @@ TEST_F(LogicalPlanNodeEqualityTest, lateralJoin) {
 
   // Different right side.
   auto lateralOtherRight =
-      PlanBuilder()
+      makePlanBuilder()
           .values({"x", "y"}, rows)
           .lateralJoin(
-              PlanBuilder().values({"a", "b"}, rightRows).filter("b > 0"),
+              makePlanBuilder().values({"a", "b"}, rightRows).filter("b > 0"),
               "x = a",
               JoinType::kInner)
           .planNode();
@@ -282,10 +291,10 @@ TEST_F(LogicalPlanNodeEqualityTest, lateralJoin) {
 
   // No condition (cross) vs with condition.
   auto makeCross = [&rows, &rightRows] {
-    return PlanBuilder()
+    return makePlanBuilder()
         .values({"x", "y"}, rows)
         .lateralJoin(
-            PlanBuilder().values({"a", "b"}, rightRows),
+            makePlanBuilder().values({"a", "b"}, rightRows),
             std::nullopt,
             JoinType::kInner)
         .planNode();
@@ -295,9 +304,9 @@ TEST_F(LogicalPlanNodeEqualityTest, lateralJoin) {
 
   // A lateral join differs from a regular join of the same shape.
   auto regularJoin =
-      PlanBuilder()
+      makePlanBuilder()
           .values({"x", "y"}, rows)
-          .innerJoin(PlanBuilder().values({"a", "b"}, rightRows), "x = a")
+          .innerJoin(makePlanBuilder().values({"a", "b"}, rightRows), "x = a")
           .planNode();
   EXPECT_NE(*makeLateral(), *regularJoin);
 }
@@ -311,11 +320,11 @@ TEST_F(LogicalPlanNodeEqualityTest, vectorSearch) {
   auto makeSearch = [](const PlanBuilder::VectorSearch& search,
                        const std::string& condition = "c = d",
                        JoinType joinType = JoinType::kInner) {
-    return PlanBuilder()
+    return makePlanBuilder()
         .emptyValues(
             ROW({{"a", BIGINT()}, {"b", ARRAY(REAL())}, {"c", VARCHAR()}}))
         .vectorSearch(
-            PlanBuilder().emptyValues(
+            makePlanBuilder().emptyValues(
                 ROW({{"d", VARCHAR()}, {"e", ARRAY(REAL())}})),
             condition,
             joinType,
@@ -347,62 +356,63 @@ TEST_F(LogicalPlanNodeEqualityTest, vectorSearch) {
 TEST_F(LogicalPlanNodeEqualityTest, sort) {
   std::vector<std::vector<std::string>> rows = {{"1", "10"}, {"2", "20"}};
   auto makeNode = [&rows] {
-    return PlanBuilder().values({"x", "y"}, rows).sort({"x"}).planNode();
+    return makePlanBuilder().values({"x", "y"}, rows).sort({"x"}).planNode();
   };
 
   EXPECT_EQ(*makeNode(), *makeNode());
 
   // Different sort order.
   auto sortDesc =
-      PlanBuilder().values({"x", "y"}, rows).sort({"x DESC"}).planNode();
+      makePlanBuilder().values({"x", "y"}, rows).sort({"x DESC"}).planNode();
   EXPECT_NE(*makeNode(), *sortDesc);
 
   // Different sort key.
-  auto sortY = PlanBuilder().values({"x", "y"}, rows).sort({"y"}).planNode();
+  auto sortY =
+      makePlanBuilder().values({"x", "y"}, rows).sort({"y"}).planNode();
   EXPECT_NE(*makeNode(), *sortY);
 }
 
 TEST_F(LogicalPlanNodeEqualityTest, limit) {
   std::vector<std::vector<std::string>> rows = {{"1", "10"}, {"2", "20"}};
   auto makeNode = [&rows] {
-    return PlanBuilder().values({"x", "y"}, rows).limit(0, 10).planNode();
+    return makePlanBuilder().values({"x", "y"}, rows).limit(0, 10).planNode();
   };
 
   EXPECT_EQ(*makeNode(), *makeNode());
 
   // Different count.
   auto limitDifferentCount =
-      PlanBuilder().values({"x", "y"}, rows).limit(0, 20).planNode();
+      makePlanBuilder().values({"x", "y"}, rows).limit(0, 20).planNode();
   EXPECT_NE(*makeNode(), *limitDifferentCount);
 
   // Different offset.
   auto limitDifferentOffset =
-      PlanBuilder().values({"x", "y"}, rows).limit(5, 10).planNode();
+      makePlanBuilder().values({"x", "y"}, rows).limit(5, 10).planNode();
   EXPECT_NE(*makeNode(), *limitDifferentOffset);
 }
 
 TEST_F(LogicalPlanNodeEqualityTest, set) {
   std::vector<std::vector<std::string>> rows = {{"1", "10"}, {"2", "20"}};
   auto makeNode = [&rows] {
-    return PlanBuilder()
+    return makePlanBuilder()
         .values({"x", "y"}, rows)
-        .unionAll(PlanBuilder().values({"x", "y"}, rows))
+        .unionAll(makePlanBuilder().values({"x", "y"}, rows))
         .planNode();
   };
 
   EXPECT_EQ(*makeNode(), *makeNode());
 
   // Different operation.
-  auto setIntersect = PlanBuilder()
+  auto setIntersect = makePlanBuilder()
                           .values({"x", "y"}, rows)
-                          .intersect(PlanBuilder().values({"x", "y"}, rows))
+                          .intersect(makePlanBuilder().values({"x", "y"}, rows))
                           .planNode();
   EXPECT_NE(*makeNode(), *setIntersect);
 }
 
 TEST_F(LogicalPlanNodeEqualityTest, unnest) {
   auto makeUnnest = [] {
-    return PlanBuilder()
+    return makePlanBuilder()
         .emptyValues(ROW("arr", ARRAY(BIGINT())))
         .unnest({Col("arr").unnestAs("elem")}, Ordinality().as("ord"))
         .planNode();
@@ -411,7 +421,7 @@ TEST_F(LogicalPlanNodeEqualityTest, unnest) {
   EXPECT_EQ(*makeUnnest(), *makeUnnest());
 
   // Different ordinality.
-  auto unnestNoOrd = PlanBuilder()
+  auto unnestNoOrd = makePlanBuilder()
                          .emptyValues(ROW("arr", ARRAY(BIGINT())))
                          .unnest({Col("arr").unnestAs("elem")})
                          .planNode();
@@ -419,7 +429,7 @@ TEST_F(LogicalPlanNodeEqualityTest, unnest) {
 
   // Different unnested names.
   auto unnestDifferentNames =
-      PlanBuilder()
+      makePlanBuilder()
           .emptyValues(ROW("arr", ARRAY(BIGINT())))
           .unnest({Col("arr").unnestAs("val")}, Ordinality().as("ord"))
           .planNode();
@@ -466,7 +476,7 @@ TEST_F(LogicalPlanNodeEqualityTest, tableWrite) {
 TEST_F(LogicalPlanNodeEqualityTest, sample) {
   std::vector<std::vector<std::string>> rows = {{"1", "10"}, {"2", "20"}};
   auto makeNode = [&rows] {
-    return PlanBuilder()
+    return makePlanBuilder()
         .values({"x", "y"}, rows)
         .sample(50.0, SampleNode::SampleMethod::kBernoulli)
         .planNode();
@@ -476,14 +486,14 @@ TEST_F(LogicalPlanNodeEqualityTest, sample) {
 
   // Different percentage.
   auto sampleDifferentPct =
-      PlanBuilder()
+      makePlanBuilder()
           .values({"x", "y"}, rows)
           .sample(25.0, SampleNode::SampleMethod::kBernoulli)
           .planNode();
   EXPECT_NE(*makeNode(), *sampleDifferentPct);
 
   // Different method.
-  auto sampleSystem = PlanBuilder()
+  auto sampleSystem = makePlanBuilder()
                           .values({"x", "y"}, rows)
                           .sample(50.0, SampleNode::SampleMethod::kSystem)
                           .planNode();
@@ -496,7 +506,7 @@ TEST_F(LogicalPlanNodeEqualityTest, observe) {
                       const std::string& name,
                       const std::string& aggregate,
                       const std::string& value) {
-    return PlanBuilder()
+    return makePlanBuilder()
         .values({"x", "y"}, rows)
         .observe(name, {aggregate}, {value})
         .planNode();
@@ -527,7 +537,7 @@ TEST_F(LogicalPlanNodeEqualityTest, output) {
   auto makeNode = [&rows] {
     return std::make_shared<OutputNode>(
         "2",
-        PlanBuilder().values({"x", "y"}, rows).planNode(),
+        makePlanBuilder().values({"x", "y"}, rows).planNode(),
         std::vector<OutputNode::Entry>{{0, "col_x"}, {1, "col_y"}});
   };
 
@@ -536,14 +546,14 @@ TEST_F(LogicalPlanNodeEqualityTest, output) {
   // Different entry name.
   auto outputDifferentName = std::make_shared<OutputNode>(
       "2",
-      PlanBuilder().values({"x", "y"}, rows).planNode(),
+      makePlanBuilder().values({"x", "y"}, rows).planNode(),
       std::vector<OutputNode::Entry>{{0, "renamed"}, {1, "col_y"}});
   EXPECT_NE(*makeNode(), *outputDifferentName);
 
   // Different entry index.
   auto outputDifferentIndex = std::make_shared<OutputNode>(
       "2",
-      PlanBuilder().values({"x", "y"}, rows).planNode(),
+      makePlanBuilder().values({"x", "y"}, rows).planNode(),
       std::vector<OutputNode::Entry>{{1, "col_x"}, {0, "col_y"}});
   EXPECT_NE(*makeNode(), *outputDifferentIndex);
 }
@@ -560,15 +570,15 @@ TEST_F(LogicalPlanNodeEqualityTest, fixedPoint) {
     std::vector<std::string> keyColumns;
   };
   auto makeNode = [](const Spec& spec) {
-    auto anchor = PlanBuilder().values(
+    auto anchor = makePlanBuilder().values(
         ROW("n", BIGINT()), std::vector<Variant>{Variant::row({1LL})});
-    auto step = PlanBuilder()
+    auto step = makePlanBuilder()
                     .fixedPointState(spec.name, anchor)
                     .project({spec.next})
                     .planNode();
     LogicalPlanNodePtr convergence;
     if (!spec.stop.empty()) {
-      convergence = PlanBuilder()
+      convergence = makePlanBuilder()
                         .fixedPointState(spec.name, anchor)
                         .aggregate({}, {"max(n) as m"})
                         .project({spec.stop})
@@ -601,7 +611,7 @@ TEST_F(LogicalPlanNodeEqualityTest, fixedPoint) {
 
 TEST_F(LogicalPlanNodeEqualityTest, graphMatch) {
   auto makeNode = [](std::string_view predicate, std::string_view output) {
-    PlanBuilder::Context context;
+    auto context = DuckSql::context();
     auto graph =
         GraphBuilder(context, "g")
             .vertex("T", {"id", "name"})
@@ -632,16 +642,16 @@ TEST_F(LogicalPlanNodeEqualityTest, graphMatch) {
 
 TEST_F(LogicalPlanNodeEqualityTest, crossKindInequality) {
   std::vector<std::vector<std::string>> rows = {{"1", "10"}, {"2", "20"}};
-  auto values = PlanBuilder().values({"x", "y"}, rows).planNode();
+  auto values = makePlanBuilder().values({"x", "y"}, rows).planNode();
   auto filter =
-      PlanBuilder().values({"x", "y"}, rows).filter("x > 0").planNode();
+      makePlanBuilder().values({"x", "y"}, rows).filter("x > 0").planNode();
 
   EXPECT_NE(*values, *filter);
 }
 
 TEST_F(LogicalPlanNodeEqualityTest, selfEquality) {
   std::vector<std::vector<std::string>> rows = {{"1", "10"}, {"2", "20"}};
-  auto values = PlanBuilder().values({"x", "y"}, rows).planNode();
+  auto values = makePlanBuilder().values({"x", "y"}, rows).planNode();
 
   EXPECT_EQ(*values, *values);
 }
@@ -649,7 +659,7 @@ TEST_F(LogicalPlanNodeEqualityTest, selfEquality) {
 TEST_F(LogicalPlanNodeEqualityTest, deepTreeEquality) {
   std::vector<std::vector<std::string>> rows = {{"1", "10"}, {"2", "20"}};
   auto makeTree = [&rows] {
-    return PlanBuilder()
+    return makePlanBuilder()
         .values({"x", "y"}, rows)
         .filter("x > 0")
         .project({"x + y as result"})
@@ -659,7 +669,7 @@ TEST_F(LogicalPlanNodeEqualityTest, deepTreeEquality) {
   EXPECT_EQ(*makeTree(), *makeTree());
 
   // Different deep in the tree.
-  auto treeDifferentDeep = PlanBuilder()
+  auto treeDifferentDeep = makePlanBuilder()
                                .values({"x", "y"}, rows)
                                .filter("x > 5")
                                .project({"x + y as result"})

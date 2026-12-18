@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
 #include "axiom/optimizer/tests/QueryTestBase.h"
@@ -38,7 +39,7 @@ TEST_F(ValuesTest, columnPruning) {
 
   {
     auto logicalPlan =
-        lp::PlanBuilder()
+        makePlanBuilder()
             .values(rowVector->rowType(), {rowVector->variantAt(0)})
             .map({"a + c as x", "a - c as y"})
             .build();
@@ -47,7 +48,7 @@ TEST_F(ValuesTest, columnPruning) {
   }
 
   {
-    auto logicalPlan = lp::PlanBuilder()
+    auto logicalPlan = makePlanBuilder()
                            .values({rowVector})
                            .map({"a + c as x", "a - c as y"})
                            .build();
@@ -67,7 +68,7 @@ TEST_F(ValuesTest, complexTypes) {
       }),
   });
 
-  auto logicalPlan = lp::PlanBuilder().values({rowVector}).build();
+  auto logicalPlan = makePlanBuilder().values({rowVector}).build();
   auto plan = toSingleNodePlan(logicalPlan);
 
   auto expectedType = ROW({
@@ -81,7 +82,7 @@ TEST_F(ValuesTest, complexTypes) {
 }
 
 TEST_F(ValuesTest, expressions) {
-  lp::PlanBuilder::Context context;
+  auto context = lp::DuckSql::context();
   context.coercer = &velox::TypeCoercer::defaults();
   auto logicalPlan = lp::PlanBuilder(context)
                          .values(

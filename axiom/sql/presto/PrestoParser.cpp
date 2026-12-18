@@ -2520,7 +2520,7 @@ lp::ExprPtr resolveSqlExpression(
       /*sortingKeyResolver=*/nullptr,
       ParserOptions{}};
 
-  auto plan = lp::PlanBuilder()
+  auto plan = lp::PlanBuilder(lp::PlanBuilder::Context{})
                   .values(ROW({}), {Variant::row({})})
                   .project({exprPlanner.toExpr(expr)})
                   .build();
@@ -2936,7 +2936,7 @@ SqlStatementPtr parseShowCreateTable(
   }
 
   return std::make_shared<SelectStatement>(
-      lp::PlanBuilder()
+      lp::PlanBuilder(lp::PlanBuilder::Context{})
           .values(ROW({"Create Table"}, VARCHAR()), {Variant::row({ddl.str()})})
           .build(),
       ViewMap{},
@@ -2968,7 +2968,7 @@ SqlStatementPtr parseShowCreateView(
       "CREATE VIEW {}.{} AS\n{}", connectorId, schemaTableName, view->text());
 
   return std::make_shared<SelectStatement>(
-      lp::PlanBuilder()
+      lp::PlanBuilder(lp::PlanBuilder::Context{})
           .values(ROW({"Create View"}, VARCHAR()), {Variant::row({ddl})})
           .build(),
       ViewMap{},

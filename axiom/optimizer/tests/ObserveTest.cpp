@@ -31,7 +31,7 @@ class ObserveTest : public test::QueryTestBase {
 };
 
 TEST_F(ObserveTest, filterAbove) {
-  auto plan = lp::PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(data())
                   .observe(
                       "stats",
@@ -54,7 +54,7 @@ TEST_F(ObserveTest, filterAbove) {
 
 // Observed aggregates may read expressions, including conditional ones.
 TEST_F(ObserveTest, expressionArguments) {
-  auto plan = lp::PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(data())
                   .observe(
                       "stats",
@@ -74,7 +74,7 @@ TEST_F(ObserveTest, expressionArguments) {
 // An observed aggregate's FILTER may read a column the plan above does not
 // read.
 TEST_F(ObserveTest, filterColumn) {
-  auto plan = lp::PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(makeNamedRowVector({
                       {"a", makeFlatVector<int64_t>({1, 2, 3})},
                       {"b", makeFlatVector<int64_t>({10, 20, 30})},
@@ -95,7 +95,7 @@ TEST_F(ObserveTest, filterColumn) {
 
 // Partial rows from all tasks of a distributed stage are merged.
 TEST_F(ObserveTest, aboveShuffle) {
-  auto plan = lp::PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(data())
                   .aggregate({"c0 % 2 AS k"}, {"sum(c0) AS s"})
                   .observe(
@@ -154,7 +154,7 @@ TEST_F(ObserveTest, twoObservations) {
 // An observation the plan above removes reports the values over no rows.
 TEST_F(ObserveTest, removedByEmptyResult) {
   const auto observed = [&]() {
-    return lp::PlanBuilder().values(data()).observe(
+    return makePlanBuilder().values(data()).observe(
         "stats",
         {"count(1) AS n", "sum(c0) AS total"},
         {"n AS rows", "total AS total"});
@@ -183,7 +183,7 @@ TEST_F(ObserveTest, removedByEmptyResult) {
 TEST_F(ObserveTest, duplicateNames) {
   VELOX_ASSERT_THROW(
       planVelox(
-          lp::PlanBuilder()
+          makePlanBuilder()
               .values(data())
               .observe("stats", {"count(1) AS n"}, {"n AS n"})
               .observe("stats", {"sum(c0) AS s"}, {"s AS s"})
@@ -203,7 +203,7 @@ TEST_F(ObserveTest, duplicateNames) {
 }
 
 TEST_F(ObserveTest, outputColumns) {
-  auto plan = lp::PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(makeNamedRowVector({
                       {"a", makeFlatVector<int64_t>({1, 2})},
                       {"b", makeFlatVector<int64_t>({10, 20})},
@@ -223,7 +223,7 @@ TEST_F(ObserveTest, outputColumns) {
 }
 
 TEST_F(ObserveTest, emptyInput) {
-  auto plan = lp::PlanBuilder()
+  auto plan = makePlanBuilder()
                   .values(data())
                   .filter("c0 > 10")
                   .observe(

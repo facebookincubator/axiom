@@ -18,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include "axiom/connectors/tests/TestConnectorContext.h"
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/tests/QueryTestBase.h"
 #include "velox/exec/TableWriter.h"
@@ -158,7 +159,7 @@ TEST_F(TestConnectorQueryTest, writeFiltered) {
   auto table = testConnector_->addTable("u", schema);
   EXPECT_NE(table, nullptr);
 
-  lp::PlanBuilder::Context context;
+  auto context = lp::DuckSql::context();
   auto logicalPlan =
       lp::PlanBuilder(context).values({vector}).filter("b < 2").build();
   auto expected = makeRowVector({
@@ -187,7 +188,7 @@ TEST_F(TestConnectorQueryTest, writeFiltered) {
 // column twice, including from inside a lambda body. Expanding every reference
 // would visit 2^depth paths and never finish.
 TEST_F(TestConnectorQueryTest, sharedSubexpressionPlanning) {
-  testConnector_->addTable("t", ROW({"x"}, {BIGINT()}));
+  testConnector_->addTable("t", ROW("x", BIGINT()));
 
   constexpr int kDepth = 64;
   for (const std::string_view step :

@@ -19,6 +19,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/tests/HiveQueriesTestBase.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
@@ -60,7 +61,7 @@ class PlanTest : public test::HiveQueriesTestBase,
 
 TEST_P(PlanTest, dedupEmptyArrays) {
   auto logicalPlan =
-      lp::PlanBuilder()
+      makePlanBuilder()
           .values(ROW({}), {variant::row({})})
           .map({
               lp::Lit(variant::array({}), ARRAY(ARRAY(REAL()))).as("a"),
@@ -95,11 +96,8 @@ TEST_P(PlanTest, rejectedFilters) {
       "t", ROW({"a", "b", "c"}, {BIGINT(), DOUBLE(), mapType}));
 
   auto scan = [&]() {
-    lp::PlanBuilder::Context ctx(
-        kTestConnectorId,
-        kDefaultSchema,
-        /*constantEvaluator=*/nullptr,
-        test::resolveDfFunction);
+    auto ctx = lp::DuckSql::context(kTestConnectorId, kDefaultSchema);
+    ctx.hook = test::resolveDfFunction;
     ctx.coercer = &velox::TypeCoercer::defaults();
     ctx.connectorContext = connector::makeTestContext("test");
     return lp::PlanBuilder(ctx).tableScan("t");
@@ -513,7 +511,7 @@ TEST_P(PlanTest, inList) {
       "numbers", ROW({"a", "b", "c"}, {BIGINT(), DOUBLE(), VARCHAR()}));
 
   auto scan = [&]() {
-    lp::PlanBuilder::Context context(kTestConnectorId, kDefaultSchema);
+    auto context = lp::DuckSql::context(kTestConnectorId, kDefaultSchema);
     context.connectorContext = connector::makeTestContext("test");
     return lp::PlanBuilder(context).tableScan("numbers");
   };
@@ -567,8 +565,8 @@ TEST_P(PlanTest, multipleConnectors) {
     velox::connector::unregisterConnector("extra");
   };
 
-  testConnector_->addTable("table1", ROW({"a"}, {BIGINT()}));
-  extraConnector->addTable("table2", ROW({"b"}, {BIGINT()}));
+  testConnector_->addTable("table1", ROW("a", BIGINT()));
+  extraConnector->addTable("table2", ROW("b", BIGINT()));
 
   auto context = makeContext();
   auto logicalPlan =
@@ -1068,7 +1066,7 @@ TEST_P(PlanTest, lastProjection) {
 }
 
 TEST_P(PlanTest, orderByDuplicateKeys) {
-  testConnector_->addTable("t", ROW({"a"}, {BIGINT()}));
+  testConnector_->addTable("t", ROW("a", BIGINT()));
 
   auto logicalPlan = lp::PlanBuilder(makeContext())
                          .tableScan("t")

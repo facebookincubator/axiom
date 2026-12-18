@@ -16,6 +16,7 @@
 
 #include <gtest/gtest.h>
 #include "axiom/functions/prestosql/PrestoFunctions.h"
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/Expr.h"
 #include "axiom/logical_plan/ExprApi.h"
 #include "axiom/logical_plan/ExprResolver.h"
@@ -330,7 +331,7 @@ TEST_F(ExprEqualityTest, subquery) {
   std::vector<std::vector<std::string>> rows = {
       {"1", "10"}, {"2", "20"}, {"3", "30"}};
   auto makeTree = [&rows] {
-    return PlanBuilder()
+    return PlanBuilder(DuckSql::context())
         .values({"x", "y"}, rows)
         .filter("x > 0")
         .project({"x + y as result"})
@@ -345,7 +346,7 @@ TEST_F(ExprEqualityTest, subquery) {
       *std::make_shared<SubqueryExpr>(treeCopy));
 
   // Different filter threshold deep in the tree.
-  auto treeDifferentFilter = PlanBuilder()
+  auto treeDifferentFilter = PlanBuilder(DuckSql::context())
                                  .values({"x", "y"}, rows)
                                  .filter("x > 5")
                                  .project({"x + y as result"})
@@ -356,7 +357,7 @@ TEST_F(ExprEqualityTest, subquery) {
 
   // Different leaf data.
   auto treeDifferentValues =
-      PlanBuilder()
+      PlanBuilder(DuckSql::context())
           .values(
               {"x", "y"},
               std::vector<std::vector<std::string>>{
@@ -369,7 +370,7 @@ TEST_F(ExprEqualityTest, subquery) {
       *std::make_shared<SubqueryExpr>(treeDifferentValues));
 
   // Different node ID.
-  PlanBuilder::Context altCtx;
+  auto altCtx = DuckSql::context();
   altCtx.planNodeIdGenerator->next();
   auto treeDifferentId = PlanBuilder(altCtx)
                              .values({"x", "y"}, rows)

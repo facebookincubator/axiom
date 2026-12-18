@@ -17,6 +17,7 @@
 #include "axiom/logical_plan/Expr.h"
 #include <gtest/gtest.h>
 #include "axiom/functions/prestosql/PrestoFunctions.h"
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/ExprApi.h"
 #include "axiom/logical_plan/ExprResolver.h"
 #include "velox/common/base/tests/GTestUtils.h"
@@ -74,13 +75,17 @@ class ExprTest : public testing::Test {
 
   ExprPtr resolveScalar(const std::string& sql, const RowTypePtr& schema) {
     return makeResolver(&velox::TypeCoercer::defaults())
-        .resolveScalarTypes(DuckSql(sql).expr(), inputResolver(schema));
+        .resolveScalarTypes(DuckSql::parse(sql).expr(), inputResolver(schema));
   }
 
   AggregateExprPtr resolveAggregate(const std::string& sql) {
     return makeResolver(&velox::TypeCoercer::defaults())
         .resolveAggregateTypes(
-            DuckSql(sql).expr(), inputResolver(schema_), nullptr, {}, false);
+            DuckSql::parse(sql).expr(),
+            inputResolver(schema_),
+            nullptr,
+            {},
+            false);
   }
 
   RowTypePtr schema_ =
@@ -434,7 +439,7 @@ TEST_F(ExprTest, scalarLambdaWithTypedInput) {
 }
 
 TEST_F(ExprTest, scalarLambdaWithNonArrayInput) {
-  auto schema = ROW({"i"}, {BIGINT()});
+  auto schema = ROW("i", BIGINT());
 
   // transform requires an array argument.
   VELOX_ASSERT_THROW(

@@ -21,6 +21,7 @@
 #include "axiom/connectors/tests/TestConnector.h"
 #include "axiom/connectors/tests/TestConnectorContext.h"
 #include "axiom/functions/prestosql/PrestoFunctions.h"
+#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/OptimizerOptions.h"
 #include "axiom/optimizer/v1/Optimization.h"
@@ -143,7 +144,8 @@ class DerivedTablePrinterTest : public ::testing::Test {
   }
 
   lp::PlanBuilder::Context makeContext() const {
-    lp::PlanBuilder::Context context{kTestConnectorId, kDefaultSchema};
+    lp::PlanBuilder::Context context{
+        lp::DuckSql::context(kTestConnectorId, kDefaultSchema)};
     context.connectorContext = connector::makeTestContext("test");
     return context;
   }
