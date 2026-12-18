@@ -138,6 +138,14 @@ FROM arrays a
 CROSS JOIN UNNEST(a.ys) AS _(y)
 JOIN (VALUES (10), (40)) AS u(k) ON u.k = y
 ----
+-- A join on an expression over an unnested column, with a WHERE that ORs an IN
+-- subquery on a replicated column with another condition.
+SELECT a.x, y, e.v
+FROM arrays a
+CROSS JOIN UNNEST(a.ys) AS _(y)
+LEFT JOIN elements e ON e.v = abs(y)
+WHERE a.x = 7 OR a.x IN (SELECT v / 5 FROM elements)
+----
 -- `alias.*` on an UNNEST relation whose alias carries no column list.
 SELECT u.* FROM (VALUES (1, ARRAY[10, 20])) AS s(a, b) CROSS JOIN UNNEST(b) AS u
 ----

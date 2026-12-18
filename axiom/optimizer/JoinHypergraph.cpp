@@ -343,6 +343,9 @@ PlanObjectSet JoinHypergraph::coverColumns(const RelationSet& cover) const {
         columns.add(edge.outputColumns()[i]);
       }
     }
+    if (edge.markColumn() != nullptr) {
+      columns.add(edge.markColumn());
+    }
   }
   for (const auto& defined : definedColumns_) {
     if (defined.relations.isSubset(cover)) {
