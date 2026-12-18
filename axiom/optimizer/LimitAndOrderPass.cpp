@@ -36,11 +36,10 @@ bool isUnorderedRowNumber(const Window* node, const FunctionNames& names) {
     return false;
   }
   const ExprCP call = node->functions()[0].call;
-  return call->is(PlanType::kCallExpr) &&
-      call->as<Call>()->name() == names.rowNumber;
+  return call->isCall(names.rowNumber);
 }
 
-// A count of this value means "no row bound" (a pure OFFSET).
+// A count of this value means "no row bound" (a pure OFFSET)).
 constexpr int64_t kNoCount = std::numeric_limits<int64_t>::max();
 
 // A row bound: skip 'offset' rows, then emit up to 'count' (kNoCount means

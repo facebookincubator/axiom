@@ -819,7 +819,7 @@ Estimate EstimateProvider::compute(NodeCP node) {
       for (size_t i = 0; i < project->exprs().size(); ++i) {
         ExprCP expr = project->exprs()[i];
         Value output = estimator.estimate(expr);
-        if (output.type->isBoolean() && expr->is(PlanType::kCallExpr)) {
+        if (output.type->isBoolean() && expr->isCall()) {
           if (const auto selectivity =
                   exprSelectivity(expressions, expr, false)) {
             output.trueFraction = selectivity->trueFraction;

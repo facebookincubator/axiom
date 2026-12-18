@@ -70,8 +70,7 @@ bool tryFactorOr(
     ExprCP orExpr,
     ExprVector& common,
     ExprCP* residual) {
-  if (!orExpr->is(PlanType::kCallExpr) ||
-      orExpr->as<Call>()->name() != SpecialFormCallNames::kOr) {
+  if (!orExpr->isCall(SpecialFormCallNames::kOr)) {
     return false;
   }
   ExprVector disjuncts = ExprFactory::flattenOr(orExpr);
@@ -338,13 +337,12 @@ std::optional<bool> randomComparisonResult(
 // value of `rand()` gives the same result: `rand() < 0` is FALSE, `rand() < 1`
 // is TRUE. Otherwise returns 'expr' unchanged.
 ExprCP tryFoldRandomComparison(Builder& builder, ExprCP expr) {
-  if (!expr->is(PlanType::kCallExpr)) {
+  if (!expr->isCall()) {
     return expr;
   }
   const auto* comparison = expr->as<Call>();
   const auto& args = comparison->args();
-  if (args.size() != 2 || !args[0]->is(PlanType::kCallExpr) ||
-      !args[1]->isLiteral()) {
+  if (args.size() != 2 || !args[0]->isCall() || !args[1]->isLiteral()) {
     return expr;
   }
   const auto& names = builder.functionNames();
@@ -375,7 +373,7 @@ ExprCP ExprSimplifier::simplify(ExprCP expr) {
   }
 
   const ExprCP original = expr;
-  if (expr->is(PlanType::kCallExpr)) {
+  if (expr->isCall()) {
     const auto* call = expr->as<Call>();
     if (call->name() == SpecialFormCallNames::kIf ||
         call->name() == SpecialFormCallNames::kSwitch ||
@@ -549,8 +547,7 @@ bool ExprSimplifier::isKnownNonNull(
   if (expr->isLiteral()) {
     return !literalValue(expr).isNull();
   }
-  if (expr->is(PlanType::kCallExpr) &&
-      expr->as<Call>()->name() == SpecialFormCallNames::kCoalesce) {
+  if (expr->isCall(SpecialFormCallNames::kCoalesce)) {
     return std::ranges::any_of(expr->as<Call>()->args(), [&](ExprCP argument) {
       return isKnownNonNull(argument, nonNullColumns);
     });
@@ -573,7 +570,7 @@ ExprCP ExprSimplifier::simplify(
     return body == lambda->body() ? expr
                                   : exprFactory_.rebuildLambda(lambda, body);
   }
-  if (expr->isNot(PlanType::kCallExpr)) {
+  if (!expr->isCall()) {
     return expr;
   }
 
@@ -646,7 +643,7 @@ ExprCP ExprSimplifier::simplify(
 }
 
 ExprCP ExprSimplifier::tryFoldConjunct(ExprCP expr) {
-  if (!expr->is(PlanType::kCallExpr)) {
+  if (!expr->isCall()) {
     return expr;
   }
   const auto* call = expr->as<Call>();
@@ -768,8 +765,7 @@ bool ExprSimplifier::simplifyFilter(
 }
 
 ExprCP ExprSimplifier::tryRewrite(ExprCP expr) {
-  if (!expr->is(PlanType::kCallExpr) ||
-      !expr->containsFunction(FunctionSet::kRewrite)) {
+  if (!expr->isCall() || !expr->containsFunction(FunctionSet::kRewrite)) {
     return nullptr;
   }
 
@@ -815,12 +811,12 @@ ExprCP ExprSimplifier::tryRewrite(ExprCP expr) {
 }
 
 ExprCP ExprSimplifier::tryFoldRowField(ExprCP expr) {
-  if (!expr->is(PlanType::kCallExpr)) {
+  if (!expr->isCall()) {
     return nullptr;
   }
   const auto* call = expr->as<Call>();
   if (call->name() != SpecialFormCallNames::kDereference ||
-      !call->args()[0]->is(PlanType::kCallExpr)) {
+      !call->args()[0]->isCall()) {
     return nullptr;
   }
   const auto* row = call->args()[0]->as<Call>();
@@ -832,7 +828,7 @@ ExprCP ExprSimplifier::tryFoldRowField(ExprCP expr) {
 }
 
 ExprCP ExprSimplifier::tryExpandRowEquality(ExprCP expr) {
-  if (!expr->is(PlanType::kCallExpr)) {
+  if (!expr->isCall()) {
     return nullptr;
   }
   const auto* call = expr->as<Call>();
@@ -841,7 +837,7 @@ ExprCP ExprSimplifier::tryExpandRowEquality(ExprCP expr) {
   }
   ExprCP lhs = call->args()[0];
   ExprCP rhs = call->args()[1];
-  if (!lhs->is(PlanType::kCallExpr) || !rhs->isLiteral()) {
+  if (!lhs->isCall() || !rhs->isLiteral()) {
     return nullptr;
   }
 
@@ -877,7 +873,7 @@ ExprCP ExprSimplifier::tryFoldConstant(ExprCP expr) {
   // kNonDefaultNullBehavior unconditionally, so they are excluded.
   // `Call::functions()` aggregates the arguments' bits, so the call's own bits
   // are recomputed here.
-  if (expr->is(PlanType::kCallExpr)) {
+  if (expr->isCall()) {
     const auto* call = expr->as<Call>();
     const FunctionSet ownFunctions = functionBits(
         call->name(), SpecialFormCallNames::isSpecialForm(call->name()));

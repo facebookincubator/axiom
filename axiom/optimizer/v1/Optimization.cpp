@@ -2274,7 +2274,7 @@ void tryOptimizeSemiProject(
         }
 
         if (leftProject &&
-            isCallExpr(markFilter, queryCtx()->functionNames().negation) &&
+            markFilter->isCall(queryCtx()->functionNames().negation) &&
             markFilter->as<Call>()->argAt(0) == mark) {
           joinType = velox::core::JoinType::kAnti;
           mark = nullptr;

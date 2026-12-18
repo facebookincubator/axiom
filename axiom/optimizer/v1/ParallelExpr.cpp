@@ -53,7 +53,7 @@ void pushdownExpr(
   levelData[defined].exprs.erase(expr);
   levelData[level].exprs.add(expr);
 
-  if (expr->is(PlanType::kCallExpr)) {
+  if (expr->isCall()) {
     for (auto& input : expr->as<Call>()->args()) {
       if (!input->isLiteral()) {
         pushdownExpr(input, level + 1, levelData);
@@ -85,7 +85,7 @@ void makeLevelsInner(
   counted.add(expr);
   ++refCount[expr];
   levelData[level].exprs.add(expr);
-  if (expr->is(PlanType::kCallExpr)) {
+  if (expr->isCall()) {
     for (auto& input : expr->as<Call>()->args()) {
       makeLevelsInner(input, level + 1, levelData, refCount, counted);
     }

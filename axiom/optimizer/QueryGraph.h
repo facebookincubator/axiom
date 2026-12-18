@@ -45,6 +45,11 @@ class Expr : public PlanObject {
     return true;
   }
 
+  using PlanObject::isCall;
+
+  /// True if 'this' is a call to function 'name'.
+  bool isCall(Name name) const;
+
   /// Returns the single base or derived table 'this' depends on, nullptr if
   /// 'this' depends on none or multiple tables.
   PlanObjectCP singleTable() const;
@@ -634,9 +639,8 @@ struct SpecialFormCallNames {
   static const char* tryFromVeloxName(std::string_view veloxName);
 };
 
-/// True if 'expr' is a call to function 'name'.
-inline bool isCallExpr(ExprCP expr, Name name) {
-  return expr->is(PlanType::kCallExpr) && expr->as<Call>()->name() == name;
+inline bool Expr::isCall(Name name) const {
+  return isCall() && as<Call>()->name() == name;
 }
 
 /// Represents a lambda. May occur as an immediate argument of selected

@@ -225,7 +225,7 @@ void ColumnAccess::addSteps(
     return;
   }
 
-  if (!expr->is(PlanType::kCallExpr) && !expr->is(PlanType::kAggregateExpr) &&
+  if (!expr->isCall() && !expr->is(PlanType::kAggregateExpr) &&
       !expr->is(PlanType::kWindowExpr)) {
     addWhole(expr);
     return;

@@ -730,7 +730,7 @@ ColumnCP Expr::subfieldOf() const {
   ExprCP container;
   if (is(PlanType::kFieldExpr)) {
     container = as<Field>()->base();
-  } else if (is(PlanType::kCallExpr) && as<Call>()->isSubfieldStep()) {
+  } else if (isCall() && as<Call>()->isSubfieldStep()) {
     container = as<Call>()->argAt(0);
   } else {
     return nullptr;

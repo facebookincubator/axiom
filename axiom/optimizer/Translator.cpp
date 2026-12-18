@@ -1228,7 +1228,7 @@ namespace {
 // Returns 'expr' as IF(condition, value[, NULL]), or nullptr for any other
 // expression.
 CallCP ifValueOrNull(ExprCP expr) {
-  if (!expr->is(PlanType::kCallExpr)) {
+  if (!expr->isCall()) {
     return nullptr;
   }
   CallCP call = expr->as<Call>();
@@ -4165,7 +4165,7 @@ namespace {
 // Returns the field of a one-field row constructor, or nullptr for any other
 // expression.
 ExprCP singleRowConstructorField(ExprCP expr) {
-  if (!expr->is(PlanType::kCallExpr)) {
+  if (!expr->isCall()) {
     return nullptr;
   }
   const auto* call = expr->as<Call>();

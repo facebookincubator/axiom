@@ -53,8 +53,7 @@ std::vector<GroupedProjection<Group>> projectLogicalExpression(
     ExprCP expression,
     ExprFactory& factory,
     const GroupFor& groupFor) {
-  const auto* call =
-      expression->is(PlanType::kCallExpr) ? expression->as<Call>() : nullptr;
+  const auto* call = expression->isCall() ? expression->as<Call>() : nullptr;
   const bool isAnd =
       call != nullptr && call->name() == SpecialFormCallNames::kAnd;
   const bool isOr =
@@ -126,8 +125,7 @@ std::vector<std::pair<Group, ExprCP>> deriveGroupedFiltersFromOr(
     ExprCP orExpr,
     ExprFactory& factory,
     GroupFor groupFor) {
-  if (!orExpr->is(PlanType::kCallExpr) ||
-      orExpr->as<Call>()->name() != SpecialFormCallNames::kOr ||
+  if (!orExpr->isCall(SpecialFormCallNames::kOr) ||
       orExpr->containsNonDeterministic()) {
     return {};
   }
@@ -148,13 +146,13 @@ std::vector<std::pair<Group, ExprCP>> deriveGroupedFiltersFromOr(
 std::vector<std::pair<ColumnCP, ExprCP>> deriveColumnFiltersFromRowIn(
     ExprCP expression,
     ExprFactory& factory) {
-  if (!expression->is(PlanType::kCallExpr)) {
+  if (!expression->isCall()) {
     return {};
   }
 
   const auto* inCall = expression->as<Call>();
   const auto* inList = inCall->constantInList();
-  if (inList == nullptr || !inCall->args()[0]->is(PlanType::kCallExpr)) {
+  if (inList == nullptr || !inCall->args()[0]->isCall()) {
     return {};
   }
 
@@ -205,7 +203,7 @@ bool equivalentModuloLogicalAssociativity(ExprCP lhs, ExprCP rhs) {
   if (lhs == rhs) {
     return true;
   }
-  if (!lhs->is(PlanType::kCallExpr) || !rhs->is(PlanType::kCallExpr)) {
+  if (!lhs->isCall() || !rhs->isCall()) {
     return false;
   }
 
