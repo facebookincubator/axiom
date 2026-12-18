@@ -1531,12 +1531,10 @@ TEST_P(SubfieldTest, walkProperty) {
             .project({"id", "null"})
             .localPartition(
                 matchHiveScan("person")
-                    .hashJoinInner(
-                        matchHiveScan(
+                    .hashJoinInner(matchHiveScan("person").hashJoinInner(
+                        matchHiveScan("person").hashJoinInner(matchHiveScan(
                             "knows",
-                            {{"src", {}}, {"dst", {}}, {"tags", {"[1]"}}})
-                            .hashJoinInner(matchHiveScan("person"))
-                            .hashJoinInner(matchHiveScan("person")))
+                            {{"src", {}}, {"dst", {}}, {"tags", {"[1]"}}}))))
                     .project({"dst", "tags"}))
             .aliases({"vertex", "tags"})
             .hashJoinInner(matchHiveScan("person"))
