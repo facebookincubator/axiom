@@ -2441,9 +2441,7 @@ class Decorrelator : public NodeRewriter<> {
     // the join, per outer row, and reads whatever it likes.
     const bool filterPostIsBodyLocal = numGroupingKeys == 0 ||
         (!readsOuter(filterPostConjuncts, input->outputColumns()) &&
-         std::ranges::none_of(filterPostConjuncts, [](ExprCP conjunct) {
-           return conjunct->containsNonDeterministic();
-         }));
+         Expr::allDeterministic(filterPostConjuncts));
 
     if (filterPreConjuncts.empty() && filterPostIsBodyLocal &&
         !readsOuter(aggregate, input->outputColumns())) {
@@ -2645,9 +2643,7 @@ class Decorrelator : public NodeRewriter<> {
   std::pair<ExprVector, ExprVector> splitFilterPreAndPost(
       const ExprVector& accumulatedFilter,
       AggregationCP aggregate) {
-    const ColumnVector groupingKeyOutputs(
-        aggregate->outputColumns().begin(),
-        aggregate->outputColumns().begin() + aggregate->groupingKeys().size());
+    const ColumnVector groupingKeyOutputs = aggregate->groupingKeyOutputs();
     ExprVector pre;
     ExprVector post;
     for (ExprCP conjunct : accumulatedFilter) {
@@ -3562,8 +3558,7 @@ class Decorrelator : public NodeRewriter<> {
       NodeCP input,
       AggregationCP aggregate,
       ExprVector accumulatedFilter) {
-    ColumnVector substitutionSource =
-        prefix(aggregate->outputColumns(), aggregate->groupingKeys().size());
+    ColumnVector substitutionSource = aggregate->groupingKeyOutputs();
 
     ExprVector newFilter = exprFactory_.substitute(
         accumulatedFilter, substitutionSource, aggregate->groupingKeys());

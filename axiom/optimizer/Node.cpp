@@ -775,16 +775,6 @@ Partitioning aggregatePartition(
   return aggregateInputPartition(inputPartition, groupingKeys, groupingColumns);
 }
 
-// The leading output columns of an aggregation, which hold the grouping values
-// aligned one-to-one with its grouping keys.
-ColumnVector aggregateGroupingColumns(
-    const ColumnVector& outputColumns,
-    size_t numGroupingKeys) {
-  return ColumnVector{
-      outputColumns.begin(),
-      outputColumns.begin() + static_cast<ptrdiff_t>(numGroupingKeys)};
-}
-
 // The columns of a scan's 'outputColumns' that are the table columns 'names'
 // whole, in order. Nullopt when one of them is not among 'outputColumns'.
 template <typename Names>
@@ -1220,12 +1210,7 @@ bool Project::isConstantRow() const {
 }
 
 bool Project::isDeterministic() const {
-  for (ExprCP expr : exprs_) {
-    if (expr->containsNonDeterministic()) {
-      return false;
-    }
-  }
-  return true;
+  return Expr::allDeterministic(exprs_);
 }
 
 size_t Project::KeyHash::operator()(const Project* node) const {
@@ -1507,7 +1492,7 @@ PhysicalProperties aggregatePhysical(const Aggregation::Key& key) {
   // one-to-one with `groupingKeys`; properties are expressed over those output
   // columns, not the (possibly computed) grouping-key expressions.
   const ColumnVector groupingColumns =
-      aggregateGroupingColumns(key.outputColumns, key.groupingKeys.size());
+      prefix(key.outputColumns, key.groupingKeys.size());
   const PhysicalProperties& input = key.input->physicalProperties();
   const Partitioning globalPartition = aggregatePartition(
       key.step, input.globalPartition, key.groupingKeys, groupingColumns);
@@ -1550,8 +1535,8 @@ RelationalProperties aggregateRelational(const Aggregation::Key& key) {
     return singleRowRelational();
   }
   return {
-      .unique = {PlanObjectSet::fromObjects(aggregateGroupingColumns(
-          key.outputColumns, key.groupingKeys.size()))},
+      .unique = {PlanObjectSet::fromObjects(
+          prefix(key.outputColumns, key.groupingKeys.size()))},
   };
 }
 
@@ -1561,10 +1546,11 @@ Partitioning Aggregation::globalPartition(
     std::span<const Partitioning> inputPartitions,
     Builder& /*builder*/) const {
   return aggregatePartition(
-      step_,
-      inputPartitions[0],
-      groupingKeys_,
-      aggregateGroupingColumns(outputColumns(), groupingKeys_.size()));
+      step_, inputPartitions[0], groupingKeys_, groupingKeyOutputs());
+}
+
+ColumnVector Aggregation::groupingKeyOutputs() const {
+  return prefix(outputColumns(), groupingKeys_.size());
 }
 
 bool Aggregation::producesRowOnEmptyInput() const {

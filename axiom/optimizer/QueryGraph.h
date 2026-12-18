@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <span>
@@ -82,6 +83,23 @@ class Expr : public PlanObject {
 
   bool containsNonDeterministic() const {
     return containsFunction(FunctionSet::kNonDeterministic);
+  }
+
+  /// True if an expression in 'exprs' contains a nondeterministic function.
+  /// 'exprs' is a range of pointers to Expr or a subclass.
+  template <typename Exprs>
+  static bool hasNonDeterministic(const Exprs& exprs) {
+    return std::ranges::any_of(exprs, [](const Expr* expr) {
+      return expr->containsNonDeterministic();
+    });
+  }
+
+  /// True if no expression in 'exprs' contains a nondeterministic function.
+  template <typename Exprs>
+  static bool allDeterministic(const Exprs& exprs) {
+    return std::ranges::none_of(exprs, [](const Expr* expr) {
+      return expr->containsNonDeterministic();
+    });
   }
 
   /// If this is a subfield of a column, returns the column. A subfield is a

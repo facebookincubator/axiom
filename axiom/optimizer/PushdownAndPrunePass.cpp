@@ -617,13 +617,10 @@ class Pushdown : public NodeRewriter<PushdownContext> {
         if (aggregate->producesRowOnEmptyInput()) {
           return;
         }
-        const size_t numKeys = aggregate->groupingKeys().size();
         collectThroughMapping(
             aggregate->input(),
             aggregate->groupingKeys(),
-            ColumnVector(
-                aggregate->outputColumns().begin(),
-                aggregate->outputColumns().begin() + numKeys),
+            aggregate->groupingKeyOutputs(),
             context);
         return;
       }
@@ -1154,13 +1151,8 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     childContext.required.unionColumns(childContext.pending);
     childContext.nonNullColumns = context.nonNullColumns;
     childContext.consumerDropsExtraColumns = true;
-    childContext.mayDropDuplicates = context.mayDropDuplicates;
-    for (ExprCP expr : survivingExprs) {
-      if (expr->containsNonDeterministic()) {
-        childContext.mayDropDuplicates = false;
-        break;
-      }
-    }
+    childContext.mayDropDuplicates =
+        context.mayDropDuplicates && Expr::allDeterministic(survivingExprs);
     NodeCP newInput = rewrite(node->input(), childContext);
     auto simplified = nodeSimplifier_.make(
         Project::Key{
@@ -1208,8 +1200,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     }
 
     const size_t numKeys = node->groupingKeys().size();
-    ColumnVector groupingKeyOutputs(
-        node->outputColumns().begin(), node->outputColumns().begin() + numKeys);
+    const ColumnVector groupingKeyOutputs = node->groupingKeyOutputs();
     ExprVector substitutable;
     ExprVector blocked;
     for (ExprCP conjunct : context.pending) {
@@ -1350,13 +1341,9 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       const ExprVector& filter,
       PushdownContext& leftContext,
       PushdownContext& rightContext) {
-    const auto allDeterministic = [](const ExprVector& expressions) {
-      return std::ranges::none_of(expressions, [](ExprCP expression) {
-        return expression->containsNonDeterministic();
-      });
-    };
-    if (!allDeterministic(leftKeys) || !allDeterministic(rightKeys) ||
-        !allDeterministic(filter)) {
+    if (Expr::hasNonDeterministic(leftKeys) ||
+        Expr::hasNonDeterministic(rightKeys) ||
+        Expr::hasNonDeterministic(filter)) {
       return;
     }
     switch (joinType) {
@@ -2548,15 +2535,10 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     childContext.required.unionObjects(survivingReplicated);
     childContext.required.unionColumns(blocked);
     childContext.requiredAbove = childContext.required;
-    childContext.mayDropDuplicates = collapseDuplicates;
     // This collapse still evaluates the collection once per input row. A
     // child collapse could remove input rows and change its evaluation count.
-    for (ExprCP expr : node->unnestExpressions()) {
-      if (expr->containsNonDeterministic()) {
-        childContext.mayDropDuplicates = false;
-        break;
-      }
-    }
+    childContext.mayDropDuplicates =
+        collapseDuplicates && Expr::allDeterministic(node->unnestExpressions());
     NodeCP newInput = rewrite(node->input(), childContext);
     ExprVector unnestExpressions = node->unnestExpressions();
 

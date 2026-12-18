@@ -959,6 +959,10 @@ class Aggregation : public Node {
     return globalGroupingSets_;
   }
 
+  /// Returns the output columns of the grouping keys: the first
+  /// `groupingKeys().size()` output columns.
+  ColumnVector groupingKeyOutputs() const;
+
   /// True if the aggregation returns a row even when its input is empty: it
   /// has no grouping keys, or a global (empty) grouping set.
   bool producesRowOnEmptyInput() const;

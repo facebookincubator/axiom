@@ -4665,13 +4665,9 @@ Translator::tryEvaluateOverDiscreteValues(const Aggregation::Key& aggregate) {
   }
   const ExprVector& filters =
       filter != nullptr ? filter->predicates() : ExprVector{};
-  const auto anyNonDeterministic = [](const auto& exprs) {
-    return std::ranges::any_of(
-        exprs, [](ExprCP expr) { return expr->containsNonDeterministic(); });
-  };
-  if (anyNonDeterministic(aggregate.groupingKeys) ||
-      anyNonDeterministic(aggregate.aggregates) ||
-      anyNonDeterministic(filters)) {
+  if (Expr::hasNonDeterministic(aggregate.groupingKeys) ||
+      Expr::hasNonDeterministic(aggregate.aggregates) ||
+      Expr::hasNonDeterministic(filters)) {
     return std::nullopt;
   }
 

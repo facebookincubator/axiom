@@ -70,11 +70,6 @@ void checkCountingSemiJoinExchangeable(const Join* join) {
       join->right()->toString());
 }
 
-bool isDeterministic(const ExprVector& exprs) {
-  return std::ranges::none_of(
-      exprs, [](ExprCP expr) { return expr->containsNonDeterministic(); });
-}
-
 bool canPlaceAll(const ExprVector& conjuncts) {
   return std::ranges::all_of(conjuncts, JoinHypergraph::canPlace);
 }
@@ -90,7 +85,7 @@ bool isClusterable(const Join* join) {
   if (join->leftKeys().empty()) {
     return false;
   }
-  if (!isDeterministic(join->filter())) {
+  if (Expr::hasNonDeterministic(join->filter())) {
     return false;
   }
   if (join->isInner() && !canPlaceAll(join->filter())) {
@@ -392,7 +387,7 @@ class ClusterCollector {
   void collectUnnest(UnnestCP unnest, bool preserved, bool unnestMovable) {
     // A column-free input can contain operators that need physical planning.
     // Keep the full subtree inside a leaf of the cluster.
-    if (!isDeterministic(unnest->unnestExpressions()) ||
+    if (Expr::hasNonDeterministic(unnest->unnestExpressions()) ||
         unnest->input()->outputColumns().empty()) {
       cluster_.leaves.push_back(unnest);
       return;
@@ -2889,9 +2884,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     // A grouping key is published under `outputColumns`, positionally, and
     // consumers read it by that column. Materializing it under a fresh name
     // would leave them referencing a column the aggregate no longer outputs.
-    const ColumnVector keyAliases{
-        node->outputColumns().begin(),
-        node->outputColumns().begin() + keys.size()};
+    const ColumnVector keyAliases = prefix(node->outputColumns(), keys.size());
     auto [coLocatedInput, coLocatedKeys] = ensureCoLocated(
         input,
         keys,
@@ -2910,9 +2903,8 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
 
     auto [distinctInput, distinctKeys, aggregates] =
         expandDistinct(node, coLocatedInput, std::move(groupingKeys), keySets);
-    const ColumnVector groupingAliases{
-        node->outputColumns().begin(),
-        node->outputColumns().begin() + distinctKeys.size()};
+    const ColumnVector groupingAliases =
+        prefix(node->outputColumns(), distinctKeys.size());
     std::tie(distinctInput, distinctKeys) =
         ensureDriverCoLocated(distinctInput, distinctKeys, groupingAliases);
 
