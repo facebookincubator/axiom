@@ -132,7 +132,9 @@ TEST_F(UnknownStatsJoinTest, broadcastEquiJoin) {
         planVelox(logicalPlan).plan,
         matchScan("t")
             .hashJoin(
-                matchScan("u").broadcast(), joinType, {.nullAware = false})
+                matchScan("u").partialAggregation({"u_k"}, {}).broadcast(),
+                joinType,
+                {.nullAware = false})
             .distributedAggregation({}, {"count(*)"})
             .build());
   }
@@ -152,7 +154,7 @@ TEST_F(UnknownStatsJoinTest, broadcastEquiJoin) {
         planVelox(plan).plan,
         matchScan("t")
             .hashJoin(
-                matchScan("u").broadcast(),
+                matchScan("u").partialAggregation({"u_k"}, {}).broadcast(),
                 core::JoinType::kAnti,
                 {.nullAware = true, .keys = {{"t_k = u_k"}}})
             .gather()

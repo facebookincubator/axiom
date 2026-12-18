@@ -1625,6 +1625,19 @@ class Join : public Node {
   ///   - Full: neither.
   static Sides preservedSides(velox::core::JoinType joinType);
 
+  /// Returns the existence side: the input a semi or anti join tests for a
+  /// match, whose duplicate rows cannot change the join's result:
+  ///   - Left semi and anti: the right input.
+  ///   - Right semi and right anti: the left input.
+  ///   - Any other join, including counting joins: neither.
+  /// Returns neither when a key or filter is nondeterministic: each copy of a
+  /// row evaluates it separately.
+  static Sides existenceSide(
+      velox::core::JoinType joinType,
+      const ExprVector& leftKeys,
+      const ExprVector& rightKeys,
+      const ExprVector& filter);
+
   /// Returns the inputs whose unique keys hold for the join's output: each row
   /// of the input appears at most once, and no other output row carries its
   /// columns. An input qualifies when:

@@ -18,8 +18,6 @@
 
 #include <vector>
 
-#include <folly/Function.h>
-
 #include "axiom/optimizer/Builder.h"
 #include "axiom/optimizer/DPhyp.h"
 #include "axiom/optimizer/JoinHypergraph.h"
@@ -39,29 +37,56 @@ class ExprSimplifier;
 /// upstream consumers see the same schema the original cluster root
 /// exposed, regardless of how the chosen tree shape rearranges
 /// relations underneath.
+///
+/// A `Factory` supplied by the caller builds the joins and the partial
+/// aggregations that deduplicate an existence side (see
+/// `Join::existenceSide`) below its exchange.
 class JoinTreeEmitter {
  public:
-  /// Constructs one emitted join. A caller may add physical distribution while
-  /// constructing the node.
-  using JoinFactory = folly::FunctionRef<NodeCP(Join::Key)>;
+  /// Builds the joins and partial aggregations of the emitted tree, adding
+  /// physical distribution.
+  class Factory {
+   public:
+    virtual ~Factory() = default;
 
-  /// Emits the tree-IR for the join tree DPhyp chose, rooted at the memo
-  /// entry `root`. `rootOutputColumns` are the columns the result must expose
-  /// (see class comment); `graph` supplies each memo op's relation and edge,
-  /// and `builder` hash-conses the emitted nodes. `numWorkers` coarsens the
-  /// bucketing of a relation the plan reads grouped (see `GroupedRead`).
-  /// `oneDriverPerTask` says whether each task runs one driver, which every
-  /// exchange the tree adds states (see `Exchange::placementAfter`).
-  /// `joinFactory` constructs each Join step.
-  static NodeCP emit(
-      MemoOpCP root,
+    /// Constructs a join within a connected component. May add physical
+    /// distribution while constructing the node.
+    virtual NodeCP makeJoin(Join::Key join) = 0;
+
+    /// Constructs a join that combines two connected components.
+    virtual NodeCP makeCrossJoin(Join::Key join) = 0;
+
+    /// Returns a partial aggregation over all columns of `input`, or `input`
+    /// itself when the aggregation would not reduce its rows. Called for an
+    /// existence side that crosses an exchange, below the exchange.
+    virtual NodeCP makePartialAggregation(NodeCP input) = 0;
+  };
+
+  /// Creates an emitter. `graph` supplies each memo op's relation and edge,
+  /// `builder` hash-conses the emitted nodes, and `simplifier` simplifies the
+  /// expressions they compute. `numWorkers` coarsens the bucketing of a
+  /// relation the plan reads grouped (see `GroupedRead`). `oneDriverPerTask`
+  /// says whether each task runs one driver, which every exchange the tree
+  /// adds states (see `Exchange::placementAfter`). `factory` builds the joins
+  /// and partial aggregations.
+  JoinTreeEmitter(
       const JoinHypergraph& graph,
-      const ColumnVector& rootOutputColumns,
       Builder& builder,
       ExprSimplifier& simplifier,
       int32_t numWorkers,
       bool oneDriverPerTask,
-      JoinFactory joinFactory);
+      Factory& factory)
+      : graph_{graph},
+        builder_{builder},
+        simplifier_{simplifier},
+        numWorkers_{numWorkers},
+        oneDriverPerTask_{oneDriverPerTask},
+        factory_{factory} {}
+
+  /// Emits the tree-IR for the join tree DPhyp chose, rooted at the memo
+  /// entry `root`. `rootOutputColumns` are the columns the result must expose
+  /// (see class comment).
+  NodeCP emit(MemoOpCP root, const ColumnVector& rootOutputColumns);
 
   /// Emits a cross-product combine of independently planned connected
   /// components. Each component subtree is emitted, then the components
@@ -77,19 +102,20 @@ class JoinTreeEmitter {
   /// Each conjunct is placed at the lowest fold whose cover satisfies it.
   /// The root carries `rootOutputColumns`. Requires at least two components.
   /// With `numWorkers > 1`, each cross-product build is replicated to the tasks
-  /// of its probe, unless it already is.
-  /// `joinFactory` constructs the joins within each component and
-  /// `crossJoinFactory` the joins that combine components.
-  static NodeCP emitComponents(
+  /// of its probe, unless it already is. `Factory::makeJoin` constructs the
+  /// joins within each component and `Factory::makeCrossJoin` the joins that
+  /// combine components.
+  NodeCP emitComponents(
       const std::vector<MemoOpCP>& componentRoots,
-      const JoinHypergraph& graph,
-      const ColumnVector& rootOutputColumns,
-      Builder& builder,
-      ExprSimplifier& simplifier,
-      int32_t numWorkers,
-      bool oneDriverPerTask,
-      JoinFactory joinFactory,
-      JoinFactory crossJoinFactory);
+      const ColumnVector& rootOutputColumns);
+
+ private:
+  const JoinHypergraph& graph_;
+  Builder& builder_;
+  ExprSimplifier& simplifier_;
+  const int32_t numWorkers_;
+  const bool oneDriverPerTask_;
+  Factory& factory_;
 };
 
 } // namespace facebook::axiom::optimizer

@@ -628,6 +628,7 @@ TEST_F(TpchPlanTest, q16) {
                 matchScan("supplier")
                     .filter("s_comment like '%Customer%Complaints%'")
                     .project({"s_suppkey"})
+                    .partialAggregation({"s_suppkey"}, {})
                     .broadcast(),
                 {.nullAware = true})
             .shuffle({"p_brand", "p_type", "p_size"});
