@@ -1169,6 +1169,79 @@ TEST_P(BucketedExecutionTest, broadcastJoinThenBucketedAgg) {
   }
 }
 
+// A GROUP BY on the bucket key over a join with an input that sits on one task
+// (an UNNEST of a literal) broadcasts that input and reads the bucketed table
+// by its buckets, so it needs no shuffle. Gathering the table onto the
+// input's task would also avoid one, but loses the table's parallelism.
+TEST_P(BucketedExecutionTest, groupByOverBroadcastJoin) {
+  addBucketedTable("gb_orders", {"customer_id"}, 16);
+
+  const std::string query =
+      "SELECT customer_id, count(x) "
+      "FROM gb_orders LEFT JOIN "
+      "(SELECT x FROM UNNEST(SEQUENCE(1, 10000)) AS t(x)) "
+      "ON CAST(amount AS BIGINT) = x "
+      "GROUP BY customer_id";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("gb_orders")
+          .project()
+          .hashJoinLeft(matchValues().unnest())
+          .localAggregation({"customer_id"}, {"count(e) as count"})
+          .build());
+
+  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+      planDistributed(logicalPlan).plan,
+      matchScan("gb_orders")
+          .project()
+          .hashJoinLeft(matchValues().unnest().broadcast())
+          .localAggregation({"customer_id"}, {"count(e) as count"})
+          .fragment({.width = 4, .bucketedScans = 1})
+          .gather()
+          .build());
+}
+
+// Same with the bucketed table's array column unnested before the join: the
+// unnest keeps the table's rows in place, so the table is still read by its
+// buckets.
+TEST_P(BucketedExecutionTest, groupByOverUnnestJoin) {
+  addBucketedTable(
+      "gu_orders",
+      {"customer_id"},
+      16,
+      ROW({{"customer_id", BIGINT()}, {"items", ARRAY(BIGINT())}}),
+      /*numRows=*/1'000);
+
+  const std::string query =
+      "SELECT customer_id, count(x) "
+      "FROM gu_orders CROSS JOIN UNNEST(items) AS u(item) LEFT JOIN "
+      "(SELECT x FROM UNNEST(SEQUENCE(1, 10000)) AS t(x)) ON item = x "
+      "GROUP BY customer_id";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("gu_orders")
+          .unnest()
+          .hashJoinLeft(matchValues().unnest())
+          .localAggregation({"customer_id"}, {"count(e) as count"})
+          .build());
+
+  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+      planDistributed(logicalPlan).plan,
+      matchScan("gu_orders")
+          .unnest()
+          .hashJoinLeft(matchValues().unnest().broadcast())
+          .localAggregation({"customer_id"}, {"count(e) as count"})
+          .fragment({.width = 4, .bucketedScans = 1})
+          .gather()
+          .build());
+}
+
 TEST_P(BucketedExecutionTest, greedyBucketed) {
   addBucketedTable("g_orders", {"customer_id"}, 128);
   addBucketedTable(
