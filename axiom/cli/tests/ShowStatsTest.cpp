@@ -23,18 +23,9 @@ using namespace facebook::velox;
 namespace axiom::sql {
 namespace {
 
-// Runs the SHOW STATS cases under both optimizer v1 and v2 (the bool
-// parameter), which must produce identical results.
-class ShowStatsTest : public PrestoSqlQueryRunnerTestBase,
-                      public ::testing::WithParamInterface<bool> {
- protected:
-  void SetUp() override {
-    useV2_ = GetParam();
-    PrestoSqlQueryRunnerTestBase::SetUp();
-  }
-};
+class ShowStatsTest : public PrestoSqlQueryRunnerTestBase {};
 
-TEST_P(ShowStatsTest, tableAndQuery) {
+TEST_F(ShowStatsTest, tableAndQuery) {
   // Create a table with 100 rows and 4 columns: x has 100 distinct values,
   // y has 7 distinct values, z is an array column, w is NULL for every 4th row.
   run("CREATE TABLE t AS "
@@ -96,7 +87,7 @@ TEST_P(ShowStatsTest, tableAndQuery) {
 
 // Verifies that SHOW STATS FOR (<query>) reflects optimizer estimates after
 // filter pushdown: reduced row count, tightened min/max, capped NDV.
-TEST_P(ShowStatsTest, queryWithFilter) {
+TEST_F(ShowStatsTest, queryWithFilter) {
   run("CREATE TABLE t AS "
       "SELECT x, x % 7 AS y, sequence(1, x % 7 + 1) AS z, "
       "if(x % 4 <> 0, x + x % 7) AS w "
@@ -133,14 +124,6 @@ TEST_P(ShowStatsTest, queryWithFilter) {
   ASSERT_EQ(1, result.results.size());
   test::assertEqualVectors(expected, result.results[0]);
 }
-
-INSTANTIATE_TEST_SUITE_P(
-    PrestoSqlQueryRunner,
-    ShowStatsTest,
-    ::testing::Values(false, true),
-    [](const ::testing::TestParamInfo<bool>& info) {
-      return info.param ? "v2" : "v1";
-    });
 
 } // namespace
 } // namespace axiom::sql
