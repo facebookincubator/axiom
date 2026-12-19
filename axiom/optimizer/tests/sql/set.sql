@@ -369,3 +369,13 @@ WHERE EXISTS (
   UNION
   SELECT 1 FROM t WHERE t.a = u.a AND t.b > 1000)
 ----
+-- EXCEPT applies its inputs left to right, then the filter above it.
+WITH n(k, r) AS (VALUES (10, 1), (20, 2), (30, 3))
+SELECT k, r + 1 AS rk
+FROM (
+  SELECT k, r FROM n WHERE k < 21
+  EXCEPT
+  SELECT k, r FROM n WHERE k > 16
+  EXCEPT
+  SELECT k, r FROM n WHERE k <= 5)
+WHERE r + 1 IN (1, 2, 4, 5)

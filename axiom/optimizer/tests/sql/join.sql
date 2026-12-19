@@ -1614,3 +1614,76 @@ WHERE NOT EXISTS (
   SELECT 1
   FROM t_large r
   WHERE r.k = l.k AND l.v % 7 > r.v % 5)
+----
+-- An equality between expressions over both inputs joins them.
+SELECT t.a, u.a
+FROM t, t AS u
+WHERE t.a + 1 = u.a + 1
+----
+-- Non-deterministic filters that are always true keep every joined row.
+-- duckdb: SELECT t.a, u.a FROM t, t AS u WHERE t.a + 1 = u.a + 1
+SELECT x.a, y.a
+FROM (SELECT a FROM t WHERE rand() < 2.0) x,
+  (SELECT a FROM t WHERE rand() < 3.0) y
+WHERE x.a + 1 = y.a + 1 AND rand() < CAST(x.a + y.a AS DOUBLE) + 4.0
+----
+-- Joins over a mix of table scans and VALUES.
+WITH v(a, b, c) AS (VALUES (1, 10, 1.5), (2, 20, 2.5), (3, 30, 3.5))
+SELECT x.b, x.a, y.c
+FROM t x
+JOIN t y ON x.a = y.a
+WHERE x.a < 3 AND y.a > 1
+----
+WITH v(a, b, c) AS (VALUES (1, 10, 1.5), (2, 20, 2.5), (3, 30, 3.5))
+SELECT x.b, x.a, y.c
+FROM t x
+JOIN v y ON x.a = y.a
+WHERE x.a < 3 AND y.a > 1
+----
+WITH v(a, b, c) AS (VALUES (1, 10, 1.5), (2, 20, 2.5), (3, 30, 3.5))
+SELECT x.b, x.a, y.c
+FROM v x
+JOIN t y ON x.a = y.a
+WHERE x.a < 3 AND y.a > 1
+----
+WITH v(a, b, c) AS (VALUES (1, 10, 1.5), (2, 20, 2.5), (3, 30, 3.5))
+SELECT x.b, x.a, y.c
+FROM v x
+JOIN v y ON x.a = y.a
+WHERE x.a < 3 AND y.a > 1
+----
+WITH v(a, b, c) AS (VALUES (1, 10, 1.5), (2, 20, 2.5), (3, 30, 3.5))
+SELECT x.b, x.a, y.b, z.c
+FROM t x
+JOIN (v y
+  JOIN t z ON y.a = z.a
+) ON x.a = y.a
+WHERE x.a < 3 AND y.a < 3 AND z.a > 1
+----
+WITH v(a, b, c) AS (VALUES (1, 10, 1.5), (2, 20, 2.5), (3, 30, 3.5))
+SELECT x.b, x.a, y.b, z.c
+FROM v x
+JOIN (t y
+  JOIN v z ON y.a = z.a
+) ON x.a = y.a
+WHERE x.a < 3 AND y.a < 3 AND z.a > 1
+----
+WITH v(a, b, c) AS (VALUES (1, 10, 1.5), (2, 20, 2.5), (3, 30, 3.5))
+SELECT x.b, x.a, y.b, z.b, w.c
+FROM t x
+JOIN (v y
+  JOIN (t z
+    JOIN v w ON z.a = w.a
+  ) ON y.a = z.a
+) ON x.a = y.a
+WHERE x.a < 3 AND y.a < 3 AND z.a < 3 AND w.a > 1
+----
+WITH v(a, b, c) AS (VALUES (1, 10, 1.5), (2, 20, 2.5), (3, 30, 3.5))
+SELECT x.b, x.a, y.b, z.b, w.c
+FROM v x
+JOIN (t y
+  JOIN (v z
+    JOIN t w ON z.a = w.a
+  ) ON y.a = z.a
+) ON x.a = y.a
+WHERE x.a < 3 AND y.a < 3 AND z.a < 3 AND w.a > 1
