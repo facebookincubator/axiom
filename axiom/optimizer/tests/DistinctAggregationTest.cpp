@@ -25,23 +25,12 @@ namespace {
 using namespace facebook::velox;
 namespace lp = facebook::axiom::logical_plan;
 
-class DistinctAggregationTest : public test::QueryTestBase,
-                                public ::testing::WithParamInterface<bool> {
- public:
-  DistinctAggregationTest() {
-    runnerOptions_.maxRemotePartitions = 4;
-    runnerOptions_.maxLocalPartitions = 4;
-    optimizerOptions_.alwaysPlanPartialAggregation = true;
-  }
-
+class DistinctAggregationTest : public test::QueryTestBase {
  protected:
   void SetUp() override {
     test::QueryTestBase::SetUp();
-    useV2_ = GetParam();
+    optimizerOptions_.alwaysPlanPartialAggregation = true;
   }
-
-  MultiFragmentPlan::Options runnerOptions_;
-  OptimizerOptions optimizerOptions_;
 };
 
 // Verifies that when all aggregates are DISTINCT with the same input columns
@@ -51,105 +40,86 @@ class DistinctAggregationTest : public test::QueryTestBase,
 // 2. Outer: Regular aggregation without DISTINCT flag
 // Both levels split into partial and final steps, so the deduplication runs on
 // every driver.
-TEST_P(DistinctAggregationTest, singleDistinctToGroupBy) {
+TEST_F(DistinctAggregationTest, singleDistinctToGroupBy) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c"}, {BIGINT(), DOUBLE(), DOUBLE()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
   {
-    SCOPED_TRACE(
-        "Global aggregation with multiple DISTINCT aggregates on the same set of columns.");
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate({}, {"count(DISTINCT b)", "covar_pop(DISTINCT b, b)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .distributedAggregation({"b"}, {})
-            .distributedAggregation({}, {"count(b)", "covar_pop(b, b)"})
-            .build());
+    // Global aggregation with multiple DISTINCT aggregates on the same set of
+    // columns.
+    const std::string query =
+        "SELECT count(DISTINCT b), covar_pop(DISTINCT b, b) FROM t";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation(
                 {}, {"count(DISTINCT b)", "covar_pop(DISTINCT b, b)"})
             .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .distributedAggregation({"b"}, {})
+            .distributedAggregation({}, {"count(b)", "covar_pop(b, b)"})
+            .build());
   }
 
   {
-    SCOPED_TRACE("Single DISTINCT aggregate with grouping keys.");
-    auto logicalPlan = lp::PlanBuilder(makeContext())
-                           .tableScan("t")
-                           .aggregate({"a"}, {"count(DISTINCT b)"})
-                           .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
+    // Single DISTINCT aggregate with grouping keys.
+    const std::string query = "SELECT a, count(DISTINCT b) FROM t GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t").singleAggregation({"a"}, {"count(DISTINCT b)"}).build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .distributedAggregation({"a", "b"}, {})
             .distributedAggregation({"a"}, {"count(b)"})
             .shuffle()
             .build());
-    AXIOM_ASSERT_PLAN(
-        toSingleNodePlan(logicalPlan),
-        matchScan("t").singleAggregation({"a"}, {"count(DISTINCT b)"}).build());
   }
 
   {
-    SCOPED_TRACE("Multiple DISTINCT aggregates on the same set of columns.");
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate({"a"}, {"count(DISTINCT b)", "covar_pop(DISTINCT b, b)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .distributedAggregation({"a", "b"}, {})
-            .distributedAggregation({"a"}, {"count(b)", "covar_pop(b, b)"})
-            .shuffle()
-            .build());
+    // Multiple DISTINCT aggregates on the same set of columns.
+    const std::string query =
+        "SELECT a, count(DISTINCT b), covar_pop(DISTINCT b, b) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation(
                 {"a"}, {"count(DISTINCT b)", "covar_pop(DISTINCT b, b)"})
             .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .distributedAggregation({"a", "b"}, {})
+            .distributedAggregation({"a"}, {"count(b)", "covar_pop(b, b)"})
+            .shuffle()
+            .build());
   }
 }
 
 // Expression grouping keys and DISTINCT arguments are computed into columns
 // below the inner deduplication.
-TEST_P(DistinctAggregationTest, singleDistinctToGroupByWithExpressionInputs) {
+TEST_F(DistinctAggregationTest, singleDistinctToGroupByWithExpressionInputs) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c"}, {BIGINT(), DOUBLE(), DOUBLE()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
   {
-    SCOPED_TRACE("Expression-based grouping keys and distinct args.");
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate(
-                {"a + 1"}, {"count(DISTINCT b + c)", "sum(DISTINCT b + c)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .project({"a + 1 as p0", "b + c as p1"})
-            .distributedAggregation({"p0", "p1"}, {})
-            .distributedAggregation({"p0"}, {"count(p1)", "sum(p1)"})
-            .shuffle()
-            .build());
+    // Expression-based grouping keys and distinct args.
+    const std::string query =
+        "SELECT a + 1, count(DISTINCT b + c), sum(DISTINCT b + c) "
+        "FROM t "
+        "GROUP BY a + 1";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
@@ -157,27 +127,25 @@ TEST_P(DistinctAggregationTest, singleDistinctToGroupByWithExpressionInputs) {
             .singleAggregation(
                 {"p0"}, {"count(DISTINCT p1)", "sum(DISTINCT p1)"})
             .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .project({"a + 1 as p0", "b + c as p1"})
+            .distributedAggregation({"p0", "p1"}, {})
+            .distributedAggregation({"p0"}, {"count(p1)", "sum(p1)"})
+            .shuffle()
+            .build());
   }
 
   {
-    SCOPED_TRACE(
-        "Same set of distinct args with different order and duplicates: (b, c) and (c, b) have the same set {b, c}.");
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate(
-                {"a"},
-                {"covar_pop(DISTINCT b, c)", "covar_samp(DISTINCT c, b)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .distributedAggregation({"a", "b", "c"}, {})
-            .distributedAggregation(
-                {"a"}, {"covar_pop(b, c)", "covar_samp(c, b)"})
-            .shuffle()
-            .build());
+    // Same set of distinct args with different order and duplicates: (b, c) and
+    // (c, b) have the same set {b, c}.
+    const std::string query =
+        "SELECT a, covar_pop(DISTINCT b, c), covar_samp(DISTINCT c, b) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
@@ -185,26 +153,35 @@ TEST_P(DistinctAggregationTest, singleDistinctToGroupByWithExpressionInputs) {
                 {"a"},
                 {"covar_pop(DISTINCT b, c)", "covar_samp(DISTINCT c, b)"})
             .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .distributedAggregation({"a", "b", "c"}, {})
+            .distributedAggregation(
+                {"a"}, {"covar_pop(b, c)", "covar_samp(c, b)"})
+            .shuffle()
+            .build());
   }
 
   {
-    SCOPED_TRACE("DISTINCT argument overlap with grouping keys.");
-    auto logicalPlan = lp::PlanBuilder(makeContext())
-                           .tableScan("t")
-                           .aggregate({"b"}, {"covar_pop(DISTINCT b, c)"})
-                           .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .distributedAggregation({"b", "c"}, {})
-            .distributedAggregation({"b"}, {"covar_pop(b, c)"})
-            .shuffle()
-            .build());
+    // DISTINCT argument overlap with grouping keys.
+    const std::string query =
+        "SELECT b, covar_pop(DISTINCT b, c) "
+        "FROM t "
+        "GROUP BY b";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation({"b"}, {"covar_pop(DISTINCT b, c)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .distributedAggregation({"b", "c"}, {})
+            .distributedAggregation({"b"}, {"covar_pop(b, c)"})
+            .shuffle()
             .build());
   }
 }
@@ -212,33 +189,19 @@ TEST_P(DistinctAggregationTest, singleDistinctToGroupByWithExpressionInputs) {
 // Distributed, an ordered outer aggregation runs as one step after the inner
 // deduplication. On one node, MarkDistinct deduplicates, since one aggregate
 // cannot be both DISTINCT and ordered.
-TEST_P(DistinctAggregationTest, singleDistinctToGroupByWithOrderBy) {
+TEST_F(DistinctAggregationTest, singleDistinctToGroupByWithOrderBy) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c"}, {BIGINT(), DOUBLE(), DOUBLE()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
   {
-    SCOPED_TRACE(
-        "DISTINCT with ORDER BY where ORDER BY keys are a subset of distinct args.");
-    auto logicalPlan = lp::PlanBuilder(makeContext())
-                           .tableScan("t")
-                           .aggregate(
-                               {"c"},
-                               {"max_by(DISTINCT a, b ORDER BY a)",
-                                "min_by(DISTINCT a, b ORDER BY b)"})
-                           .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .distributedAggregation({"c", "a", "b"}, {})
-            .distributedSingleAggregation(
-                {"c"}, {"max_by(a, b ORDER BY a)", "min_by(a, b ORDER BY b)"})
-            .shuffle()
-            .build());
-    AXIOM_ASSERT_PLAN_V2(
+    // DISTINCT with ORDER BY where ORDER BY keys are a subset of distinct args.
+    const std::string query =
+        "SELECT c, max_by(DISTINCT a, b ORDER BY a), min_by(DISTINCT a, b ORDER BY b) "
+        "FROM t "
+        "GROUP BY c";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .markDistinct({"c", "a", "b"}, {"m0"})
@@ -247,27 +210,25 @@ TEST_P(DistinctAggregationTest, singleDistinctToGroupByWithOrderBy) {
                 {"max_by(a, b ORDER BY a) filter (where m0)",
                  "min_by(a, b ORDER BY b) filter (where m0)"})
             .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .distributedAggregation({"c", "a", "b"}, {})
+            .distributedSingleAggregation(
+                {"c"}, {"max_by(a, b ORDER BY a)", "min_by(a, b ORDER BY b)"})
+            .shuffle()
+            .build());
   }
 
   {
-    SCOPED_TRACE("DISTINCT with ORDER BY and literal args.");
-    auto logicalPlan = lp::PlanBuilder(makeContext())
-                           .tableScan("t")
-                           .aggregate(
-                               {"a"},
-                               {"max_by(DISTINCT b, 1 ORDER BY b)",
-                                "min_by(DISTINCT b, 2 ORDER BY b)"})
-                           .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .distributedAggregation({"a", "b"}, {})
-            .distributedSingleAggregation(
-                {"a"}, {"max_by(b, 1 ORDER BY b)", "min_by(b, 2 ORDER BY b)"})
-            .shuffle()
-            .build());
-    AXIOM_ASSERT_PLAN_V2(
+    // DISTINCT with ORDER BY and literal args.
+    const std::string query =
+        "SELECT a, max_by(DISTINCT b, 1 ORDER BY b), min_by(DISTINCT b, 2 ORDER BY b) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .markDistinct({"a", "b"}, {"m0"})
@@ -276,86 +237,88 @@ TEST_P(DistinctAggregationTest, singleDistinctToGroupByWithOrderBy) {
                 {"max_by(b, 1 ORDER BY b) filter (where m0)",
                  "min_by(b, 2 ORDER BY b) filter (where m0)"})
             .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .distributedAggregation({"a", "b"}, {})
+            .distributedSingleAggregation(
+                {"a"}, {"max_by(b, 1 ORDER BY b)", "min_by(b, 2 ORDER BY b)"})
+            .shuffle()
+            .build());
   }
 }
 
 // Literal arguments are not deduplication keys.
-TEST_P(DistinctAggregationTest, singleDistinctToGroupByWithLiterals) {
+TEST_F(DistinctAggregationTest, singleDistinctToGroupByWithLiterals) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c"}, {BIGINT(), DOUBLE(), DOUBLE()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
   {
-    SCOPED_TRACE("DISTINCT aggregate with mixed column and literal args.");
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate(
-                {"a"}, {"max_by(DISTINCT b, 1)", "min_by(DISTINCT b, 2)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .distributedAggregation({"a", "b"}, {})
-            .distributedAggregation({"a"}, {"max_by(b, 1)", "min_by(b, 2)"})
-            .shuffle()
-            .build());
+    // DISTINCT aggregate with mixed column and literal args.
+    const std::string query =
+        "SELECT a, max_by(DISTINCT b, 1), min_by(DISTINCT b, 2) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation(
                 {"a"}, {"max_by(DISTINCT b, 1)", "min_by(DISTINCT b, 2)"})
             .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .distributedAggregation({"a", "b"}, {})
+            .distributedAggregation({"a"}, {"max_by(b, 1)", "min_by(b, 2)"})
+            .shuffle()
+            .build());
   }
 
   {
-    SCOPED_TRACE("DISTINCT aggregate where all arguments are literals.");
-    // V1 is better: its inner aggregation on the grouping keys reduces each
-    // task's rows before the shuffle.
-    // TODO: Plan two levels when the inner keys are the grouping keys.
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate({"a"}, {"count(DISTINCT 1)", "count(DISTINCT 2)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V1(
-        plan.plan,
-        matchScan("t")
-            .distributedAggregation({"a"}, {})
-            .partialAggregation({"a"}, {"count(1)", "count(2)"})
-            .localPartition({"a"})
-            .finalAggregation()
-            .shuffle()
-            .build());
+    // DISTINCT aggregate where all arguments are literals.
+    // TODO: A DISTINCT aggregate whose arguments are all constants sees one
+    // value per group. Compute it without aggregating, e.g. count(DISTINCT 1)
+    // is 1 in every group.
+    const std::string query =
+        "SELECT a, count(DISTINCT 1), count(DISTINCT 2) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation(
                 {"a"}, {"count(DISTINCT 1)", "count(DISTINCT 2)"})
             .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .shuffle({"a"})
+            .localPartition({"a"})
+            .singleAggregation(
+                {"a"}, {"count(DISTINCT 1)", "count(DISTINCT 2)"})
+            .gather()
+            .build());
   }
 }
 
 // A grouping key is part of every MarkDistinct key set, so a compound one has
 // to reach MarkDistinct as a column like any other key.
-TEST_P(DistinctAggregationTest, markDistinctCompoundGroupingKey) {
+TEST_F(DistinctAggregationTest, markDistinctCompoundGroupingKey) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c"}, {BIGINT(), DOUBLE(), DOUBLE()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
-  auto logicalPlan =
-      lp::PlanBuilder(makeContext())
-          .tableScan("t")
-          .aggregate({"a + 1"}, {"count(DISTINCT b)", "sum(DISTINCT c)"})
-          .build();
+  const std::string query =
+      "SELECT a + 1, count(DISTINCT b), sum(DISTINCT c) "
+      "FROM t "
+      "GROUP BY a + 1";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("t")
           .project({"a + 1 as p0", "b", "c"})
@@ -370,31 +333,17 @@ TEST_P(DistinctAggregationTest, markDistinctCompoundGroupingKey) {
 // DISTINCT aggregates over different arguments get a MarkDistinct per key set.
 // Distributed, each MarkDistinct follows a shuffle on its keys, so the masked
 // aggregation splits into partial and final steps.
-TEST_P(DistinctAggregationTest, markDistinctDifferentArgSets) {
+TEST_F(DistinctAggregationTest, markDistinctDifferentArgSets) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c", "d"}, {BIGINT(), DOUBLE(), DOUBLE(), BIGINT()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
-  auto logicalPlan =
-      lp::PlanBuilder(makeContext())
-          .tableScan("t")
-          .aggregate({"a"}, {"count(DISTINCT b)", "sum(DISTINCT d % 5)"})
-          .build();
-  auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
-      matchScan("t")
-          .project({"a", "b as p0", "d % 5 as p1"})
-          .distributedMarkDistinct({"a", "p0"}, {"m0"})
-          .distributedMarkDistinct({"a", "p1"}, {"m1"})
-          .distributedAggregation(
-              {"a"},
-              {"count(p0) filter (where m0)", "sum(p1) filter (where m1)"})
-          .shuffle()
-          .build());
-  AXIOM_ASSERT_PLAN_V2(
+  const std::string query =
+      "SELECT a, count(DISTINCT b), sum(DISTINCT d % 5) "
+      "FROM t "
+      "GROUP BY a";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("t")
           .project({"a", "b", "d % 5 as p0"})
@@ -404,35 +353,30 @@ TEST_P(DistinctAggregationTest, markDistinctDifferentArgSets) {
               {"a"},
               {"count(b) filter (where m0)", "sum(p0) filter (where m1)"})
           .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("t")
+          .project({"a", "b as p0", "d % 5 as p1"})
+          .distributedMarkDistinct({"a", "p0"}, {"m0"})
+          .distributedMarkDistinct({"a", "p1"}, {"m1"})
+          .distributedAggregation(
+              {"a"},
+              {"count(p0) filter (where m0)", "sum(p1) filter (where m1)"})
+          .shuffle()
+          .build());
 }
 
 // A global aggregation marks each key set across workers, then splits.
-TEST_P(DistinctAggregationTest, markDistinctGlobalWithMultipleSets) {
+TEST_F(DistinctAggregationTest, markDistinctGlobalWithMultipleSets) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c", "d"}, {BIGINT(), DOUBLE(), DOUBLE(), BIGINT()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
-  auto logicalPlan =
-      lp::PlanBuilder(makeContext())
-          .tableScan("t")
-          .aggregate({}, {"count(DISTINCT b)", "sum(DISTINCT d % 5)"})
-          .build();
-  auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
-      matchScan("t")
-          .project({"b as p0", "d % 5 as p1"})
-          .distributedMarkDistinct({"p0"}, {"m0"})
-          .distributedMarkDistinct({"p1"}, {"m1"})
-          .partialAggregation(
-              {}, {"count(p0) filter (where m0)", "sum(p1) filter (where m1)"})
-          .shuffle()
-          .localGather()
-          .finalAggregation()
-          .build());
-  AXIOM_ASSERT_PLAN_V2(
+  const std::string query =
+      "SELECT count(DISTINCT b), sum(DISTINCT d % 5) "
+      "FROM t";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("t")
           .project({"b", "d % 5 as p0"})
@@ -441,37 +385,29 @@ TEST_P(DistinctAggregationTest, markDistinctGlobalWithMultipleSets) {
           .singleAggregation(
               {}, {"count(b) filter (where m0)", "sum(p0) filter (where m1)"})
           .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("t")
+          .project({"b as p0", "d % 5 as p1"})
+          .distributedMarkDistinct({"p0"}, {"m0"})
+          .distributedMarkDistinct({"p1"}, {"m1"})
+          .distributedAggregation(
+              {}, {"count(p0) filter (where m0)", "sum(p1) filter (where m1)"})
+          .build());
 }
 
 // A non-DISTINCT aggregate reads every row, with no marker.
-TEST_P(DistinctAggregationTest, markDistinctMixedDistinctAndNonDistinct) {
+TEST_F(DistinctAggregationTest, markDistinctMixedDistinctAndNonDistinct) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c", "d"}, {BIGINT(), DOUBLE(), DOUBLE(), BIGINT()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
-  auto logicalPlan =
-      lp::PlanBuilder(makeContext())
-          .tableScan("t")
-          .aggregate(
-              {"a"}, {"count(DISTINCT b)", "sum(DISTINCT d % 5)", "avg(b)"})
-          .build();
-  auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
-      matchScan("t")
-          .project({"a", "b as p0", "d % 5 as p1"})
-          .distributedMarkDistinct({"a", "p0"}, {"m0"})
-          .distributedMarkDistinct({"a", "p1"}, {"m1"})
-          .distributedAggregation(
-              {"a"},
-              {"count(p0) filter (where m0)",
-               "sum(p1) filter (where m1)",
-               "avg(p0)"})
-          .shuffle()
-          .build());
-  AXIOM_ASSERT_PLAN_V2(
+  const std::string query =
+      "SELECT a, count(DISTINCT b), sum(DISTINCT d % 5), avg(b) "
+      "FROM t "
+      "GROUP BY a";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("t")
           .project({"a", "b", "d % 5 as p0"})
@@ -483,20 +419,32 @@ TEST_P(DistinctAggregationTest, markDistinctMixedDistinctAndNonDistinct) {
                "sum(p0) filter (where m1)",
                "avg(b)"})
           .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("t")
+          .project({"a", "b as p0", "d % 5 as p1"})
+          .distributedMarkDistinct({"a", "p0"}, {"m0"})
+          .distributedMarkDistinct({"a", "p1"}, {"m1"})
+          .distributedAggregation(
+              {"a"},
+              {"count(p0) filter (where m0)",
+               "sum(p1) filter (where m1)",
+               "avg(p0)"})
+          .shuffle()
+          .build());
 }
 
-TEST_P(DistinctAggregationTest, markDistinctPreGroupedInput) {
+TEST_F(DistinctAggregationTest, markDistinctPreGroupedInput) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
-  auto logicalPlan = parseSelect(
+  const std::string query =
       "SELECT q.a, count(DISTINCT q.d), sum(q.z) "
       "FROM (SELECT a, max(b) AS d, sum(c) AS z FROM t GROUP BY a) q "
-      "GROUP BY q.a");
+      "GROUP BY q.a";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan, /*numDrivers=*/1),
       matchScan("t")
           .singleAggregation({"a"}, {"max(b)", "sum(c)"})
@@ -504,12 +452,10 @@ TEST_P(DistinctAggregationTest, markDistinctPreGroupedInput) {
           .streamingAggregation({"a"}, {"count(d) filter (where m0)", "sum(z)"})
           .build());
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
       matchScan("t")
-          .partialAggregation({"a"}, {"max(b)", "sum(c)"})
-          .localPartition({"a"})
-          .finalAggregation()
+          .localAggregation({"a"}, {"max(b)", "sum(c)"})
           .markDistinct({"a", "d"}, {"m0"})
           .streamingAggregation({"a"}, {"count(d) filter (where m0)", "sum(z)"})
           .build());
@@ -520,7 +466,7 @@ TEST_P(DistinctAggregationTest, markDistinctPreGroupedInput) {
 // no grouping keys or a global grouping set, or its groups are too few to
 // occupy the drivers. Markers serve only an aggregation that then splits.
 // Otherwise each group is brought together and deduplicated where it lands.
-TEST_P(DistinctAggregationTest, distinctStrategy) {
+TEST_F(DistinctAggregationTest, distinctStrategy) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()))
       ->setStats(
           1'000'000,
@@ -540,44 +486,47 @@ TEST_P(DistinctAggregationTest, distinctStrategy) {
           {std::string{connector::TestConnectorMetadata::kCollectStatistics},
            Variant(false)},
       });
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-    testConnector_->dropTableIfExists("u");
-    testConnector_->dropTableIfExists("v");
-  };
 
   {
-    SCOPED_TRACE("Few groups");
-    auto logicalPlan =
-        parseSelect("SELECT a, count(DISTINCT b) FROM t GROUP BY a");
+    // Few groups.
+    const std::string query = "SELECT a, count(DISTINCT b) FROM t GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t").singleAggregation({"a"}, {"count(DISTINCT b)"}).build());
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/8),
+        matchScan("t")
+            .localAggregation({"a", "b"}, {})
+            .localAggregation({"a"}, {"count(b)"})
+            .build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        planVelox(logicalPlan, runnerOptions_, optimizerOptions_).plan,
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .distributedAggregation({"a", "b"}, {})
             .distributedAggregation({"a"}, {"count(b)"})
             .gather()
             .build());
-    AXIOM_ASSERT_PLAN(
-        toSingleNodePlan(logicalPlan),
-        matchScan("t").singleAggregation({"a"}, {"count(DISTINCT b)"}).build());
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan, /*numDrivers=*/8),
-        matchScan("t")
-            .partialAggregation({"a", "b"}, {})
-            .localPartition({"a", "b"})
-            .finalAggregation()
-            .partialAggregation({"a"}, {"count(b)"})
-            .localPartition({"a"})
-            .finalAggregation()
-            .build());
   }
 
   {
-    SCOPED_TRACE("Few groups, two argument sets");
-    auto logicalPlan = parseSelect(
-        "SELECT a, count(DISTINCT b), count(DISTINCT c) FROM t GROUP BY a");
+    // Few groups, two argument sets.
+    const std::string query =
+        "SELECT a, count(DISTINCT b), count(DISTINCT c) FROM t GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .markDistinct({"a", "b"}, {"m0"})
+            .markDistinct({"a", "c"}, {"m1"})
+            .singleAggregation(
+                {"a"},
+                {"count(b) filter (where m0)", "count(c) filter (where m1)"})
+            .build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        planVelox(logicalPlan, runnerOptions_, optimizerOptions_).plan,
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .distributedMarkDistinct({"a", "b"}, {"m0"})
             .distributedMarkDistinct({"a", "c"}, {"m1"})
@@ -586,25 +535,28 @@ TEST_P(DistinctAggregationTest, distinctStrategy) {
                 {"count(b) filter (where m0)", "count(c) filter (where m1)"})
             .gather()
             .build());
-    AXIOM_ASSERT_PLAN_V2(
+  }
+
+  {
+    // Partials that do not reduce.
+    const std::string query =
+        "SELECT a, array_agg(DISTINCT b), array_agg(DISTINCT c) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .markDistinct({"a", "b"}, {"m0"})
             .markDistinct({"a", "c"}, {"m1"})
             .singleAggregation(
                 {"a"},
-                {"count(b) filter (where m0)", "count(c) filter (where m1)"})
+                {"array_agg(b) filter (where m0)",
+                 "array_agg(c) filter (where m1)"})
             .build());
-  }
-
-  {
-    SCOPED_TRACE("Partials that do not reduce");
-    auto logicalPlan = parseSelect(
-        "SELECT a, array_agg(DISTINCT b), array_agg(DISTINCT c) "
-        "FROM t "
-        "GROUP BY a");
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan, runnerOptions_, optimizerOptions_).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .shuffle({"a"})
             .localPartition({"a"})
@@ -616,39 +568,41 @@ TEST_P(DistinctAggregationTest, distinctStrategy) {
                  "array_agg(c) filter (where m1)"})
             .gather()
             .build());
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan),
-        matchScan("t")
-            .markDistinct({"a", "b"}, {"m0"})
-            .markDistinct({"a", "c"}, {"m1"})
-            .singleAggregation(
-                {"a"},
-                {"array_agg(b) filter (where m0)",
-                 "array_agg(c) filter (where m1)"})
-            .build());
   }
 
   {
-    SCOPED_TRACE("Many groups");
-    auto logicalPlan =
-        parseSelect("SELECT a, count(DISTINCT b) FROM u GROUP BY a");
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan, runnerOptions_, optimizerOptions_).plan,
+    // Many groups.
+    const std::string query = "SELECT a, count(DISTINCT b) FROM u GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("u").singleAggregation({"a"}, {"count(DISTINCT b)"}).build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("u")
             .distributedSingleAggregation({"a"}, {"count(DISTINCT b)"})
             .gather()
             .build());
-    AXIOM_ASSERT_PLAN(
-        toSingleNodePlan(logicalPlan),
-        matchScan("u").singleAggregation({"a"}, {"count(DISTINCT b)"}).build());
   }
 
   {
-    SCOPED_TRACE("Many groups, two argument sets");
-    auto logicalPlan = parseSelect(
-        "SELECT a, count(DISTINCT b), count(DISTINCT d) FROM u GROUP BY a");
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan, runnerOptions_, optimizerOptions_).plan,
+    // Many groups, two argument sets.
+    const std::string query =
+        "SELECT a, count(DISTINCT b), count(DISTINCT d) FROM u GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("u")
+            .markDistinct({"a", "b"}, {"m0"})
+            .markDistinct({"a", "d"}, {"m1"})
+            .singleAggregation(
+                {"a"},
+                {"count(b) filter (where m0)", "count(d) filter (where m1)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("u")
             .shuffle({"a"})
             .localPartition({"a"})
@@ -659,30 +613,14 @@ TEST_P(DistinctAggregationTest, distinctStrategy) {
                 {"count(b) filter (where m0)", "count(d) filter (where m1)"})
             .gather()
             .build());
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan),
-        matchScan("u")
-            .markDistinct({"a", "b"}, {"m0"})
-            .markDistinct({"a", "d"}, {"m1"})
-            .singleAggregation(
-                {"a"},
-                {"count(b) filter (where m0)", "count(d) filter (where m1)"})
-            .build());
   }
 
   {
-    SCOPED_TRACE("Global grouping set");
-    auto logicalPlan = parseSelect(
-        "SELECT a, count(DISTINCT b) AS c FROM u GROUP BY ROLLUP(a)");
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        planVelox(logicalPlan, runnerOptions_, optimizerOptions_).plan,
-        matchScan("u")
-            .groupId({{"a"}, {}}, {"b"}, "gid")
-            .distributedAggregation({"a", "gid", "b"}, {})
-            .distributedAggregation({"a", "gid"}, {"count(b) as c"})
-            .project({"a", "c"})
-            .gather()
-            .build());
+    // Global grouping set.
+    const std::string query =
+        "SELECT a, count(DISTINCT b) AS c FROM u GROUP BY ROLLUP(a)";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("u")
@@ -690,71 +628,69 @@ TEST_P(DistinctAggregationTest, distinctStrategy) {
             .singleAggregation({"a", "gid"}, {"count(DISTINCT b) as c"})
             .project({"a", "c"})
             .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("u")
+            .groupId({{"a"}, {}}, {"b"}, "gid")
+            .distributedAggregation({"a", "gid", "b"}, {})
+            .distributedAggregation({"a", "gid"}, {"count(b) as c"})
+            .project({"a", "c"})
+            .gather()
+            .build());
   }
 
   {
-    SCOPED_TRACE("Unknown group count");
-    auto logicalPlan =
-        parseSelect("SELECT a, count(DISTINCT b) FROM v GROUP BY a");
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan, runnerOptions_, optimizerOptions_).plan,
+    // Unknown group count.
+    const std::string query = "SELECT a, count(DISTINCT b) FROM v GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("v").singleAggregation({"a"}, {"count(DISTINCT b)"}).build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("v")
             .distributedSingleAggregation({"a"}, {"count(DISTINCT b)"})
             .gather()
             .build());
-    AXIOM_ASSERT_PLAN(
-        toSingleNodePlan(logicalPlan),
-        matchScan("v").singleAggregation({"a"}, {"count(DISTINCT b)"}).build());
   }
 
   {
-    SCOPED_TRACE("Grouped input");
-    auto logicalPlan = parseSelect(
+    // Grouped input.
+    const std::string query =
         "SELECT w.a, count(DISTINCT w.d) "
         "FROM (SELECT a, max(b) AS d FROM t GROUP BY a) w "
-        "GROUP BY w.a");
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan, runnerOptions_, optimizerOptions_).plan,
-        matchScan("t")
-            .distributedAggregation({"a"}, {"max(b) as d"})
-            .streamingAggregation({"a"}, {"count(DISTINCT d)"})
-            .gather()
-            .build());
-    AXIOM_ASSERT_PLAN_V2(
+        "GROUP BY w.a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation({"a"}, {"max(b) as d"})
             .streamingAggregation({"a"}, {"count(DISTINCT d)"})
             .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .distributedAggregation({"a"}, {"max(b) as d"})
+            .streamingAggregation({"a"}, {"count(DISTINCT d)"})
+            .gather()
+            .build());
   }
 }
 
 // A multi-argument DISTINCT aggregate marks on all its arguments.
-TEST_P(DistinctAggregationTest, markDistinctMultiArgAggregates) {
+TEST_F(DistinctAggregationTest, markDistinctMultiArgAggregates) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c", "d"}, {BIGINT(), DOUBLE(), DOUBLE(), BIGINT()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
-  auto logicalPlan =
-      lp::PlanBuilder(makeContext())
-          .tableScan("t")
-          .aggregate({"a"}, {"covar_pop(DISTINCT b, c)", "count(DISTINCT d)"})
-          .build();
-  auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
-      matchScan("t")
-          .distributedMarkDistinct({"a", "b", "c"}, {"m0"})
-          .distributedMarkDistinct({"a", "d"}, {"m1"})
-          .distributedAggregation(
-              {"a"},
-              {"covar_pop(b, c) filter (where m0)",
-               "count(d) filter (where m1)"})
-          .shuffle()
-          .build());
-  AXIOM_ASSERT_PLAN_V2(
+  const std::string query =
+      "SELECT a, covar_pop(DISTINCT b, c), count(DISTINCT d) "
+      "FROM t "
+      "GROUP BY a";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("t")
           .markDistinct({"a", "b", "c"}, {"m0"})
@@ -764,29 +700,45 @@ TEST_P(DistinctAggregationTest, markDistinctMultiArgAggregates) {
               {"covar_pop(b, c) filter (where m0)",
                "count(d) filter (where m1)"})
           .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("t")
+          .distributedMarkDistinct({"a", "b", "c"}, {"m0"})
+          .distributedMarkDistinct({"a", "d"}, {"m1"})
+          .distributedAggregation(
+              {"a"},
+              {"covar_pop(b, c) filter (where m0)",
+               "count(d) filter (where m1)"})
+          .shuffle()
+          .build());
 }
 
 // DISTINCT aggregates with the same key set share a marker.
-TEST_P(DistinctAggregationTest, markDistinctSharedMarkers) {
+TEST_F(DistinctAggregationTest, markDistinctSharedMarkers) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c", "d"}, {BIGINT(), DOUBLE(), DOUBLE(), BIGINT()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
   {
-    SCOPED_TRACE(
-        "DISTINCT aggregates with the same set of non-grouping-key arguments share a single marker column.");
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate(
+    // DISTINCT aggregates with the same set of non-grouping-key arguments share
+    // a single marker column.
+    const std::string query =
+        "SELECT b, count(DISTINCT c), covar_pop(DISTINCT b, c), sum(c) "
+        "FROM t "
+        "GROUP BY b";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .markDistinct({"b", "c"}, {"m0"})
+            .singleAggregation(
                 {"b"},
-                {"count(DISTINCT c)", "covar_pop(DISTINCT b, c)", "sum(c)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
+                {"count(c) filter (where m0)",
+                 "covar_pop(b, c) filter (where m0)",
+                 "sum(c)"})
+            .build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .distributedMarkDistinct({"b", "c"}, {"m0"})
             .distributedAggregation(
@@ -796,31 +748,29 @@ TEST_P(DistinctAggregationTest, markDistinctSharedMarkers) {
                  "sum(c)"})
             .shuffle()
             .build());
-    AXIOM_ASSERT_PLAN_V2(
+  }
+
+  {
+    // DISTINCT args overlapping with grouping keys are deduplicated in
+    // MarkDistinct keys.
+    const std::string query =
+        "SELECT b, covar_pop(DISTINCT b, c), count(DISTINCT b) "
+        "FROM t "
+        "GROUP BY b";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    // count(DISTINCT b) stays DISTINCT, so the aggregation runs as one step
+    // and each group is brought together first.
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .markDistinct({"b", "c"}, {"m0"})
             .singleAggregation(
                 {"b"},
-                {"count(c) filter (where m0)",
-                 "covar_pop(b, c) filter (where m0)",
-                 "sum(c)"})
+                {"covar_pop(b, c) filter (where m0)", "count(DISTINCT b)"})
             .build());
-  }
-
-  {
-    SCOPED_TRACE(
-        "DISTINCT args overlapping with grouping keys are deduplicated in MarkDistinct keys.");
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate({"b"}, {"covar_pop(DISTINCT b, c)", "count(DISTINCT b)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    // count(DISTINCT b) stays DISTINCT, so the aggregation runs as one step
-    // and each group is brought together first.
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .shuffle({"b"})
             .localPartition({"b"})
@@ -830,39 +780,37 @@ TEST_P(DistinctAggregationTest, markDistinctSharedMarkers) {
                 {"covar_pop(b, c) filter (where m0)", "count(DISTINCT b)"})
             .shuffle()
             .build());
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan),
-        matchScan("t")
-            .markDistinct({"b", "c"}, {"m0"})
-            .singleAggregation(
-                {"b"},
-                {"covar_pop(b, c) filter (where m0)", "count(DISTINCT b)"})
-            .build());
   }
 }
 
 // An ordered aggregate runs as one step, so each group is brought together
 // and marked there.
-TEST_P(DistinctAggregationTest, markDistinctOrderBy) {
+TEST_F(DistinctAggregationTest, markDistinctOrderBy) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c", "d"}, {BIGINT(), DOUBLE(), DOUBLE(), BIGINT()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
   {
-    SCOPED_TRACE("GroupBy with DISTINCT + ORDER BY via MarkDistinct.");
-    auto logicalPlan = lp::PlanBuilder(makeContext())
-                           .tableScan("t")
-                           .aggregate(
-                               {"a"},
-                               {"array_agg(DISTINCT b ORDER BY b)",
-                                "array_agg(DISTINCT d % 5 ORDER BY d % 5)",
-                                "array_agg(b ORDER BY b)"})
-                           .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
+    // GroupBy with DISTINCT + ORDER BY via MarkDistinct.
+    const std::string query =
+        "SELECT a, array_agg(DISTINCT b ORDER BY b), array_agg(DISTINCT d % 5 ORDER BY d % 5), array_agg(b ORDER BY b) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .project({"a", "b", "d % 5 as p0"})
+            .markDistinct({"a", "b"}, {"m0"})
+            .markDistinct({"a", "p0"}, {"m1"})
+            .singleAggregation(
+                {"a"},
+                {"array_agg(b ORDER BY b) filter (where m0)",
+                 "array_agg(p0 ORDER BY p0) filter (where m1)",
+                 "array_agg(b ORDER BY b)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .shuffle({"a"})
             .localPartition({"a"})
@@ -876,33 +824,28 @@ TEST_P(DistinctAggregationTest, markDistinctOrderBy) {
                  "array_agg(b ORDER BY b)"})
             .shuffle()
             .build());
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan),
-        matchScan("t")
-            .project({"a", "b", "d % 5 as p0"})
-            .markDistinct({"a", "b"}, {"m0"})
-            .markDistinct({"a", "p0"}, {"m1"})
-            .singleAggregation(
-                {"a"},
-                {"array_agg(b ORDER BY b) filter (where m0)",
-                 "array_agg(p0 ORDER BY p0) filter (where m1)",
-                 "array_agg(b ORDER BY b)"})
-            .build());
   }
 
   {
-    SCOPED_TRACE(
-        "Global aggregation with DISTINCT + ORDER BY via MarkDistinct.");
-    auto logicalPlan = lp::PlanBuilder(makeContext())
-                           .tableScan("t")
-                           .aggregate(
-                               {},
-                               {"array_agg(DISTINCT b ORDER BY b)",
-                                "array_agg(DISTINCT d % 5 ORDER BY d % 5)"})
-                           .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
+    // Global aggregation with DISTINCT + ORDER BY via MarkDistinct.
+    const std::string query =
+        "SELECT array_agg(DISTINCT b ORDER BY b), array_agg(DISTINCT d % 5 ORDER BY d % 5) "
+        "FROM t";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .project({"b", "d % 5 as p0"})
+            .markDistinct({"b"}, {"m0"})
+            .markDistinct({"p0"}, {"m1"})
+            .singleAggregation(
+                {},
+                {"array_agg(b ORDER BY b) filter (where m0)",
+                 "array_agg(p0 ORDER BY p0) filter (where m1)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .gather()
             .project({"b", "d % 5 as p0"})
@@ -916,29 +859,26 @@ TEST_P(DistinctAggregationTest, markDistinctOrderBy) {
                 {"array_agg(b ORDER BY b) filter (where m0)",
                  "array_agg(p0 ORDER BY p0) filter (where m1)"})
             .build());
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan),
-        matchScan("t")
-            .project({"b", "d % 5 as p0"})
-            .markDistinct({"b"}, {"m0"})
-            .markDistinct({"p0"}, {"m1"})
-            .singleAggregation(
-                {},
-                {"array_agg(b ORDER BY b) filter (where m0)",
-                 "array_agg(p0 ORDER BY p0) filter (where m1)"})
-            .build());
   }
 
   {
-    SCOPED_TRACE("Ordered aggregate beside a DISTINCT aggregate.");
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate({"a"}, {"count(DISTINCT b)", "array_agg(c ORDER BY c)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
+    // Ordered aggregate beside a DISTINCT aggregate.
+    const std::string query =
+        "SELECT a, count(DISTINCT b), array_agg(c ORDER BY c) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .markDistinct({"a", "b"}, {"m0"})
+            .singleAggregation(
+                {"a"},
+                {"count(b) filter (where m0)", "array_agg(c ORDER BY c)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .shuffle({"a"})
             .localPartition({"a"})
@@ -948,48 +888,26 @@ TEST_P(DistinctAggregationTest, markDistinctOrderBy) {
                 {"count(b) filter (where m0)", "array_agg(c ORDER BY c)"})
             .gather()
             .build());
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan),
-        matchScan("t")
-            .markDistinct({"a", "b"}, {"m0"})
-            .singleAggregation(
-                {"a"},
-                {"count(b) filter (where m0)", "array_agg(c ORDER BY c)"})
-            .build());
   }
 }
 
 // Literal arguments are not MarkDistinct keys. A DISTINCT aggregate whose
 // column arguments are all grouping keys stays DISTINCT, so the aggregation
 // runs as one step and each group is brought together first.
-TEST_P(DistinctAggregationTest, markDistinctLiterals) {
+TEST_F(DistinctAggregationTest, markDistinctLiterals) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c", "d"}, {BIGINT(), DOUBLE(), DOUBLE(), BIGINT()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
   {
-    SCOPED_TRACE("Literal in args alongside different DISTINCT column sets.");
+    // Literal in args alongside different DISTINCT column sets.
     // The literal should not be included as MarkDistinct keys.
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate({"a"}, {"count(DISTINCT b)", "max_by(DISTINCT d, 1)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .distributedMarkDistinct({"a", "b"}, {"m0"})
-            .distributedMarkDistinct({"a", "d"}, {"m1"})
-            .distributedAggregation(
-                {"a"},
-                {"count(b) filter (where m0)",
-                 "max_by(d, 1) filter (where m1)"})
-            .shuffle()
-            .build());
-    AXIOM_ASSERT_PLAN_V2(
+    const std::string query =
+        "SELECT a, count(DISTINCT b), max_by(DISTINCT d, 1) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .markDistinct({"a", "b"}, {"m0"})
@@ -999,77 +917,96 @@ TEST_P(DistinctAggregationTest, markDistinctLiterals) {
                 {"count(b) filter (where m0)",
                  "max_by(d, 1) filter (where m1)"})
             .build());
-  }
-
-  {
-    SCOPED_TRACE(
-        "DISTINCT aggregate whose column args are all grouping keys plus a literal.");
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate({"a"}, {"count(DISTINCT b)", "max_by(DISTINCT a, 1)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
-            .shuffle({"a"})
-            .localPartition({"a"})
-            .markDistinct({"a", "b"}, {"m0"})
-            .singleAggregation(
-                {"a"}, {"count(b) filter (where m0)", "max_by(DISTINCT a, 1)"})
-            .shuffle()
-            .build());
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan),
-        matchScan("t")
-            .markDistinct({"a", "b"}, {"m0"})
-            .singleAggregation(
-                {"a"}, {"count(b) filter (where m0)", "max_by(DISTINCT a, 1)"})
-            .build());
-  }
-
-  {
-    SCOPED_TRACE(
-        "DISTINCT aggregate with all-literal args alongside DISTINCT aggregate with column args.");
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate({"a"}, {"count(DISTINCT b)", "count(DISTINCT 1)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
-        matchScan("t")
-            .shuffle({"a"})
-            .localPartition({"a"})
-            .markDistinct({"a", "b"}, {"m0"})
-            .singleAggregation(
-                {"a"}, {"count(b) filter (where m0)", "count(DISTINCT 1)"})
-            .shuffle()
-            .build());
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan),
-        matchScan("t")
-            .markDistinct({"a", "b"}, {"m0"})
-            .singleAggregation(
-                {"a"}, {"count(b) filter (where m0)", "count(DISTINCT 1)"})
-            .build());
-  }
-
-  {
-    SCOPED_TRACE(
-        "all-literal DISTINCT with FILTER + column DISTINCT → one MarkDistinct only for column DISTINCT");
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate(
+            .distributedMarkDistinct({"a", "b"}, {"m0"})
+            .distributedMarkDistinct({"a", "d"}, {"m1"})
+            .distributedAggregation(
                 {"a"},
-                {"count(DISTINCT b)", "count(DISTINCT 1) FILTER (WHERE d > 0)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
+                {"count(b) filter (where m0)",
+                 "max_by(d, 1) filter (where m1)"})
+            .shuffle()
+            .build());
+  }
+
+  {
+    // DISTINCT aggregate whose column args are all grouping keys plus a
+    // literal.
+    const std::string query =
+        "SELECT a, count(DISTINCT b), max_by(DISTINCT a, 1) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .markDistinct({"a", "b"}, {"m0"})
+            .singleAggregation(
+                {"a"}, {"count(b) filter (where m0)", "max_by(DISTINCT a, 1)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .shuffle({"a"})
+            .localPartition({"a"})
+            .markDistinct({"a", "b"}, {"m0"})
+            .singleAggregation(
+                {"a"}, {"count(b) filter (where m0)", "max_by(DISTINCT a, 1)"})
+            .shuffle()
+            .build());
+  }
+
+  {
+    // DISTINCT aggregate with all-literal args alongside DISTINCT aggregate
+    // with column args.
+    const std::string query =
+        "SELECT a, count(DISTINCT b), count(DISTINCT 1) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .markDistinct({"a", "b"}, {"m0"})
+            .singleAggregation(
+                {"a"}, {"count(b) filter (where m0)", "count(DISTINCT 1)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .shuffle({"a"})
+            .localPartition({"a"})
+            .markDistinct({"a", "b"}, {"m0"})
+            .singleAggregation(
+                {"a"}, {"count(b) filter (where m0)", "count(DISTINCT 1)"})
+            .shuffle()
+            .build());
+  }
+
+  {
+    // all-literal DISTINCT with FILTER + column DISTINCT → one MarkDistinct
+    // only for column DISTINCT.
+    const std::string query =
+        "SELECT a, count(DISTINCT b), count(DISTINCT 1) FILTER (WHERE d > 0) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .project({"a", "b", "d > 0 as p0"})
+            .markDistinct({"a", "b"}, {"m0"})
+            .singleAggregation(
+                {"a"},
+                {"count(b) filter (where m0)",
+                 "count(DISTINCT 1) filter (where p0)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .shuffle({"a"})
             .localPartition({"a"})
@@ -1080,37 +1017,34 @@ TEST_P(DistinctAggregationTest, markDistinctLiterals) {
                 {"count(b) filter (where m0)",
                  "count(DISTINCT 1) filter (where p0)"})
             .shuffle()
-            .build());
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan),
-        matchScan("t")
-            .project({"a", "b", "d > 0 as p0"})
-            .markDistinct({"a", "b"}, {"m0"})
-            .singleAggregation(
-                {"a"},
-                {"count(b) filter (where m0)",
-                 "count(DISTINCT 1) filter (where p0)"})
             .build());
   }
 }
 
 // A key set that contains the previous key set reuses its placement, with no
 // exchange between the two MarkDistincts.
-TEST_P(DistinctAggregationTest, multipleMarkDistinctWithNoShuffleInBetween) {
+TEST_F(DistinctAggregationTest, multipleMarkDistinctWithNoShuffleInBetween) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c", "d"}, {BIGINT(), DOUBLE(), DOUBLE(), BIGINT()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
-  auto logicalPlan =
-      lp::PlanBuilder(makeContext())
-          .tableScan("t")
-          .aggregate({"a"}, {"count(DISTINCT b)", "covar_pop(DISTINCT b, c)"})
-          .build();
-  auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
+  const std::string query =
+      "SELECT a, count(DISTINCT b), covar_pop(DISTINCT b, c) "
+      "FROM t "
+      "GROUP BY a";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan),
+      matchScan("t")
+          .markDistinct({"a", "b"}, {"m0"})
+          .markDistinct({"a", "b", "c"}, {"m1"})
+          .singleAggregation(
+              {"a"},
+              {"count(b) filter (where m0)",
+               "covar_pop(b, c) filter (where m1)"})
+          .build());
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
+      toDistributedPlan(logicalPlan),
       matchScan("t")
           .shuffle({"a", "b"})
           .localPartition({"a", "b"})
@@ -1122,48 +1056,24 @@ TEST_P(DistinctAggregationTest, multipleMarkDistinctWithNoShuffleInBetween) {
                "covar_pop(b, c) filter (where m1)"})
           .shuffle()
           .build());
-  AXIOM_ASSERT_PLAN_V2(
-      toSingleNodePlan(logicalPlan),
-      matchScan("t")
-          .markDistinct({"a", "b"}, {"m0"})
-          .markDistinct({"a", "b", "c"}, {"m1"})
-          .singleAggregation(
-              {"a"},
-              {"count(b) filter (where m0)",
-               "covar_pop(b, c) filter (where m1)"})
-          .build());
 }
 
 // Each FILTER on a key set gets a marker of its own.
-TEST_P(DistinctAggregationTest, markDistinctFilterDifferentArgSets) {
+TEST_F(DistinctAggregationTest, markDistinctFilterDifferentArgSets) {
   testConnector_->addTable(
       "t",
       ROW({"a", "b", "c", "d", "e"},
           {BIGINT(), DOUBLE(), BIGINT(), BOOLEAN(), BOOLEAN()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
   {
-    SCOPED_TRACE("same key set, different filters → one MarkDistinct");
-    auto logicalPlan = lp::PlanBuilder(makeContext())
-                           .tableScan("t")
-                           .aggregate(
-                               {"a"},
-                               {"count(DISTINCT b) FILTER (WHERE d)",
-                                "count(DISTINCT b) FILTER (WHERE e)"})
-                           .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .distributedMarkDistinct({"a", "b"}, {"m0", "m1", "m2"})
-            .distributedAggregation(
-                {"a"},
-                {"count(b) filter (where m1)", "count(b) filter (where m2)"})
-            .shuffle()
-            .build());
-    AXIOM_ASSERT_PLAN_V2(
+    // same key set, different filters → one MarkDistinct.
+    const std::string query =
+        "SELECT a, count(DISTINCT b) FILTER (WHERE d), count(DISTINCT b) FILTER (WHERE e) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .markDistinct({"a", "b"}, {"m0", "m1", "m2"})
@@ -1171,29 +1081,26 @@ TEST_P(DistinctAggregationTest, markDistinctFilterDifferentArgSets) {
                 {"a"},
                 {"count(b) filter (where m1)", "count(b) filter (where m2)"})
             .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .distributedMarkDistinct({"a", "b"}, {"m0", "m1", "m2"})
+            .distributedAggregation(
+                {"a"},
+                {"count(b) filter (where m1)", "count(b) filter (where m2)"})
+            .shuffle()
+            .build());
   }
 
   {
-    SCOPED_TRACE("different key sets → separate MarkDistincts");
-    auto logicalPlan = lp::PlanBuilder(makeContext())
-                           .tableScan("t")
-                           .aggregate(
-                               {"a"},
-                               {"count(DISTINCT b) FILTER (WHERE d)",
-                                "count(DISTINCT c) FILTER (WHERE e)"})
-                           .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .distributedMarkDistinct({"a", "b"}, {"m0", "m1"})
-            .distributedMarkDistinct({"a", "c"}, {"m2", "m3"})
-            .distributedAggregation(
-                {"a"},
-                {"count(b) filter (where m1)", "count(c) filter (where m3)"})
-            .shuffle()
-            .build());
-    AXIOM_ASSERT_PLAN_V2(
+    // different key sets → separate MarkDistincts.
+    const std::string query =
+        "SELECT a, count(DISTINCT b) FILTER (WHERE d), count(DISTINCT c) FILTER (WHERE e) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .markDistinct({"a", "b"}, {"m0", "m1"})
@@ -1202,124 +1109,122 @@ TEST_P(DistinctAggregationTest, markDistinctFilterDifferentArgSets) {
                 {"a"},
                 {"count(b) filter (where m1)", "count(c) filter (where m3)"})
             .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .distributedMarkDistinct({"a", "b"}, {"m0", "m1"})
+            .distributedMarkDistinct({"a", "c"}, {"m2", "m3"})
+            .distributedAggregation(
+                {"a"},
+                {"count(b) filter (where m1)", "count(c) filter (where m3)"})
+            .shuffle()
+            .build());
   }
 }
 
 // A FILTER on a global DISTINCT aggregate gets its own marker.
-TEST_P(DistinctAggregationTest, markDistinctFilterGlobalAggregation) {
+TEST_F(DistinctAggregationTest, markDistinctFilterGlobalAggregation) {
   testConnector_->addTable("t", ROW({"a", "b"}, {BIGINT(), BOOLEAN()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
-  auto logicalPlan = lp::PlanBuilder(makeContext())
-                         .tableScan("t")
-                         .aggregate({}, {"count(DISTINCT a) FILTER (WHERE b)"})
-                         .build();
-  auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
-      matchScan("t")
-          .distributedMarkDistinct({"a"}, {"m0", "m1"})
-          .partialAggregation({}, {"count(a) filter (where m1)"})
-          .shuffle()
-          .localGather()
-          .finalAggregation()
-          .build());
-  AXIOM_ASSERT_PLAN_V2(
+  const std::string query = "SELECT count(DISTINCT a) FILTER (WHERE b) FROM t";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("t")
           .markDistinct({"a"}, {"m0", "m1"})
           .singleAggregation({}, {"count(a) filter (where m1)"})
           .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("t")
+          .distributedMarkDistinct({"a"}, {"m0", "m1"})
+          .distributedAggregation({}, {"count(a) filter (where m1)"})
+          .build());
 }
 
 // Aggregates with the same key set and FILTER share a marker, and an unfiltered
 // one reads the no-mask marker.
-TEST_P(DistinctAggregationTest, markDistinctFilterSharedMarkers) {
+TEST_F(DistinctAggregationTest, markDistinctFilterSharedMarkers) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c"}, {BIGINT(), DOUBLE(), BOOLEAN()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
   {
-    SCOPED_TRACE("same args + same filter → shared marker");
-    auto logicalPlan = lp::PlanBuilder(makeContext())
-                           .tableScan("t")
-                           .aggregate(
-                               {"a"},
-                               {"count(DISTINCT b) FILTER (WHERE c)",
-                                "sum(DISTINCT b) FILTER (WHERE c)"})
-                           .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .distributedMarkDistinct({"a", "b"}, {"m0", "m1"})
-            .distributedAggregation(
-                {"a"},
-                {"count(b) filter (where m1)", "sum(b) filter (where m1)"})
-            .shuffle()
-            .build());
-    AXIOM_ASSERT_PLAN_V2(
+    // same args + same filter → shared marker.
+    const std::string query =
+        "SELECT a, count(DISTINCT b) FILTER (WHERE c), sum(DISTINCT b) FILTER (WHERE c) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .markDistinct({"a", "b"}, {"m0", "m1"})
             .singleAggregation(
                 {"a"},
                 {"count(b) filter (where m1)", "sum(b) filter (where m1)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .distributedMarkDistinct({"a", "b"}, {"m0", "m1"})
+            .distributedAggregation(
+                {"a"},
+                {"count(b) filter (where m1)", "sum(b) filter (where m1)"})
+            .shuffle()
             .build());
   }
 
   {
-    SCOPED_TRACE("filtered + unfiltered same args → use no-mask marker");
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate(
-                {"a"},
-                {"count(DISTINCT b)", "count(DISTINCT b) FILTER (WHERE c)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .distributedMarkDistinct({"a", "b"}, {"m0", "m1"})
-            .distributedAggregation(
-                {"a"},
-                {"count(b) filter (where m0)", "count(b) filter (where m1)"})
-            .shuffle()
-            .build());
-    AXIOM_ASSERT_PLAN_V2(
+    // filtered + unfiltered same args → use no-mask marker.
+    const std::string query =
+        "SELECT a, count(DISTINCT b), count(DISTINCT b) FILTER (WHERE c) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .markDistinct({"a", "b"}, {"m0", "m1"})
             .singleAggregation(
                 {"a"},
                 {"count(b) filter (where m0)", "count(b) filter (where m1)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .distributedMarkDistinct({"a", "b"}, {"m0", "m1"})
+            .distributedAggregation(
+                {"a"},
+                {"count(b) filter (where m0)", "count(b) filter (where m1)"})
+            .shuffle()
             .build());
   }
 }
 
 // An ordered DISTINCT aggregate with a FILTER runs as one step, so each group
 // is brought together and marked there.
-TEST_P(DistinctAggregationTest, markDistinctFilterOrderBy) {
+TEST_F(DistinctAggregationTest, markDistinctFilterOrderBy) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c"}, {BIGINT(), DOUBLE(), BOOLEAN()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
-  auto logicalPlan =
-      lp::PlanBuilder(makeContext())
-          .tableScan("t")
-          .aggregate(
-              {"a"}, {"array_agg(DISTINCT b ORDER BY b) FILTER (WHERE c)"})
-          .build();
-  auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-      plan.plan,
+  const std::string query =
+      "SELECT a, array_agg(DISTINCT b ORDER BY b) FILTER (WHERE c) "
+      "FROM t "
+      "GROUP BY a";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan),
+      matchScan("t")
+          .markDistinct({"a", "b"}, {"m0", "m1"})
+          .singleAggregation(
+              {"a"}, {"array_agg(b ORDER BY b) filter (where m1)"})
+          .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
       matchScan("t")
           .shuffle({"a"})
           .localPartition({"a"})
@@ -1328,109 +1233,79 @@ TEST_P(DistinctAggregationTest, markDistinctFilterOrderBy) {
               {"a"}, {"array_agg(b ORDER BY b) filter (where m1)"})
           .shuffle()
           .build());
-  AXIOM_ASSERT_PLAN_V2(
-      toSingleNodePlan(logicalPlan),
-      matchScan("t")
-          .markDistinct({"a", "b"}, {"m0", "m1"})
-          .singleAggregation(
-              {"a"}, {"array_agg(b ORDER BY b) filter (where m1)"})
-          .build());
 }
 
 // A non-DISTINCT aggregate keeps its own FILTER.
-TEST_P(DistinctAggregationTest, markDistinctFilterMixedDistinctAndNonDistinct) {
+TEST_F(DistinctAggregationTest, markDistinctFilterMixedDistinctAndNonDistinct) {
   testConnector_->addTable(
       "t",
       ROW({"a", "b", "c", "d", "e"},
           {BIGINT(), DOUBLE(), BIGINT(), BOOLEAN(), BOOLEAN()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
-  auto logicalPlan =
-      lp::PlanBuilder(makeContext())
-          .tableScan("t")
-          .aggregate(
-              {"a"},
-              {"sum(b) FILTER (WHERE e)", "count(DISTINCT c) FILTER (WHERE d)"})
-          .build();
-  auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
-      matchScan("t")
-          .distributedMarkDistinct({"a", "c"}, {"m0", "m1"})
-          .distributedAggregation(
-              {"a"}, {"sum(b) filter (where e)", "count(c) filter (where m1)"})
-          .shuffle()
-          .build());
-  AXIOM_ASSERT_PLAN_V2(
+  const std::string query =
+      "SELECT a, sum(b) FILTER (WHERE e), count(DISTINCT c) FILTER (WHERE d) "
+      "FROM t "
+      "GROUP BY a";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("t")
           .markDistinct({"a", "c"}, {"m0", "m1"})
           .singleAggregation(
               {"a"}, {"sum(b) filter (where e)", "count(c) filter (where m1)"})
           .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("t")
+          .distributedMarkDistinct({"a", "c"}, {"m0", "m1"})
+          .distributedAggregation(
+              {"a"}, {"sum(b) filter (where e)", "count(c) filter (where m1)"})
+          .shuffle()
+          .build());
 }
 
-TEST_P(DistinctAggregationTest, markDistinctFilterRedundantKeys) {
+TEST_F(DistinctAggregationTest, markDistinctFilterRedundantKeys) {
   testConnector_->addTable("t", ROW({"a", "b"}, {BIGINT(), BOOLEAN()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
   // Distinct args equal grouping keys: aggregation's GROUP BY already
   // partitions on those columns, so DISTINCT is kept on the aggregate and no
   // MarkDistinct is added.
-  auto logicalPlan =
-      lp::PlanBuilder(makeContext())
-          .tableScan("t")
-          .aggregate({"a"}, {"count(DISTINCT a) FILTER (WHERE b)"})
-          .build();
-  auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
-      matchScan("t")
-          .distributedSingleAggregation(
-              {"a"}, {"count(DISTINCT a) filter (where b)"})
-          .shuffle()
-          .build());
+  const std::string query =
+      "SELECT a, count(DISTINCT a) FILTER (WHERE b) "
+      "FROM t "
+      "GROUP BY a";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("t")
           .singleAggregation({"a"}, {"count(DISTINCT a) filter (where b)"})
           .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("t")
+          .distributedSingleAggregation(
+              {"a"}, {"count(DISTINCT a) filter (where b)"})
+          .shuffle()
+          .build());
 }
 
-TEST_P(DistinctAggregationTest, markDistinctFilterExpressionCondition) {
+TEST_F(DistinctAggregationTest, markDistinctFilterExpressionCondition) {
   testConnector_->addTable(
       "t",
       ROW({"a", "b", "c", "d"}, {BIGINT(), DOUBLE(), DOUBLE(), BOOLEAN()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
   // Two filters on the same distinct key set: one boolean column, one
   // expression. Verifies expression filters are materialized into a Project
   // before MarkDistinct and that both kinds fold into one MarkDistinct.
-  auto logicalPlan = lp::PlanBuilder(makeContext())
-                         .tableScan("t")
-                         .aggregate(
-                             {"a"},
-                             {"count(DISTINCT b) FILTER (WHERE d)",
-                              "count(DISTINCT b) FILTER (WHERE c > 0.0)"})
-                         .build();
-  auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
-      matchScan("t")
-          .project({"a", "b", "d", "c > 0.0"})
-          .distributedMarkDistinct({"a", "b"}, {"m0", "m1", "m2"})
-          .distributedAggregation(
-              {"a"},
-              {"count(b) filter (where m1)", "count(b) filter (where m2)"})
-          .shuffle()
-          .build());
-  AXIOM_ASSERT_PLAN_V2(
+  const std::string query =
+      "SELECT a, count(DISTINCT b) FILTER (WHERE d), count(DISTINCT b) FILTER (WHERE c > 0.0) "
+      "FROM t "
+      "GROUP BY a";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("t")
           .project({"a", "b", "d", "c > 0.0"})
@@ -1439,30 +1314,42 @@ TEST_P(DistinctAggregationTest, markDistinctFilterExpressionCondition) {
               {"a"},
               {"count(b) filter (where m1)", "count(b) filter (where m2)"})
           .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("t")
+          .project({"a", "b", "d", "c > 0.0"})
+          .distributedMarkDistinct({"a", "b"}, {"m0", "m1", "m2"})
+          .distributedAggregation(
+              {"a"},
+              {"count(b) filter (where m1)", "count(b) filter (where m2)"})
+          .shuffle()
+          .build());
 }
 
 // An all-literal DISTINCT aggregate stays DISTINCT, so the aggregation runs as
 // one step and each group is brought together first.
-TEST_P(
+TEST_F(
     DistinctAggregationTest,
     markDistinctAllLiteralDistinctMixColumnDistinct) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c", "d"}, {BIGINT(), DOUBLE(), DOUBLE(), BIGINT()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
   {
-    SCOPED_TRACE(
-        "Global aggregation mixing column DISTINCT and all-literal DISTINCT.");
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate({}, {"count(DISTINCT b)", "count(DISTINCT 1)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
+    // Global aggregation mixing column DISTINCT and all-literal DISTINCT.
+    const std::string query =
+        "SELECT count(DISTINCT b), count(DISTINCT 1) "
+        "FROM t";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .markDistinct({"b"}, {"m0"})
+            .singleAggregation(
+                {}, {"count(b) filter (where m0)", "count(DISTINCT 1)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .gather()
             .localPartition({"b"})
@@ -1471,26 +1358,25 @@ TEST_P(
             .singleAggregation(
                 {}, {"count(b) filter (where m0)", "count(DISTINCT 1)"})
             .build());
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan),
-        matchScan("t")
-            .markDistinct({"b"}, {"m0"})
-            .singleAggregation(
-                {}, {"count(b) filter (where m0)", "count(DISTINCT 1)"})
-            .build());
   }
 
   {
-    SCOPED_TRACE(
-        "Grouped aggregation mixing column DISTINCT and all-literal DISTINCT.");
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("t")
-            .aggregate({"a"}, {"count(DISTINCT b)", "count(DISTINCT 1)"})
-            .build();
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
+    // Grouped aggregation mixing column DISTINCT and all-literal DISTINCT.
+    const std::string query =
+        "SELECT a, count(DISTINCT b), count(DISTINCT 1) "
+        "FROM t "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .markDistinct({"a", "b"}, {"m0"})
+            .singleAggregation(
+                {"a"}, {"count(b) filter (where m0)", "count(DISTINCT 1)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .shuffle({"a"})
             .localPartition({"a"})
@@ -1499,111 +1385,83 @@ TEST_P(
                 {"a"}, {"count(b) filter (where m0)", "count(DISTINCT 1)"})
             .shuffle()
             .build());
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan),
-        matchScan("t")
-            .markDistinct({"a", "b"}, {"m0"})
-            .singleAggregation(
-                {"a"}, {"count(b) filter (where m0)", "count(DISTINCT 1)"})
-            .build());
   }
 }
 
 // ROLLUP with a DISTINCT aggregate, publishing the raw group-id column.
-TEST_P(DistinctAggregationTest, groupingSetsDistinctToGroupBy) {
+TEST_F(DistinctAggregationTest, groupingSetsDistinctToGroupBy) {
   testConnector_->addTable("t", ROW({"a", "b"}, {BIGINT(), BIGINT()}));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
   auto logicalPlan = lp::PlanBuilder(makeContext())
                          .tableScan("t")
                          .rollup({"a"}, {"count(DISTINCT b) as cnt"}, "gid")
                          .build();
 
-  // Distributed plan. The group id is a plain key of the inner
-  // deduplication, and only the outer aggregation emits the global set's row.
-  {
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .groupId({{"a"}, {}}, {"b"}, "gid")
-            .distributedAggregation({"a", "gid", "b"}, {})
-            .distributedAggregation({"a", "gid"}, {"count(b) as cnt"})
-            .project({"a", "cnt", "gid"})
-            .gather()
-            .build());
-  }
+  // On one node, a single aggregation computes DISTINCT natively.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan),
+      matchScan("t")
+          .groupId({{"a"}, {}}, {"b"}, "gid")
+          .singleAggregation({"a", "gid"}, {"count(DISTINCT b) as cnt"})
+          .project({"a", "cnt", "gid"})
+          .build());
 
-  // Single-node plan: a single aggregation computes DISTINCT natively.
-  {
-    auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN(
-        plan,
-        matchScan("t")
-            .groupId({{"a"}, {}}, {"b"}, "gid")
-            .singleAggregation({"a", "gid"}, {"count(DISTINCT b) as cnt"})
-            .project({"a", "cnt", "gid"})
-            .build());
-  }
+  // Distributed, the group id is a plain key of the inner deduplication, and
+  // only the outer aggregation emits the global set's row.
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("t")
+          .groupId({{"a"}, {}}, {"b"}, "gid")
+          .distributedAggregation({"a", "gid", "b"}, {})
+          .distributedAggregation({"a", "gid"}, {"count(b) as cnt"})
+          .project({"a", "cnt", "gid"})
+          .gather()
+          .build());
 }
 
-TEST_P(DistinctAggregationTest, groupingSetsDistinctToMarkDistinct) {
+TEST_F(DistinctAggregationTest, groupingSetsDistinctToMarkDistinct) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
-  auto logicalPlan = parseSelect(
+  const std::string query =
       "SELECT a, count(DISTINCT b) AS a0, sum(DISTINCT c) AS a1 "
-      "FROM t GROUP BY ROLLUP(a)");
+      "FROM t GROUP BY ROLLUP(a)";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
 
-  // V2 lowers DISTINCT to MarkDistinct.
-  {
-    auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN_V2(
-        plan,
-        matchScan("t")
-            .groupId({{"a"}, {}}, {"b", "c"}, "gid")
-            .markDistinct({"a", "gid", "b"}, {"m0"})
-            .markDistinct({"a", "gid", "c"}, {"m1"})
-            .singleAggregation(
-                {"a", "gid"},
-                {"count(b) filter (where m0) as a0",
-                 "sum(c) filter (where m1) as a1"})
-            .project({"a", "a0", "a1"})
-            .build());
-  }
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan),
+      matchScan("t")
+          .groupId({{"a"}, {}}, {"b", "c"}, "gid")
+          .markDistinct({"a", "gid", "b"}, {"m0"})
+          .markDistinct({"a", "gid", "c"}, {"m1"})
+          .singleAggregation(
+              {"a", "gid"},
+              {"count(b) filter (where m0) as a0",
+               "sum(c) filter (where m1) as a1"})
+          .project({"a", "a0", "a1"})
+          .build());
 
-  {
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-
-    // Each MarkDistinct follows a shuffle on its keys, and the masked
-    // aggregation splits with the global set.
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .groupId({{"a"}, {}}, {"b", "c"}, "gid")
-            .distributedMarkDistinct({"a", "gid", "b"}, {"m0"})
-            .distributedMarkDistinct({"a", "gid", "c"}, {"m1"})
-            .distributedAggregation(
-                {"a", "gid"},
-                {"count(b) filter (where m0) as a0",
-                 "sum(c) filter (where m1) as a1"})
-            .project({"a", "a0", "a1"})
-            .gather()
-            .build());
-  }
+  // Each MarkDistinct follows a shuffle on its keys, and the masked
+  // aggregation splits with the global set.
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("t")
+          .groupId({{"a"}, {}}, {"b", "c"}, "gid")
+          .distributedMarkDistinct({"a", "gid", "b"}, {"m0"})
+          .distributedMarkDistinct({"a", "gid", "c"}, {"m1"})
+          .distributedAggregation(
+              {"a", "gid"},
+              {"count(b) filter (where m0) as a0",
+               "sum(c) filter (where m1) as a1"})
+          .project({"a", "a0", "a1"})
+          .gather()
+          .build());
 }
 
 // DISTINCT aggregate combined with ORDER BY and grouping sets without a global
 // set. ORDER BY forces the result-producing aggregation to single-step.
-TEST_P(DistinctAggregationTest, groupingSetsDistinctWithOrderBy) {
+TEST_F(DistinctAggregationTest, groupingSetsDistinctWithOrderBy) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
-  SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
-  };
 
   auto logicalPlan =
       lp::PlanBuilder(makeContext())
@@ -1612,40 +1470,29 @@ TEST_P(DistinctAggregationTest, groupingSetsDistinctWithOrderBy) {
               {{"a"}, {"b"}}, {"array_agg(DISTINCT c ORDER BY c) as a0"}, "gid")
           .build();
 
-  // Distributed plan.
-  {
-    auto plan = planVelox(logicalPlan, runnerOptions_, optimizerOptions_);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("t")
-            .groupId({{"a"}, {"b"}}, {"c"}, "gid")
-            .distributedAggregation({"a", "b", "gid", "c"}, {})
-            .shuffle()
-            .localPartition()
-            .singleAggregation(
-                {"a", "b", "gid"}, {"array_agg(c ORDER BY c) as a0"})
-            .project({"a", "b", "a0", "gid"})
-            .gather()
-            .build());
-  }
+  // On one node, MarkDistinct deduplicates for the ordered aggregate.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan),
+      matchScan("t")
+          .groupId({{"a"}, {"b"}}, {"c"}, "gid")
+          .markDistinct({"a", "b", "gid", "c"}, {"m0"})
+          .singleAggregation(
+              {"a", "b", "gid"},
+              {"array_agg(c ORDER BY c) filter (where m0) as a0"})
+          .project({"a", "b", "a0", "gid"})
+          .build());
 
-  // Single-node plan: MarkDistinct deduplicates for the ordered aggregate.
-  {
-    auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN_V2(
-        plan,
-        matchScan("t")
-            .groupId({{"a"}, {"b"}}, {"c"}, "gid")
-            .markDistinct({"a", "b", "gid", "c"}, {"m0"})
-            .singleAggregation(
-                {"a", "b", "gid"},
-                {"array_agg(c ORDER BY c) filter (where m0) as a0"})
-            .project({"a", "b", "a0", "gid"})
-            .build());
-  }
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("t")
+          .groupId({{"a"}, {"b"}}, {"c"}, "gid")
+          .distributedAggregation({"a", "b", "gid", "c"}, {})
+          .distributedSingleAggregation(
+              {"a", "b", "gid"}, {"array_agg(c ORDER BY c) as a0"})
+          .project({"a", "b", "a0", "gid"})
+          .gather()
+          .build());
 }
-
-AXIOM_INSTANTIATE_V1_V2(DistinctAggregationTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer
