@@ -116,3 +116,26 @@ SELECT b
 FROM t
 WHERE ((a = 1 AND a = 2 AND b = 10) OR (a = 3 AND a = 4))
   AND (b IN (SELECT y FROM u) OR a > 100)
+----
+-- A predicate on a grouping key filters the aggregation input; a predicate on
+-- an aggregate filters its output.
+WITH t(k, v) AS (VALUES (1, 150.0), (1, 100.0), (2, 50.0), (200, 500.0))
+SELECT *
+FROM (SELECT k, sum(v) AS s FROM t GROUP BY k)
+WHERE k < 100 AND s > 200.0
+----
+-- A filter on one join key applies to the key it equals.
+WITH
+t(a) AS (VALUES (1), (2)),
+u(x) AS (VALUES (1), (2), (2))
+SELECT count(*)
+FROM t, u
+WHERE t.a = u.x AND t.a = 2
+----
+-- Two equalities that share a key both restrict the join.
+WITH
+t(a) AS (VALUES (1), (2), (3)),
+u(x, y) AS (VALUES (1, 1), (2, 3), (3, 3))
+SELECT count(*)
+FROM t, u
+WHERE t.a = u.x AND t.a = u.y
