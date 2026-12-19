@@ -22,7 +22,6 @@
 #include <gtest/gtest.h>
 
 #include "axiom/cli/tests/PrestoSqlQueryRunnerTestBase.h"
-#include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/sql/presto/tests/ExpectPrestoSqlError.h"
 #include "velox/common/base/tests/GTestUtils.h"
 
@@ -31,13 +30,22 @@ using namespace facebook::velox;
 namespace axiom::sql {
 namespace {
 
-// Runs EXPLAIN under both optimizer v1 and v2 (the bool parameter).
-class ExplainTest : public PrestoSqlQueryRunnerTestBase,
-                    public ::testing::WithParamInterface<bool> {
+class ExplainTest : public PrestoSqlQueryRunnerTestBase {
  protected:
   void SetUp() override {
-    useV2_ = GetParam();
     PrestoSqlQueryRunnerTestBase::SetUp();
+    testConnector_->addTpchTables(1);
+  }
+
+  // Runs 'sql' with 'options' and returns its message split into lines.
+  std::vector<std::string> explainLines(
+      std::string_view sql,
+      const PrestoSqlQueryRunner::RunOptions& options = {}) {
+    auto result = runner_->run(sql, options);
+    EXPECT_TRUE(result.message.has_value());
+    std::vector<std::string> lines;
+    folly::split('\n', result.message.value_or(""), lines);
+    return lines;
   }
 };
 
@@ -45,24 +53,17 @@ class ExplainTest : public PrestoSqlQueryRunnerTestBase,
 // estimate, drawn from the registered TPC-H statistics and the WHERE
 // selectivity: the filter and project carry the post-filter row count, the
 // aggregation the distinct l_orderkey count within that range. A single-worker,
-// single-driver plan collapses to one Aggregation with no repartition; the two
-// optimizers differ only in whether the scan carries an estimate of its own.
-// StartsWith covers the Aggregation and Project lines, whose
-// optimizer-internal column names differ between v1 and v2.
-TEST_P(ExplainTest, showsCardinalityEstimate) {
-  testConnector_->addTpchTables(1);
-
-  auto result = runner_->run(
+// single-driver plan collapses to one Aggregation with no repartition.
+// StartsWith covers the Aggregation and Project lines, whose column names the
+// optimizer generates.
+TEST_F(ExplainTest, showsCardinalityEstimate) {
+  const auto lines = explainLines(
       "EXPLAIN "
       "SELECT l_orderkey, sum(l_extendedprice * l_discount) "
       "FROM lineitem "
       "WHERE l_orderkey < 1000 "
       "GROUP BY 1",
       {.numWorkers = 1, .numDrivers = 1});
-  ASSERT_TRUE(result.message.has_value());
-
-  std::vector<std::string> lines;
-  folly::split('\n', *result.message, lines);
 
   using ::testing::Eq;
   using ::testing::StartsWith;
@@ -76,14 +77,11 @@ TEST_P(ExplainTest, showsCardinalityEstimate) {
       StartsWith("    -- Filter[1][expression: lt(\"l_orderkey\",1000)]"),
       Eq("       Estimate: 999.202 rows"),
       StartsWith("      -- TableScan[0][\"default\".\"lineitem\"]"),
+      // The scan reports the rows it reads before the filter.
+      Eq("         Estimate: 6.00122e+06 rows"),
+      Eq(""),
+      Eq(""),
   };
-  if (useV2_) {
-    // v2 reports the rows the scan reads before the filter; v1 prints no
-    // estimate for the scan. Both report the rows that pass the filter.
-    expected.push_back(Eq("         Estimate: 6.00122e+06 rows"));
-  }
-  expected.push_back(Eq(""));
-  expected.push_back(Eq(""));
 
   EXPECT_THAT(lines, ::testing::ElementsAreArray(expected));
 }
@@ -91,9 +89,7 @@ TEST_P(ExplainTest, showsCardinalityEstimate) {
 // Presto answers EXPLAIN (TYPE VALIDATE) with one row, column 'result', value
 // true, and reports an invalid query as an error rather than false. The format
 // option does not change that.
-TEST_P(ExplainTest, explainValidate) {
-  testConnector_->addTpchTables(1);
-
+TEST_F(ExplainTest, explainValidate) {
   auto expectValid = [&](const std::string& sql) {
     SCOPED_TRACE(sql);
     auto row = fetchSingleRow(sql);
@@ -132,7 +128,7 @@ TEST_P(ExplainTest, explainValidate) {
 
 // USE only changes the session, so EXPLAIN reports the statement itself and
 // resolves nothing: neither form names a catalog or schema that exists here.
-TEST_P(ExplainTest, explainUse) {
+TEST_F(ExplainTest, explainUse) {
   EXPECT_EQ(run("EXPLAIN USE other").message, "USE other");
   EXPECT_EQ(run("EXPLAIN USE test.other").message, "USE test.other");
   EXPECT_EQ(run("EXPLAIN USE nosuchcatalog.s").message, "USE nosuchcatalog.s");
@@ -142,17 +138,9 @@ TEST_P(ExplainTest, explainUse) {
   EXPECT_EQ(runner_->defaultSchema(), "default");
 }
 
-TEST_P(ExplainTest, explainSessionStatements) {
+TEST_F(ExplainTest, explainSessionStatements) {
   // SHOW SESSION reads the properties as rows, so it explains like any query,
   // with the LIKE pattern as a filter over them.
-  auto explainLines = [&](const std::string& sql) {
-    auto result = run(sql);
-    EXPECT_TRUE(result.message.has_value());
-    std::vector<std::string> lines;
-    folly::split('\n', result.message.value_or(""), lines);
-    return lines;
-  };
-
   EXPECT_THAT(
       explainLines("EXPLAIN (TYPE LOGICAL) SHOW SESSION"),
       ::testing::ElementsAre(
@@ -194,7 +182,7 @@ TEST_P(ExplainTest, explainSessionStatements) {
   EXPECT_EQ(runner_->defaultConnectorId(), "test");
 }
 
-TEST_P(ExplainTest, explainCreateTable) {
+TEST_F(ExplainTest, explainCreateTable) {
   auto result = run("EXPLAIN CREATE TABLE t(x int)");
   EXPECT_EQ(result.message, R"(CREATE TABLE test."default"."t")");
 
@@ -212,7 +200,7 @@ TEST_P(ExplainTest, explainCreateTable) {
   EXPECT_EQ(result.message, R"(CREATE TABLE IF NOT EXISTS test."default"."t")");
 }
 
-TEST_P(ExplainTest, explainDropTable) {
+TEST_F(ExplainTest, explainDropTable) {
   // Fails if the table doesn't exist.
   VELOX_ASSERT_THROW(run("EXPLAIN DROP TABLE t"), "Table does not exist");
 
@@ -229,7 +217,7 @@ TEST_P(ExplainTest, explainDropTable) {
   run("DROP TABLE t");
 }
 
-TEST_P(ExplainTest, explainAddColumn) {
+TEST_F(ExplainTest, explainAddColumn) {
   auto findTable = [&]() {
     return testConnector_->metadata()->findTable({"default", "t"});
   };
@@ -274,7 +262,7 @@ TEST_P(ExplainTest, explainAddColumn) {
   run("DROP TABLE t");
 }
 
-TEST_P(ExplainTest, explainCtas) {
+TEST_F(ExplainTest, explainCtas) {
   {
     auto result = run("EXPLAIN (TYPE LOGICAL) CREATE TABLE t AS SELECT 1 AS x");
     ASSERT_TRUE(result.message.has_value());
@@ -287,10 +275,7 @@ TEST_P(ExplainTest, explainCtas) {
     auto result =
         run("EXPLAIN (TYPE OPTIMIZED) CREATE TABLE t AS SELECT 1 AS x");
     ASSERT_TRUE(result.message.has_value());
-    EXPECT_THAT(
-        result.message.value(),
-        ::testing::HasSubstr(
-            useV2_ ? "TableWrite" : "TableWrite [1.00 rows] ->"));
+    EXPECT_THAT(result.message.value(), ::testing::HasSubstr("TableWrite"));
   }
 
   {
@@ -319,19 +304,9 @@ TEST_P(ExplainTest, explainCtas) {
   }
 }
 
-// `last_pass` stops the v2 pipeline after the named pass, so the IR is the one
-// that pass produced rather than the finished plan.
-TEST_P(ExplainTest, explainLastPass) {
-  testConnector_->addTpchTables(1);
-
-  if (!useV2_) {
-    VELOX_ASSERT_USER_THROW(
-        run("EXPLAIN (TYPE OPTIMIZED WITH (last_pass = 'translate')) "
-            "SELECT 1 AS x"),
-        "EXPLAIN settings are not supported with v1");
-    return;
-  }
-
+// `last_pass` stops the optimizer pipeline after the named pass, so the IR is
+// the one that pass produced rather than the finished plan.
+TEST_F(ExplainTest, explainLastPass) {
   const std::string query =
       "SELECT l_orderkey FROM lineitem WHERE l_orderkey < 1000";
 
@@ -389,7 +364,7 @@ TEST_P(ExplainTest, explainLastPass) {
       "EXPLAIN settings are not supported for TYPE IO");
 }
 
-TEST_P(ExplainTest, explainPopulatesOptimizeTiming) {
+TEST_F(ExplainTest, explainPopulatesOptimizeTiming) {
   auto runWithTiming = [&](std::string_view sql) {
     QueryTiming timing;
     PrestoSqlQueryRunner::RunOptions options{
@@ -403,11 +378,7 @@ TEST_P(ExplainTest, explainPopulatesOptimizeTiming) {
   // EXPLAIN (TYPE LOGICAL) does not populate optimize timing.
   EXPECT_EQ(0, runWithTiming("EXPLAIN (TYPE LOGICAL) SELECT 1").optimize);
 
-  // TYPE GRAPH is v1-only; every other EXPLAIN variant populates optimize
-  // timing under both optimizers.
-  if (!useV2_) {
-    EXPECT_GT(runWithTiming("EXPLAIN (TYPE GRAPH) SELECT 1").optimize, 0);
-  }
+  // Every other EXPLAIN variant populates optimize timing.
   EXPECT_GT(runWithTiming("EXPLAIN (TYPE OPTIMIZED) SELECT 1").optimize, 0);
   EXPECT_GT(runWithTiming("EXPLAIN SELECT 1").optimize, 0);
   EXPECT_GT(runWithTiming("EXPLAIN (TYPE IO) SELECT 1").optimize, 0);
@@ -418,7 +389,7 @@ TEST_P(ExplainTest, explainPopulatesOptimizeTiming) {
   EXPECT_GT(analyzeTiming.execute, 0);
 }
 
-TEST_P(ExplainTest, analyzeVerbose) {
+TEST_F(ExplainTest, analyzeVerbose) {
   // VERBOSE adds the counters particular to each operator, a line each.
   auto numLines = [&](std::string_view sql) {
     const auto result = run(sql);
@@ -434,8 +405,8 @@ TEST_P(ExplainTest, analyzeVerbose) {
       "EXPLAIN VERBOSE must be used with ANALYZE");
 }
 
-TEST_P(ExplainTest, explainFormatGraphviz) {
-  // TYPE LOGICAL FORMAT GRAPHVIZ produces DOT output under both optimizers.
+TEST_F(ExplainTest, explainFormatGraphviz) {
+  // TYPE LOGICAL FORMAT GRAPHVIZ produces DOT output.
   {
     auto graphviz =
         run("EXPLAIN (TYPE LOGICAL, FORMAT GRAPHVIZ) SELECT 1 AS x");
@@ -447,29 +418,6 @@ TEST_P(ExplainTest, explainFormatGraphviz) {
     ASSERT_TRUE(text.message.has_value());
     EXPECT_THAT(
         text.message.value(), ::testing::Not(::testing::HasSubstr("digraph")));
-  }
-
-  // TYPE GRAPH is v1-only.
-  if (useV2_) {
-    VELOX_ASSERT_THROW(
-        run("EXPLAIN (TYPE GRAPH, FORMAT GRAPHVIZ) SELECT 1 AS x"),
-        "EXPLAIN TYPE GRAPH is not supported by the v2 optimizer");
-  } else {
-    auto graphviz = run("EXPLAIN (TYPE GRAPH, FORMAT GRAPHVIZ) SELECT 1 AS x");
-    ASSERT_TRUE(graphviz.message.has_value());
-    EXPECT_THAT(graphviz.message.value(), ::testing::HasSubstr("digraph"));
-
-    auto text = run("EXPLAIN (TYPE GRAPH) SELECT 1 AS x");
-    ASSERT_TRUE(text.message.has_value());
-    EXPECT_THAT(
-        text.message.value(), ::testing::Not(::testing::HasSubstr("digraph")));
-
-    VELOX_ASSERT_USER_THROW(
-        run("EXPLAIN (TYPE GRAPH, FORMAT JSON) SELECT 1 AS x"),
-        "Unsupported EXPLAIN format for TYPE GRAPH: JSON");
-    VELOX_ASSERT_USER_THROW(
-        run("EXPLAIN (TYPE GRAPH WITH (detail = 'summary')) SELECT 1 AS x"),
-        "EXPLAIN settings are not supported for TYPE GRAPH");
   }
 
   // FORMAT GRAPHVIZ with an unsupported TYPE fails.
@@ -489,9 +437,7 @@ TEST_P(ExplainTest, explainFormatGraphviz) {
 // A distributed count reports each fragment's control nodes: the scan and
 // partial aggregation, and the final aggregation over the exchange that
 // gathers their results.
-TEST_P(ExplainTest, summaryJson) {
-  testConnector_->addTpchTables(1);
-
+TEST_F(ExplainTest, summaryJson) {
   auto result = runner_->run(
       "EXPLAIN (TYPE EXECUTABLE WITH (detail = 'summary', estimates = 'false'), "
       "FORMAT JSON) SELECT count(*) FROM lineitem",
@@ -556,9 +502,7 @@ TEST_P(ExplainTest, summaryJson) {
 // The text summary is one tree across fragments: at a shuffle it continues
 // into the fragment the shuffle reads. Estimates go on their own lines,
 // indented twice as deep as a child.
-TEST_P(ExplainTest, summaryText) {
-  testConnector_->addTpchTables(1);
-
+TEST_F(ExplainTest, summaryText) {
   const std::string query =
       "EXPLAIN (TYPE EXECUTABLE WITH (detail = 'summary'{})) "
       "SELECT count(*) FROM lineitem";
@@ -621,12 +565,7 @@ TEST_P(ExplainTest, summaryText) {
 
 // A query that only scans and renames columns plans the rename above the scan.
 // The scan still reports its estimates.
-TEST_P(ExplainTest, summaryJsonRootScan) {
-  if (!useV2_) {
-    return;
-  }
-  testConnector_->addTpchTables(1);
-
+TEST_F(ExplainTest, summaryJsonRootScan) {
   auto result = runner_->run(
       "EXPLAIN (TYPE EXECUTABLE WITH (detail = 'summary'), FORMAT JSON) "
       "SELECT l_orderkey AS k FROM lineitem",
@@ -640,7 +579,7 @@ TEST_P(ExplainTest, summaryJsonRootScan) {
   EXPECT_EQ(scan["estimate"]["outputRows"].asInt(), 6'001'215);
 }
 
-TEST_P(ExplainTest, summaryErrors) {
+TEST_F(ExplainTest, summaryErrors) {
   VELOX_ASSERT_USER_THROW(
       run("EXPLAIN (TYPE EXECUTABLE WITH (detail = 'partial'), FORMAT JSON) "
           "SELECT 1 AS x"),
@@ -659,14 +598,6 @@ TEST_P(ExplainTest, summaryErrors) {
           "estimates = 'no')) SELECT 1 AS x"),
       "Invalid estimates value: no. Expected: true or false");
 }
-
-INSTANTIATE_TEST_SUITE_P(
-    PrestoSqlQueryRunner,
-    ExplainTest,
-    ::testing::Values(false, true),
-    [](const ::testing::TestParamInfo<bool>& info) {
-      return info.param ? "v2" : "v1";
-    });
 
 } // namespace
 } // namespace axiom::sql
