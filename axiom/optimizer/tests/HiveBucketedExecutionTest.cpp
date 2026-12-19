@@ -25,14 +25,8 @@ namespace {
 using namespace velox;
 namespace lp = facebook::axiom::logical_plan;
 
-class HiveBucketedExecutionTest : public test::HiveQueriesTestBase,
-                                  public ::testing::WithParamInterface<bool> {
+class HiveBucketedExecutionTest : public test::HiveQueriesTestBase {
  protected:
-  void SetUp() override {
-    test::HiveQueriesTestBase::SetUp();
-    useV2_ = GetParam();
-  }
-
   static void SetUpTestCase() {
     test::HiveQueriesTestBase::SetUpTestCase();
     createTpchTables({velox::tpch::Table::TBL_CUSTOMER});
@@ -79,22 +73,10 @@ class HiveBucketedExecutionTest : public test::HiveQueriesTestBase,
     runCtas(fmt::format("CREATE TABLE {} AS {}", name, selectSql));
   }
 
-  // Plans 'logicalPlan' for distributed execution across 'numWorkers' workers.
-  // 'numWorkers' must exceed 1, else the plan is single-node and unbucketed.
-  test::PlannedQuery planDistributed(
-      const lp::LogicalPlanNodePtr& logicalPlan,
-      int32_t numWorkers = 4) {
-    VELOX_CHECK_GT(numWorkers, 1);
-    return planVelox(
-        logicalPlan,
-        {.maxRemotePartitions = numWorkers, .maxLocalPartitions = 4},
-        optimizerOptions_);
-  }
-
   std::vector<std::string> tablesToDrop_;
 };
 
-TEST_P(HiveBucketedExecutionTest, join) {
+TEST_F(HiveBucketedExecutionTest, join) {
   createBucketedTable(
       "t", 16, {"c_nationkey"}, "SELECT c_custkey, c_nationkey FROM customer");
   createBucketedTable(
@@ -106,9 +88,11 @@ TEST_P(HiveBucketedExecutionTest, join) {
   {
     auto logicalPlan =
         parseSelect("SELECT * FROM t, u WHERE t.c_nationkey = u.c_nationkey");
-    auto plan = planDistributed(logicalPlan);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchHiveScan("t").hashJoinInner(matchHiveScan("u")).project().build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
+        toDistributedPlan(logicalPlan),
         matchHiveScan("t")
             .hashJoinInner(matchHiveScan("u"))
             .bucketed()
@@ -118,36 +102,33 @@ TEST_P(HiveBucketedExecutionTest, join) {
             .build());
   }
 
-  // RIGHT join: v1 repartitions the build side into the bucketed fragment; v2
-  // co-buckets both sides instead (both are bucketed on the join key). Results
-  // are checked below.
+  // RIGHT join: both sides stay co-bucketed in one fragment.
   {
     auto logicalPlan = parseSelect(
         "SELECT * FROM t RIGHT JOIN u ON t.c_nationkey = u.c_nationkey");
-    auto plan = planDistributed(logicalPlan);
-    if (!useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchHiveScan("t")
-              .hashJoinRight(matchHiveScan("u")
-                                 .aliases({"u_nationkey"})
-                                 .shuffle({"u_nationkey"}))
-              .project()
-              .bucketed()
-              .fragmentWidth(4)
-              .gather()
-              .project()
-              .build());
-    }
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchHiveScan("t").hashJoinRight(matchHiveScan("u")).project().build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchHiveScan("t")
+            .hashJoinRight(matchHiveScan("u"))
+            .bucketed()
+            .fragmentWidth(4)
+            .gather()
+            .project()
+            .build());
   }
 
   // FULL join: both sides stay co-bucketed in one fragment.
   {
     auto logicalPlan = parseSelect(
         "SELECT * FROM t FULL OUTER JOIN u ON t.c_nationkey = u.c_nationkey");
-    auto plan = planDistributed(logicalPlan);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchHiveScan("t").hashJoinFull(matchHiveScan("u")).project().build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
+        toDistributedPlan(logicalPlan),
         matchHiveScan("t")
             .hashJoinFull(matchHiveScan("u"))
             .bucketed()
@@ -161,9 +142,11 @@ TEST_P(HiveBucketedExecutionTest, join) {
   {
     auto logicalPlan = parseSelect(
         "SELECT * FROM t LEFT JOIN u ON t.c_nationkey = u.c_nationkey");
-    auto plan = planDistributed(logicalPlan);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchHiveScan("t").hashJoinLeft(matchHiveScan("u")).project().build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
+        toDistributedPlan(logicalPlan),
         matchHiveScan("t")
             .hashJoinLeft(matchHiveScan("u"))
             .bucketed()
@@ -179,9 +162,14 @@ TEST_P(HiveBucketedExecutionTest, join) {
       "SELECT DISTINCT c_nationkey, cast(c_nationkey as varchar) as label FROM customer");
   auto logicalPlan =
       parseSelect("SELECT * FROM t, w WHERE t.c_nationkey = w.c_nationkey");
-  auto plan = planDistributed(logicalPlan);
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchHiveScan("t")
+          .hashJoinInner(matchHiveScan("w").aliases({"w_nationkey"}))
+          .project()
+          .build());
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
+      toDistributedPlan(logicalPlan),
       matchHiveScan("t")
           .hashJoinInner(matchHiveScan("w")
                              .aliases({"w_nationkey"})
@@ -193,7 +181,7 @@ TEST_P(HiveBucketedExecutionTest, join) {
           .build());
 }
 
-TEST_P(HiveBucketedExecutionTest, rightJoinPartitioning) {
+TEST_F(HiveBucketedExecutionTest, rightJoinPartitioning) {
   createBucketedTable(
       "left_table",
       16,
@@ -223,8 +211,7 @@ TEST_P(HiveBucketedExecutionTest, rightJoinPartitioning) {
   // The extra predicate reads left_key from the first join, forcing the left
   // join to remain above the right join. Both joins and the aggregation can
   // then reuse the compatible bucket partitioning.
-  AXIOM_ASSERT_PLAN_V2(
-      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+  auto matcher =
       matchHiveScan("left_table")
           .hashJoinRight(
               matchHiveScan("right_table"),
@@ -233,32 +220,17 @@ TEST_P(HiveBucketedExecutionTest, rightJoinPartitioning) {
               matchHiveScan("parent_table"),
               {.keys = {{"right_key = parent_key"}},
                .filter = "is_null(left_key) OR left_key < parent_value"})
-          .localAggregation({"right_key"}, {"count(*) as count"})
-          .build());
-
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-      planDistributed(logicalPlan).plan,
-      matchHiveScan("left_table")
-          .hashJoinRight(
-              matchHiveScan("right_table"),
-              {.keys = {{"left_key = right_key"}}})
-          .hashJoinLeft(
-              matchHiveScan("parent_table"),
-              {.keys = {{"right_key = parent_key"}},
-               .filter = "is_null(left_key) OR left_key < parent_value"})
-          .localAggregation({"right_key"}, {"count(*) as count"})
-          .fragment({.width = 4, .bucketedScans = 3})
-          .gather()
-          .build());
+          .localAggregation({"right_key"}, {"count(*) as count"});
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matcher.fragment({.width = 4, .bucketedScans = 3}).gather().build());
 }
 
 // An outer join between an unbucketed input and two compatibly bucketed inputs
 // returns every matching row when the bucket counts differ.
-TEST_P(HiveBucketedExecutionTest, joinRepartitionedAndBucketedInputs) {
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(HiveBucketedExecutionTest, joinRepartitionedAndBucketedInputs) {
   const auto tableQuery = [](std::string_view name, int32_t multiplier) {
     return fmt::format(
         "SELECT k AS {0}_key, k * {1} AS {0}_value "
@@ -289,7 +261,8 @@ TEST_P(HiveBucketedExecutionTest, joinRepartitionedAndBucketedInputs) {
           .project({"b16_key", "p_value", "b8_value"})
           .build());
 
-  auto distributedPlan = planDistributed(logicalPlan, 3);
+  auto distributedPlan = planVelox(
+      logicalPlan, {.maxRemotePartitions = 3, .maxLocalPartitions = 4});
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
       distributedPlan.plan,
       matchHiveScan("p")
@@ -318,7 +291,7 @@ TEST_P(HiveBucketedExecutionTest, joinRepartitionedAndBucketedInputs) {
   runFragmentedPlan(distributedPlan).assertResults(expected);
 }
 
-TEST_P(HiveBucketedExecutionTest, semijoin) {
+TEST_F(HiveBucketedExecutionTest, semijoin) {
   createBucketedTable(
       "t", 16, {"c_nationkey"}, "SELECT c_custkey, c_nationkey FROM customer");
   createBucketedTable(
@@ -331,135 +304,114 @@ TEST_P(HiveBucketedExecutionTest, semijoin) {
     auto logicalPlan = parseSelect(
         "SELECT c_custkey, c_nationkey FROM t "
         "WHERE c_nationkey IN (SELECT c_nationkey FROM u)");
-    auto plan = planDistributed(logicalPlan);
-    // v2 plans IN as a null-aware kLeftSemiProject and shuffles+replicates
-    // rather than co-bucketing; its shape is asserted in
-    // BucketedExecutionTest, and its results are checked below.
-    if (!useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchHiveScan("t")
-              .hashJoinLeftSemiFilter(matchHiveScan("u"))
-              .bucketed()
-              .fragmentWidth(4)
-              .gather()
-              .build());
-    }
+    auto matcher =
+        matchHiveScan("t").hashJoinLeftSemiFilter(matchHiveScan("u"));
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matcher.bucketed().fragmentWidth(4).gather().build());
   }
 
   {
     auto logicalPlan = parseSelect(
         "SELECT c_custkey, c_nationkey FROM t "
         "WHERE c_nationkey NOT IN (SELECT c_nationkey FROM u)");
-    auto plan = planDistributed(logicalPlan);
-    // v1 co-buckets the null-aware anti join in one fragment; v2 shuffles+
-    // replicates the existence side instead (a bucketed side confines a NULL
-    // key to one bucket). Results are checked below.
-    if (!useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchHiveScan("t")
-              .hashJoinAnti(matchHiveScan("u"))
-              .bucketed()
-              .fragmentWidth(4)
-              .gather()
-              .build());
-    }
+    // A bucketed existence side would confine a null key to one bucket, so the
+    // null-aware anti join sends every task the whole existence side.
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchHiveScan("t")
+            .hashJoinAnti(
+                matchHiveScan("u").aliases({"u_nationkey"}),
+                {.nullAware = true})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchHiveScan("t")
+            .hashJoinAnti(
+                matchHiveScan("u")
+                    .aliases({"u_nationkey"})
+                    .partialAggregation({"u_nationkey"}, {})
+                    .broadcast(),
+                {.nullAware = true})
+            .gather()
+            .build());
   }
 }
 
-TEST_P(HiveBucketedExecutionTest, aggregation) {
+TEST_F(HiveBucketedExecutionTest, aggregation) {
   createBucketedTable("t", 16, {"c_nationkey"}, "SELECT * FROM customer");
 
   {
     auto logicalPlan =
         parseSelect("SELECT c_nationkey, count(*) FROM t GROUP BY 1");
-    auto plan = planDistributed(logicalPlan);
+    auto matcher = matchHiveScan("t").localAggregation(
+        {"c_nationkey"}, {"count(*) as cnt"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchHiveScan("t")
-            .localAggregation({"c_nationkey"}, {"count(*) as cnt"})
-            .bucketed()
-            .fragmentWidth(4)
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan),
+        matcher.bucketed().fragmentWidth(4).gather().build());
   }
 
   // Composite grouping key that is a superset of the single bucket key.
   {
     auto logicalPlan = parseSelect(
         "SELECT c_nationkey, c_mktsegment, count(*) FROM t GROUP BY 1, 2");
-    auto plan = planDistributed(logicalPlan);
+    auto matcher = matchHiveScan("t").localAggregation(
+        {"c_nationkey", "c_mktsegment"}, {"count(*) as cnt"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchHiveScan("t")
-            .localAggregation(
-                {"c_nationkey", "c_mktsegment"}, {"count(*) as cnt"})
-            .bucketed()
-            .fragmentWidth(4)
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan),
+        matcher.bucketed().fragmentWidth(4).gather().build());
   }
 
   // Multiple aggregates over the bucket key.
   {
     auto logicalPlan = parseSelect(
         "SELECT c_nationkey, count(*), min(c_acctbal), max(c_acctbal) FROM t GROUP BY 1");
-    auto plan = planDistributed(logicalPlan);
+    auto matcher = matchHiveScan("t").localAggregation(
+        {"c_nationkey"},
+        {"count(*) as cnt", "min(c_acctbal) as mn", "max(c_acctbal) as mx"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchHiveScan("t")
-            .localAggregation(
-                {"c_nationkey"},
-                {"count(*) as cnt",
-                 "min(c_acctbal) as mn",
-                 "max(c_acctbal) as mx"})
-            .bucketed()
-            .fragmentWidth(4)
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan),
+        matcher.bucketed().fragmentWidth(4).gather().build());
   }
 
-  // DISTINCT aggregate lowers to stacked partial/final aggregations.
+  // The input is bucketed on the grouping key, so the DISTINCT aggregate runs
+  // as one aggregation where the rows are read.
   {
     auto logicalPlan = parseSelect(
         "SELECT c_nationkey, count(DISTINCT c_mktsegment) FROM t "
         "GROUP BY c_nationkey");
-    auto plan = planDistributed(logicalPlan);
-    // v2 computes the distinct in a single co-located aggregation (the input is
-    // already bucketed on the grouping key), not the stacked partial/final
-    // form. Results are checked below.
-    if (!useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchHiveScan("t")
-              .partialAggregation()
-              .localPartition({"c_nationkey", "c_mktsegment"})
-              .finalAggregation()
-              .partialAggregation()
-              .localPartition({"c_nationkey"})
-              .finalAggregation()
-              .bucketed()
-              .fragmentWidth(4)
-              .gather()
-              .build());
-    }
+    auto matcher =
+        matchHiveScan("t")
+            .localPartition({"c_nationkey"})
+            .singleAggregation(
+                {"c_nationkey"}, {"count(DISTINCT c_mktsegment) as cnt"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matcher.bucketed().fragmentWidth(4).gather().build());
   }
 
   // HAVING becomes a Filter above the aggregation.
   {
     auto logicalPlan = parseSelect(
         "SELECT c_nationkey, count(*) AS cnt FROM t GROUP BY 1 HAVING count(*) > 100");
-    auto plan = planDistributed(logicalPlan);
+    auto matcher = matchHiveScan("t")
+                       .localAggregation({"c_nationkey"}, {"count(*) as cnt"})
+                       .filter("cnt > 100");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchHiveScan("t")
-            .localAggregation({"c_nationkey"}, {"count(*) as cnt"})
-            .filter("cnt > 100")
-            .bucketed()
-            .fragmentWidth(4)
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan),
+        matcher.bucketed().fragmentWidth(4).gather().build());
   }
 
   // Non-bucket grouping key falls through to partial (bucketed) + final
@@ -467,46 +419,47 @@ TEST_P(HiveBucketedExecutionTest, aggregation) {
   {
     auto logicalPlan =
         parseSelect("SELECT c_mktsegment, count(*) FROM t GROUP BY 1");
-    auto plan = planDistributed(logicalPlan);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
         matchHiveScan("t")
-            .partialAggregation()
+            .localAggregation({"c_mktsegment"}, {"count(*)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchHiveScan("t")
             // The grouping keys are not the table's bucket keys, so nothing
-            // reads it grouped; v1 groups it regardless.
-            .bucketed(!useV2_)
-            .fragmentWidthIf(!useV2_, 4)
-            .shuffle({"c_mktsegment"})
-            .localPartition({"c_mktsegment"})
-            .finalAggregation()
+            // reads it grouped.
+            .notBucketed()
+            .distributedAggregation({"c_mktsegment"}, {"count(*)"})
             .gather()
             .build());
   }
 }
 
-TEST_P(HiveBucketedExecutionTest, singleBucket) {
+TEST_F(HiveBucketedExecutionTest, singleBucket) {
   createBucketedTable("t", 1, {"c_nationkey"}, "SELECT * FROM customer");
 
   auto logicalPlan =
       parseSelect("SELECT c_nationkey, count(*) FROM t GROUP BY 1");
-  auto plan = planDistributed(logicalPlan);
   // One bucket holds every row, so pairing rows by it co-locates nothing. The
   // table is read plainly and the aggregation shuffles, spreading it over the
   // workers rather than running it on one task.
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-      plan.plan,
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
       matchHiveScan("t")
-          .partialAggregation({"c_nationkey"}, {"count(*) as cnt"})
+          .localAggregation({"c_nationkey"}, {"count(*) as cnt"})
+          .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchHiveScan("t")
           .notBucketed()
-          .shuffle({"c_nationkey"})
-          .localPartition({"c_nationkey"})
-          .finalAggregation({"c_nationkey"}, {"count(cnt) as cnt"})
+          .distributedAggregation({"c_nationkey"}, {"count(*) as cnt"})
           .fragmentWidth(4)
           .gather()
           .build());
 }
 
-TEST_P(HiveBucketedExecutionTest, joinDifferentBucketCounts) {
+TEST_F(HiveBucketedExecutionTest, joinDifferentBucketCounts) {
   // 8 divides 16, so the 16-bucket and 8-bucket sides share a compatible
   // bucketing and co-fragment without a shuffle.
   createBucketedTable(
@@ -522,9 +475,14 @@ TEST_P(HiveBucketedExecutionTest, joinDifferentBucketCounts) {
 
   auto logicalPlan = parseSelect(
       "SELECT * FROM t16, t8 WHERE t16.c_nationkey = t8.c_nationkey");
-  auto plan = planDistributed(logicalPlan);
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchHiveScan("t16")
+          .hashJoinInner(matchHiveScan("t8"))
+          .project()
+          .build());
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
+      toDistributedPlan(logicalPlan),
       matchHiveScan("t16")
           .hashJoinInner(matchHiveScan("t8"))
           .bucketed()
@@ -534,7 +492,7 @@ TEST_P(HiveBucketedExecutionTest, joinDifferentBucketCounts) {
           .build());
 }
 
-TEST_P(HiveBucketedExecutionTest, compositeBucketKeys) {
+TEST_F(HiveBucketedExecutionTest, compositeBucketKeys) {
   createBucketedTable(
       "t", 16, {"c_nationkey", "c_mktsegment"}, "SELECT * FROM customer");
 
@@ -542,16 +500,13 @@ TEST_P(HiveBucketedExecutionTest, compositeBucketKeys) {
   {
     auto logicalPlan = parseSelect(
         "SELECT c_nationkey, c_mktsegment, count(*) FROM t GROUP BY 1, 2");
-    auto plan = planDistributed(logicalPlan);
+    auto matcher = matchHiveScan("t").localAggregation(
+        {"c_nationkey", "c_mktsegment"}, {"count(*) as cnt"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchHiveScan("t")
-            .localAggregation(
-                {"c_nationkey", "c_mktsegment"}, {"count(*) as cnt"})
-            .bucketed()
-            .fragmentWidth(4)
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan),
+        matcher.bucketed().fragmentWidth(4).gather().build());
   }
 
   // Grouping by a strict subset of the bucket keys needs a reshuffle: partial
@@ -559,24 +514,24 @@ TEST_P(HiveBucketedExecutionTest, compositeBucketKeys) {
   {
     auto logicalPlan =
         parseSelect("SELECT c_nationkey, count(*) FROM t GROUP BY 1");
-    auto plan = planDistributed(logicalPlan);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
         matchHiveScan("t")
-            .partialAggregation()
+            .localAggregation({"c_nationkey"}, {"count(*)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchHiveScan("t")
             // The grouping keys are not the table's bucket keys, so nothing
-            // reads it grouped; v1 groups it regardless.
-            .bucketed(!useV2_)
-            .fragmentWidthIf(!useV2_, 4)
-            .shuffle({"c_nationkey"})
-            .localPartition({"c_nationkey"})
-            .finalAggregation()
+            // reads it grouped.
+            .notBucketed()
+            .distributedAggregation({"c_nationkey"}, {"count(*)"})
             .gather()
             .build());
   }
 }
 
-TEST_P(HiveBucketedExecutionTest, widthClampsToNumWorkers) {
+TEST_F(HiveBucketedExecutionTest, widthClampsToNumWorkers) {
   // 8 buckets, 5 workers: fragment width clamps to 5.
   createBucketedTable(
       "t", 8, {"c_nationkey"}, "SELECT c_custkey, c_nationkey FROM customer");
@@ -584,15 +539,13 @@ TEST_P(HiveBucketedExecutionTest, widthClampsToNumWorkers) {
   {
     auto logicalPlan =
         parseSelect("SELECT c_nationkey, count(*) FROM t GROUP BY 1");
-    auto plan = planDistributed(logicalPlan, 5);
+    auto matcher = matchHiveScan("t").localAggregation(
+        {"c_nationkey"}, {"count(*) as cnt"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchHiveScan("t")
-            .localAggregation({"c_nationkey"}, {"count(*) as cnt"})
-            .bucketed()
-            .fragmentWidth(5)
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan, 5),
+        matcher.bucketed().fragmentWidth(5).gather().build());
   }
 
   createRegularTable(
@@ -602,9 +555,14 @@ TEST_P(HiveBucketedExecutionTest, widthClampsToNumWorkers) {
   {
     auto logicalPlan =
         parseSelect("SELECT * FROM t, u WHERE t.c_nationkey = u.c_nationkey");
-    auto plan = planDistributed(logicalPlan, 5);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchHiveScan("t")
+            .hashJoinInner(matchHiveScan("u").aliases({"u_nationkey"}))
+            .project()
+            .build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
+        toDistributedPlan(logicalPlan, 5),
         matchHiveScan("t")
             .hashJoinInner(matchHiveScan("u")
                                .aliases({"u_nationkey"})
@@ -617,7 +575,7 @@ TEST_P(HiveBucketedExecutionTest, widthClampsToNumWorkers) {
   }
 }
 
-TEST_P(HiveBucketedExecutionTest, copartitionedJoinIndivisibleWorkers) {
+TEST_F(HiveBucketedExecutionTest, copartitionedJoinIndivisibleWorkers) {
   // 3 workers divide neither bucket count (16, 8); the co-bucketed join must
   // still return all matching rows.
   createBucketedTable(
@@ -630,9 +588,11 @@ TEST_P(HiveBucketedExecutionTest, copartitionedJoinIndivisibleWorkers) {
 
   auto logicalPlan =
       parseSelect("SELECT * FROM t, u WHERE t.c_nationkey = u.c_nationkey");
-  auto plan = planDistributed(logicalPlan, 3);
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchHiveScan("t").hashJoinInner(matchHiveScan("u")).project().build());
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
+      toDistributedPlan(logicalPlan, 3),
       matchHiveScan("t")
           .hashJoinInner(matchHiveScan("u"))
           .bucketed()
@@ -646,11 +606,7 @@ TEST_P(HiveBucketedExecutionTest, copartitionedJoinIndivisibleWorkers) {
 // is bucketed by cluster_id, and each query's clusters are sent to the workers
 // holding their buckets. A worker skips the files of the buckets that hold no
 // probed cluster.
-TEST_P(HiveBucketedExecutionTest, vectorSearch) {
-  // Only the v2 optimizer plans a refresh.
-  if (!useV2_) {
-    return;
-  }
+TEST_F(HiveBucketedExecutionTest, vectorSearch) {
   // Dropping the table drops its index's tables too.
   tablesToDrop_.emplace_back("t");
   runCreateTable(
@@ -753,22 +709,6 @@ TEST_P(HiveBucketedExecutionTest, vectorSearch) {
     return matcher;
   };
 
-  // Each worker is assigned one bucket, and gets the queries of its clusters.
-  // Only the worker whose bucket holds the probed cluster reads its file; the
-  // others get no queries and read nothing.
-  {
-    core::PlanNodeId indexScanId;
-    auto plan = planDistributed(search);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchSearch(/*distributed=*/true, indexScanId).gather().build());
-    const auto result = runFragmentedPlan(plan);
-    EXPECT_EQ(result.getOnlyResult<int64_t>(), 0);
-    const auto stats = result.planNodeStats(indexScanId);
-    EXPECT_EQ(stats.customStats.at("processedSplits").sum, 1);
-    EXPECT_FALSE(stats.customStats.contains("skippedSplits"));
-  }
-
   // One worker reads every bucket, and skips the files of the 3 whose clusters
   // no query probes.
   {
@@ -782,14 +722,28 @@ TEST_P(HiveBucketedExecutionTest, vectorSearch) {
     const auto result = runFragmentedPlan(plan);
     EXPECT_EQ(result.getOnlyResult<int64_t>(), 0);
     const auto stats = result.planNodeStats(indexScanId);
-    EXPECT_EQ(stats.customStats.at("processedSplits").sum, 1);
-    EXPECT_EQ(stats.customStats.at("skippedSplits").sum, 3);
+    EXPECT_EQ(stats.customSum("processedSplits"), 1);
+    EXPECT_EQ(stats.customSum("skippedSplits"), 3);
+  }
+
+  // Each worker is assigned one bucket, and gets the queries of its clusters.
+  // Only the worker whose bucket holds the probed cluster reads its file; the
+  // others get no queries and read nothing.
+  {
+    core::PlanNodeId indexScanId;
+    auto plan = planVelox(search);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        plan.plan,
+        matchSearch(/*distributed=*/true, indexScanId).gather().build());
+    const auto result = runFragmentedPlan(plan);
+    EXPECT_EQ(result.getOnlyResult<int64_t>(), 0);
+    const auto stats = result.planNodeStats(indexScanId);
+    EXPECT_EQ(stats.customSum("processedSplits"), 1);
+    EXPECT_FALSE(stats.hasCustomStat("skippedSplits"));
   }
 }
 
-TEST_P(HiveBucketedExecutionTest, unionall) {
-  // The two inputs bucket on different keys, so they cannot co-partition; the
-  // union reshuffles on the grouping key before aggregating.
+TEST_F(HiveBucketedExecutionTest, unionall) {
   createBucketedTable(
       "t", 16, {"c_nationkey"}, "SELECT c_nationkey, c_custkey FROM customer");
   createBucketedTable(
@@ -801,31 +755,22 @@ TEST_P(HiveBucketedExecutionTest, unionall) {
       "  UNION ALL"
       "  SELECT c_custkey AS c_nationkey FROM u"
       ") GROUP BY 1");
-  auto plan = planDistributed(logicalPlan);
   // Each leg contributes its own bucket column as the union key (t:
   // c_nationkey, u: c_custkey), and they hash identically, so the legs
   // co-bucket and the aggregation needs no shuffle.
-  //
-  // Wrong plan under v1: it reads both legs by their buckets, which already
-  // co-locates every group, and then shuffles on the grouping key anyway, so
-  // only v2's shape is pinned.
-  if (useV2_) {
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchHiveScan("t")
-            .localPartition(matchHiveScan("u").project())
-            .partialAggregation()
-            .localPartition({"c_nationkey"})
-            .finalAggregation()
-            .fragment({.width = 4, .bucketedScans = 2})
-            .gather()
-            .build());
-  }
+  auto matcher = matchHiveScan("t")
+                     .localPartition(matchHiveScan("u").project())
+                     .localAggregation({"c_nationkey"}, {"count(*)"});
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matcher.fragment({.width = 4, .bucketedScans = 2}).gather().build());
 }
 
 // A join between tables whose bucket counts coarsen to different widths runs
 // on one side's buckets; everything else joining it is shuffled onto them.
-TEST_P(HiveBucketedExecutionTest, bucketCountsThatScaleDifferently) {
+TEST_F(HiveBucketedExecutionTest, bucketCountsThatScaleDifferently) {
   createBucketedTable(
       "t", 16, {"c_nationkey"}, "SELECT c_custkey, c_nationkey FROM customer");
   createBucketedTable(
@@ -838,81 +783,84 @@ TEST_P(HiveBucketedExecutionTest, bucketCountsThatScaleDifferently) {
 
   // The unbucketed table is shuffled onto the wider table's buckets.
   {
-    auto plan = planDistributed(parseSelect(
+    const auto logicalPlan = parseSelect(
         "SELECT t.c_custkey, u.label, count(*) FROM t, u, v "
         "WHERE t.c_nationkey = u.c_nationkey AND t.c_nationkey = v.c_nationkey "
-        "GROUP BY t.c_custkey, u.label"));
-    if (useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchHiveScan("t")
-              .hashJoinInner(matchHiveScan("u").aliases({"uk"}).shuffle({"uk"}))
-              .hashJoinInner(matchHiveScan("v").aliases({"vk"}).shuffle({"vk"}))
-              .partialAggregation()
-              .fragment({.width = 4, .bucketedScans = 1})
-              .shuffle({"c_custkey", "label"})
-              .localPartition({"c_custkey", "label"})
-              .finalAggregation()
-              .gather()
-              .build());
-    }
+        "GROUP BY t.c_custkey, u.label");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchHiveScan("t")
+            .hashJoinInner(matchHiveScan("u").aliases({"uk"}))
+            .hashJoinInner(matchHiveScan("v").aliases({"vk"}))
+            .localAggregation({"c_custkey", "label"}, {"count(*)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchHiveScan("t")
+            .hashJoinInner(matchHiveScan("u").aliases({"uk"}).shuffle({"uk"}))
+            .hashJoinInner(matchHiveScan("v").aliases({"vk"}).shuffle({"vk"}))
+            .fragment({.width = 4, .bucketedScans = 1})
+            .distributedAggregation({"c_custkey", "label"}, {"count(*)"})
+            .gather()
+            .build());
   }
 
   // Aggregating the wider table first keeps its width; the result is then
   // shuffled onto the narrower table's buckets.
   {
-    auto plan = planDistributed(parseSelect(
+    const auto logicalPlan = parseSelect(
         "SELECT x.c_nationkey, x.cnt, u.label FROM "
         "(SELECT c_nationkey, count(*) AS cnt FROM t GROUP BY c_nationkey) x, u "
-        "WHERE x.c_nationkey = u.c_nationkey"));
-    if (useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchHiveScan("u")
-              .hashJoinInner(matchHiveScan("t")
-                                 .partialAggregation()
-                                 .localPartition({"c_nationkey"})
-                                 .finalAggregation()
-                                 .fragment({.width = 4, .bucketedScans = 1})
-                                 .shuffle({"c_nationkey"}))
-              .fragment({.width = 2, .bucketedScans = 1})
-              .gather()
-              .build());
-    }
-  }
-}
+        "WHERE x.c_nationkey = u.c_nationkey");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchHiveScan("u")
+            .hashJoinInner(matchHiveScan("t").localAggregation(
+                {"c_nationkey"}, {"count(*)"})
 
-// A union of a bucketed and an unbucketed leg cannot be read by buckets: the
-// unbucketed leg has none, so the union has none either.
-TEST_P(HiveBucketedExecutionTest, unionAllWithUnbucketedLeg) {
-  createBucketedTable(
-      "t", 16, {"c_nationkey"}, "SELECT c_nationkey, c_custkey FROM customer");
-  createRegularTable("u", "SELECT c_nationkey, c_custkey FROM customer");
-
-  auto plan = planDistributed(parseSelect(
-      "SELECT c_nationkey, count(*) FROM ("
-      "  SELECT c_nationkey FROM t"
-      "  UNION ALL"
-      "  SELECT c_nationkey FROM u"
-      ") GROUP BY 1"));
-  // Wrong plan under v1: it reads t by its buckets even though the union's
-  // other leg has none, so the grouping cannot be used and is shuffled away.
-  if (useV2_) {
+                               )
+            .build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchHiveScan("t")
-            .localPartition(matchHiveScan("u").project())
-            .partialAggregation()
-            .notBucketed()
-            .shuffle({"c_nationkey"})
-            .localPartition({"c_nationkey"})
-            .finalAggregation()
+        toDistributedPlan(logicalPlan),
+        matchHiveScan("u")
+            .hashJoinInner(matchHiveScan("t")
+                               .localAggregation({"c_nationkey"}, {"count(*)"})
+                               .fragment({.width = 4, .bucketedScans = 1})
+                               .shuffle({"c_nationkey"}))
+            .fragment({.width = 2, .bucketedScans = 1})
             .gather()
             .build());
   }
 }
 
-AXIOM_INSTANTIATE_V1_V2(HiveBucketedExecutionTest);
+// A union of a bucketed and an unbucketed leg cannot be read by buckets: the
+// unbucketed leg has none, so the union has none either.
+TEST_F(HiveBucketedExecutionTest, unionAllWithUnbucketedLeg) {
+  createBucketedTable(
+      "t", 16, {"c_nationkey"}, "SELECT c_nationkey, c_custkey FROM customer");
+  createRegularTable("u", "SELECT c_nationkey, c_custkey FROM customer");
+
+  const auto logicalPlan = parseSelect(
+      "SELECT c_nationkey, count(*) FROM ("
+      "  SELECT c_nationkey FROM t"
+      "  UNION ALL"
+      "  SELECT c_nationkey FROM u"
+      ") GROUP BY 1");
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchHiveScan("t")
+          .localPartition(matchHiveScan("u").project())
+          .localAggregation({"c_nationkey"}, {"count(*)"})
+          .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchHiveScan("t")
+          .localPartition(matchHiveScan("u").project())
+          .notBucketed()
+          .distributedAggregation({"c_nationkey"}, {"count(*)"})
+          .gather()
+          .build());
+}
 
 } // namespace
 } // namespace facebook::axiom::optimizer

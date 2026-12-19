@@ -60,11 +60,6 @@ class BucketedExecutionTest : public test::QueryTestBase {
     }
     testConnector_->setStats(name, numRows, stats);
   }
-
-  MultiFragmentPlanPtr toDistributedPlan(
-      const lp::LogicalPlanNodePtr& logicalPlan) {
-    return planVelox(logicalPlan).plan;
-  }
 };
 
 TEST_F(BucketedExecutionTest, join) {
