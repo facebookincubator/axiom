@@ -1899,9 +1899,9 @@ class Pushdown : public NodeRewriter<PushdownContext> {
         rightPending);
 
     if (prepared.joinType == velox::core::JoinType::kInner) {
-      // Inner-join equi-key pairs let pending conjuncts cross to the
-      // other side. If derivation produces a literal-false conjunct, the
-      // join can't yield any rows.
+      // Cross-side column equalities, from the join or from pending
+      // conjuncts, let pending conjuncts cross to the other side. If derivation
+      // produces a literal-false conjunct, the join can't yield any rows.
       if (deriveTransitive(node, leftColumns, rightColumns, context.pending)) {
         return makeEmptyValues(node);
       }
@@ -3505,19 +3505,20 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     return builder().makeEmptyValues(node->outputColumns());
   }
 
-  // Substituting a cross-side equality by the join's own equi-pair maps both
-  // of its arguments to the same expression, e.g. `t.x = u.x` becomes
-  // `t.x = t.x`. That says only that the key is not null, which an equi-join
-  // already guarantees, so it adds nothing.
+  // Substituting a cross-side equality by its own equi-pair maps both of its
+  // arguments to the same expression, e.g. `t.x = u.x` becomes `t.x = t.x`.
+  // That says only that the key is not null, which the equality it came from
+  // already enforces, so it adds nothing.
   bool isSelfEquality(ExprCP expr) {
     const auto sides = ExprFactory::equality(expr);
     return sides.has_value() && sides->first == sides->second;
   }
 
-  // Derives new pending conjuncts via each cross-side
-  // `Column == Column` equi-pair: a conjunct that references one side
-  // gets duplicated with that side's column substituted for the other
-  // side's equivalent column, exposing a push to the other side.
+  // Derives new pending conjuncts via each cross-side `Column == Column`
+  // equi-pair, taken from the join's keys and filter and from `pending`: a
+  // conjunct that references one side gets duplicated with that side's column
+  // substituted for the other side's equivalent column, exposing a push to the
+  // other side.
   // Returns true if any derived conjunct simplifies to literal `false`,
   // signalling the caller to short-circuit the join to an empty result.
   bool deriveTransitive(
@@ -3526,16 +3527,19 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       const PlanObjectSet& rightColumns,
       ExprVector& pending) {
     auto [leftKeys, rightKeys] = JoinPredicatePlacement::equiColumnPairs(
-        node, leftColumns, rightColumns, {});
+        node, leftColumns, rightColumns, pending);
     if (leftKeys.empty()) {
       return false;
     }
 
     // Inside the join the keys are equal, so a conjunct rewritten through the
     // keys is equivalent to it, and so is the AND of the copies the rewrite
-    // simplifies to. A copy helps only when it reads one input. A conjunct
-    // that reads both inputs is redundant when every copy of one rewrite reads
-    // one input. A table read only by key yields only rows whose keys equal a
+    // simplifies to. This holds only while the equalities that make the keys
+    // equal are enforced, so a pending equality that supplies a pair is kept
+    // as is; what equal keys imply about each other is left to the join's key
+    // placement. A copy helps only when it reads one input. A conjunct that
+    // reads both inputs is redundant when every copy of one rewrite reads one
+    // input. A table read only by key yields only rows whose keys equal a
     // probe row's, so what the probe enforces holds on them: a conjunct that
     // reads only that table is redundant the same way, and a conjunct that
     // stays is not copied onto it.
@@ -3561,9 +3565,26 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     PlanObjectSet nonNullRight;
     addNonNullKeys(rightKeys, node->nullAsValue(), nonNullRight);
 
+    auto suppliesPair = [&](ExprCP conjunct) {
+      if (const auto sides = ExprFactory::equality(conjunct)) {
+        for (size_t i = 0; i < leftKeys.size(); ++i) {
+          if ((sides->first == leftKeys[i] && sides->second == rightKeys[i]) ||
+              (sides->first == rightKeys[i] && sides->second == leftKeys[i])) {
+            return true;
+          }
+        }
+      }
+
+      return false;
+    };
+
     ExprVector kept;
     ExprVector derived;
     for (ExprCP conjunct : pending) {
+      if (suppliesPair(conjunct)) {
+        kept.push_back(conjunct);
+        continue;
+      }
       ExprVector copies;
       bool covered{false};
       for (const auto& [substitutions, nonNullTargets] :

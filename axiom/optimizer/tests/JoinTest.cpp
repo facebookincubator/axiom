@@ -2086,10 +2086,11 @@ TEST_P(JoinTest, coalesceJoinKeys) {
     AXIOM_ASSERT_PLAN_V2(
         plan,
         matchScan("t")
+            .filter("t_k > 0")
             .hashJoin(
-                matchScan("u"),
+                matchScan("u").filter("u_k > 0"),
                 core::JoinType::kInner,
-                {.keys = {{"t_k = u_k"}}, .filter = "t_k > 0"})
+                {.keys = {{"t_k = u_k"}}})
             .build());
   }
 }
