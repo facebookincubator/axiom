@@ -758,9 +758,10 @@ class FunctionRegistry {
       std::span<const AggregateCP> aggregates,
       ExprFactory& factory)>;
 
-  /// Registers 'combiner' for aggregate function 'name'. Fails if 'name'
-  /// already has one.
-  void registerAggregateCombiner(
+  /// Registers 'combiner' for aggregate function 'name'.
+  /// @return true if successfully registered, false if 'name' already has a
+  /// combiner.
+  bool registerAggregateCombiner(
       std::string_view name,
       AggregateCombiner combiner);
 
