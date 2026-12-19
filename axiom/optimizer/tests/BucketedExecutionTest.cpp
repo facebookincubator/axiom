@@ -27,20 +27,14 @@ namespace {
 using namespace facebook::velox;
 namespace lp = facebook::axiom::logical_plan;
 
-class BucketedExecutionTest : public test::QueryTestBase,
-                              public ::testing::WithParamInterface<bool> {
+class BucketedExecutionTest : public test::QueryTestBase {
  protected:
-  void SetUp() override {
-    test::QueryTestBase::SetUp();
-    useV2_ = GetParam();
-  }
-
   void addBucketedTable(
       const std::string& name,
       const std::vector<std::string>& bucketColumns,
       int32_t numBuckets,
       const RowTypePtr& schema =
-          ROW({"customer_id", "amount"}, {BIGINT(), DOUBLE()}),
+          ROW({{"customer_id", BIGINT()}, {"amount", DOUBLE()}}),
       int64_t numRows = 1'000'000) {
     testConnector_->addTable(
         name,
@@ -57,7 +51,7 @@ class BucketedExecutionTest : public test::QueryTestBase,
   void addUnbucketedTable(
       const std::string& name,
       const RowTypePtr& schema =
-          ROW({"customer_id", "amount"}, {BIGINT(), DOUBLE()}),
+          ROW({{"customer_id", BIGINT()}, {"amount", DOUBLE()}}),
       int64_t numRows = 1'000'000) {
     testConnector_->addTable(name, schema);
     std::unordered_map<std::string, connector::ColumnStatistics> stats;
@@ -67,128 +61,86 @@ class BucketedExecutionTest : public test::QueryTestBase,
     testConnector_->setStats(name, numRows, stats);
   }
 
-  PlanAndStats planDistributed(const lp::LogicalPlanNodePtr& logicalPlan) {
-    return planVelox(
-        logicalPlan,
-        {.maxRemotePartitions = 4, .maxLocalPartitions = 4},
-        optimizerOptions_);
-  }
-
-  static void expectBucketedFragmentWithWidth(
-      const MultiFragmentPlan& plan,
-      int32_t expectedWidth,
-      int32_t expectedBucketedScans = -1) {
-    bool found = false;
-    for (const auto& fragment : plan.stages()) {
-      const auto bucketedScans =
-          static_cast<int32_t>(plan.scansOf(fragment.id).numGroupedScans());
-      if (bucketedScans == 0) {
-        continue;
-      }
-      EXPECT_EQ(fragment.type, velox::core::StageType::kFixed);
-      ASSERT_TRUE(fragment.numRemotePartitions.has_value());
-      EXPECT_EQ(*fragment.numRemotePartitions, expectedWidth);
-      if (expectedBucketedScans >= 0) {
-        EXPECT_EQ(bucketedScans, expectedBucketedScans);
-      }
-      found = true;
-    }
-    EXPECT_TRUE(found) << "Expected at least one bucketed fragment";
+  MultiFragmentPlanPtr toDistributedPlan(
+      const lp::LogicalPlanNodePtr& logicalPlan) {
+    return planVelox(logicalPlan).plan;
   }
 };
 
-TEST_P(BucketedExecutionTest, join) {
+TEST_F(BucketedExecutionTest, join) {
   addBucketedTable("j_orders", {"customer_id"}, 128);
   addBucketedTable(
-      "j_customers", {"id"}, 128, ROW({"id", "name"}, {BIGINT(), VARCHAR()}));
-  addBucketedTable("j_subset_t", {"t_k"}, 128, ROW({"t_k", "t_j"}, BIGINT()));
-  addBucketedTable("j_subset_u", {"u_k"}, 128, ROW({"u_k", "u_j"}, BIGINT()));
+      "j_customers", {"id"}, 128, ROW({{"id", BIGINT()}, {"name", VARCHAR()}}));
+  addBucketedTable(
+      "j_subset_t", {"t_k"}, 128, ROW({{"t_k", BIGINT()}, {"t_j", BIGINT()}}));
+  addBucketedTable(
+      "j_subset_u", {"u_k"}, 128, ROW({{"u_k", BIGINT()}, {"u_j", BIGINT()}}));
 
   {
-    auto plan = planDistributed(parseSelect(
-        "SELECT * FROM j_orders JOIN j_customers "
-        "ON j_orders.customer_id = j_customers.id"));
+    const auto logicalPlan = parseSelect(
+        "SELECT * FROM j_orders JOIN j_customers ON j_orders.customer_id = j_customers.id");
+    auto matcher =
+        matchScan("j_customers").hashJoinInner(matchScan("j_orders")).project();
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("j_customers")
-            .hashJoinInner(matchScan("j_orders"))
-            .projectIf(useV2_)
-            .fragment({.width = 4, .bucketedScans = 2})
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 2}).gather().build());
   }
 
   {
     SCOPED_TRACE("Inputs are bucketed on a subset of join keys");
     const auto logicalPlan = parseSelect(
-        "SELECT t_k FROM j_subset_t JOIN j_subset_u "
-        "ON t_k = u_k AND t_j = u_j");
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
-        matchScan("j_subset_t")
-            .hashJoinInner(
-                matchScan("j_subset_u"), {.keys = {{"t_k = u_k", "t_j = u_j"}}})
-            .build());
-
-    const auto plan = planDistributed(logicalPlan);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
-        matchScan("j_subset_t")
-            .hashJoinInner(
-                matchScan("j_subset_u"), {.keys = {{"t_k = u_k", "t_j = u_j"}}})
-            .fragment({.width = 4, .bucketedScans = 2})
-            .gather()
-            .build());
+        "SELECT t_k FROM j_subset_t JOIN j_subset_u ON t_k = u_k AND t_j = u_j");
+    auto matcher = matchScan("j_subset_t")
+                       .hashJoinInner(
+                           matchScan("j_subset_u"),
+                           {.keys = {{"t_k = u_k", "t_j = u_j"}}});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 2}).gather().build());
   }
 
   // Each outer join keeps both sides co-bucketed in one fragment. The plan
   // reads j_customers as the probe, which turns the query's RIGHT into a LEFT
   // and its LEFT into a RIGHT.
   {
-    auto plan = planDistributed(parseSelect(
+    const auto logicalPlan = parseSelect(
         "SELECT * FROM j_orders RIGHT JOIN j_customers "
-        "ON j_orders.customer_id = j_customers.id"));
+        "ON j_orders.customer_id = j_customers.id");
+    auto matcher = matchScan("j_customers").hashJoinLeft(matchScan("j_orders"));
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("j_customers")
-            .hashJoinLeft(matchScan("j_orders"))
-            .projectIf(!useV2_)
-            .fragment({.width = 4, .bucketedScans = 2})
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 2}).gather().build());
   }
 
   {
-    auto plan = planDistributed(parseSelect(
+    const auto logicalPlan = parseSelect(
         "SELECT * FROM j_orders FULL OUTER JOIN j_customers "
-        "ON j_orders.customer_id = j_customers.id"));
+        "ON j_orders.customer_id = j_customers.id");
+    auto matcher = matchScan("j_customers").hashJoinFull(matchScan("j_orders"));
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("j_customers")
-            .hashJoinFull(matchScan("j_orders"))
-            .fragment({.width = 4, .bucketedScans = 2})
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 2}).gather().build());
   }
 
   {
-    auto plan = planDistributed(parseSelect(
+    const auto logicalPlan = parseSelect(
         "SELECT * FROM j_orders LEFT JOIN j_customers "
-        "ON j_orders.customer_id = j_customers.id"));
-    if (useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchScan("j_customers")
-              .hashJoinRight(matchScan("j_orders"))
-              .fragment({.width = 4, .bucketedScans = 2})
-              .gather()
-              .build());
-    } else {
-      // Wrong plan: v1 reads j_orders by its buckets and then shuffles it
-      // into the join. A grouped read that is shuffled away caps the
-      // fragment's width for no benefit; the pairing it was read for is lost.
-      expectBucketedFragmentWithWidth(*plan.plan, 4);
-    }
+        "ON j_orders.customer_id = j_customers.id");
+    auto matcher =
+        matchScan("j_customers").hashJoinRight(matchScan("j_orders"));
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 2}).gather().build());
   }
 
   {
@@ -197,49 +149,47 @@ TEST_P(BucketedExecutionTest, join) {
         "SELECT * FROM j_orders "
         "LEFT JOIN (SELECT id, lower(name) AS name FROM j_customers) c "
         "  ON j_orders.customer_id = c.id");
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
-        matchScan("j_customers")
-            .project()
-            .hashJoinRight(matchScan("j_orders"))
-            .project()
-            .build());
-
-    const auto plan = planDistributed(logicalPlan);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
-        matchScan("j_customers")
-            .project()
-            .hashJoinRight(matchScan("j_orders"))
-            .project()
-            .fragment({.width = 4, .bucketedScans = 2})
-            .gather()
-            .build());
+    auto matcher = matchScan("j_customers")
+                       .project()
+                       .hashJoinRight(matchScan("j_orders"))
+                       .project();
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 2}).gather().build());
   }
 
   testConnector_->addTable(
-      "j_unbucketed", ROW({"id", "label"}, {BIGINT(), VARCHAR()}));
+      "j_unbucketed", ROW({{"id", BIGINT()}, {"label", VARCHAR()}}));
   testConnector_->setStats(
       "j_unbucketed", 50'000, {{"id", {.numDistinct = 50'000}}});
-  auto plan = planDistributed(parseSelect(
+  const auto logicalPlan = parseSelect(
       "SELECT * FROM j_orders JOIN j_unbucketed "
-      "ON j_orders.customer_id = j_unbucketed.id"));
+      "ON j_orders.customer_id = j_unbucketed.id");
   // The unbucketed side is shuffled into the bucketed fragment by the bucket
   // function, so it joins the grouped scan without moving it.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("j_orders")
+          .hashJoinInner(matchScan("j_unbucketed").aliases({"jid"}))
+          .project()
+          .build());
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
+      toDistributedPlan(logicalPlan),
       matchScan("j_orders")
           .hashJoinInner(
               matchScan("j_unbucketed").aliases({"jid"}).shuffle({"jid"}))
-          .projectIf(useV2_)
+          .project()
           .fragment({.width = 4, .bucketedScans = 1})
           .gather()
           .build());
 }
 
-TEST_P(BucketedExecutionTest, joinChoosesBucketing) {
+TEST_F(BucketedExecutionTest, joinChoosesBucketing) {
   addBucketedTable("mixed_bucketed", {"customer_id"}, 128);
-  addUnbucketedTable("mixed_hash", ROW({"id", "value"}, BIGINT()), 50'000);
+  addUnbucketedTable(
+      "mixed_hash", ROW({{"id", BIGINT()}, {"value", BIGINT()}}), 50'000);
   optimizerOptions_.broadcastSizeLimit = 1;
 
   const auto logicalPlan = parseSelect(
@@ -248,7 +198,7 @@ TEST_P(BucketedExecutionTest, joinChoosesBucketing) {
       "(SELECT id FROM mixed_hash GROUP BY id) grouped "
       "ON customer_id = id");
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("mixed_bucketed")
           .hashJoinInner(
@@ -259,15 +209,12 @@ TEST_P(BucketedExecutionTest, joinChoosesBucketing) {
   // The grouped side offers standard hash partitioning, while the scan offers
   // connector bucketing. Moving the smaller grouped side keeps the bucketed
   // scan in place.
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-      planDistributed(logicalPlan).plan,
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
       matchScan("mixed_bucketed")
           .hashJoinInner(
               matchScan("mixed_hash")
-                  .partialAggregation({"id"}, {})
-                  .shuffle({"id"})
-                  .localPartition({"id"})
-                  .finalAggregation({"id"}, {})
+                  .distributedAggregation({"id"}, {})
                   .shuffle({"id"}),
               {.keys = {{"customer_id = id"}}})
           .fragment({.width = 4, .bucketedScans = 1})
@@ -275,68 +222,60 @@ TEST_P(BucketedExecutionTest, joinChoosesBucketing) {
           .build());
 }
 
-TEST_P(BucketedExecutionTest, semijoin) {
+TEST_F(BucketedExecutionTest, semijoin) {
   addBucketedTable("sj_orders", {"customer_id"}, 128);
   addBucketedTable(
-      "sj_customers", {"id"}, 128, ROW({"id", "name"}, {BIGINT(), VARCHAR()}));
+      "sj_customers",
+      {"id"},
+      128,
+      ROW({{"id", BIGINT()}, {"name", VARCHAR()}}));
 
   {
-    auto plan = planDistributed(parseSelect(
+    const auto logicalPlan = parseSelect(
         "SELECT * FROM sj_orders WHERE customer_id IN "
-        "(SELECT id FROM sj_customers)"));
-    // V2 lowers WHERE-`IN` to a null-aware kLeftSemiProject (not
-    // kLeftSemiFilter) and rejects bucketing for null-aware existence joins, so
-    // it shuffles both sides instead of keeping the probe bucketed (sound, but
-    // a missed co-location). The V2 check is gated off until WHERE-`IN` folds
-    // to a non-null-aware semi-filter.
-    // TODO: assert V2 co-location once WHERE-`IN` folds to a non-null-aware
-    // semi-filter (v2 lowers it to a null-aware kLeftSemiProject DPhyp won't
-    // co-bucket).
-    if (!useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchScan("sj_orders")
-              .hashJoin(
-                  matchScan("sj_customers"), core::JoinType::kLeftSemiFilter)
-              .bucketed()
-              .fragmentWidth(4)
-              .gather()
-              .build());
-    }
+        "(SELECT id FROM sj_customers)");
+    auto matcher = matchScan("sj_orders")
+                       .hashJoinLeftSemiFilter(matchScan("sj_customers"));
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 2}).gather().build());
   }
 
   {
-    auto plan = planDistributed(parseSelect(
+    const auto logicalPlan = parseSelect(
         "SELECT * FROM sj_orders WHERE customer_id NOT IN "
-        "(SELECT id FROM sj_customers)"));
-    // V2 rejects bucketing for the null-aware anti join (a bucketed existence
-    // side would confine a null key to one bucket) and shuffles both sides with
-    // null/any replication instead of co-bucketing. The V2 check is gated off;
-    // DPhyp skips co-bucketing for null-aware edges.
-    // TODO: assert V2 co-location once null-aware existence joins co-bucket
-    // with replication (DPhyp currently skips co-bucketing for null-aware
-    // edges).
-    if (!useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchScan("sj_orders")
-              .hashJoin(
-                  matchScan("sj_customers"),
-                  core::JoinType::kAnti,
-                  {.nullAware = true})
-              .bucketed()
-              .fragmentWidth(4)
-              .gather()
-              .build());
-    }
+        "(SELECT id FROM sj_customers)");
+    // A bucketed existence side would confine a null key to one bucket, so the
+    // null-aware anti join shuffles both sides and replicates null keys.
+    // TODO: Co-bucket null-aware existence joins with replication.
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchScan("sj_orders")
+            .hashJoinAnti(matchScan("sj_customers"), {.nullAware = true})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("sj_orders")
+            .shuffle({"customer_id"})
+            .hashJoinAnti(
+                matchScan("sj_customers")
+                    .partialAggregation({"id"}, {})
+                    .shuffle({"id"}, /*replicateNullsAndAny=*/true),
+                {.nullAware = true})
+            .gather()
+            .build());
   }
 }
 
-TEST_P(BucketedExecutionTest, aggregation) {
+TEST_F(BucketedExecutionTest, aggregation) {
   testConnector_->addTable(
       "a_orders",
-      ROW({"customer_id", "order_date", "amount"},
-          {BIGINT(), BIGINT(), DOUBLE()}),
+      ROW(
+          {{"customer_id", BIGINT()},
+           {"order_date", BIGINT()},
+           {"amount", DOUBLE()}}),
       velox::ROW({}),
       connector::TestBucketSpec{{"customer_id"}, 128});
   testConnector_->setStats(
@@ -347,152 +286,120 @@ TEST_P(BucketedExecutionTest, aggregation) {
        {"amount", {.numDistinct = 500'000}}});
 
   {
-    auto plan = planDistributed(
-        lp::PlanBuilder(makeContext())
-            .tableScan("a_orders")
-            .aggregate({"customer_id"}, {"sum(amount)"})
-            .build());
+    const auto logicalPlan = lp::PlanBuilder(makeContext())
+                                 .tableScan("a_orders")
+                                 .aggregate({"customer_id"}, {"sum(amount)"})
+                                 .build();
+    auto matcher = matchScan("a_orders")
+                       .localAggregation({"customer_id"}, {"sum(amount)"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("a_orders")
-            .partialAggregation()
-            .localPartition({"customer_id"})
-            .finalAggregation()
-            .fragment({.width = 4, .bucketedScans = 1})
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 1}).gather().build());
   }
 
   // The bucket key is a prefix of the grouping keys, so each group still lands
   // whole on one task.
   {
-    auto plan = planDistributed(
+    const auto logicalPlan =
         lp::PlanBuilder(makeContext())
             .tableScan("a_orders")
             .aggregate({"customer_id", "order_date"}, {"sum(amount)"})
-            .build());
-    if (useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchScan("a_orders")
-              .partialAggregation()
-              .localPartition({"customer_id", "order_date"})
-              .finalAggregation()
-              .fragment({.width = 4, .bucketedScans = 1})
-              .gather()
-              .build());
-    } else {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchScan("a_orders")
-              .localPartition({"customer_id", "order_date"})
-              .singleAggregation()
-              .fragment({.width = 4, .bucketedScans = 1})
-              .gather()
-              .build());
-    }
+            .build();
+    auto matcher =
+        matchScan("a_orders")
+            .localAggregation({"customer_id", "order_date"}, {"sum(amount)"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 1}).gather().build());
   }
 
   {
-    auto plan = planDistributed(
+    const auto logicalPlan =
         lp::PlanBuilder(makeContext())
             .tableScan("a_orders")
             .aggregate(
                 {"customer_id"},
                 {"sum(amount)", "count(*)", "min(amount)", "max(amount)"})
-            .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
+            .build();
+    auto matcher =
         matchScan("a_orders")
-            .partialAggregation()
-            .localPartition({"customer_id"})
-            .finalAggregation()
-            .fragment({.width = 4, .bucketedScans = 1})
-            .gather()
-            .build());
+            .localAggregation(
+                {"customer_id"},
+                {"sum(amount)", "count(*)", "min(amount)", "max(amount)"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 1}).gather().build());
   }
 
   {
-    auto plan = planDistributed(
+    const auto logicalPlan =
         lp::PlanBuilder(makeContext())
             .tableScan("a_orders")
             .aggregate({"customer_id"}, {"count(distinct amount)"})
-            .build());
-    if (useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchScan("a_orders")
-              .localPartition({"customer_id"})
-              .singleAggregation()
-              .fragment({.width = 4, .bucketedScans = 1})
-              .gather()
-              .build());
-    } else {
-      // v1 makes the values distinct first, then counts them.
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchScan("a_orders")
-              .localPartition({"customer_id", "amount"})
-              .singleAggregation()
-              .partialAggregation()
-              .localPartition({"customer_id"})
-              .finalAggregation()
-              .fragment({.width = 4, .bucketedScans = 1})
-              .gather()
-              .build());
-    }
-  }
-
-  {
-    auto plan = planDistributed(parseSelect(
-        "SELECT customer_id, sum(amount) AS total FROM a_orders "
-        "GROUP BY customer_id HAVING sum(amount) > 1000"));
+            .build();
+    auto matcher = matchScan("a_orders")
+                       .localPartition({"customer_id"})
+                       .singleAggregation();
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("a_orders")
-            .partialAggregation()
-            .localPartition({"customer_id"})
-            .finalAggregation()
-            .filter()
-            .fragment({.width = 4, .bucketedScans = 1})
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 1}).gather().build());
   }
 
   {
-    auto plan = planDistributed(
+    const auto logicalPlan = parseSelect(
+        "SELECT customer_id, sum(amount) AS total FROM a_orders "
+        "GROUP BY customer_id HAVING sum(amount) > 1000");
+    auto matcher = matchScan("a_orders")
+                       .localAggregation({"customer_id"}, {"sum(amount)"})
+                       .filter();
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 1}).gather().build());
+  }
+
+  {
+    const auto logicalPlan =
         lp::PlanBuilder(makeContext(), /*allowAmbiguousOutputNames=*/true)
             .tableScan("a_orders")
             .aggregate(
                 {"customer_id"}, {"array_agg(amount ORDER BY order_date)"})
-            .build());
+            .build();
+    auto matcher = matchScan("a_orders")
+                       .localPartition({"customer_id"})
+                       .singleAggregation();
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("a_orders")
-            .localPartition({"customer_id"})
-            .singleAggregation()
-            .fragment({.width = 4, .bucketedScans = 1})
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 1}).gather().build());
   }
 
   // LIMIT atop a bucketed aggregation keeps the bucketed annotation on
   // the source fragment.
   {
-    auto plan = planDistributed(
-        lp::PlanBuilder(makeContext())
-            .tableScan("a_orders")
-            .aggregate({"customer_id"}, {"sum(amount)"})
-            .limit(0, 100)
-            .build());
+    const auto logicalPlan = lp::PlanBuilder(makeContext())
+                                 .tableScan("a_orders")
+                                 .aggregate({"customer_id"}, {"sum(amount)"})
+                                 .limit(0, 100)
+                                 .build();
+    auto matcher = matchScan("a_orders")
+                       .localAggregation({"customer_id"}, {"sum(amount)"})
+                       .localLimit(0, 100);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("a_orders")
-            .partialAggregation()
-            .localPartition({"customer_id"})
-            .finalAggregation()
-            .localLimit(0, 100)
-            .fragment({.width = 4, .bucketedScans = 1})
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 1})
             .gather()
             .finalLimit(0, 100)
             .build());
@@ -502,50 +409,44 @@ TEST_P(BucketedExecutionTest, aggregation) {
   // bucketing on customer_id does not co-locate order_date groups, so the plan
   // does not read it grouped.
   {
-    auto plan = planDistributed(
-        lp::PlanBuilder(makeContext())
-            .tableScan("a_orders")
-            .aggregate({"order_date"}, {"sum(amount)"})
+    const auto logicalPlan = lp::PlanBuilder(makeContext())
+                                 .tableScan("a_orders")
+                                 .aggregate({"order_date"}, {"sum(amount)"})
+                                 .build();
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchScan("a_orders")
+            .localAggregation({"order_date"}, {"sum(amount)"})
             .build());
-    if (useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchScan("a_orders")
-              .partialAggregation()
-              .notBucketed()
-              .shuffle({"order_date"})
-              .localPartition({"order_date"})
-              .finalAggregation()
-              .gather()
-              .build());
-    } else {
-      // Wrong plan: v1 runs the scan grouped even though the aggregation
-      // groups on a non-bucket key, then shuffles the partials anyway. The
-      // grouping constrains the fragment's width and buys nothing, so only
-      // its width is checked here.
-      expectBucketedFragmentWithWidth(*plan.plan, 4);
-    }
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("a_orders")
+            .notBucketed()
+            .distributedAggregation({"order_date"}, {"sum(amount)"})
+            .gather()
+            .build());
   }
 }
 
-TEST_P(BucketedExecutionTest, select) {
+TEST_F(BucketedExecutionTest, select) {
   {
     addBucketedTable("s_one", {"customer_id"}, 1);
-    auto plan = planDistributed(
-        lp::PlanBuilder(makeContext())
-            .tableScan("s_one")
-            .aggregate({"customer_id"}, {"sum(amount)"})
-            .build());
+    const auto logicalPlan = lp::PlanBuilder(makeContext())
+                                 .tableScan("s_one")
+                                 .aggregate({"customer_id"}, {"sum(amount)"})
+                                 .build();
     // One bucket holds every row, so pairing rows by it co-locates nothing.
     // The table is read plainly and the aggregation shuffles, spreading it
     // over the workers rather than running it on one task.
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
         matchScan("s_one")
-            .partialAggregation()
-            .shuffle({"customer_id"})
-            .localPartition({"customer_id"})
-            .finalAggregation()
+            .localAggregation({"customer_id"}, {"sum(amount)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("s_one")
+            .distributedAggregation({"customer_id"}, {"sum(amount)"})
             .fragment({.width = 4})
             .gather()
             .build());
@@ -558,13 +459,19 @@ TEST_P(BucketedExecutionTest, select) {
         "s_down_b",
         {"customer_id"},
         64,
-        ROW({"customer_id", "amount"}, {BIGINT(), DOUBLE()}),
+        ROW({{"customer_id", BIGINT()}, {"amount", DOUBLE()}}),
         500'000);
-    auto plan = planDistributed(parseSelect(
+    const auto logicalPlan = parseSelect(
         "SELECT * FROM s_down_a JOIN s_down_b "
-        "ON s_down_a.customer_id = s_down_b.customer_id"));
+        "ON s_down_a.customer_id = s_down_b.customer_id");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchScan("s_down_a")
+            .hashJoinInner(matchScan("s_down_b"))
+            .project()
+            .build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
+        toDistributedPlan(logicalPlan),
         matchScan("s_down_a")
             .hashJoinInner(matchScan("s_down_b"))
             .fragment({.width = 4, .bucketedScans = 2})
@@ -575,7 +482,10 @@ TEST_P(BucketedExecutionTest, select) {
 
   testConnector_->addTable(
       "s_composite",
-      ROW({"region", "customer_id", "amount"}, {BIGINT(), BIGINT(), DOUBLE()}),
+      ROW(
+          {{"region", BIGINT()},
+           {"customer_id", BIGINT()},
+           {"amount", DOUBLE()}}),
       velox::ROW({}),
       connector::TestBucketSpec{{"region", "customer_id"}, 128});
   testConnector_->setStats(
@@ -585,97 +495,70 @@ TEST_P(BucketedExecutionTest, select) {
        {"customer_id", {.numDistinct = 100'000}},
        {"amount", {.numDistinct = 500'000}}});
   {
-    auto plan = planDistributed(
+    const auto logicalPlan =
         lp::PlanBuilder(makeContext())
             .tableScan("s_composite")
             .aggregate({"region", "customer_id"}, {"sum(amount)"})
-            .build());
-    if (useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchScan("s_composite")
-              .partialAggregation()
-              .localPartition({"region", "customer_id"})
-              .finalAggregation()
-              .fragment({.width = 4, .bucketedScans = 1})
-              .gather()
-              .build());
-    } else {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchScan("s_composite")
-              .localPartition({"region", "customer_id"})
-              .singleAggregation()
-              .fragment({.width = 4, .bucketedScans = 1})
-              .gather()
-              .build());
-    }
+            .build();
+    auto matcher =
+        matchScan("s_composite")
+            .localAggregation({"region", "customer_id"}, {"sum(amount)"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 1}).gather().build());
   }
 
   // Strict subset of bucket keys: bucketing on (region, customer_id) does not
   // co-locate groups of region alone, so the aggregation falls through to
   // partial+shuffle+final and nothing reads the table grouped.
   {
-    auto plan = planDistributed(
-        lp::PlanBuilder(makeContext())
-            .tableScan("s_composite")
-            .aggregate({"region"}, {"sum(amount)"})
+    const auto logicalPlan = lp::PlanBuilder(makeContext())
+                                 .tableScan("s_composite")
+                                 .aggregate({"region"}, {"sum(amount)"})
+                                 .build();
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchScan("s_composite")
+            .localAggregation({"region"}, {"sum(amount)"})
             .build());
-    if (useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchScan("s_composite")
-              .partialAggregation()
-              .notBucketed()
-              .shuffle({"region"})
-              .localPartition({"region"})
-              .finalAggregation()
-              .gather()
-              .build());
-    } else {
-      // Wrong plan: region alone is not a bucket key of (region,
-      // customer_id), so v1's grouped read cannot co-locate the groups and it
-      // shuffles regardless.
-      expectBucketedFragmentWithWidth(*plan.plan, 4);
-    }
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("s_composite")
+            .notBucketed()
+            .distributedAggregation({"region"}, {"sum(amount)"})
+            .gather()
+            .build());
   }
 }
 
-TEST_P(BucketedExecutionTest, unionall) {
+TEST_F(BucketedExecutionTest, unionall) {
   // gcd(128, 4) = 4.
   addBucketedTable("u_a", {"customer_id"}, 128);
   addBucketedTable(
       "u_b",
       {"customer_id"},
       4,
-      ROW({"customer_id", "amount"}, {BIGINT(), DOUBLE()}),
+      ROW({{"customer_id", BIGINT()}, {"amount", DOUBLE()}}),
       500'000);
   {
-    auto plan = planDistributed(parseSelect(
+    const auto logicalPlan = parseSelect(
         "SELECT customer_id, sum(amount) FROM ("
         "  SELECT customer_id, amount FROM u_a"
         "  UNION ALL"
         "  SELECT customer_id, amount FROM u_b"
-        ") GROUP BY customer_id"));
+        ") GROUP BY customer_id");
     // gcd(128, 4) = 4, so both legs are read by the same 4 bucket groups and
     // the union needs no shuffle.
-    if (useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchScan("u_a")
-              .localPartition(matchScan("u_b").project())
-              .partialAggregation()
-              .localPartition({"customer_id"})
-              .finalAggregation()
-              .fragment({.width = 4, .bucketedScans = 2})
-              .gather()
-              .build());
-    } else {
-      // Wrong plan: v1 reads both legs by their buckets, which already
-      // co-locates every group, and then shuffles the partial aggregate
-      // anyway.
-      expectBucketedFragmentWithWidth(*plan.plan, 4);
-    }
+    auto matcher = matchScan("u_a")
+                       .localPartition(matchScan("u_b").project())
+                       .localAggregation({"customer_id"}, {"sum(amount)"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 2}).gather().build());
   }
 
   // Different bucket keys (same type, same count) — TestConnector treats these
@@ -687,36 +570,27 @@ TEST_P(BucketedExecutionTest, unionall) {
       "u_diff_acct",
       {"account_id"},
       16,
-      ROW({"account_id", "amount"}, {BIGINT(), DOUBLE()}),
+      ROW({{"account_id", BIGINT()}, {"amount", DOUBLE()}}),
       500'000);
   {
-    auto plan = planDistributed(parseSelect(
+    const auto logicalPlan = parseSelect(
         "SELECT customer_id, sum(amount) FROM ("
         "  SELECT customer_id, amount FROM u_diff_cust"
         "  UNION ALL"
         "  SELECT account_id AS customer_id, amount FROM u_diff_acct"
-        ") GROUP BY customer_id"));
-    if (useV2_) {
-      AXIOM_ASSERT_DISTRIBUTED_PLAN(
-          plan.plan,
-          matchScan("u_diff_cust")
-              .localPartition(matchScan("u_diff_acct").project())
-              .partialAggregation()
-              .localPartition({"customer_id"})
-              .finalAggregation()
-              .fragment({.width = 4, .bucketedScans = 2})
-              .gather()
-              .build());
-    } else {
-      // Wrong plan: v1 reads both legs by their buckets, which already
-      // co-locates every group, and then shuffles the partial aggregate
-      // anyway.
-      expectBucketedFragmentWithWidth(*plan.plan, 4);
-    }
+        ") GROUP BY customer_id");
+    auto matcher = matchScan("u_diff_cust")
+                       .localPartition(matchScan("u_diff_acct").project())
+                       .localAggregation({"customer_id"}, {"sum(amount)"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 2}).gather().build());
   }
 }
 
-TEST_P(BucketedExecutionTest, alwaysPlanPartialAggregation) {
+TEST_F(BucketedExecutionTest, alwaysPlanPartialAggregation) {
   addBucketedTable("g_orders", {"customer_id"}, 128);
 
   auto plan = lp::PlanBuilder(makeContext())
@@ -725,28 +599,31 @@ TEST_P(BucketedExecutionTest, alwaysPlanPartialAggregation) {
                   .build();
 
   optimizerOptions_.alwaysPlanPartialAggregation = true;
-  auto out = planDistributed(plan);
+  const auto logicalPlan = plan;
+  auto matcher =
+      matchScan("g_orders").localAggregation({"customer_id"}, {"sum(amount)"});
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      out.plan,
-      matchScan("g_orders")
-          .partialAggregation()
-          .localPartition({"customer_id"})
-          .finalAggregation()
-          .bucketed()
-          .fragmentWidth(4)
-          .gather()
-          .build());
+      toDistributedPlan(logicalPlan),
+      matcher.bucketed().fragmentWidth(4).gather().build());
 }
 
-TEST_P(BucketedExecutionTest, mixedJoinOneBucketed) {
+TEST_F(BucketedExecutionTest, mixedJoinOneBucketed) {
   addBucketedTable("m_orders", {"customer_id"}, 8);
   addUnbucketedTable("m_extras");
 
-  auto plan = planDistributed(parseSelect(
+  const auto logicalPlan = parseSelect(
       "SELECT * FROM m_orders JOIN m_extras "
-      "ON m_orders.customer_id = m_extras.customer_id"));
+      "ON m_orders.customer_id = m_extras.customer_id");
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("m_orders")
+          .hashJoinInner(matchScan("m_extras").aliases({"mcid"}))
+          .project()
+          .build());
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
+      toDistributedPlan(logicalPlan),
       matchScan("m_orders")
           .hashJoinInner(
               matchScan("m_extras").aliases({"mcid"}).shuffle({"mcid"}))
@@ -756,18 +633,25 @@ TEST_P(BucketedExecutionTest, mixedJoinOneBucketed) {
           .build());
 }
 
-TEST_P(BucketedExecutionTest, mixedJoinTwoBucketedOneNot) {
+TEST_F(BucketedExecutionTest, mixedJoinTwoBucketedOneNot) {
   addBucketedTable("m2_orders", {"customer_id"}, 8);
   addBucketedTable(
-      "m2_customers", {"id"}, 8, ROW({"id", "name"}, {BIGINT(), VARCHAR()}));
+      "m2_customers", {"id"}, 8, ROW({{"id", BIGINT()}, {"name", VARCHAR()}}));
   addUnbucketedTable("m2_extras");
 
-  auto plan = planDistributed(parseSelect(
+  const auto logicalPlan = parseSelect(
       "SELECT * FROM m2_orders "
       "JOIN m2_customers ON m2_orders.customer_id = m2_customers.id "
-      "JOIN m2_extras ON m2_orders.customer_id = m2_extras.customer_id"));
+      "JOIN m2_extras ON m2_orders.customer_id = m2_extras.customer_id");
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("m2_customers")
+          .hashJoinInner(matchScan("m2_orders"))
+          .hashJoinInner(matchScan("m2_extras").aliases({"m2cid"}))
+          .project()
+          .build());
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
+      toDistributedPlan(logicalPlan),
       matchScan("m2_customers")
           .hashJoinInner(matchScan("m2_orders"))
           .hashJoinInner(
@@ -778,17 +662,24 @@ TEST_P(BucketedExecutionTest, mixedJoinTwoBucketedOneNot) {
           .build());
 }
 
-TEST_P(BucketedExecutionTest, mixedJoinOneBucketedTwoNot) {
+TEST_F(BucketedExecutionTest, mixedJoinOneBucketedTwoNot) {
   addBucketedTable("m3_orders", {"customer_id"}, 8);
   addUnbucketedTable("m3_extras1");
   addUnbucketedTable("m3_extras2");
 
-  auto plan = planDistributed(parseSelect(
+  const auto logicalPlan = parseSelect(
       "SELECT * FROM m3_orders "
       "JOIN m3_extras1 ON m3_orders.customer_id = m3_extras1.customer_id "
-      "JOIN m3_extras2 ON m3_orders.customer_id = m3_extras2.customer_id"));
+      "JOIN m3_extras2 ON m3_orders.customer_id = m3_extras2.customer_id");
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("m3_orders")
+          .hashJoinInner(matchScan("m3_extras1").aliases({"e1cid"}))
+          .hashJoinInner(matchScan("m3_extras2").aliases({"e2cid"}))
+          .project()
+          .build());
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
+      toDistributedPlan(logicalPlan),
       matchScan("m3_orders")
           .hashJoinInner(
               matchScan("m3_extras1").aliases({"e1cid"}).shuffle({"e1cid"}))
@@ -800,58 +691,64 @@ TEST_P(BucketedExecutionTest, mixedJoinOneBucketedTwoNot) {
           .build());
 }
 
-TEST_P(BucketedExecutionTest, windowOnBucketKey) {
+TEST_F(BucketedExecutionTest, windowOnBucketKey) {
   addBucketedTable("w_orders", {"customer_id"}, 16);
   // The window partitions by the bucket key, so each partition is already
   // whole on one task.
   {
-    auto plan = planDistributed(parseSelect(
+    const auto logicalPlan = parseSelect(
         "SELECT customer_id, amount, "
         "row_number() OVER (PARTITION BY customer_id ORDER BY amount) AS rn "
-        "FROM w_orders"));
+        "FROM w_orders");
+    auto matcher =
+        matchScan("w_orders").localPartition({"customer_id"}).window();
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("w_orders")
-            .localPartition({"customer_id"})
-            .window()
-            .fragment({.width = 4, .bucketedScans = 1})
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 1}).gather().build());
   }
 
   // A bounded ranking needs no shuffle either. Each driver keeps its top rows
   // per partition before the exchange that co-locates them across drivers.
   {
-    auto plan = planDistributed(parseSelect(
+    const auto logicalPlan = parseSelect(
         "SELECT * FROM ("
         "  SELECT customer_id, amount, "
         "    row_number() OVER (PARTITION BY customer_id ORDER BY amount) AS rn "
         "  FROM w_orders"
-        ") WHERE rn <= 2"));
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
-        matchScan("w_orders")
-            .partialTopNRowNumber({"customer_id"}, {"amount"}, 2)
-            .localPartition({"customer_id"})
-            .topNRowNumber({"customer_id"}, {"amount"}, 2)
-            .fragment({.width = 4, .bucketedScans = 1})
-            .gather()
-            .build());
+        ") WHERE rn <= 2");
+    auto matcher = matchScan("w_orders")
+                       .partialTopNRowNumber({"customer_id"}, {"amount"}, 2)
+                       .localPartition({"customer_id"})
+                       .topNRowNumber({"customer_id"}, {"amount"}, 2);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 1}).gather().build());
   }
 }
 
-TEST_P(BucketedExecutionTest, threeWayCoBucketed) {
+TEST_F(BucketedExecutionTest, threeWayCoBucketed) {
   addBucketedTable("tw_a", {"customer_id"}, 16);
   addBucketedTable("tw_b", {"customer_id"}, 8);
   addBucketedTable("tw_c", {"customer_id"}, 4);
-  auto plan = planDistributed(parseSelect(
+  const auto logicalPlan = parseSelect(
       "SELECT * FROM tw_a "
       "JOIN tw_b ON tw_a.customer_id = tw_b.customer_id "
-      "JOIN tw_c ON tw_a.customer_id = tw_c.customer_id"));
+      "JOIN tw_c ON tw_a.customer_id = tw_c.customer_id");
   // Bucket counts 16, 8 and 4 all divide down to a common 4, so all three
   // scans share one fragment with no shuffle.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("tw_a")
+          .hashJoinInner(matchScan("tw_b"))
+          .hashJoinInner(matchScan("tw_c"))
+          .project()
+          .build());
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
+      toDistributedPlan(logicalPlan),
       matchScan("tw_a")
           .hashJoinInner(matchScan("tw_b"))
           .hashJoinInner(matchScan("tw_c"))
@@ -863,10 +760,10 @@ TEST_P(BucketedExecutionTest, threeWayCoBucketed) {
 
 // A chain of inner joins on a shared bucket key fuses into one bucketed
 // fragment: all three scans local, no remote hash exchange.
-TEST_P(BucketedExecutionTest, innerJoinChainFuses) {
-  addBucketedTable("t", {"k"}, 16, ROW({"k"}, BIGINT()));
-  addBucketedTable("u", {"k"}, 16, ROW({"k"}, BIGINT()));
-  addBucketedTable("v", {"k"}, 16, ROW({"k"}, BIGINT()));
+TEST_F(BucketedExecutionTest, innerJoinChainFuses) {
+  addBucketedTable("t", {"k"}, 16, ROW("k", BIGINT()));
+  addBucketedTable("u", {"k"}, 16, ROW("k", BIGINT()));
+  addBucketedTable("v", {"k"}, 16, ROW("k", BIGINT()));
 
   // Both syntactic and reordered join orderings fuse into one bucketed
   // fragment.
@@ -874,144 +771,105 @@ TEST_P(BucketedExecutionTest, innerJoinChainFuses) {
       "SELECT t.k FROM t, "
       "(SELECT v.k FROM u, v WHERE u.k = v.k) sub "
       "WHERE t.k = sub.k";
+  auto logicalPlan = parseSelect(sql);
 
-  // In syntactic order both optimizers co-bucket all three scans into one
-  // fragment as t ⋈ (u ⋈ v).
-  optimizerOptions_.syntacticJoinOrder = true;
-  auto syntacticPlan = planDistributed(parseSelect(sql)).plan;
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      syntacticPlan,
-      matchScan("t")
-          .hashJoin(
-              matchScan("u").hashJoin(matchScan("v"), core::JoinType::kInner),
-              core::JoinType::kInner)
-          .fragment({.width = 4, .bucketedScans = 3})
-          .gather()
-          .build());
+  {
+    // In syntactic order the plan co-buckets all three scans into one fragment
+    // as t ⋈ (u ⋈ v).
+    optimizerOptions_.syntacticJoinOrder = true;
+    auto matcher = matchScan("t").hashJoinInner(
+        matchScan("u").hashJoinInner(matchScan("v")));
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 3}).gather().build());
+  }
 
-  // Under cost-based ordering each optimizer picks a different (equally valid)
-  // order — v1 u ⋈ v ⋈ t, v2 (t ⋈ u) ⋈ v — but both co-bucket all three into
-  // one fragment.
-  optimizerOptions_.syntacticJoinOrder = false;
-  auto reorderedPlan = planDistributed(parseSelect(sql)).plan;
-  if (!useV2_) {
+  {
+    // Under cost-based ordering the plan joins (t ⋈ u) ⋈ v and co-buckets all
+    // three into one fragment.
+    optimizerOptions_.syntacticJoinOrder = false;
+    auto matcher = matchScan("t")
+                       .hashJoinInner(matchScan("u"))
+                       .hashJoinInner(matchScan("v"));
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        reorderedPlan,
-        matchScan("u")
-            .hashJoin(matchScan("v"), core::JoinType::kInner)
-            .hashJoin(matchScan("t"), core::JoinType::kInner)
-            .fragment({.width = 4, .bucketedScans = 3})
-            .gather()
-            .build());
-  } else {
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        reorderedPlan,
-        matchScan("t")
-            .hashJoin(matchScan("u"), core::JoinType::kInner)
-            .hashJoin(matchScan("v"), core::JoinType::kInner)
-            .fragment({.width = 4, .bucketedScans = 3})
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 3}).gather().build());
   }
 }
 
-// Same shape with a LEFT join. In V1 the outer join forms no equivalence, so t
-// cannot bucket-align with the chain and joins across a remote exchange
-// (regression guard for if outer joins ever start forming equivalences). V2
-// reduces the LEFT to INNER and fuses, so v1 asserts the shuffled shape and v2
-// the co-location property.
-TEST_P(BucketedExecutionTest, leftJoinChainDoesNotFuse) {
-  addBucketedTable("t", {"k"}, 16, ROW({"k"}, BIGINT()));
-  addBucketedTable("u", {"k"}, 16, ROW({"k"}, BIGINT()));
-  addBucketedTable("v", {"k"}, 16, ROW({"k"}, BIGINT()));
+// Same shape with a LEFT join. The outer t.k = v.k rejects a null v.k, so the
+// LEFT reduces to INNER and the chain fuses as above.
+TEST_F(BucketedExecutionTest, leftJoinChainFuses) {
+  addBucketedTable("t", {"k"}, 16, ROW("k", BIGINT()));
+  addBucketedTable("u", {"k"}, 16, ROW("k", BIGINT()));
+  addBucketedTable("v", {"k"}, 16, ROW("k", BIGINT()));
 
   const std::string sql =
       "SELECT t.k FROM t, "
       "(SELECT v.k FROM u LEFT JOIN v ON u.k = v.k) sub "
       "WHERE t.k = sub.k";
+  auto logicalPlan = parseSelect(sql);
 
-  // V1 keeps the LEFT JOIN (its outer null-padding forms no equivalence), so t
-  // can't bucket-align and joins across a remote exchange. V2 reduces the LEFT
-  // to INNER (the outer t.k = v.k rejects null v.k) and co-buckets all three,
-  // in syntactic order t ⋈ (u ⋈ v).
-  optimizerOptions_.syntacticJoinOrder = true;
-  auto syntacticPlan = planDistributed(parseSelect(sql)).plan;
-  if (!useV2_) {
+  {
+    // In syntactic order the plan co-buckets all three as t ⋈ (u ⋈ v).
+    optimizerOptions_.syntacticJoinOrder = true;
+    auto matcher = matchScan("t").hashJoinInner(
+        matchScan("u").hashJoinInner(matchScan("v")));
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        syntacticPlan,
-        matchScan("t")
-            .hashJoin(
-                matchScan("u")
-                    .hashJoin(matchScan("v"), core::JoinType::kLeft)
-                    .shuffle(),
-                core::JoinType::kInner)
-            .gather()
-            .build());
-  } else {
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        syntacticPlan,
-        matchScan("t")
-            .hashJoin(
-                matchScan("u").hashJoin(matchScan("v"), core::JoinType::kInner),
-                core::JoinType::kInner)
-            .fragment({.width = 4, .bucketedScans = 3})
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 3}).gather().build());
   }
 
-  // Under cost-based ordering v1 still keeps the LEFT (broadcasting t); v2
-  // reduces and co-buckets all three as (t ⋈ u) ⋈ v.
-  optimizerOptions_.syntacticJoinOrder = false;
-  auto reorderedPlan = planDistributed(parseSelect(sql)).plan;
-  if (!useV2_) {
+  {
+    // Under cost-based ordering it co-buckets all three as (t ⋈ u) ⋈ v.
+    optimizerOptions_.syntacticJoinOrder = false;
+    auto matcher = matchScan("t")
+                       .hashJoinInner(matchScan("u"))
+                       .hashJoinInner(matchScan("v"));
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        reorderedPlan,
-        matchScan("u")
-            .hashJoin(matchScan("v"), core::JoinType::kLeft)
-            .hashJoin(matchScan("t").broadcast(), core::JoinType::kInner)
-            .gather()
-            .build());
-  } else {
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        reorderedPlan,
-        matchScan("t")
-            .hashJoin(matchScan("u"), core::JoinType::kInner)
-            .hashJoin(matchScan("v"), core::JoinType::kInner)
-            .fragment({.width = 4, .bucketedScans = 3})
-            .gather()
-            .build());
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 3}).gather().build());
   }
 }
 
-TEST_P(BucketedExecutionTest, bucketedAggThenBucketedJoin) {
+TEST_F(BucketedExecutionTest, bucketedAggThenBucketedJoin) {
   addBucketedTable("ab_orders", {"customer_id"}, 16);
   addBucketedTable(
-      "ab_customers", {"id"}, 16, ROW({"id", "name"}, {BIGINT(), VARCHAR()}));
-  auto plan = planDistributed(parseSelect(
+      "ab_customers", {"id"}, 16, ROW({{"id", BIGINT()}, {"name", VARCHAR()}}));
+  const auto logicalPlan = parseSelect(
       "SELECT x.customer_id, x.cnt, ab_customers.name FROM ("
       "  SELECT customer_id, COUNT(*) AS cnt FROM ab_orders "
       "  GROUP BY customer_id"
-      ") x JOIN ab_customers ON x.customer_id = ab_customers.id"));
+      ") x JOIN ab_customers ON x.customer_id = ab_customers.id");
   // The aggregation keeps its input's bucketing, so the join above it pairs
   // with the other bucketed table without a shuffle.
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
+  auto matcher =
       matchScan("ab_customers")
           .hashJoinInner(matchScan("ab_orders")
-                             .partialAggregation()
-                             .localPartition({"customer_id"})
-                             .finalAggregation())
-          .projectIf(!useV2_)
-          .fragment({.width = 4, .bucketedScans = 2})
-          .gather()
-          .build());
+                             .localAggregation({"customer_id"}, {"count(*)"}));
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matcher.fragment({.width = 4, .bucketedScans = 2}).gather().build());
 }
 
-TEST_P(BucketedExecutionTest, fullJoinCoBucketed) {
-  addBucketedTable("t", {"t_k"}, 16, ROW({"t_k", "t_j"}, BIGINT()));
-  addBucketedTable("u", {"u_k"}, 16, ROW({"u_k", "u_j"}, BIGINT()));
-  addBucketedTable("u_mismatch", {"u_j"}, 16, ROW({"u_k", "u_j"}, BIGINT()));
-  addUnbucketedTable("u_plain", ROW({"u_k", "u_j"}, BIGINT()));
+TEST_F(BucketedExecutionTest, fullJoinCoBucketed) {
+  addBucketedTable(
+      "t", {"t_k"}, 16, ROW({{"t_k", BIGINT()}, {"t_j", BIGINT()}}));
+  addBucketedTable(
+      "u", {"u_k"}, 16, ROW({{"u_k", BIGINT()}, {"u_j", BIGINT()}}));
+  addBucketedTable(
+      "u_mismatch", {"u_j"}, 16, ROW({{"u_k", BIGINT()}, {"u_j", BIGINT()}}));
+  addUnbucketedTable("u_plain", ROW({{"u_k", BIGINT()}, {"u_j", BIGINT()}}));
 
   {
     SCOPED_TRACE("Full join on bucket keys");
@@ -1020,24 +878,15 @@ TEST_P(BucketedExecutionTest, fullJoinCoBucketed) {
         "FROM t FULL OUTER JOIN u ON t_k = u_k GROUP BY 1");
     // The full join retains the bucketing both sides share on the coalesce of
     // its key pair, so the aggregation above it needs no shuffle.
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
-        matchScan("t")
-            .hashJoinFull(matchScan("u"), {.keys = {{"t_k = u_k"}}})
-            .project({"coalesce(t_k, u_k) as k"})
-            .localAggregation({"k"}, {"count(*) as cnt"})
-            .build());
-
-    const auto plan = planDistributed(logicalPlan);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
-        matchScan("t")
-            .hashJoinFull(matchScan("u"), {.keys = {{"t_k = u_k"}}})
-            .project({"coalesce(t_k, u_k) as k"})
-            .localAggregation({"k"}, {"count(*) as cnt"})
-            .fragment({.width = 4, .bucketedScans = 2})
-            .gather()
-            .build());
+    auto matcher = matchScan("t")
+                       .hashJoinFull(matchScan("u"), {.keys = {{"t_k = u_k"}}})
+                       .project({"coalesce(t_k, u_k) as k"})
+                       .localAggregation({"k"}, {"count(*) as cnt"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matcher.fragment({.width = 4, .bucketedScans = 2}).gather().build());
   }
 
   {
@@ -1048,7 +897,7 @@ TEST_P(BucketedExecutionTest, fullJoinCoBucketed) {
         "ON t_k = u_k AND t_j = u_j");
     // Bucketing on opposite equality pairs does not co-locate matching rows,
     // so one input must be realigned.
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
         matchScan("t")
             .hashJoinFull(
@@ -1056,9 +905,8 @@ TEST_P(BucketedExecutionTest, fullJoinCoBucketed) {
             .project({"coalesce(t_k, u_k) as k"})
             .build());
 
-    const auto plan = planDistributed(logicalPlan);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .hashJoinFull(
                 matchScan("u_mismatch").shuffle({"u_k"}),
@@ -1077,7 +925,7 @@ TEST_P(BucketedExecutionTest, fullJoinCoBucketed) {
         "ON t_j = u_j AND t_k = u_k GROUP BY 1");
     // The unbucketed side is aligned on the corresponding key despite the ON
     // clause order, and the aggregation reuses the full join's partitioning.
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
         matchScan("t")
             .hashJoinFull(
@@ -1086,9 +934,8 @@ TEST_P(BucketedExecutionTest, fullJoinCoBucketed) {
             .localAggregation({"k"}, {"count(*) as cnt"})
             .build());
 
-    const auto plan = planDistributed(logicalPlan);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        plan.plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .hashJoinFull(
                 matchScan("u_plain").shuffle({"u_k"}),
@@ -1101,79 +948,68 @@ TEST_P(BucketedExecutionTest, fullJoinCoBucketed) {
   }
 }
 
-TEST_P(BucketedExecutionTest, bucketedAggThenBroadcastJoin) {
+TEST_F(BucketedExecutionTest, bucketedAggThenBroadcastJoin) {
   addBucketedTable("bc_orders", {"customer_id"}, 16);
   addUnbucketedTable(
       "bc_dim",
-      ROW({"customer_id", "label"}, {BIGINT(), VARCHAR()}),
+      ROW({{"customer_id", BIGINT()}, {"label", VARCHAR()}}),
       /*numRows=*/1'000);
-  auto plan = planDistributed(parseSelect(
+  const auto logicalPlan = parseSelect(
       "SELECT x.customer_id, x.cnt, bc_dim.label FROM ("
       "  SELECT customer_id, COUNT(*) AS cnt FROM bc_orders "
       "  GROUP BY customer_id"
-      ") x JOIN bc_dim ON x.customer_id = bc_dim.customer_id"));
-  if (useV2_) {
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("bc_orders")
-            .partialAggregation()
-            .localPartition({"customer_id"})
-            .finalAggregation()
-            .hashJoinInner(
-                matchScan("bc_dim").aliases({"bcid"}).shuffle({"bcid"}))
-            .fragment({.width = 4, .bucketedScans = 1})
-            .gather()
-            .build());
-  } else {
-    // Wrong plan: v1 scans bc_dim twice — once to semi-join filter the
-    // aggregation's input, once to join it — and broadcasts the aggregate
-    // between them.
-    expectBucketedFragmentWithWidth(*plan.plan, 4);
-  }
+      ") x JOIN bc_dim ON x.customer_id = bc_dim.customer_id");
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("bc_orders")
+          .localAggregation({"customer_id"}, {"count(*)"})
+          .hashJoinInner(matchScan("bc_dim").aliases({"bcid"}))
+          .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("bc_orders")
+          .localAggregation({"customer_id"}, {"count(*)"})
+          .hashJoinInner(
+              matchScan("bc_dim").aliases({"bcid"}).shuffle({"bcid"}))
+          .fragment({.width = 4, .bucketedScans = 1})
+          .gather()
+          .build());
 }
 
-TEST_P(BucketedExecutionTest, broadcastJoinThenBucketedAgg) {
+TEST_F(BucketedExecutionTest, broadcastJoinThenBucketedAgg) {
   addBucketedTable("bj_orders", {"customer_id"}, 16);
   addUnbucketedTable(
       "bj_dim",
-      ROW({"amount", "label"}, {DOUBLE(), VARCHAR()}),
+      ROW({{"amount", DOUBLE()}, {"label", VARCHAR()}}),
       /*numRows=*/1'000);
-  auto plan = planDistributed(parseSelect(
+  const auto logicalPlan = parseSelect(
       "SELECT bj_orders.customer_id, COUNT(*) "
       "FROM bj_orders JOIN bj_dim ON bj_orders.amount = bj_dim.amount "
-      "GROUP BY bj_orders.customer_id"));
+      "GROUP BY bj_orders.customer_id");
   // The join is on a non-bucket key but its build side is broadcast, so the
   // probe's rows stay put and the aggregation above still reads bj_orders by
   // its buckets.
-  if (useV2_) {
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("bj_orders")
-            .hashJoinInner(matchScan("bj_dim").broadcast())
-            .partialAggregation()
-            .localPartition({"customer_id"})
-            .finalAggregation()
-            .fragment({.width = 4, .bucketedScans = 1})
-            .gather()
-            .build());
-  } else {
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("bj_orders")
-            .hashJoinInner(matchScan("bj_dim").broadcast())
-            .localPartition({"customer_id"})
-            .singleAggregation()
-            .fragment({.width = 4, .bucketedScans = 1})
-            .gather()
-            .build());
-  }
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("bj_orders")
+          .hashJoinInner(matchScan("bj_dim"))
+          .localAggregation({"customer_id"}, {"count(*)"})
+          .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("bj_orders")
+          .hashJoinInner(matchScan("bj_dim").broadcast())
+          .localAggregation({"customer_id"}, {"count(*)"})
+          .fragment({.width = 4, .bucketedScans = 1})
+          .gather()
+          .build());
 }
 
 // A GROUP BY on the bucket key over a join with an input that sits on one task
 // (an UNNEST of a literal) broadcasts that input and reads the bucketed table
 // by its buckets, so it needs no shuffle. Gathering the table onto the
 // input's task would also avoid one, but loses the table's parallelism.
-TEST_P(BucketedExecutionTest, groupByOverBroadcastJoin) {
+TEST_F(BucketedExecutionTest, groupByOverBroadcastJoin) {
   addBucketedTable("gb_orders", {"customer_id"}, 16);
 
   const std::string query =
@@ -1185,7 +1021,7 @@ TEST_P(BucketedExecutionTest, groupByOverBroadcastJoin) {
   SCOPED_TRACE(query);
   const auto logicalPlan = parseSelect(query);
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
       matchScan("gb_orders")
           .project()
@@ -1193,8 +1029,8 @@ TEST_P(BucketedExecutionTest, groupByOverBroadcastJoin) {
           .localAggregation({"customer_id"}, {"count(e) as count"})
           .build());
 
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-      planDistributed(logicalPlan).plan,
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
       matchScan("gb_orders")
           .project()
           .hashJoinLeft(matchValues().unnest().broadcast())
@@ -1207,7 +1043,7 @@ TEST_P(BucketedExecutionTest, groupByOverBroadcastJoin) {
 // Same with the bucketed table's array column unnested before the join: the
 // unnest keeps the table's rows in place, so the table is still read by its
 // buckets.
-TEST_P(BucketedExecutionTest, groupByOverUnnestJoin) {
+TEST_F(BucketedExecutionTest, groupByOverUnnestJoin) {
   addBucketedTable(
       "gu_orders",
       {"customer_id"},
@@ -1223,7 +1059,7 @@ TEST_P(BucketedExecutionTest, groupByOverUnnestJoin) {
   SCOPED_TRACE(query);
   const auto logicalPlan = parseSelect(query);
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
       matchScan("gu_orders")
           .unnest()
@@ -1231,8 +1067,8 @@ TEST_P(BucketedExecutionTest, groupByOverUnnestJoin) {
           .localAggregation({"customer_id"}, {"count(e) as count"})
           .build());
 
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-      planDistributed(logicalPlan).plan,
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
       matchScan("gu_orders")
           .unnest()
           .hashJoinLeft(matchValues().unnest().broadcast())
@@ -1242,27 +1078,26 @@ TEST_P(BucketedExecutionTest, groupByOverUnnestJoin) {
           .build());
 }
 
-TEST_P(BucketedExecutionTest, greedyBucketed) {
+TEST_F(BucketedExecutionTest, greedyBucketed) {
   addBucketedTable("g_orders", {"customer_id"}, 128);
   addBucketedTable(
-      "g_customers", {"id"}, 128, ROW({"id", "name"}, {BIGINT(), VARCHAR()}));
+      "g_customers", {"id"}, 128, ROW({{"id", BIGINT()}, {"name", VARCHAR()}}));
 
   optimizerOptions_.greedyJoinThreshold = 2;
 
-  auto plan = planDistributed(parseSelect(
+  const auto logicalPlan = parseSelect(
       "SELECT * FROM g_orders JOIN g_customers "
-      "ON g_orders.customer_id = g_customers.id"));
+      "ON g_orders.customer_id = g_customers.id");
+  auto matcher =
+      matchScan("g_customers").hashJoinInner(matchScan("g_orders")).project();
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      plan.plan,
-      matchScan("g_customers")
-          .hashJoinInner(matchScan("g_orders"))
-          .projectIf(useV2_)
-          .fragment({.width = 4, .bucketedScans = 2})
-          .gather()
-          .build());
+      toDistributedPlan(logicalPlan),
+      matcher.fragment({.width = 4, .bucketedScans = 2}).gather().build());
 }
 
-TEST_P(BucketedExecutionTest, greedyBucketedWithDimensions) {
+TEST_F(BucketedExecutionTest, greedyBucketedWithDimensions) {
   constexpr int kNumDims = 20;
 
   std::vector<std::string> factColumns{"customer_id"};
@@ -1279,7 +1114,7 @@ TEST_P(BucketedExecutionTest, greedyBucketedWithDimensions) {
   for (int i = 0; i < kNumDims; ++i) {
     addUnbucketedTable(
         fmt::format("g_dim_{}", i),
-        ROW({"d_id", "d_val"}, {BIGINT(), VARCHAR()}),
+        ROW({{"d_id", BIGINT()}, {"d_val", VARCHAR()}}),
         100);
   }
 
@@ -1291,50 +1126,62 @@ TEST_P(BucketedExecutionTest, greedyBucketedWithDimensions) {
         " JOIN g_dim_{0} ON g_fact_a.dim_key_{0} = g_dim_{0}.d_id", i);
   }
 
-  auto plan = planDistributed(parseSelect(sql));
-  expectBucketedFragmentWithWidth(*plan.plan, 4);
+  // The fact tables are read by their buckets in a fragment of full width.
+  const auto plan = toDistributedPlan(parseSelect(sql));
+  bool found = false;
+  for (const auto& fragment : plan->stages()) {
+    if (plan->scansOf(fragment.id).numGroupedScans() == 0) {
+      continue;
+    }
+    EXPECT_EQ(fragment.type, velox::core::StageType::kFixed);
+    EXPECT_EQ(fragment.numRemotePartitions, 4);
+    found = true;
+  }
+  EXPECT_TRUE(found);
 }
 
 // Bucketings that cannot be copartitioned (gcd(16, 9) = 1) leave the join with
 // no bucketed pairing to exploit.
-TEST_P(BucketedExecutionTest, incompatibleBucketingOnManyWorkers) {
+TEST_F(BucketedExecutionTest, incompatibleBucketingOnManyWorkers) {
   addBucketedTable("s_incompat_a", {"customer_id"}, 16);
   addBucketedTable(
       "s_incompat_b",
       {"id"},
       9,
-      ROW({"id", "name"}, {BIGINT(), VARCHAR()}),
+      ROW({{"id", BIGINT()}, {"name", VARCHAR()}}),
       100'000);
 
-  auto plan = planDistributed(parseSelect(
+  const auto logicalPlan = parseSelect(
       "SELECT * FROM s_incompat_a JOIN s_incompat_b "
-      "ON s_incompat_a.customer_id = s_incompat_b.id"));
+      "ON s_incompat_a.customer_id = s_incompat_b.id");
 
-  if (useV2_) {
-    // The original bucketings cannot be paired, so the smaller side is
-    // repartitioned to the larger side's bucketing.
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("s_incompat_a")
-            .hashJoinInner(matchScan("s_incompat_b")
-                               .aliases({"customer_id"})
-                               .shuffle({"customer_id"}))
-            .project()
-            .fragment({.width = 4, .bucketedScans = 1})
-            .gather()
-            .build());
-  }
-  // v1 plan shape is not verified: v1 produces wrong plan which reads the
-  // smaller side by its 9 buckets, which caps that fragment at width 3, and
-  // then shuffles it anyway — grouping that buys nothing.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("s_incompat_a")
+          .hashJoinInner(matchScan("s_incompat_b"))
+          .project()
+          .build());
+
+  // The original bucketings cannot be paired, so the smaller side is
+  // repartitioned to the larger side's bucketing.
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("s_incompat_a")
+          .hashJoinInner(matchScan("s_incompat_b")
+                             .aliases({"customer_id"})
+                             .shuffle({"customer_id"}))
+          .project()
+          .fragment({.width = 4, .bucketedScans = 1})
+          .gather()
+          .build());
 }
 
 // Joining tables whose bucketings cannot be copartitioned plans on a single
 // worker, as one ungrouped fragment.
-TEST_P(BucketedExecutionTest, incompatibleBucketingOnOneWorker) {
+TEST_F(BucketedExecutionTest, incompatibleBucketingOnOneWorker) {
   addBucketedTable("w1_t", {"customer_id"}, 16);
   addBucketedTable(
-      "w1_u", {"id"}, 9, ROW({"id", "name"}, {BIGINT(), VARCHAR()}), 100'000);
+      "w1_u", {"id"}, 9, ROW({{"id", BIGINT()}, {"name", VARCHAR()}}), 100'000);
 
   auto plan = planVelox(
       parseSelect(
@@ -1347,7 +1194,7 @@ TEST_P(BucketedExecutionTest, incompatibleBucketingOnOneWorker) {
       plan.plan,
       matchScan("w1_t")
           .hashJoinInner(matchScan("w1_u"))
-          .projectIf(useV2_)
+          .project()
           .notBucketed()
           .output(velox::core::StageType::kSingle)
           .build());
@@ -1356,8 +1203,8 @@ TEST_P(BucketedExecutionTest, incompatibleBucketingOnOneWorker) {
 // Two tables bucketed on different members of a two-key join must not be
 // treated as a co-bucketed pair: their buckets align on different columns, so
 // co-locating them would put matching rows on different tasks.
-TEST_P(BucketedExecutionTest, joinKeysMustCorrespondToBucketing) {
-  const auto schema = ROW({"k", "j", "v"}, {BIGINT(), BIGINT(), DOUBLE()});
+TEST_F(BucketedExecutionTest, joinKeysMustCorrespondToBucketing) {
+  const auto schema = ROW({{"k", BIGINT()}, {"j", BIGINT()}, {"v", DOUBLE()}});
   addBucketedTable("jk_t", {"k"}, 8, schema);
   addBucketedTable("jk_u", {"j"}, 8, schema);
 
@@ -1367,7 +1214,7 @@ TEST_P(BucketedExecutionTest, joinKeysMustCorrespondToBucketing) {
       "SELECT a.v AS a_v, b.v AS b_v FROM jk_t a JOIN jk_u b "
       "ON a.k = b.k AND a.j = b.j");
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("jk_t")
           .hashJoinInner(
@@ -1377,8 +1224,8 @@ TEST_P(BucketedExecutionTest, joinKeysMustCorrespondToBucketing) {
           .build());
 
   // Keep one bucketing and move the other side onto the corresponding key.
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-      planDistributed(logicalPlan).plan,
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
       matchScan("jk_t")
           .hashJoinInner(
               matchScan("jk_u").aliases({"k_0", "j_1", "v_2"}).shuffle({"k_0"}),
@@ -1389,7 +1236,7 @@ TEST_P(BucketedExecutionTest, joinKeysMustCorrespondToBucketing) {
           .build());
 }
 
-TEST_P(BucketedExecutionTest, joinKeepsBucketedSide) {
+TEST_F(BucketedExecutionTest, joinKeepsBucketedSide) {
   addUnbucketedTable("mixed_t", ROW("a", BIGINT()));
   addUnbucketedTable("mixed_u", ROW("b", BIGINT()));
   addBucketedTable("mixed_w", {"k"}, 8, ROW("k", BIGINT()));
@@ -1402,7 +1249,7 @@ TEST_P(BucketedExecutionTest, joinKeepsBucketedSide) {
 
   // The second join keeps mixed_w's connector bucketing and moves the
   // unbucketed first join onto it.
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("mixed_t")
           .hashJoinInner(matchScan("mixed_u"), {.keys = {{"a = b"}}})
@@ -1410,8 +1257,8 @@ TEST_P(BucketedExecutionTest, joinKeepsBucketedSide) {
           .project({"a", "a as b", "a as k"})
           .build());
 
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-      planDistributed(logicalPlan).plan,
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
       matchScan("mixed_t")
           .shuffle({"a"})
           .hashJoinInner(
@@ -1426,8 +1273,8 @@ TEST_P(BucketedExecutionTest, joinKeepsBucketedSide) {
 
 // A join's keys are written in the query's order, its tables' bucketing in
 // theirs. Two tables bucketed alike pair either way round.
-TEST_P(BucketedExecutionTest, joinPairsWhateverOrderTheKeysAreWritten) {
-  const auto schema = ROW({"k", "j", "v"}, {BIGINT(), BIGINT(), DOUBLE()});
+TEST_F(BucketedExecutionTest, joinPairsWhateverOrderTheKeysAreWritten) {
+  const auto schema = ROW({{"k", BIGINT()}, {"j", BIGINT()}, {"v", DOUBLE()}});
   addBucketedTable("ko_t", {"k", "j"}, 8, schema);
   addBucketedTable("ko_u", {"k", "j"}, 8, schema);
 
@@ -1435,71 +1282,68 @@ TEST_P(BucketedExecutionTest, joinPairsWhateverOrderTheKeysAreWritten) {
   SCOPE_EXIT {
     optimizerOptions_.syntacticJoinOrder = false;
   };
-  auto plan = planDistributed(parseSelect(
-      "SELECT a.v, b.v FROM ko_t a JOIN ko_u b ON a.j = b.j AND a.k = b.k"));
-  if (useV2_) {
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("ko_t")
-            .hashJoinInner(matchScan("ko_u"))
-            .bucketed()
-            .fragmentWidth(4)
-            .gather()
-            .project()
-            .build());
-  }
+  const auto logicalPlan = parseSelect(
+      "SELECT a.v, b.v FROM ko_t a JOIN ko_u b ON a.j = b.j AND a.k = b.k");
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("ko_t").hashJoinInner(matchScan("ko_u")).project().build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("ko_t")
+          .hashJoinInner(matchScan("ko_u"))
+          .bucketed()
+          .fragmentWidth(4)
+          .gather()
+          .project()
+          .build());
 }
 
 // An aggregation above a broadcast join reaches through the join to read its
 // probe grouped: the build is replicated, so probe rows stay where their
 // buckets put them.
-TEST_P(BucketedExecutionTest, aggregationOverBroadcastJoinOnProbe) {
-  const auto schema = ROW({"k", "j", "v"}, {BIGINT(), BIGINT(), DOUBLE()});
+TEST_F(BucketedExecutionTest, aggregationOverBroadcastJoinOnProbe) {
+  const auto schema = ROW({{"k", BIGINT()}, {"j", BIGINT()}, {"v", DOUBLE()}});
   addBucketedTable("ap_t", {"k"}, 8, schema, 1'000'000);
   addBucketedTable("ap_u", {"j"}, 2, schema, 1'000);
 
-  auto plan = planDistributed(parseSelect(
-      "SELECT a.k, count(*) FROM ap_t a JOIN ap_u b ON a.j = b.j GROUP BY a.k"));
-  if (useV2_) {
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("ap_t")
-            // The build is replicated, so reading it by its buckets would cap
-            // its width for nothing.
-            .hashJoinInner(matchScan("ap_u").notBucketed().broadcast())
-            .partialAggregation()
-            .localPartition({"k"})
-            .finalAggregation()
-            .bucketed()
-            .fragmentWidth(4)
-            .gather()
-            .build());
-  }
+  const auto logicalPlan = parseSelect(
+      "SELECT a.k, count(*) FROM ap_t a JOIN ap_u b ON a.j = b.j GROUP BY a.k");
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("ap_t")
+          // The build is replicated, so reading it by its buckets would cap
+          // its width for nothing.
+          .hashJoinInner(matchScan("ap_u"))
+          .localAggregation({"k"}, {"count(*)"})
+          .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("ap_t")
+          // The build is replicated, so reading it by its buckets would cap
+          // its width for nothing.
+          .hashJoinInner(matchScan("ap_u").notBucketed().broadcast())
+          .localAggregation({"k"}, {"count(*)"})
+          .bucketed()
+          .fragmentWidth(4)
+          .gather()
+          .build());
 }
 
 // Renaming the bucket column does not cost the bucketing.
-TEST_P(BucketedExecutionTest, bucketColumnRenamedByProjection) {
-  const auto schema = ROW({"k", "j", "v"}, {BIGINT(), BIGINT(), DOUBLE()});
+TEST_F(BucketedExecutionTest, bucketColumnRenamedByProjection) {
+  const auto schema = ROW({{"k", BIGINT()}, {"j", BIGINT()}, {"v", DOUBLE()}});
   addBucketedTable("rn_t", {"k"}, 8, schema);
 
-  auto plan = planDistributed(parseSelect(
-      "SELECT nk, count(*) FROM (SELECT k AS nk, v FROM rn_t) GROUP BY nk"));
-  if (useV2_) {
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        plan.plan,
-        matchScan("rn_t")
-            .partialAggregation()
-            .localPartition({"k"})
-            .finalAggregation()
-            .project()
-            .bucketed()
-            .fragmentWidth(4)
-            .gather()
-            .build());
-  }
+  const auto logicalPlan = parseSelect(
+      "SELECT nk, count(*) FROM (SELECT k AS nk, v FROM rn_t) GROUP BY nk");
+  auto matcher =
+      matchScan("rn_t").localAggregation({"k"}, {"count(*)"}).project();
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matcher.bucketed().fragmentWidth(4).gather().build());
 }
-
-AXIOM_INSTANTIATE_V1_V2(BucketedExecutionTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer
