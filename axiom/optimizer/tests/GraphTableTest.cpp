@@ -239,7 +239,7 @@ TEST_F(GraphTableTest, shortestPath) {
                         .shuffle({"reached"})
                         .hashJoinAnti(
                             matchEarlierStates(), {.keys = searchStateKeys})
-                        .localPartition(walkKey)
+                        .localPartition({"reached"})
                         .rowNumber(walkKey, 1)
                         .project({"id", "name", "reached", "reached_hops"}))
                 .convergeOnEmptyEverywhere({.maxIterations = 1'000}))

@@ -81,6 +81,45 @@ std::optional<float> costAsPartitioning(
   return base + *shuffle;
 }
 
+// Selects from 'plans' the plan that is cheapest once its partitioning
+// satisfies 'satisfied', adding the cost of a shuffle to each plan whose
+// partitioning does not.
+template <typename Satisfied>
+PlanSet::Selection bestSatisfying(
+    const std::vector<std::unique_ptr<MemoOp>>& plans,
+    Satisfied satisfied,
+    const JoinHypergraph& graph,
+    const CostModel& costModel) {
+  PlanSet::Selection result;
+  std::optional<float> bestCost;
+  TieKey bestKey;
+  for (const auto& plan : plans) {
+    std::optional<float> effective;
+    if (satisfied(plan->outputPartitioning())) {
+      effective = plan->cost.cost;
+    } else if (plan->cost.cost.has_value()) {
+      const std::optional<float> shuffle =
+          costModel.shuffleCost(plan.get(), graph);
+      if (shuffle.has_value()) {
+        effective = *plan->cost.cost + *shuffle;
+      }
+    }
+    if (!effective.has_value()) {
+      continue;
+    }
+    const TieKey key = tieKey(plan.get());
+    if (result.plan == nullptr || *effective < *bestCost ||
+        (*effective == *bestCost && key < bestKey)) {
+      bestCost = effective;
+      bestKey = key;
+      result.plan = plan.get();
+      result.cost = plan->cost;
+      result.cost.cost = effective;
+    }
+  }
+  return result;
+}
+
 } // namespace
 
 void PlanSet::addPlan(
@@ -130,39 +169,31 @@ void PlanSet::addPlan(
   plans_.push_back(std::move(candidate));
 }
 
-PlanSet::Selection PlanSet::best(
-    const RequiredProperties& required,
+PlanSet::Selection PlanSet::bestPartitionedAs(
+    const Partitioning& partitioning,
     const JoinHypergraph& graph,
     const CostModel& costModel) const {
-  Selection result;
-  std::optional<float> bestCost;
-  TieKey bestKey;
-  for (const auto& plan : plans_) {
-    std::optional<float> effective;
-    if (!required.globalPartition.has_value() ||
-        plan->outputPartitioning().sameClassAs(*required.globalPartition)) {
-      effective = plan->cost.cost;
-    } else if (plan->cost.cost.has_value()) {
-      const std::optional<float> shuffle =
-          costModel.shuffleCost(plan.get(), graph);
-      if (shuffle.has_value()) {
-        effective = *plan->cost.cost + *shuffle;
-      }
-    }
-    if (!effective.has_value()) {
-      continue;
-    }
-    const TieKey key = tieKey(plan.get());
-    if (result.plan == nullptr || *effective < *bestCost ||
-        (*effective == *bestCost && key < bestKey)) {
-      bestCost = effective;
-      bestKey = key;
-      result.plan = plan.get();
-      result.cost = plan->cost;
-      result.cost.cost = effective;
-    }
-  }
-  return result;
+  return bestSatisfying(
+      plans_,
+      [&](const Partitioning& planPartitioning) {
+        return planPartitioning.sameClassAs(partitioning);
+      },
+      graph,
+      costModel);
+}
+
+PlanSet::Selection PlanSet::bestCoLocatedOn(
+    const ExprVector& keys,
+    const JoinHypergraph& graph,
+    const CostModel& costModel) const {
+  return bestSatisfying(
+      plans_,
+      [&](const Partitioning& partitioning) {
+        return partitioning.is(PartitionKind::kGather) ||
+            partitioning.coLocates(keys);
+      },
+      graph,
+      costModel);
 }
 
 MemoOpCP PlanSet::cheapest() const {

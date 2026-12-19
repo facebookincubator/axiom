@@ -1163,12 +1163,17 @@ class SmallRelationExpressions {
 
 // What the consumer of a node's output prefers for it.
 struct PhysicalContext {
-  // Columns of the node's output that the consumer needs the output
-  // hash-partitioned on, as a fixed point's step needs its output partitioned
-  // on the state's keys. Empty when it needs nothing. A node whose planning
-  // keeps its input's rows in place passes the preference to each input that
-  // produces all these columns; a projection maps them through its
-  // expressions. A cluster of joins picks its plan by them.
+  // Columns of the node's output that the consumer partitions rows on, as a
+  // fixed point's step needs its output partitioned on the state's keys, or a
+  // GROUP BY on its keys. Empty when it needs nothing. What a node does with
+  // the preference:
+  // - keeps its input's rows in place: passes it to its input; a projection
+  //   maps it through its expressions;
+  // - co-locates rows on keys (see 'coLocationKeys'): partitions on the
+  //   preferred keys wherever it moves rows, and prefers for its input the
+  //   keys it partitions on;
+  // - a cluster of joins: picks the plan cheapest once it co-locates rows on
+  //   the keys (see 'PlanSet::bestCoLocatedOn').
   ExprVector preferredPartitionKeys;
 };
 
@@ -1216,19 +1221,15 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
 
   // Rewriting a node is a pure function of the node and the preference it
   // receives, and a node is reached from one parent, so descend each node
-  // once. 'node' receives the preference of 'context' when it produces every
-  // preferred column and either keeps its input's rows in place or is a join.
+  // once. 'node' receives the preference of 'context' when it can use it (see
+  // 'PhysicalContext').
   NodeCP rewrite(NodeCP node, PhysicalContext& context) override {
     const auto it = rewrittenNodes_.find(node);
     if (it != rewrittenNodes_.end()) {
       return it->second;
     }
     PhysicalContext nodeContext;
-    if ((keepsRowsInPlace(node) || node->is(NodeType::kJoin)) &&
-        std::ranges::all_of(context.preferredPartitionKeys, [&](ExprCP key) {
-          return std::ranges::find(node->outputColumns(), key) !=
-              node->outputColumns().end();
-        })) {
+    if (receivesPreference(node, context.preferredPartitionKeys)) {
       nodeContext.preferredPartitionKeys = context.preferredPartitionKeys;
     }
     NodeCP rewritten =
@@ -1275,6 +1276,116 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       default:
         return false;
     }
+  }
+
+  // True when 'node' can use a preference for 'keys': it produces each of them
+  // and either keeps its input's rows in place, is a join, or co-locates rows
+  // on keys that include them.
+  static bool receivesPreference(NodeCP node, const ExprVector& keys) {
+    if (keys.empty() || !containsAll(node->outputColumns(), keys)) {
+      return false;
+    }
+    return keepsRowsInPlace(node) || node->is(NodeType::kJoin) ||
+        containsAll(coLocationKeys(node).outputs, keys);
+  }
+
+  // True when each of 'keys' is in 'exprs'.
+  template <typename Exprs>
+  static bool containsAll(const Exprs& exprs, const ExprVector& keys) {
+    return std::ranges::all_of(keys, [&](ExprCP key) {
+      return std::ranges::find(exprs, key) != exprs.end();
+    });
+  }
+
+  // Returns the elements of 'keys' at 'positions', or all of 'keys' when
+  // 'positions' is empty.
+  template <typename Keys>
+  static Keys keysAt(const Keys& keys, const std::vector<size_t>& positions) {
+    if (positions.empty()) {
+      return keys;
+    }
+    Keys result;
+    result.reserve(positions.size());
+    for (size_t i : positions) {
+      result.push_back(keys[i]);
+    }
+    return result;
+  }
+
+  // The keys a node co-locates rows on: each group of rows with equal 'keys',
+  // expressions over its input, must be on one task and one driver. 'outputs'
+  // holds, per key, the column of the node's output that carries it, or the key
+  // itself when it passes through. Empty for a node that co-locates nothing,
+  // and for an aggregation with a global grouping set, which gathers.
+  struct CoLocationKeys {
+    ExprVector keys;
+    ExprVector outputs;
+  };
+
+  static CoLocationKeys coLocationKeys(NodeCP node) {
+    const auto passThrough = [](const ExprVector& keys) {
+      return CoLocationKeys{keys, keys};
+    };
+    switch (node->nodeType()) {
+      case NodeType::kAggregate: {
+        const auto* aggregation = node->as<Aggregation>();
+        if (!aggregation->globalGroupingSets().empty()) {
+          return {};
+        }
+        const auto& keys = aggregation->groupingKeys();
+        return {
+            keys,
+            ExprVector{
+                aggregation->outputColumns().begin(),
+                aggregation->outputColumns().begin() + keys.size()}};
+      }
+      case NodeType::kWindow:
+        return passThrough(node->as<Window>()->partitionKeys());
+      case NodeType::kRowNumber:
+        return passThrough(node->as<RowNumber>()->partitionKeys());
+      case NodeType::kTopNRowNumber:
+        return passThrough(node->as<TopNRowNumber>()->partitionKeys());
+      case NodeType::kEnforceDistinct:
+        return passThrough(node->as<EnforceDistinct>()->distinctKeys());
+      default:
+        return {};
+    }
+  }
+
+  // Returns the positions among the co-location keys of 'node' of the keys
+  // its consumer prefers, empty when it prefers none, and replaces the
+  // preference in 'context' with the one for the input of 'node': the keys
+  // 'node' partitions rows on. The input prefers only those that are columns,
+  // since its own output has no computed key.
+  static std::vector<size_t> preferInput(
+      NodeCP node,
+      PhysicalContext& context) {
+    const auto [keys, outputs] = coLocationKeys(node);
+    std::vector<size_t> preferredPositions;
+    for (ExprCP key : context.preferredPartitionKeys) {
+      preferredPositions.push_back(
+          std::distance(outputs.begin(), std::ranges::find(outputs, key)));
+    }
+    context.preferredPartitionKeys.clear();
+    for (ExprCP key : keysAt(keys, preferredPositions)) {
+      if (key->is(PlanType::kColumnExpr)) {
+        context.preferredPartitionKeys.push_back(key);
+      }
+    }
+    return preferredPositions;
+  }
+
+  // Rewrites the input of 'node', a node that co-locates rows on keys, with
+  // the preference 'node' passes to it, and co-locates it on those keys.
+  // Returns the co-located input and the keys, as for 'coLocate'.
+  std::pair<NodeCP, ExprVector> coLocateInput(
+      NodeCP node,
+      PhysicalContext& context) {
+    const std::vector<size_t> preferredPositions = preferInput(node, context);
+    return coLocate(
+        rewrite(node->inputs()[0], context),
+        coLocationKeys(node).keys,
+        preferredPositions);
   }
 
   // Returns 'keys', columns of 'project', as the input columns they copy, or
@@ -2311,7 +2422,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
 
   // Plans a graph with DPhyp, falling back to written-order planning when
   // enumeration does not produce a root. A connected graph ends on the plan
-  // that is cheapest once hash-partitioned on 'preferredKeys', when given.
+  // that is cheapest once it co-locates rows on 'preferredKeys', when given.
   NodeCP planJoinGraph(
       const JoinHypergraph& graph,
       const std::vector<RelationSet>& components,
@@ -2328,12 +2439,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
         options_.broadcastSizeLimit};
     std::vector<MemoOpCP> roots;
     if (components.size() == 1) {
-      RequiredProperties preferred;
-      if (!preferredKeys.empty()) {
-        preferred.globalPartition =
-            Partitioning::hash(PropertyScope::kGlobal, preferredKeys);
-      }
-      if (MemoOpCP root = dphyp.enumerate(preferred); root != nullptr) {
+      if (MemoOpCP root = dphyp.enumerate(preferredKeys); root != nullptr) {
         roots.push_back(root);
       }
     } else {
@@ -2758,18 +2864,6 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     return gather(input);
   }
 
-  // 'ensureCoLocated' below, for a consumer that reads every column of
-  // 'input'.
-  std::pair<NodeCP, ExprVector> ensureCoLocated(
-      NodeCP input,
-      const ExprVector& keys) {
-    return ensureCoLocated(
-        input,
-        keys,
-        PlanObjectSet::fromObjects(input->outputColumns()),
-        /*keyAliases=*/{});
-  }
-
   // Ensures every group of equal 'keys' is co-located on one task so a grouping
   // / partition / per-key-assertion consumer can run per group on one task:
   // reuse when 'input' already keeps each group on one task or can be read
@@ -2814,6 +2908,67 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     return {
         keys.empty() ? gather(narrowed) : partition(narrowed, columnKeys),
         std::move(columnKeys)};
+  }
+
+  // 'coLocate' below, for a consumer that reads every column of 'input'. A
+  // computed key gets a fresh name.
+  std::pair<NodeCP, ExprVector> coLocate(
+      NodeCP input,
+      const ExprVector& keys,
+      const std::vector<size_t>& preferredPositions) {
+    return coLocate(
+        input,
+        keys,
+        preferredPositions,
+        PlanObjectSet::fromObjects(input->outputColumns()),
+        /*keyAliases=*/{});
+  }
+
+  // Ensures every group of equal 'keys' is on one task and one driver, as
+  // 'ensureCoLocated' and then 'ensureDriverCoLocated' do. Where it must move
+  // rows, it partitions them on the keys at 'preferredPositions', or on all of
+  // them when empty: a partitioning on some of the keys keeps each group
+  // together, and a consumer that groups on those keys reuses it. Returns the
+  // co-located input and 'keys', each computed into a column where an exchange
+  // needed it. 'readColumns' and 'keyAliases' are as for 'ensureCoLocated'.
+  std::pair<NodeCP, ExprVector> coLocate(
+      NodeCP input,
+      const ExprVector& keys,
+      const std::vector<size_t>& preferredPositions,
+      const PlanObjectSet& readColumns,
+      const ColumnVector& keyAliases) {
+    std::vector<size_t> positions{preferredPositions};
+    if (positions.empty()) {
+      positions.resize(keys.size());
+      std::iota(positions.begin(), positions.end(), 0);
+    }
+    ExprVector result{keys};
+    // Co-locates the keys at 'positions' with 'place' and records the keys it
+    // computed into columns.
+    const auto placeAt = [&](const auto& place) {
+      auto [placed, placedKeys] = place(
+          keysAt(result, positions),
+          keyAliases.empty() ? ColumnVector{} : keysAt(keyAliases, positions));
+      for (size_t i = 0; i < positions.size(); ++i) {
+        result[positions[i]] = placedKeys[i];
+      }
+      return placed;
+    };
+    if (needsRemoteExchange(input, keys)) {
+      input = placeAt(
+          [&](const ExprVector& partitionKeys, const ColumnVector& aliases) {
+            return ensureCoLocated(input, partitionKeys, readColumns, aliases);
+          });
+    } else {
+      input = coLocateByGroupedRead(input, keys).first;
+    }
+    if (needsDriverExchange(input, result)) {
+      input = placeAt(
+          [&](const ExprVector& partitionKeys, const ColumnVector& aliases) {
+            return ensureDriverCoLocated(input, partitionKeys, aliases);
+          });
+    }
+    return {input, std::move(result)};
   }
 
   // True when 'input' is already sorted on a prefix matching 'keys' and
@@ -2864,23 +3019,25 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
             estimateProvider_,
             options_.syntacticJoinOrder}
             .rewrite(node->input(), aggregateExpressions(*node), moved);
-    if (moved.empty()) {
-      return distributeAggregate(node, rewrite(node->input(), context));
-    }
-    const auto* aggregate =
-        builder()
-            .make<Aggregation>({
-                .input = logicalInput,
-                .groupingKeys = moved.apply(node->groupingKeys(), exprFactory_),
-                .aggregates =
-                    moved.apply(node->aggregates(), exprFactory_, builder()),
-                .outputColumns = node->outputColumns(),
-                .step = node->step(),
-                .groupId = node->groupId(),
-                .globalGroupingSets = node->globalGroupingSets(),
-            })
-            ->as<Aggregation>();
-    return distributeAggregate(aggregate, rewrite(logicalInput, context));
+    const auto* aggregate = moved.empty()
+        ? node
+        : builder()
+              .make<Aggregation>({
+                  .input = logicalInput,
+                  .groupingKeys =
+                      moved.apply(node->groupingKeys(), exprFactory_),
+                  .aggregates =
+                      moved.apply(node->aggregates(), exprFactory_, builder()),
+                  .outputColumns = node->outputColumns(),
+                  .step = node->step(),
+                  .groupId = node->groupId(),
+                  .globalGroupingSets = node->globalGroupingSets(),
+              })
+              ->as<Aggregation>();
+    const std::vector<size_t> preferredPositions =
+        preferInput(aggregate, context);
+    return distributeAggregate(
+        aggregate, rewrite(aggregate->input(), context), preferredPositions);
   }
 
   // True when co-locating 'keys' across tasks moves rows of 'input': rows that
@@ -2907,8 +3064,13 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     return {input, false};
   }
 
-  // Distributes 'node' over 'input', its physically planned input.
-  NodeCP distributeAggregate(const Aggregation* node, NodeCP input) {
+  // Distributes 'node' over 'input', its physically planned input. Where it
+  // must move rows to bring its groups together, it partitions them on the
+  // grouping keys at 'preferredPositions', or on all of them when empty.
+  NodeCP distributeAggregate(
+      const Aggregation* node,
+      NodeCP input,
+      const std::vector<size_t>& preferredPositions) {
     const DistinctKeySets keySets{node->groupingKeys(), node->aggregates()};
     // A global () grouping set emits a default row over empty input; a
     // single-stage aggregate must gather (empty keys) so that row is produced
@@ -2917,12 +3079,12 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
         ? node->groupingKeys()
         : ExprVector{};
     if (keySets.twoLevel() && dedupsFirst(node, input, keys)) {
-      return distributeTwoLevel(node, input);
+      return distributeTwoLevel(node, input, preferredPositions);
     }
     // Markers pay off only when the aggregation they mask then splits.
     if (keySets.marked() && shouldSplitAggregate(node) &&
         dedupsFirst(node, input, keys)) {
-      return distributeMarked(node, input, keySets);
+      return distributeMarked(node, input, keySets, preferredPositions);
     }
     if (isSplittableAggregate(node) && shouldSplitAggregate(node) &&
         mayRepeat(input, node->groupingKeys())) {
@@ -2932,23 +3094,27 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       std::tie(input, needsExchange) =
           coLocateByGroupedRead(input, node->groupingKeys());
       if (needsExchange) {
-        return rewriteAggregateSplit(node, input, /*remoteExchange=*/true);
+        return rewriteAggregateSplit(
+            node, input, /*remoteExchange=*/true, preferredPositions);
       }
       // A single stage is safe when input properties already prove each group
       // stays on one driver.
       if (needsDriverExchange(input, node->groupingKeys())) {
-        return rewriteAggregateSplit(node, input, /*remoteExchange=*/false);
+        return rewriteAggregateSplit(
+            node, input, /*remoteExchange=*/false, preferredPositions);
       }
     }
     // A grouping key is published under `outputColumns`, positionally, and
     // consumers read it by that column. Materializing it under a fresh name
     // would leave them referencing a column the aggregate no longer outputs.
     const ColumnVector keyAliases = prefix(node->outputColumns(), keys.size());
-    auto [coLocatedInput, coLocatedKeys] = ensureCoLocated(
-        input,
-        keys,
-        PlanObjectSet::columnsOf(aggregateExpressions(*node)),
-        keyAliases);
+    const PlanObjectSet readColumns =
+        PlanObjectSet::columnsOf(aggregateExpressions(*node));
+    // A global grouping set gathers across tasks but still partitions drivers
+    // on its grouping keys, which happens below.
+    auto [coLocatedInput, coLocatedKeys] = keys.empty()
+        ? ensureCoLocated(input, keys, readColumns, keyAliases)
+        : coLocate(input, keys, preferredPositions, readColumns, keyAliases);
     ExprFactory::ExprSubstitution materialized;
     for (size_t i = 0; i < keys.size(); ++i) {
       if (coLocatedKeys[i] != keys[i]) {
@@ -2960,8 +3126,12 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       groupingKeys = exprFactory_.replace(groupingKeys, materialized);
     }
 
-    auto [distinctInput, distinctKeys, aggregates] =
-        expandDistinct(node, coLocatedInput, std::move(groupingKeys), keySets);
+    auto [distinctInput, distinctKeys, aggregates] = expandDistinct(
+        node,
+        coLocatedInput,
+        std::move(groupingKeys),
+        keySets,
+        preferredPositions);
     const ColumnVector groupingAliases =
         prefix(node->outputColumns(), distinctKeys.size());
     std::tie(distinctInput, distinctKeys) =
@@ -3019,11 +3189,15 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   //
   // Grouping-set lowering already ran in translate, so the group-id column (if
   // any) is one of the grouping keys and dedup is per grouping set.
+  //
+  // Each key set starts with the grouping keys, so a MarkDistinct that moves
+  // rows partitions them on the grouping keys at 'preferredPositions'.
   DistinctExpansion expandDistinct(
       const Aggregation* node,
       NodeCP input,
       ExprVector groupingKeys,
-      const DistinctKeySets& keySets) {
+      const DistinctKeySets& keySets,
+      const std::vector<size_t>& preferredPositions) {
     PrecomputeProjections precompute{
         input, builder(), simplifier_, /*projectAllInputs=*/false};
     for (size_t i = 0; i < groupingKeys.size(); ++i) {
@@ -3074,9 +3248,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       // Each tuple of the keys must reach one driver of one task so it
       // receives exactly one first-row marker.
       std::tie(currentInput, group.keys) =
-          ensureCoLocated(currentInput, group.keys);
-      std::tie(currentInput, group.keys) =
-          ensureDriverCoLocated(currentInput, group.keys);
+          coLocate(currentInput, group.keys, preferredPositions);
       ColumnVector outputColumns;
       outputColumns.reserve(
           currentInput->outputColumns().size() + group.markers.size());
@@ -3118,13 +3290,15 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
 
   // Plans 'node' with a MarkDistinct per key set of its DISTINCT aggregates
   // over 'input', then the aggregation that reads each marker as a mask,
-  // distributed as any aggregation.
+  // distributed as any aggregation. Both partition on the grouping keys at
+  // 'preferredPositions' where they move rows.
   NodeCP distributeMarked(
       const Aggregation* node,
       NodeCP input,
-      const DistinctKeySets& keySets) {
-    auto [markedInput, groupingKeys, aggregates] =
-        expandDistinct(node, input, node->groupingKeys(), keySets);
+      const DistinctKeySets& keySets,
+      const std::vector<size_t>& preferredPositions) {
+    auto [markedInput, groupingKeys, aggregates] = expandDistinct(
+        node, input, node->groupingKeys(), keySets, preferredPositions);
     const auto* masked =
         builder()
             .make<Aggregation>({
@@ -3136,7 +3310,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
                 .globalGroupingSets = node->globalGroupingSets(),
             })
             ->as<Aggregation>();
-    return distributeAggregate(masked, markedInput);
+    return distributeAggregate(masked, markedInput, preferredPositions);
   }
 
   // Plans 'node', whose aggregates are DISTINCT over the same column arguments,
@@ -3145,8 +3319,12 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   // the aggregates without DISTINCT over the inner's rows. Only the outer
   // carries the grouping sets: the inner groups by a column argument outside
   // the grouping keys, so it emits no row on empty input. Each is distributed
-  // as any aggregation.
-  NodeCP distributeTwoLevel(const Aggregation* node, NodeCP input) {
+  // as any aggregation and partitions on the grouping keys at
+  // 'preferredPositions' where it moves rows.
+  NodeCP distributeTwoLevel(
+      const Aggregation* node,
+      NodeCP input,
+      const std::vector<size_t>& preferredPositions) {
     const auto& groupingKeys = node->groupingKeys();
     const auto& outputColumns = node->outputColumns();
     const ExprVector innerKeys =
@@ -3205,7 +3383,10 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
                 .globalGroupingSets = node->globalGroupingSets(),
             })
             ->as<Aggregation>();
-    return distributeAggregate(outer, distributeAggregate(inner, input));
+    return distributeAggregate(
+        outer,
+        distributeAggregate(inner, input, preferredPositions),
+        preferredPositions);
   }
 
   // True when 'node' is a DISTINCT: an aggregate with grouping keys only.
@@ -3294,12 +3475,14 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   // carries the per-task partials (one row per group per task) rather than the
   // whole input. The partial pre-aggregates per task and emits the grouping
   // keys followed by one intermediate accumulator per aggregate; the exchange
-  // partitions those partials on the grouping keys (gather when there are none
-  // — the global case); the final combines them into the result.
+  // partitions those partials on the grouping keys at 'preferredPositions', or
+  // on all of them when it is empty (gather when there are none — the global
+  // case); the final combines them into the result.
   NodeCP rewriteAggregateSplit(
       const Aggregation* node,
       NodeCP input,
-      bool remoteExchange) {
+      bool remoteExchange,
+      const std::vector<size_t>& preferredPositions) {
     const size_t numKeys = node->groupingKeys().size();
     const auto& finalColumns = node->outputColumns();
 
@@ -3367,11 +3550,11 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
           builder().replaceCondition(aggregate, /*condition=*/nullptr));
     }
 
+    const ExprVector exchangeKeys = keysAt(finalKeys, preferredPositions);
     NodeCP finalInput = !remoteExchange ? partial
-        : finalKeys.empty()             ? gather(partial)
-                                        : partition(partial, finalKeys);
-    std::tie(finalInput, finalKeys) =
-        ensureDriverCoLocated(finalInput, finalKeys);
+        : exchangeKeys.empty()          ? gather(partial)
+                                        : partition(partial, exchangeKeys);
+    finalInput = ensureDriverCoLocated(finalInput, exchangeKeys).first;
 
     return builder().make<Aggregation>({
         .input = finalInput,
@@ -3389,10 +3572,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   // gathers to one task). Runs bottom-up, so the input is already physically
   // planned.
   NodeCP rewriteWindow(const Window* node, PhysicalContext& context) override {
-    auto [input, partitionKeys] =
-        ensureCoLocated(rewrite(node->input(), context), node->partitionKeys());
-    std::tie(input, partitionKeys) =
-        ensureDriverCoLocated(input, partitionKeys);
+    auto [input, partitionKeys] = coLocateInput(node, context);
     if (input == node->input()) {
       return node;
     }
@@ -3410,10 +3590,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   // on one task.
   NodeCP rewriteRowNumber(const RowNumber* node, PhysicalContext& context)
       override {
-    auto [input, partitionKeys] =
-        ensureCoLocated(rewrite(node->input(), context), node->partitionKeys());
-    std::tie(input, partitionKeys) =
-        ensureDriverCoLocated(input, partitionKeys);
+    auto [input, partitionKeys] = coLocateInput(node, context);
     if (input == node->input()) {
       return node;
     }
@@ -3436,6 +3613,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       const TopNRowNumber* node,
       PhysicalContext& context) override {
     const auto& keys = node->partitionKeys();
+    const std::vector<size_t> preferredPositions = preferInput(node, context);
     auto [input, needsExchange] =
         coLocateByGroupedRead(rewrite(node->input(), context), keys);
     if (needsExchange || needsDriverExchange(input, keys)) {
@@ -3450,9 +3628,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
            input->outputColumns(),
            /*partial=*/true});
     }
-    auto [coLocated, partitionKeys] = ensureCoLocated(input, keys);
-    std::tie(coLocated, partitionKeys) =
-        ensureDriverCoLocated(coLocated, partitionKeys);
+    auto [coLocated, partitionKeys] = coLocate(input, keys, preferredPositions);
     if (coLocated == node->input()) {
       return node;
     }
@@ -3574,9 +3750,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   NodeCP rewriteEnforceDistinct(
       const EnforceDistinct* node,
       PhysicalContext& context) override {
-    auto [input, distinctKeys] =
-        ensureCoLocated(rewrite(node->input(), context), node->distinctKeys());
-    std::tie(input, distinctKeys) = ensureDriverCoLocated(input, distinctKeys);
+    auto [input, distinctKeys] = coLocateInput(node, context);
     if (input == node->input()) {
       return node;
     }
@@ -3606,7 +3780,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       if (node->isBounded() && !(taskCoLocated && driverCoLocated)) {
         return distributeDistinctLimit(node, distinct, distinctInput);
       }
-      input = distributeAggregate(distinct, distinctInput);
+      input = distributeAggregate(distinct, distinctInput, {});
     } else {
       input = rewrite(node->input(), context);
     }

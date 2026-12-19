@@ -290,3 +290,14 @@ FROM (SELECT a AS k, max(b) AS v FROM t GROUP BY a) x
 -- A grouped subquery per row of the side, with one group per row.
 SELECT x.k, (SELECT count(*) FROM t u WHERE u.b < x.v GROUP BY u.b < 0)
 FROM (SELECT a AS k, max(b) AS v FROM t GROUP BY a) x
+----
+-- A GROUP BY on a subset of the keys of the aggregation below it.
+SELECT a, count(*) FROM (SELECT DISTINCT a, b % 30 AS m FROM t) GROUP BY a
+----
+-- A GROUP BY on a computed key of the aggregation below it.
+SELECT m, count(*) FROM (SELECT DISTINCT a, b % 30 AS m FROM t) GROUP BY m
+----
+-- A GROUP BY on a subset of the columns of a UNION DISTINCT.
+SELECT a, count(*)
+FROM (SELECT a, b % 20 AS m FROM t UNION SELECT a + 1, b % 30 FROM t)
+GROUP BY a

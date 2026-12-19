@@ -246,9 +246,7 @@ TEST_P(HiveBucketedExecutionTest, rightJoinPartitioning) {
               matchHiveScan("parent_table"),
               {.keys = {{"right_key = parent_key"}},
                .filter = "is_null(left_key) OR left_key < parent_value"})
-          .partialAggregation({"right_key"}, {"count(*) as count"})
-          .localPartition({"right_key"})
-          .finalAggregation({"right_key"}, {"count(count) as count"})
+          .localAggregation({"right_key"}, {"count(*) as count"})
           .fragment({.width = 4, .bucketedScans = 3})
           .gather()
           .build());
@@ -380,9 +378,7 @@ TEST_P(HiveBucketedExecutionTest, aggregation) {
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
         plan.plan,
         matchHiveScan("t")
-            .partialAggregation({"c_nationkey"}, {"count(*) as cnt"})
-            .localPartition({"c_nationkey"})
-            .finalAggregation({"c_nationkey"}, {"count(cnt) as cnt"})
+            .localAggregation({"c_nationkey"}, {"count(*) as cnt"})
             .bucketed()
             .fragmentWidth(4)
             .gather()
@@ -397,11 +393,8 @@ TEST_P(HiveBucketedExecutionTest, aggregation) {
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
         plan.plan,
         matchHiveScan("t")
-            .partialAggregation(
+            .localAggregation(
                 {"c_nationkey", "c_mktsegment"}, {"count(*) as cnt"})
-            .localPartition({"c_nationkey", "c_mktsegment"})
-            .finalAggregation(
-                {"c_nationkey", "c_mktsegment"}, {"count(cnt) as cnt"})
             .bucketed()
             .fragmentWidth(4)
             .gather()
@@ -416,15 +409,11 @@ TEST_P(HiveBucketedExecutionTest, aggregation) {
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
         plan.plan,
         matchHiveScan("t")
-            .partialAggregation(
+            .localAggregation(
                 {"c_nationkey"},
                 {"count(*) as cnt",
                  "min(c_acctbal) as mn",
                  "max(c_acctbal) as mx"})
-            .localPartition({"c_nationkey"})
-            .finalAggregation(
-                {"c_nationkey"},
-                {"count(cnt) as cnt", "min(mn) as mn", "max(mx) as mx"})
             .bucketed()
             .fragmentWidth(4)
             .gather()
@@ -465,9 +454,7 @@ TEST_P(HiveBucketedExecutionTest, aggregation) {
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
         plan.plan,
         matchHiveScan("t")
-            .partialAggregation({"c_nationkey"}, {"count(*) as cnt"})
-            .localPartition({"c_nationkey"})
-            .finalAggregation({"c_nationkey"}, {"count(cnt) as cnt"})
+            .localAggregation({"c_nationkey"}, {"count(*) as cnt"})
             .filter("cnt > 100")
             .bucketed()
             .fragmentWidth(4)
@@ -559,11 +546,8 @@ TEST_P(HiveBucketedExecutionTest, compositeBucketKeys) {
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
         plan.plan,
         matchHiveScan("t")
-            .partialAggregation(
+            .localAggregation(
                 {"c_nationkey", "c_mktsegment"}, {"count(*) as cnt"})
-            .localPartition({"c_nationkey", "c_mktsegment"})
-            .finalAggregation(
-                {"c_nationkey", "c_mktsegment"}, {"count(cnt) as cnt"})
             .bucketed()
             .fragmentWidth(4)
             .gather()
@@ -604,9 +588,7 @@ TEST_P(HiveBucketedExecutionTest, widthClampsToNumWorkers) {
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
         plan.plan,
         matchHiveScan("t")
-            .partialAggregation({"c_nationkey"}, {"count(*) as cnt"})
-            .localPartition({"c_nationkey"})
-            .finalAggregation({"c_nationkey"}, {"count(cnt) as cnt"})
+            .localAggregation({"c_nationkey"}, {"count(*) as cnt"})
             .bucketed()
             .fragmentWidth(5)
             .gather()

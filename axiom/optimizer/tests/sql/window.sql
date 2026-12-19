@@ -678,3 +678,21 @@ FROM (
 )
 WHERE rn <= 2
 ORDER BY k, x
+----
+-- A window over a GROUP BY, partitioned on a subset of the grouping keys.
+SELECT a, b, rank() OVER (PARTITION BY a ORDER BY s, b) AS r
+FROM (SELECT a, b % 30 AS b, sum(c) AS s FROM t GROUP BY a, b % 30)
+----
+-- A GROUP BY over a window, grouping on a subset of its partition keys.
+SELECT a, count(*), max(r)
+FROM (SELECT a, row_number() OVER (PARTITION BY a, b % 30 ORDER BY b) AS r FROM t)
+GROUP BY a
+----
+-- A GROUP BY over a per-partition top-n, grouping on a subset of its
+-- partition keys.
+SELECT a, count(*)
+FROM (
+  SELECT a, row_number() OVER (PARTITION BY a, b % 30 ORDER BY b) AS r FROM t
+)
+WHERE r <= 2
+GROUP BY a

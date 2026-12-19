@@ -2074,11 +2074,8 @@ TEST_P(SubqueryTest, unnestRowIdColocation) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
       planVelox(logicalPlan).plan,
       matchMarked()
-          .partialAggregation(
+          .localAggregation(
               {"row_id"}, {"bool_or(m) as matched", "arbitrary(k) as k"})
-          .localPartition({"row_id"})
-          .finalAggregation(
-              {"row_id"}, {"bool_or(matched) as matched", "arbitrary(k) as k"})
           .nestedLoopJoinLeft(
               matchScan("u").project({"c", "true as marker"}).broadcast(),
               "k > c")

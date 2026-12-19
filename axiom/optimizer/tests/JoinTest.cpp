@@ -3497,9 +3497,7 @@ TEST_P(JoinTest, fullJoinPartitioning) {
             .shuffle({"z"})
             .hashJoinFull(matchScan("u").shuffle({"a"}), {.keys = {{"z = a"}}})
             .project({"coalesce(z, a) as k"})
-            .partialAggregation({"k"}, {"count(*) as count"})
-            .localPartition({"k"})
-            .finalAggregation({"k"}, {"count(count) as count"})
+            .localAggregation({"k"}, {"count(*) as count"})
             .gather()
             .build());
   }
@@ -3526,9 +3524,7 @@ TEST_P(JoinTest, fullJoinPartitioning) {
             .shuffle({"a"})
             .hashJoinFull(matchScan("t").shuffle({"z"}), {.keys = {{"a = z"}}})
             .project({"coalesce(z, a) as k"})
-            .partialAggregation({"k"}, {"count(*) as count"})
-            .localPartition({"k"})
-            .finalAggregation({"k"}, {"count(count) as count"})
+            .localAggregation({"k"}, {"count(*) as count"})
             .gather()
             .build());
   }
