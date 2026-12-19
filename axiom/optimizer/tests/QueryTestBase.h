@@ -306,6 +306,16 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
     return toSingleNodePlan(logicalPlan, {}, numDrivers);
   }
 
+  /// Plans 'logicalPlan' to run on 'numWorkers' workers with 4 drivers each.
+  MultiFragmentPlanPtr toDistributedPlan(
+      const logical_plan::LogicalPlanNodePtr& logicalPlan,
+      int32_t numWorkers = 4) {
+    return planVelox(
+               logicalPlan,
+               {.maxRemotePartitions = numWorkers, .maxLocalPartitions = 4})
+        .plan;
+  }
+
   /// Plans 'logicalPlan' with 'placeholderValues', the values of its
   /// placeholders in order of position (see logical_plan::PlaceholderExpr).
   velox::core::PlanNodePtr toSingleNodePlan(

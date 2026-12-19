@@ -26,16 +26,9 @@ namespace {
 using namespace facebook::velox;
 namespace lp = facebook::axiom::logical_plan;
 
-class AggregationTest : public test::QueryTestBase,
-                        public ::testing::WithParamInterface<bool> {
- protected:
-  void SetUp() override {
-    useV2_ = GetParam();
-    test::QueryTestBase::SetUp();
-  }
-};
+class AggregationTest : public test::QueryTestBase {};
 
-TEST_P(AggregationTest, dedupGroupingKeysAndAggregates) {
+TEST_F(AggregationTest, dedupGroupingKeysAndAggregates) {
   testConnector_->addTable(
       "numbers", ROW({"a", "b", "c"}, {BIGINT(), BIGINT(), DOUBLE()}));
 
@@ -58,7 +51,7 @@ TEST_P(AggregationTest, dedupGroupingKeysAndAggregates) {
   }
 }
 
-TEST_P(AggregationTest, constantGroupingKeys) {
+TEST_F(AggregationTest, constantGroupingKeys) {
   testConnector_->addTable("cg_t", ROW({"a", "b"}, BIGINT()));
 
   {
@@ -68,7 +61,7 @@ TEST_P(AggregationTest, constantGroupingKeys) {
         "FROM (SELECT a, b, 'foo' AS label FROM cg_t) "
         "GROUP BY 1, 2, 3");
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("cg_t")
             .singleAggregation({"a", "b"}, {"count(*) as c"})
@@ -81,7 +74,7 @@ TEST_P(AggregationTest, constantGroupingKeys) {
     const auto logicalPlan = parseSelect(
         "SELECT 'foo' AS x, 'bar' AS y, count(*) AS c FROM cg_t GROUP BY 1, 2");
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("cg_t")
             .project({R"('foo' as x)"})
@@ -96,7 +89,7 @@ TEST_P(AggregationTest, constantGroupingKeys) {
         "SELECT CASE WHEN a = 1 THEN 10 ELSE 20 END AS x "
         "FROM cg_t WHERE a = 1 GROUP BY a");
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("cg_t", ROW("a", BIGINT()))
             .filter("a = 1")
@@ -113,7 +106,7 @@ TEST_P(AggregationTest, constantGroupingKeys) {
         "FROM cg_t WHERE a = 1 "
         "GROUP BY GROUPING SETS ((a, b), (a))");
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("cg_t")
             .filter("a = 1")
@@ -130,7 +123,7 @@ TEST_P(AggregationTest, constantGroupingKeys) {
         "SELECT CASE WHEN a = 1 THEN 10 ELSE 20 END AS x "
         "FROM cg_t WHERE a = 1 GROUP BY GROUPING SETS ((a), ())");
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("cg_t", ROW("a", BIGINT()))
             .filter("a = 1")
@@ -142,7 +135,7 @@ TEST_P(AggregationTest, constantGroupingKeys) {
   }
 }
 
-TEST_P(AggregationTest, duplicatesBetweenGroupAndAggregate) {
+TEST_F(AggregationTest, duplicatesBetweenGroupAndAggregate) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
   auto logicalPlan = lp::PlanBuilder(makeContext())
@@ -163,7 +156,7 @@ TEST_P(AggregationTest, duplicatesBetweenGroupAndAggregate) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(AggregationTest, dedupMask) {
+TEST_F(AggregationTest, dedupMask) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
   auto logicalPlan = lp::PlanBuilder(makeContext(), /*enableCoercions=*/true)
@@ -191,7 +184,7 @@ TEST_P(AggregationTest, dedupMask) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(AggregationTest, constantFilter) {
+TEST_F(AggregationTest, constantFilter) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
   testConnector_->addTable("u", ROW({{"a", BIGINT()}, {"b", BOOLEAN()}}));
 
@@ -202,7 +195,7 @@ TEST_P(AggregationTest, constantFilter) {
       "WHERE t.a = 1 "
       "GROUP BY 1");
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("t")
           .filter("a = 1")
@@ -214,7 +207,7 @@ TEST_P(AggregationTest, constantFilter) {
 // approx_percentile calls that differ only in the percentile compute one
 // sketch, and each call's result is its percentile's element of the array of
 // results. Calls with a weight or an accuracy keep them in place.
-TEST_P(AggregationTest, combinePercentiles) {
+TEST_F(AggregationTest, combinePercentiles) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
 
   const auto logicalPlan = parseSelect(
@@ -226,7 +219,7 @@ TEST_P(AggregationTest, combinePercentiles) {
       "FROM t "
       "GROUP BY 1");
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("t")
           .singleAggregation(
@@ -248,7 +241,7 @@ TEST_P(AggregationTest, combinePercentiles) {
           .build());
 }
 
-TEST_P(AggregationTest, dedupOrderBy) {
+TEST_F(AggregationTest, dedupOrderBy) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
 
   auto logicalPlan = lp::PlanBuilder(makeContext(), /*enableCoercions=*/true)
@@ -276,7 +269,7 @@ TEST_P(AggregationTest, dedupOrderBy) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(AggregationTest, dedupSameOptions) {
+TEST_F(AggregationTest, dedupSameOptions) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
   auto logicalPlan =
@@ -329,7 +322,7 @@ TEST_P(AggregationTest, dedupSameOptions) {
 // aggregation, even in distributed mode where partial+final would normally
 // be used. This is required because partial aggregation cannot preserve
 // global ordering across workers.
-TEST_P(AggregationTest, orderBy) {
+TEST_F(AggregationTest, orderBy) {
   auto schema = ROW({"k", "v1", "v2"}, {BIGINT(), BIGINT(), DOUBLE()});
   testConnector_->addTable("t", schema);
   SCOPE_EXIT {
@@ -353,52 +346,55 @@ TEST_P(AggregationTest, orderBy) {
           .tableScan("t")
           .aggregate({"k"}, {"array_agg(v1 ORDER BY v2)", "sum(v1)"})
           .build();
-  auto matcher = matchScan("t")
-                     .distributedSingleAggregation(
-                         {"k"}, {"array_agg(v1 ORDER BY v2)", "sum(v1)"})
-                     .shuffle()
-                     .build();
-
   for (auto i = 0; i < 2; ++i) {
-    OptimizerOptions option;
-    option.alwaysPlanPartialAggregation = (i == 0);
-    auto plan = planVelox(
-        logicalPlan,
-        MultiFragmentPlan::Options{
-            .maxRemotePartitions = 4, .maxLocalPartitions = 4},
-        option);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(plan.plan, matcher);
+    optimizerOptions_.alwaysPlanPartialAggregation = (i == 0);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchScan("t")
+            .localPartition({"k"})
+            .singleAggregation({"k"}, {"array_agg(v1 ORDER BY v2)", "sum(v1)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .distributedSingleAggregation(
+                {"k"}, {"array_agg(v1 ORDER BY v2)", "sum(v1)"})
+            .shuffle()
+            .build());
   }
+  optimizerOptions_.alwaysPlanPartialAggregation =
+      OptimizerOptions::kAlwaysPlanPartialAggregationDefault;
 
   // Query without ORDER BY - should use partial + final aggregation.
   logicalPlan = lp::PlanBuilder(makeContext())
                     .tableScan("t")
                     .aggregate({"k"}, {"sum(v1)"})
                     .build();
-  matcher = matchScan("t")
-                .partialAggregation({"k"}, {"sum(v1)"})
-                .shuffle()
-                .localPartition()
-                .finalAggregation()
-                .shuffle()
-                .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("t").localAggregation({"k"}, {"sum(v1)"}).build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("t")
+          .distributedAggregation({"k"}, {"sum(v1)"})
+          .shuffle()
+          .build());
 }
 
 // array_agg keeps every input row, so on its own it runs in a single step.
 // Next to sum, it splits into partial and final steps.
-TEST_P(AggregationTest, nonReducingAggregates) {
+TEST_F(AggregationTest, nonReducingAggregates) {
   testConnector_->addTable("t", ROW({"k", "v"}, BIGINT()));
 
   auto logicalPlan = parseSelect("SELECT k, array_agg(v) FROM t GROUP BY k");
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
       matchScan("t")
           .localPartition({"k"})
           .singleAggregation({"k"}, {"array_agg(v)"})
           .build());
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-      planVelox(logicalPlan).plan,
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
       matchScan("t")
           .distributedSingleAggregation({"k"}, {"array_agg(v)"})
           .shuffle()
@@ -411,7 +407,7 @@ TEST_P(AggregationTest, nonReducingAggregates) {
           .localAggregation({"k"}, {"array_agg(v)", "sum(v)"})
           .build());
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      planVelox(logicalPlan).plan,
+      toDistributedPlan(logicalPlan),
       matchScan("t")
           .distributedAggregation({"k"}, {"array_agg(v)", "sum(v)"})
           .shuffle()
@@ -420,7 +416,7 @@ TEST_P(AggregationTest, nonReducingAggregates) {
 
 // The exchange below a single-step aggregation carries only the columns the
 // aggregation reads.
-TEST_P(AggregationTest, singleStepShuffleColumns) {
+TEST_F(AggregationTest, singleStepShuffleColumns) {
   testConnector_->addTable(
       "t",
       ROW(
@@ -442,14 +438,14 @@ TEST_P(AggregationTest, singleStepShuffleColumns) {
         "FROM t CROSS JOIN UNNEST(items) WITH ORDINALITY AS u(e, n) "
         "WHERE m[n] > 0 "
         "GROUP BY k");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
         scan()
             .localPartition({"k"})
             .singleAggregation({"k"}, {"array_agg(e)"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         scan()
             .project({"k", "e"})
             .distributedSingleAggregation({"k"}, {"array_agg(e)"})
@@ -464,14 +460,14 @@ TEST_P(AggregationTest, singleStepShuffleColumns) {
         "FROM t CROSS JOIN UNNEST(items) WITH ORDINALITY AS u(e, n) "
         "WHERE m[n] > 0 "
         "GROUP BY k");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
         scan()
             .localPartition({"k"})
             .singleAggregation({"k"}, {"array_agg(e ORDER BY n)"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         scan()
             .project({"k", "e", "n"})
             .distributedSingleAggregation({"k"}, {"array_agg(e ORDER BY n)"})
@@ -483,7 +479,7 @@ TEST_P(AggregationTest, singleStepShuffleColumns) {
 // Verifies plan construction succeeds when partial-aggregation
 // `maxCardinality` greatly exceeds `inputBeforePartial`. Guards the
 // `expectedNumDistincts` invariant `result <= min(numRows, numDistinct)`.
-TEST_P(AggregationTest, fanoutPrecisionRegression) {
+TEST_F(AggregationTest, fanoutPrecisionRegression) {
   // Stats sized to push `maxCardinality` far above `inputBeforePartial`:
   // the selective filter narrows `inputBeforePartial` to ~10 and scales each
   // post-filter per-key NDV to ~10, so with 11 keys the saturating-product
@@ -515,31 +511,28 @@ TEST_P(AggregationTest, fanoutPrecisionRegression) {
                          .aggregate(keys, {"count(1)"})
                          .build();
 
-  OptimizerOptions options;
-  options.alwaysPlanPartialAggregation = true;
-  auto plan = planVelox(
-                  logicalPlan,
-                  MultiFragmentPlan::Options{
-                      .maxRemotePartitions = 4, .maxLocalPartitions = 4},
-                  options)
-                  .plan;
-
-  auto matcher = matchScan("t")
-                     .filter(fmt::format("{} > 99999999990", keys[0]))
-                     .partialAggregation(keys, {"count(1)"})
-                     .shuffle()
-                     .localPartition()
-                     .finalAggregation()
-                     .shuffle()
-                     .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(plan, matcher);
+  optimizerOptions_.alwaysPlanPartialAggregation = true;
+  const auto filter = fmt::format("{} > 99999999990", keys[0]);
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("t")
+          .filter(filter)
+          .localAggregation(keys, {"count(1)"})
+          .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("t")
+          .filter(filter)
+          .distributedAggregation(keys, {"count(1)"})
+          .shuffle()
+          .build());
 }
 
 // Two nested aggregations shuffle once:
 // - an aggregation on a superset of its input's partition keys moves no rows;
 // - an aggregation whose consumer groups on a subset of its grouping keys
 //   partitions its input on that subset, so the consumer moves no rows.
-TEST_P(AggregationTest, partitionSubset) {
+TEST_F(AggregationTest, partitionSubset) {
   testConnector_->addTable("t", ROW({"a", "b", "c", "v"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()));
   SCOPE_EXIT {
@@ -557,7 +550,7 @@ TEST_P(AggregationTest, partitionSubset) {
                            .build();
     // The projection preserves partitioning on [a, b], which also co-locates
     // the second aggregation's groups on [a, b, d].
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
         matchScan("t")
             .localAggregation({"a", "b"}, {})
@@ -573,7 +566,7 @@ TEST_P(AggregationTest, partitionSubset) {
                        .streamingAggregation({"a", "b", "d"}, {"count(1)"})
                        .gather()
                        .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(toDistributedPlan(logicalPlan), matcher);
   }
 
   {
@@ -582,7 +575,7 @@ TEST_P(AggregationTest, partitionSubset) {
         "FROM (SELECT DISTINCT a, b, c FROM t) "
         "GROUP BY a, b";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query), /*numDrivers=*/4),
         matchScan("t")
             .partialAggregation({"a", "b", "c"}, {})
@@ -590,7 +583,7 @@ TEST_P(AggregationTest, partitionSubset) {
             .finalAggregation({"a", "b", "c"}, {})
             .singleAggregation({"a", "b"}, {"count(*) as count"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(parseSelect(query)).plan,
         matchScan("t")
             .partialAggregation({"a", "b", "c"}, {})
@@ -608,7 +601,7 @@ TEST_P(AggregationTest, partitionSubset) {
         "FROM (SELECT DISTINCT a, b % 30 AS m FROM t) "
         "GROUP BY m";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query), /*numDrivers=*/4),
         matchScan("t")
             .project({"a", "b % 30 as m"})
@@ -617,7 +610,7 @@ TEST_P(AggregationTest, partitionSubset) {
             .finalAggregation({"a", "m"}, {})
             .singleAggregation({"m"}, {"count(*) as count"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(parseSelect(query)).plan,
         matchScan("t")
             .project({"a", "b % 30 as m"})
@@ -637,14 +630,14 @@ TEST_P(AggregationTest, partitionSubset) {
         "FROM (SELECT a, b, array_agg(c ORDER BY c) AS l FROM t GROUP BY a, b) "
         "GROUP BY a";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query), /*numDrivers=*/4),
         matchScan("t")
             .localPartition({"a"})
             .singleAggregation({"a", "b"}, {"array_agg(c ORDER BY c) as l"})
             .singleAggregation({"a"}, {"count(l) as count"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(parseSelect(query)).plan,
         matchScan("t")
             .shuffle({"a"})
@@ -670,14 +663,14 @@ TEST_P(AggregationTest, partitionSubset) {
         "FROM (SELECT a, b, count(DISTINCT c) AS n FROM w GROUP BY a, b) "
         "GROUP BY a";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query), /*numDrivers=*/4),
         matchScan("w")
             .localPartition({"a"})
             .singleAggregation({"a", "b"}, {"count(DISTINCT c) as n"})
             .singleAggregation({"a"}, {"sum(n)"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(parseSelect(query)).plan,
         matchScan("w")
             .partialAggregation({"a", "b", "c"}, {})
@@ -703,7 +696,7 @@ TEST_P(AggregationTest, partitionSubset) {
     SCOPED_TRACE(query);
     const std::vector<std::string> masked = {
         "count(c) filter (where m0) as n", "count(d) filter (where m1) as m"};
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query), /*numDrivers=*/4),
         matchScan("w")
             .localPartition({"a"})
@@ -712,7 +705,7 @@ TEST_P(AggregationTest, partitionSubset) {
             .singleAggregation({"a", "b"}, masked)
             .singleAggregation({"a"}, {"sum(n)", "sum(m)"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(parseSelect(query)).plan,
         matchScan("w")
             .shuffle({"a"})
@@ -732,7 +725,7 @@ TEST_P(AggregationTest, partitionSubset) {
         "FROM (SELECT a, b FROM t UNION SELECT x, y FROM u) "
         "GROUP BY a";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query), /*numDrivers=*/4),
         matchScan("t")
             .localPartition(matchScan("u").project({"x", "y"}))
@@ -741,7 +734,7 @@ TEST_P(AggregationTest, partitionSubset) {
             .finalAggregation({"a", "b"}, {})
             .singleAggregation({"a"}, {"count(*) as count"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(parseSelect(query)).plan,
         matchScan("t")
             .localPartition(matchScan("u").project({"x", "y"}))
@@ -755,7 +748,7 @@ TEST_P(AggregationTest, partitionSubset) {
   }
 }
 
-TEST_P(AggregationTest, rightSemiJoinPartitioning) {
+TEST_F(AggregationTest, rightSemiJoinPartitioning) {
   testConnector_->addTable("t", ROW("a", BIGINT()))
       ->setStats(100, {{"a", {.numDistinct = 100}}});
   testConnector_->addTable("u", ROW("b", BIGINT()))
@@ -769,7 +762,7 @@ TEST_P(AggregationTest, rightSemiJoinPartitioning) {
 
   // EXISTS lowers to a right semi filter that preserves its right input's
   // partitioning, so the aggregation requires no remote shuffle.
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
       matchScan("u")
           .hashJoinRightSemiFilter(
@@ -778,8 +771,8 @@ TEST_P(AggregationTest, rightSemiJoinPartitioning) {
           .localAggregation({"a"}, {"count(*) as count"})
           .build());
 
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-      planVelox(logicalPlan).plan,
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
       matchScan("u")
           .partialAggregation({"b"}, {})
           .shuffle({"b"})
@@ -793,7 +786,7 @@ TEST_P(AggregationTest, rightSemiJoinPartitioning) {
 
 // A GROUP BY over a join of inputs that fit on one task runs on the task that
 // runs the join, with no exchange between the join and the aggregation.
-TEST_P(AggregationTest, groupByOverGatheredJoin) {
+TEST_F(AggregationTest, groupByOverGatheredJoin) {
   testConnector_->addTable("t", ROW("a", VARCHAR()))
       ->setStats(1'000, {{"a", {.numDistinct = 9}}});
 
@@ -805,7 +798,7 @@ TEST_P(AggregationTest, groupByOverGatheredJoin) {
   SCOPED_TRACE(query);
   const auto logicalPlan = parseSelect(query);
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
       matchScan("t")
           .filter()
@@ -814,8 +807,8 @@ TEST_P(AggregationTest, groupByOverGatheredJoin) {
           .project()
           .build());
 
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-      planVelox(logicalPlan).plan,
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
       matchScan("t")
           .filter()
           .gather()
@@ -825,7 +818,7 @@ TEST_P(AggregationTest, groupByOverGatheredJoin) {
           .build());
 }
 
-TEST_P(AggregationTest, reversedAntiJoinPartitioning) {
+TEST_F(AggregationTest, reversedAntiJoinPartitioning) {
   testConnector_->addTable("t", ROW("a", BIGINT()))
       ->setStats(100, {{"a", {.numDistinct = 100}}});
   testConnector_->addTable("u", ROW("b", BIGINT()))
@@ -839,7 +832,7 @@ TEST_P(AggregationTest, reversedAntiJoinPartitioning) {
         "WHERE NOT EXISTS (SELECT 1 FROM u WHERE b = a) "
         "GROUP BY a");
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
         matchScan("u")
             .hashJoinRightSemiProject(
@@ -850,8 +843,8 @@ TEST_P(AggregationTest, reversedAntiJoinPartitioning) {
             .localAggregation({"a"}, {"count(*) as count"})
             .build());
 
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("u")
             .partialAggregation({"b"}, {})
             .shuffle({"b"})
@@ -874,7 +867,7 @@ TEST_P(AggregationTest, reversedAntiJoinPartitioning) {
         "WHERE a NOT IN (SELECT b FROM u) "
         "GROUP BY a");
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
         matchScan("u")
             .hashJoinRightSemiProject(
@@ -885,8 +878,8 @@ TEST_P(AggregationTest, reversedAntiJoinPartitioning) {
             .localAggregation({"a"}, {"count(*) as count"})
             .build());
 
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("u")
             .partialAggregation({"b"}, {})
             .shuffle({"b"}, /*replicateNullsAndAny=*/true)
@@ -902,7 +895,7 @@ TEST_P(AggregationTest, reversedAntiJoinPartitioning) {
   }
 }
 
-TEST_P(AggregationTest, rightJoinPartitioning) {
+TEST_F(AggregationTest, rightJoinPartitioning) {
   testConnector_->addTable("t", ROW("a", BIGINT()))
       ->setStats(10'000, {{"a", {.numDistinct = 10'000}}});
   testConnector_->addTable("u", ROW({"b", "b2"}, BIGINT()))
@@ -918,7 +911,7 @@ TEST_P(AggregationTest, rightJoinPartitioning) {
 
     // The aggregation reuses the right join's partitioning on its preserved
     // right key.
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
         matchScan("t")
             .hashJoinRight(
@@ -927,8 +920,8 @@ TEST_P(AggregationTest, rightJoinPartitioning) {
             .localAggregation({"b"}, {"count(*) as count"})
             .build());
 
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .shuffle({"a"})
             .hashJoinRight(
@@ -948,7 +941,7 @@ TEST_P(AggregationTest, rightJoinPartitioning) {
 
     // The join key does not reach the output, so the join reports no key
     // partitioning and the aggregation shuffles on the grouping key.
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
         matchScan("t")
             .hashJoinRight(
@@ -957,8 +950,8 @@ TEST_P(AggregationTest, rightJoinPartitioning) {
             .localAggregation({"b2"}, {"count(*) as count"})
             .build());
 
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .shuffle({"a"})
             .hashJoinRight(
@@ -975,7 +968,7 @@ TEST_P(AggregationTest, rightJoinPartitioning) {
 
 // An inner join makes its keys equal, so grouping on either key reuses the
 // join's partitioning.
-TEST_P(AggregationTest, innerJoinPartitioning) {
+TEST_F(AggregationTest, innerJoinPartitioning) {
   testConnector_->addTable("t", ROW("a", BIGINT()));
   testConnector_->addTable("u", ROW("b", BIGINT()));
   optimizerOptions_.broadcastSizeLimit = 0;
@@ -988,7 +981,7 @@ TEST_P(AggregationTest, innerJoinPartitioning) {
     SCOPED_TRACE(sql);
     const auto logicalPlan = parseSelect(sql);
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
         matchScan("t")
             .hashJoinInner(
@@ -998,8 +991,8 @@ TEST_P(AggregationTest, innerJoinPartitioning) {
             .projectIf(key == "b", {"a as b", "count"})
             .build());
 
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .shuffle({"a"})
             .hashJoinInner(
@@ -1016,7 +1009,7 @@ TEST_P(AggregationTest, innerJoinPartitioning) {
     const auto logicalPlan = parseSelect(
         "SELECT a, b, count(*) FROM t JOIN u ON a = b GROUP BY 1, 2");
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
         matchScan("t")
             .hashJoinInner(
@@ -1026,8 +1019,8 @@ TEST_P(AggregationTest, innerJoinPartitioning) {
             .project({"a", "a as b", "count"})
             .build());
 
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .shuffle({"a"})
             .hashJoinInner(
@@ -1044,7 +1037,7 @@ TEST_P(AggregationTest, innerJoinPartitioning) {
 // row's task, so a key unique on that side keeps its groups on one task even
 // where the join repeats its rows, and grouping on it needs no shuffle. A
 // padded side's key does not, and neither does a key after a later shuffle.
-TEST_P(AggregationTest, joinColocation) {
+TEST_F(AggregationTest, joinColocation) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"c", "d"}, BIGINT()));
   testConnector_->addTable("w", ROW({"e", "f"}, BIGINT()));
@@ -1081,7 +1074,7 @@ TEST_P(AggregationTest, joinColocation) {
         "FROM (SELECT a AS k, max(b) AS v FROM t GROUP BY a) x "
         "JOIN u ON x.v = u.d "
         "GROUP BY x.k");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation({"a"}, {"max(b) as v"})
@@ -1089,8 +1082,8 @@ TEST_P(AggregationTest, joinColocation) {
             .streamingAggregation({"a"}, {"count(*) as count"})
             .project({"a as k", "count"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchKeyed()
             .hashJoinInner(matchScan("u").shuffle({"d"}), {.keys = {{"v = d"}}})
             .streamingAggregation({"a"}, {"count(*) as count"})
@@ -1107,7 +1100,7 @@ TEST_P(AggregationTest, joinColocation) {
         "JOIN (SELECT c AS m, max(d) AS w FROM u GROUP BY c) y "
         "ON x.v = y.w "
         "GROUP BY y.m");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation({"a"}, {"max(b) as v"})
@@ -1118,8 +1111,8 @@ TEST_P(AggregationTest, joinColocation) {
             .project({"c as m", "count"})
             .build());
     // The join reads only v from x, so x's shuffle drops its grouping key.
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .partialAggregation({"a"}, {"max(b) as v"})
             .shuffle({"a"})
@@ -1158,7 +1151,7 @@ TEST_P(AggregationTest, joinColocation) {
             .project({"a as k", "count"})
             .build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        planVelox(logicalPlan).plan,
+        toDistributedPlan(logicalPlan),
         matchShuffledGroups(
             matchKeyed().hashJoin(
                 matchScan("u").shuffle({"d"}),
@@ -1189,7 +1182,7 @@ TEST_P(AggregationTest, joinColocation) {
             .project({"a as m", "count"})
             .build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        planVelox(logicalPlan).plan,
+        toDistributedPlan(logicalPlan),
         matchShuffledGroups(
             matchScan("u").shuffle({"d"}).hashJoin(
                 matchScan("t")
@@ -1214,7 +1207,7 @@ TEST_P(AggregationTest, joinColocation) {
         "JOIN u ON x.v = u.d "
         "JOIN w ON u.c = w.e "
         "GROUP BY x.k");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation({"a"}, {"max(b) as v"})
@@ -1224,7 +1217,7 @@ TEST_P(AggregationTest, joinColocation) {
             .project({"a as k", "count"})
             .build());
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        planVelox(logicalPlan).plan,
+        toDistributedPlan(logicalPlan),
         matchShuffledGroups(
             matchKeyed()
                 .hashJoinInner(
@@ -1258,8 +1251,8 @@ TEST_P(AggregationTest, joinColocation) {
     // across tasks.
     optimizerOptions_.broadcastSizeLimit =
         OptimizerOptions{}.broadcastSizeLimit;
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchShuffledGroups(
             matchScan("large").hashJoinInner(
                 matchScan("small")
@@ -1279,7 +1272,7 @@ TEST_P(AggregationTest, joinColocation) {
 // Grouping on the element an Unnest produces shuffles. The Unnest keeps no
 // colocated set here: it replicates no column, and its input's set is over the
 // array it unnests.
-TEST_P(AggregationTest, unnestColocation) {
+TEST_F(AggregationTest, unnestColocation) {
   testConnector_->addTable("v", ROW("a", ARRAY(BIGINT())));
   optimizerOptions_.broadcastSizeLimit = 0;
   auto logicalPlan = parseSelect(
@@ -1296,7 +1289,7 @@ TEST_P(AggregationTest, unnestColocation) {
           .singleAggregation({"e"}, {"count(*) as count"})
           .build());
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      planVelox(logicalPlan).plan,
+      toDistributedPlan(logicalPlan),
       matchScan("v")
           .partialAggregation({"a"}, {})
           .shuffle({"a"})
@@ -1317,7 +1310,7 @@ TEST_P(AggregationTest, unnestColocation) {
 // scalar subquery on each outer row's ID, also behind a row numbering and
 // behind an aggregation whose keys contain the ID, and a window, a per-key
 // top-n and a DISTINCT with a LIMIT on a key unique on one side of the join.
-TEST_P(AggregationTest, colocatedConsumers) {
+TEST_F(AggregationTest, colocatedConsumers) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"c", "d"}, BIGINT()));
   optimizerOptions_.broadcastSizeLimit = 0;
@@ -1362,8 +1355,8 @@ TEST_P(AggregationTest, colocatedConsumers) {
             .enforceDistinct({"row_id"})
             .project({"a as k", "c"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchLeftJoined()
             .localPartition({"row_id"})
             .enforceDistinct({"row_id"})
@@ -1386,8 +1379,8 @@ TEST_P(AggregationTest, colocatedConsumers) {
             .window({"sum(c) OVER (PARTITION BY a) as s"})
             .project({"a as k", "c", "s"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchJoined()
             .window({"sum(c) OVER (PARTITION BY a) as s"})
             .project({"a as k", "c", "s"})
@@ -1406,7 +1399,7 @@ TEST_P(AggregationTest, colocatedConsumers) {
         "  JOIN u ON x.v = u.d"
         ") "
         "WHERE rn <= 2");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation({"a"}, {"max(b) as v"})
@@ -1414,8 +1407,8 @@ TEST_P(AggregationTest, colocatedConsumers) {
             .topNRowNumber({"a"}, {"c"}, 2, false)
             .project({"a as k", "c"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchJoined()
             .topNRowNumber({"a"}, {"c"}, 2, false)
             .project({"a as k", "c"})
@@ -1439,8 +1432,8 @@ TEST_P(AggregationTest, colocatedConsumers) {
             .finalLimit(0, 5)
             .project({"a as k", "c"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchJoined()
             .singleAggregation({"a", "c"}, {})
             .partialLimit(0, 5)
@@ -1452,17 +1445,12 @@ TEST_P(AggregationTest, colocatedConsumers) {
             .build());
   }
 
-  // v1 fails to plan the shapes below.
-  if (!useV2_) {
-    return;
-  }
-
   {
     SCOPED_TRACE("row numbering, then the single-row check");
     auto logicalPlan = parseSelect(
         "SELECT x.k, (SELECT u.c FROM u WHERE u.d = x.v LIMIT 2) "
         "FROM (SELECT a AS k, max(b) AS v FROM t GROUP BY a) x");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation({"a"}, {"max(b) as v"})
@@ -1473,8 +1461,8 @@ TEST_P(AggregationTest, colocatedConsumers) {
             .enforceDistinct({"row_id"})
             .project({"a as k", "c"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchLeftJoined()
             .localPartition({"row_id"})
             .rowNumber({"row_id"}, 2)
@@ -1489,7 +1477,7 @@ TEST_P(AggregationTest, colocatedConsumers) {
     auto logicalPlan = parseSelect(
         "SELECT x.k, (SELECT count(*) FROM u WHERE u.d < x.v GROUP BY u.c) "
         "FROM (SELECT a AS k, max(b) AS v FROM t GROUP BY a) x");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation({"a"}, {"max(b) as v"})
@@ -1504,8 +1492,8 @@ TEST_P(AggregationTest, colocatedConsumers) {
             .enforceDistinct({"row_id"})
             .project({"a as k", "if(real_group, n, null)"})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchKeyed()
             .assignUniqueId("row_id")
             .nestedLoopJoinLeft(
@@ -1531,7 +1519,7 @@ TEST_P(AggregationTest, colocatedConsumers) {
   }
 }
 
-TEST_P(AggregationTest, bucketedAggregation) {
+TEST_F(AggregationTest, bucketedAggregation) {
   // Table 't' bucketed on 'k' with ~100 rows per (k, g) group, so grouping by
   // [k, g] reduces cardinality ~100x.
   testConnector_->addTable(
@@ -1556,37 +1544,30 @@ TEST_P(AggregationTest, bucketedAggregation) {
 
   {
     SCOPED_TRACE("multiple drivers: partial reduces before the local exchange");
-    auto plan = planVelox(
-        logicalPlan, {.maxRemotePartitions = 4, .maxLocalPartitions = 4});
-    auto matcher = matchScan("t")
-                       .localAggregation({"k", "g"}, {"sum(v) as s"})
-                       .bucketed()
-                       .fragmentWidth(4)
-                       .gather()
-                       .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(plan.plan, matcher);
+    auto matcher = matchScan("t").localAggregation({"k", "g"}, {"sum(v) as s"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        planVelox(
+            logicalPlan, {.maxRemotePartitions = 4, .maxLocalPartitions = 4})
+            .plan,
+        matcher.bucketed().fragmentWidth(4).gather().build());
   }
 
   {
     SCOPED_TRACE("single driver: no local exchange, single-step aggregation");
-    auto plan = planVelox(
-        logicalPlan, {.maxRemotePartitions = 4, .maxLocalPartitions = 1});
-    auto matcher = matchScan("t")
-                       .multiThreaded(false)
-                       .singleAggregation({"k", "g"}, {"sum(v)"})
-                       .bucketed()
-                       .fragmentWidth(4)
-                       .gather()
-                       .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(plan.plan, matcher);
+    auto matcher = matchScan("t").multiThreaded(false).singleAggregation(
+        {"k", "g"}, {"sum(v)"});
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        planVelox(
+            logicalPlan, {.maxRemotePartitions = 4, .maxLocalPartitions = 1})
+            .plan,
+        matcher.bucketed().fragmentWidth(4).gather().build());
   }
 }
 
-TEST_P(AggregationTest, uniqueInput) {
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(AggregationTest, uniqueInput) {
   // Grouping by a superset of a unique key puts each group in one row, so the
   // aggregation runs where the rows are read, without an exchange. A filter
   // that makes a key column constant leaves the rest of the key unique.
@@ -1602,18 +1583,12 @@ TEST_P(AggregationTest, uniqueInput) {
         "FROM v "
         "GROUP BY k1, k2, g");
 
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
-        matchScan("v")
-            .streamingAggregation({"k1", "k2", "g"}, {"count(*)"})
-            .build());
-
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
-        matchScan("v")
-            .streamingAggregation({"k1", "k2", "g"}, {"count(*)"})
-            .gather()
-            .build());
+    auto matcher =
+        matchScan("v").streamingAggregation({"k1", "k2", "g"}, {"count(*)"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan), matcher.gather().build());
   }
 
   {
@@ -1624,22 +1599,14 @@ TEST_P(AggregationTest, uniqueInput) {
         "WHERE k2 = 1 "
         "GROUP BY k1, g");
 
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
-        matchScan("v")
-            .filter("k2 = 1")
-            .project({"k1", "g"})
-            .streamingAggregation({"k1", "g"}, {"count(*)"})
-            .build());
-
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
-        matchScan("v")
-            .filter("k2 = 1")
-            .project({"k1", "g"})
-            .streamingAggregation({"k1", "g"}, {"count(*)"})
-            .gather()
-            .build());
+    auto matcher = matchScan("v")
+                       .filter("k2 = 1")
+                       .project({"k1", "g"})
+                       .streamingAggregation({"k1", "g"}, {"count(*)"});
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan), matcher.gather().build());
   }
 }
 
@@ -1648,7 +1615,7 @@ TEST_P(AggregationTest, uniqueInput) {
 // optimizationCost() helper is available for verifying cost differences between
 // plans with and without projections.
 
-TEST_P(AggregationTest, groupingSets) {
+TEST_F(AggregationTest, groupingSets) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c"}, {BIGINT(), BIGINT(), DOUBLE()}));
 
@@ -1681,14 +1648,14 @@ TEST_P(AggregationTest, groupingSets) {
             .project({"a", "b", "total", "gid"})
             .gather()
             .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(toDistributedPlan(logicalPlan), matcher);
   }
 }
 
 // Verifies that a grouping key can also be an aggregation input.
 // SELECT a, SUM(a) FROM t GROUP BY ROLLUP(a) requires 'a' to appear both as
 // a grouping key (subject to NULL-ing) and as an aggregation input (preserved).
-TEST_P(AggregationTest, groupingSetsKeyIsAggInput) {
+TEST_F(AggregationTest, groupingSetsKeyIsAggInput) {
   testConnector_->addTable("t", ROW({"a", "b"}, {BIGINT(), DOUBLE()}));
 
   auto logicalPlan = lp::PlanBuilder(makeContext())
@@ -1708,7 +1675,7 @@ TEST_P(AggregationTest, groupingSetsKeyIsAggInput) {
 
 // TODO: Identical grouping sets compute separately today. Follow-up
 // optimization: detect identical sets, compute once, and replicate rows.
-TEST_P(AggregationTest, groupingSetsCrossSetOptimization) {
+TEST_F(AggregationTest, groupingSetsCrossSetOptimization) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c"}, {BIGINT(), BIGINT(), DOUBLE()}));
 
@@ -1733,7 +1700,7 @@ TEST_P(AggregationTest, groupingSetsCrossSetOptimization) {
 
 // Verifies aggregation with GROUPING SETS that contain no empty set —
 // exercises both single-node and distributed plan shapes.
-TEST_P(AggregationTest, groupingSetsNoGlobalSet) {
+TEST_F(AggregationTest, groupingSetsNoGlobalSet) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c"}, {BIGINT(), BIGINT(), DOUBLE()}));
 
@@ -1767,13 +1734,13 @@ TEST_P(AggregationTest, groupingSetsNoGlobalSet) {
                        .project({"a", "b", "c", "gid"})
                        .gather()
                        .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(toDistributedPlan(logicalPlan), matcher);
   }
 }
 
 // Verifies a per-aggregate ORDER BY with a global grouping set plans
 // single-step.
-TEST_P(AggregationTest, groupingSetsOrderByWithGlobalSet) {
+TEST_F(AggregationTest, groupingSetsOrderByWithGlobalSet) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   SCOPE_EXIT {
     testConnector_->dropTableIfExists("t");
@@ -1808,13 +1775,13 @@ TEST_P(AggregationTest, groupingSetsOrderByWithGlobalSet) {
             .singleAggregation({"a", "gid"}, {"array_agg(b ORDER BY b) as arr"})
             .project({"a", "arr", "gid"})
             .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(toDistributedPlan(logicalPlan), matcher);
   }
 }
 
 // Literal-only aggregate args (count(1)) — aggregation inputs list passed to
 // GroupId should be empty since literals are not column references.
-TEST_P(AggregationTest, groupingSetsLiteralArgs) {
+TEST_F(AggregationTest, groupingSetsLiteralArgs) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
   auto logicalPlan = lp::PlanBuilder(makeContext())
@@ -1845,11 +1812,11 @@ TEST_P(AggregationTest, groupingSetsLiteralArgs) {
                        .project({"a", "c", "gid"})
                        .gather()
                        .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(toDistributedPlan(logicalPlan), matcher);
   }
 }
 
-TEST_P(AggregationTest, mask) {
+TEST_F(AggregationTest, mask) {
   auto logicalPlan =
       lp::PlanBuilder(makeContext())
           .tableScan("nation")
@@ -1883,10 +1850,10 @@ TEST_P(AggregationTest, mask) {
           .finalAggregation({}, {"sum(s)", "avg(a)"})
           .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      planVelox(logicalPlan).plan, distributedMatcher);
+      toDistributedPlan(logicalPlan), distributedMatcher);
 }
 
-TEST_P(AggregationTest, ifToMask) {
+TEST_F(AggregationTest, ifToMask) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
 
   auto logicalPlan = lp::PlanBuilder(makeContext())
@@ -1905,7 +1872,7 @@ TEST_P(AggregationTest, ifToMask) {
                               "array_agg(z)"})
                          .build();
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchScan("t")
           .project(
@@ -1923,7 +1890,7 @@ TEST_P(AggregationTest, ifToMask) {
           .build());
 }
 
-TEST_P(AggregationTest, distinctAggregate) {
+TEST_F(AggregationTest, distinctAggregate) {
   auto logicalPlan = lp::PlanBuilder(makeContext())
                          .tableScan("nation")
                          .aggregate({}, {"count(distinct n_regionkey)"})
@@ -1934,8 +1901,14 @@ TEST_P(AggregationTest, distinctAggregate) {
                      .build();
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
 
-  // Distributed, the distinct values are deduplicated by an aggregation over
-  // the distinct key before being counted.
+  // With several drivers or workers, the distinct values are deduplicated by an
+  // aggregation over the distinct key before being counted.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("nation")
+          .localAggregation({"n_regionkey"}, {})
+          .localAggregation({}, {"count(n_regionkey)"})
+          .build());
   auto distributedMatcher =
       matchScan("nation")
           .partialAggregation({"n_regionkey"}, {})
@@ -1948,18 +1921,10 @@ TEST_P(AggregationTest, distinctAggregate) {
           .finalAggregation({}, {"count(c)"})
           .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      planVelox(logicalPlan).plan, distributedMatcher);
-
-  // On one worker with several drivers, the drivers deduplicate the same way.
-  AXIOM_ASSERT_PLAN(
-      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
-      matchScan("nation")
-          .localAggregation({"n_regionkey"}, {})
-          .localAggregation({}, {"count(n_regionkey)"})
-          .build());
+      toDistributedPlan(logicalPlan), distributedMatcher);
 }
 
-TEST_P(AggregationTest, orderedAggregate) {
+TEST_F(AggregationTest, orderedAggregate) {
   auto logicalPlan =
       lp::PlanBuilder(makeContext())
           .tableScan("nation")
@@ -1987,10 +1952,10 @@ TEST_P(AggregationTest, orderedAggregate) {
           .shuffle()
           .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      planVelox(logicalPlan).plan, distributedMatcher);
+      toDistributedPlan(logicalPlan), distributedMatcher);
 }
 
-TEST_P(AggregationTest, maskWithOrderedAggregate) {
+TEST_F(AggregationTest, maskWithOrderedAggregate) {
   auto logicalPlan =
       lp::PlanBuilder(makeContext())
           .tableScan("nation")
@@ -2011,24 +1976,21 @@ TEST_P(AggregationTest, maskWithOrderedAggregate) {
           .build();
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
 
-  // v1 computes the mask below the shuffle, v2 above it; v2 therefore ships
-  // one fewer column.
   auto distributedMatcher =
       matchScan("nation")
-          .projectIf(!useV2_, projection)
           .shuffle()
           .localPartition()
-          .projectIf(useV2_, projection)
+          .project(projection)
           .singleAggregation(
               {"n_regionkey"},
               {"array_agg(n_name ORDER BY n_nationkey) FILTER (mask)"})
           .shuffle()
           .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      planVelox(logicalPlan).plan, distributedMatcher);
+      toDistributedPlan(logicalPlan), distributedMatcher);
 }
 
-TEST_P(AggregationTest, dedupDistinctAggregates) {
+TEST_F(AggregationTest, dedupDistinctAggregates) {
   // DISTINCT is dropped from aggregates that ignore duplicates, which makes
   // several of these the same aggregate; the trailing project restores the
   // requested output order.
@@ -2081,10 +2043,10 @@ TEST_P(AggregationTest, dedupDistinctAggregates) {
                                 .project()
                                 .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      planVelox(logicalPlan).plan, distributedMatcher);
+      toDistributedPlan(logicalPlan), distributedMatcher);
 }
 
-TEST_P(AggregationTest, dropOrderByFromOrderInsensitiveAggregates) {
+TEST_F(AggregationTest, dropOrderByFromOrderInsensitiveAggregates) {
   // sum and count do not depend on input order, so their ORDER BY is dropped,
   // which makes the first two the same aggregate.
   auto logicalPlan =
@@ -2133,12 +2095,12 @@ TEST_P(AggregationTest, dropOrderByFromOrderInsensitiveAggregates) {
                                 .project()
                                 .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      planVelox(logicalPlan).plan, distributedMatcher);
+      toDistributedPlan(logicalPlan), distributedMatcher);
 }
 
 // The ORDER BY of an order-insensitive aggregate is never translated, so
 // nothing it reads reaches the plan.
-TEST_P(AggregationTest, orderInsensitiveOrderByNotTranslated) {
+TEST_F(AggregationTest, orderInsensitiveOrderByNotTranslated) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x"}, BIGINT()));
 
@@ -2160,7 +2122,7 @@ TEST_P(AggregationTest, orderInsensitiveOrderByNotTranslated) {
 
 // A DISTINCT whose rows reach only a consumer that ignores duplicates is
 // removed: an aggregation that ignores duplicates, or a semi-join's build side.
-TEST_P(AggregationTest, redundantDistinct) {
+TEST_F(AggregationTest, redundantDistinct) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()));
 
@@ -2170,15 +2132,15 @@ TEST_P(AggregationTest, redundantDistinct) {
         "SELECT DISTINCT a + 1 AS k, b AS v FROM t "
         "UNION "
         "SELECT DISTINCT x + 1, y FROM u");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .project({"a + 1 as k", "b as v"})
             .localPartition(matchScan("u").project({"x + 1", "y"}))
             .singleAggregation({"k", "v"}, {})
             .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .project({"a + 1 as k", "b as v"})
             .localPartition(matchScan("u").project({"x + 1", "y"}))
@@ -2191,11 +2153,11 @@ TEST_P(AggregationTest, redundantDistinct) {
     SCOPED_TRACE("max ignores duplicates");
     auto logicalPlan = parseSelect(
         "SELECT a, max(b) FROM (SELECT DISTINCT a, b FROM t) GROUP BY a");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t").singleAggregation({"a"}, {"max(b)"}).build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
-        planVelox(logicalPlan).plan,
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
         matchScan("t")
             .distributedAggregation({"a"}, {"max(b)"})
             .gather()
@@ -2207,7 +2169,7 @@ TEST_P(AggregationTest, redundantDistinct) {
     auto logicalPlan = parseSelect(
         "SELECT a, count(DISTINCT b) FROM (SELECT DISTINCT a, b FROM t) "
         "GROUP BY a");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t").singleAggregation({"a"}, {"count(DISTINCT b)"}).build());
   }
@@ -2217,7 +2179,7 @@ TEST_P(AggregationTest, redundantDistinct) {
     auto logicalPlan = parseSelect(
         "SELECT DISTINCT a FROM ("
         "  SELECT a FROM t GROUP BY a, b HAVING count(*) > 1)");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation({"a", "b"}, {"count(*) as c"})
@@ -2231,7 +2193,7 @@ TEST_P(AggregationTest, redundantDistinct) {
     auto logicalPlan = parseSelect(
         "SELECT DISTINCT a, c FROM ("
         "  SELECT a, b, count(*) AS c FROM t GROUP BY a, b)");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation({"a", "b"}, {"count(*) as c"})
@@ -2243,7 +2205,7 @@ TEST_P(AggregationTest, redundantDistinct) {
     SCOPED_TRACE("Semi-join build side");
     auto logicalPlan =
         parseSelect("SELECT a FROM t WHERE a IN (SELECT DISTINCT x FROM u)");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .hashJoinLeftSemiFilter(matchScan("u"), {.keys = {{"a = x"}}})
@@ -2254,7 +2216,7 @@ TEST_P(AggregationTest, redundantDistinct) {
     SCOPED_TRACE("sum counts each duplicate");
     auto logicalPlan = parseSelect(
         "SELECT a, sum(b) FROM (SELECT DISTINCT a, b FROM t) GROUP BY a");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation({"a", "b"}, {})
@@ -2267,7 +2229,7 @@ TEST_P(AggregationTest, redundantDistinct) {
     auto logicalPlan = parseSelect(
         "SELECT DISTINCT a FROM (SELECT DISTINCT a, b FROM t) "
         "WHERE b > rand()");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("t")
             .singleAggregation({"a", "b"}, {})
@@ -2277,7 +2239,7 @@ TEST_P(AggregationTest, redundantDistinct) {
   }
 }
 
-TEST_P(AggregationTest, dedupDistinctAndOrderedAggregates) {
+TEST_F(AggregationTest, dedupDistinctAndOrderedAggregates) {
   // Both DISTINCT and ORDER BY are dropped from aggregates that ignore them,
   // leaving three distinct aggregates for four requested ones.
   auto logicalPlan =
@@ -2321,10 +2283,10 @@ TEST_P(AggregationTest, dedupDistinctAndOrderedAggregates) {
           .project()
           .build();
   AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      planVelox(logicalPlan).plan, distributedMatcher);
+      toDistributedPlan(logicalPlan), distributedMatcher);
 }
 
-TEST_P(AggregationTest, alwaysPlanPartialAggregation) {
+TEST_F(AggregationTest, alwaysPlanPartialAggregation) {
   testConnector_->addTable(
       "numbers", ROW({"a", "b", "c"}, {DOUBLE(), DOUBLE(), VARCHAR()}));
 
@@ -2351,8 +2313,6 @@ TEST_P(AggregationTest, alwaysPlanPartialAggregation) {
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan, /*numDrivers=*/2), multiDriverMatcher);
 }
-
-AXIOM_INSTANTIATE_V1_V2(AggregationTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer
