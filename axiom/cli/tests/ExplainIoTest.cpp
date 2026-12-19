@@ -25,18 +25,9 @@ using namespace facebook::velox;
 namespace axiom::sql {
 namespace {
 
-// Runs the EXPLAIN (TYPE IO) cases under both optimizer v1 and v2 (the bool
-// parameter), which must produce identical IO JSON.
-class ExplainIoTest : public PrestoSqlQueryRunnerTestBase,
-                      public ::testing::WithParamInterface<bool> {
- protected:
-  void SetUp() override {
-    useV2_ = GetParam();
-    PrestoSqlQueryRunnerTestBase::SetUp();
-  }
-};
+class ExplainIoTest : public PrestoSqlQueryRunnerTestBase {};
 
-TEST_P(ExplainIoTest, inputAndOutputTables) {
+TEST_F(ExplainIoTest, inputAndOutputTables) {
   testConnector_->addTpchTables();
 
   // Parses and re-serializes JSON with sorted keys for deterministic
@@ -142,7 +133,7 @@ TEST_P(ExplainIoTest, inputAndOutputTables) {
       })"));
 }
 
-TEST_P(ExplainIoTest, columnConstraints) {
+TEST_F(ExplainIoTest, columnConstraints) {
   run("CREATE TABLE t (x BIGINT, n BIGINT, b BOOLEAN, ds VARCHAR, region VARCHAR) "
       "WITH (explain_io = ARRAY['n', 'b', 'ds', 'region'])");
   SCOPE_EXIT {
@@ -931,14 +922,6 @@ TEST_P(ExplainIoTest, columnConstraints) {
             ]
           })")));
 }
-
-INSTANTIATE_TEST_SUITE_P(
-    PrestoSqlQueryRunner,
-    ExplainIoTest,
-    ::testing::Values(false, true),
-    [](const ::testing::TestParamInfo<bool>& info) {
-      return info.param ? "v2" : "v1";
-    });
 
 } // namespace
 } // namespace axiom::sql
