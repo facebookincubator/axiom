@@ -898,7 +898,7 @@ class Enumerator {
       return nullptr;
     }
     const auto selection =
-        it->second.best({.globalPartition = required}, graph_, costModel_);
+        it->second.bestPartitionedAs(required, graph_, costModel_);
     if (selection.plan == nullptr) {
       return nullptr;
     }
@@ -1930,7 +1930,7 @@ void checkEdgesEnforced(const JoinHypergraph& graph, MemoOpCP plan) {
 
 } // namespace
 
-const MemoOp* DPhyp::enumerate(const RequiredProperties& preferred) {
+const MemoOp* DPhyp::enumerate(const ExprVector& preferredKeys) {
 #ifndef NDEBUG
   // The single-component caller requires a connected graph; the disconnected
   // case goes through enumerate(components).
@@ -1974,9 +1974,9 @@ const MemoOp* DPhyp::enumerate(const RequiredProperties& preferred) {
     // query's syntactic join order.
     return nullptr;
   }
-  MemoOpCP root = preferred.globalPartition.has_value()
-      ? rootIt->second.best(preferred, graph_, costModel_).plan
-      : nullptr;
+  MemoOpCP root = preferredKeys.empty()
+      ? nullptr
+      : rootIt->second.bestCoLocatedOn(preferredKeys, graph_, costModel_).plan;
   if (root == nullptr) {
     root = rootIt->second.cheapest();
   }

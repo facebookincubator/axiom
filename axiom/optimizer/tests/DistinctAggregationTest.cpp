@@ -607,11 +607,9 @@ TEST_P(DistinctAggregationTest, distinctStrategy) {
         planVelox(logicalPlan, runnerOptions_, optimizerOptions_).plan,
         matchScan("t")
             .shuffle({"a"})
-            .localPartition({"a", "b"})
-            .markDistinct({"a", "b"}, {"m0"})
-            .localPartition({"a", "c"})
-            .markDistinct({"a", "c"}, {"m1"})
             .localPartition({"a"})
+            .markDistinct({"a", "b"}, {"m0"})
+            .markDistinct({"a", "c"}, {"m1"})
             .singleAggregation(
                 {"a"},
                 {"array_agg(b) filter (where m0)",
@@ -653,11 +651,9 @@ TEST_P(DistinctAggregationTest, distinctStrategy) {
         planVelox(logicalPlan, runnerOptions_, optimizerOptions_).plan,
         matchScan("u")
             .shuffle({"a"})
-            .localPartition({"a", "b"})
-            .markDistinct({"a", "b"}, {"m0"})
-            .localPartition({"a", "d"})
-            .markDistinct({"a", "d"}, {"m1"})
             .localPartition({"a"})
+            .markDistinct({"a", "b"}, {"m0"})
+            .markDistinct({"a", "d"}, {"m1"})
             .singleAggregation(
                 {"a"},
                 {"count(b) filter (where m0)", "count(d) filter (where m1)"})
@@ -827,9 +823,8 @@ TEST_P(DistinctAggregationTest, markDistinctSharedMarkers) {
         plan.plan,
         matchScan("t")
             .shuffle({"b"})
-            .localPartition({"b", "c"})
-            .markDistinct({"b", "c"}, {"m0"})
             .localPartition({"b"})
+            .markDistinct({"b", "c"}, {"m0"})
             .singleAggregation(
                 {"b"},
                 {"covar_pop(b, c) filter (where m0)", "count(DISTINCT b)"})
@@ -870,12 +865,10 @@ TEST_P(DistinctAggregationTest, markDistinctOrderBy) {
         plan.plan,
         matchScan("t")
             .shuffle({"a"})
-            .project({"a", "b", "d % 5 as p0"})
-            .localPartition({"a", "b"})
-            .markDistinct({"a", "b"}, {"m0"})
-            .localPartition({"a", "p0"})
-            .markDistinct({"a", "p0"}, {"m1"})
             .localPartition({"a"})
+            .project({"a", "b", "d % 5 as p0"})
+            .markDistinct({"a", "b"}, {"m0"})
+            .markDistinct({"a", "p0"}, {"m1"})
             .singleAggregation(
                 {"a"},
                 {"array_agg(b ORDER BY b) filter (where m0)",
@@ -948,9 +941,8 @@ TEST_P(DistinctAggregationTest, markDistinctOrderBy) {
         plan.plan,
         matchScan("t")
             .shuffle({"a"})
-            .localPartition({"a", "b"})
-            .markDistinct({"a", "b"}, {"m0"})
             .localPartition({"a"})
+            .markDistinct({"a", "b"}, {"m0"})
             .singleAggregation(
                 {"a"},
                 {"count(b) filter (where m0)", "array_agg(c ORDER BY c)"})
@@ -1022,9 +1014,8 @@ TEST_P(DistinctAggregationTest, markDistinctLiterals) {
         plan.plan,
         matchScan("t")
             .shuffle({"a"})
-            .localPartition({"a", "b"})
-            .markDistinct({"a", "b"}, {"m0"})
             .localPartition({"a"})
+            .markDistinct({"a", "b"}, {"m0"})
             .singleAggregation(
                 {"a"}, {"count(b) filter (where m0)", "max_by(DISTINCT a, 1)"})
             .shuffle()
@@ -1051,9 +1042,8 @@ TEST_P(DistinctAggregationTest, markDistinctLiterals) {
         plan.plan,
         matchScan("t")
             .shuffle({"a"})
-            .localPartition({"a", "b"})
-            .markDistinct({"a", "b"}, {"m0"})
             .localPartition({"a"})
+            .markDistinct({"a", "b"}, {"m0"})
             .singleAggregation(
                 {"a"}, {"count(b) filter (where m0)", "count(DISTINCT 1)"})
             .shuffle()
@@ -1082,10 +1072,9 @@ TEST_P(DistinctAggregationTest, markDistinctLiterals) {
         plan.plan,
         matchScan("t")
             .shuffle({"a"})
-            .project({"a", "b", "d > 0 as p0"})
-            .localPartition({"a", "b"})
-            .markDistinct({"a", "b"}, {"m0"})
             .localPartition({"a"})
+            .project({"a", "b", "d > 0 as p0"})
+            .markDistinct({"a", "b"}, {"m0"})
             .singleAggregation(
                 {"a"},
                 {"count(b) filter (where m0)",
@@ -1333,9 +1322,8 @@ TEST_P(DistinctAggregationTest, markDistinctFilterOrderBy) {
       plan.plan,
       matchScan("t")
           .shuffle({"a"})
-          .localPartition({"a", "b"})
-          .markDistinct({"a", "b"}, {"m0", "m1"})
           .localPartition({"a"})
+          .markDistinct({"a", "b"}, {"m0", "m1"})
           .singleAggregation(
               {"a"}, {"array_agg(b ORDER BY b) filter (where m1)"})
           .shuffle()
@@ -1505,9 +1493,8 @@ TEST_P(
         plan.plan,
         matchScan("t")
             .shuffle({"a"})
-            .localPartition({"a", "b"})
-            .markDistinct({"a", "b"}, {"m0"})
             .localPartition({"a"})
+            .markDistinct({"a", "b"}, {"m0"})
             .singleAggregation(
                 {"a"}, {"count(b) filter (where m0)", "count(DISTINCT 1)"})
             .shuffle()

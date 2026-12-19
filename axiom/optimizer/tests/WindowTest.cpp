@@ -674,6 +674,127 @@ TEST_F(WindowTest, distributedMultipleShuffles) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan.plan, matcher);
 }
 
+// A window or row numbering and an aggregation, one above the other, where one
+// partitions on a subset of the other's keys, shuffle once: the node below
+// partitions on the subset.
+TEST_F(WindowTest, partitionSubset) {
+  testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
+
+  {
+    const std::string query =
+        "SELECT a, b, rank() OVER (PARTITION BY a ORDER BY s) AS r "
+        "FROM (SELECT a, b, sum(c) AS s FROM t GROUP BY a, b)";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(query, /*numDrivers=*/4),
+        matchScan("t")
+            .partialAggregation({"a", "b"}, {"sum(c) as s"})
+            .localPartition({"a"})
+            .finalAggregation({"a", "b"}, {"sum(s) as s"})
+            .window({"rank() OVER (PARTITION BY a ORDER BY s) as r"})
+            .project({"a", "b", "r"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(query),
+        matchScan("t")
+            .partialAggregation({"a", "b"}, {"sum(c) as s"})
+            .shuffle({"a"})
+            .localPartition({"a"})
+            .finalAggregation({"a", "b"}, {"sum(s) as s"})
+            .window({"rank() OVER (PARTITION BY a ORDER BY s) as r"})
+            .project({"a", "b", "r"})
+            .gather()
+            .build());
+  }
+
+  {
+    const std::string query =
+        "SELECT a, count(*) AS n, max(r) AS m "
+        "FROM ("
+        "  SELECT a, row_number() OVER (PARTITION BY a, b ORDER BY c) AS r "
+        "  FROM t"
+        ") "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(query, /*numDrivers=*/4),
+        matchScan("t")
+            .localPartition({"a"})
+            .window({"row_number() OVER (PARTITION BY a, b ORDER BY c) as r"})
+            .project({"a", "r"})
+            .singleAggregation({"a"}, {"count(*) as n", "max(r) as m"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(query),
+        matchScan("t")
+            .shuffle({"a"})
+            .localPartition({"a"})
+            .window({"row_number() OVER (PARTITION BY a, b ORDER BY c) as r"})
+            .project({"a", "r"})
+            .singleAggregation({"a"}, {"count(*) as n", "max(r) as m"})
+            .gather()
+            .build());
+  }
+
+  {
+    const std::string query =
+        "SELECT a, count(*) AS n, max(r) AS m "
+        "FROM (SELECT a, row_number() OVER (PARTITION BY a, b) AS r FROM t) "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(query, /*numDrivers=*/4),
+        matchScan("t")
+            .localPartition({"a"})
+            .rowNumber({"a", "b"})
+            .project({"a", "r"})
+            .singleAggregation({"a"}, {"count(*) as n", "max(r) as m"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(query),
+        matchScan("t")
+            .shuffle({"a"})
+            .localPartition({"a"})
+            .rowNumber({"a", "b"})
+            .project({"a", "r"})
+            .singleAggregation({"a"}, {"count(*) as n", "max(r) as m"})
+            .gather()
+            .build());
+  }
+
+  {
+    const std::string query =
+        "SELECT a, count(*) AS n "
+        "FROM ("
+        "  SELECT a, row_number() OVER (PARTITION BY a, b ORDER BY c) AS r "
+        "  FROM t"
+        ") "
+        "WHERE r <= 2 "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(query, /*numDrivers=*/4),
+        matchScan("t")
+            .partialTopNRowNumber({"a", "b"}, {"c"}, 2)
+            .localPartition({"a"})
+            .topNRowNumber({"a", "b"}, {"c"}, 2, /*rankColumn=*/false)
+            .project({"a"})
+            .singleAggregation({"a"}, {"count(*) as n"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(query),
+        matchScan("t")
+            .partialTopNRowNumber({"a", "b"}, {"c"}, 2)
+            .shuffle({"a"})
+            .localPartition({"a"})
+            .topNRowNumber({"a", "b"}, {"c"}, 2, /*rankColumn=*/false)
+            .project({"a"})
+            .singleAggregation({"a"}, {"count(*) as n"})
+            .gather()
+            .build());
+  }
+}
+
 TEST_F(WindowTest, nonRedundantOrderByWithPartitionKeys) {
   // With partition keys, ORDER BY is NOT redundant because the window only
   // sorts within each partition, not globally.

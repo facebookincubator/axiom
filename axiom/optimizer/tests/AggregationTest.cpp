@@ -535,30 +535,15 @@ TEST_P(AggregationTest, fanoutPrecisionRegression) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(plan, matcher);
 }
 
-// Verifies that repartitionForAgg correctly determines when shuffle is needed
-// based on the relationship between the current partition keys and the required
-// grouping keys.
-// - When partitionKeys ⊆ groupingKeys: no shuffle needed
-// - When partitionKeys ⊄ groupingKeys: shuffle is needed
-//
-// Uses two nested aggregations to test this: the first aggregation creates a
-// distribution partitioned by its grouping keys, and the second aggregation
-// tests whether a shuffle is added based on the relationship between current
-// partition keys and the required grouping keys.
-TEST_P(AggregationTest, repartitionForAggPartitionSubset) {
-  auto schema = ROW({"a", "b", "c", "v"}, BIGINT());
-  testConnector_->addTable("t", schema);
-  // Unique grouping keys (NDV == row count): grouping does not reduce rows, so
-  // partial pre-aggregation has no benefit and single-stage aggregation wins.
-  testConnector_->setStats(
-      "t",
-      1'000,
-      {{"a", {.numDistinct = 1'000}},
-       {"b", {.numDistinct = 1'000}},
-       {"c", {.numDistinct = 1'000}},
-       {"v", {.numDistinct = 1'000}}});
+// Two nested aggregations shuffle once:
+// - an aggregation on a superset of its input's partition keys moves no rows;
+// - an aggregation whose consumer groups on a subset of its grouping keys
+//   partitions its input on that subset, so the consumer moves no rows.
+TEST_P(AggregationTest, partitionSubset) {
+  testConnector_->addTable("t", ROW({"a", "b", "c", "v"}, BIGINT()));
+  testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()));
   SCOPE_EXIT {
-    testConnector_->dropTableIfExists("t");
+    testConnector_->dropTablesIfExists({"t", "u", "w"});
   };
 
   {
@@ -572,6 +557,13 @@ TEST_P(AggregationTest, repartitionForAggPartitionSubset) {
                            .build();
     // The projection preserves partitioning on [a, b], which also co-locates
     // the second aggregation's groups on [a, b, d].
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchScan("t")
+            .localAggregation({"a", "b"}, {})
+            .project({"a", "b", "a + b as d"})
+            .streamingAggregation({"a", "b", "d"}, {"count(1)"})
+            .build());
     auto matcher = matchScan("t")
                        .partialAggregation({"a", "b"}, {})
                        .shuffle({"a", "b"})
@@ -585,25 +577,181 @@ TEST_P(AggregationTest, repartitionForAggPartitionSubset) {
   }
 
   {
-    SCOPED_TRACE(
-        "partitionKeys is not a subset of groupingKeys, shuffle needed");
-    auto logicalPlan = lp::PlanBuilder(makeContext())
-                           .tableScan("t")
-                           .aggregate({"a", "b", "c"}, {})
-                           .aggregate({"a", "b"}, {})
-                           .build();
-    // There should be TWO shuffles. The second aggregation
-    // MUST be after a shuffle because partitionKeys [a, b, c] ⊄ groupingKeys
-    // [a, b].
-    auto matcher = matchScan("t")
-                       .distributedSingleAggregation({"a", "b", "c"}, {})
-                       .project()
-                       .distributedSingleAggregation({"a", "b"}, {})
-                       .shuffle()
-                       .build();
-    // v2 two-stages every eligible aggregate, so it plans partial + final
-    // where the unique grouping keys above make single-stage the better plan.
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V1(planVelox(logicalPlan).plan, matcher);
+    const std::string query =
+        "SELECT a, b, count(*) "
+        "FROM (SELECT DISTINCT a, b, c FROM t) "
+        "GROUP BY a, b";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(parseSelect(query), /*numDrivers=*/4),
+        matchScan("t")
+            .partialAggregation({"a", "b", "c"}, {})
+            .localPartition({"a", "b"})
+            .finalAggregation({"a", "b", "c"}, {})
+            .singleAggregation({"a", "b"}, {"count(*) as count"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        planVelox(parseSelect(query)).plan,
+        matchScan("t")
+            .partialAggregation({"a", "b", "c"}, {})
+            .shuffle({"a", "b"})
+            .localPartition({"a", "b"})
+            .finalAggregation({"a", "b", "c"}, {})
+            .singleAggregation({"a", "b"}, {"count(*) as count"})
+            .gather()
+            .build());
+  }
+
+  {
+    const std::string query =
+        "SELECT m, count(*) "
+        "FROM (SELECT DISTINCT a, b % 30 AS m FROM t) "
+        "GROUP BY m";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(parseSelect(query), /*numDrivers=*/4),
+        matchScan("t")
+            .project({"a", "b % 30 as m"})
+            .partialAggregation({"a", "m"}, {})
+            .localPartition({"m"})
+            .finalAggregation({"a", "m"}, {})
+            .singleAggregation({"m"}, {"count(*) as count"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        planVelox(parseSelect(query)).plan,
+        matchScan("t")
+            .project({"a", "b % 30 as m"})
+            .partialAggregation({"a", "m"}, {})
+            .shuffle({"m"})
+            .localPartition({"m"})
+            .finalAggregation({"a", "m"}, {})
+            .singleAggregation({"m"}, {"count(*) as count"})
+            .gather()
+            .build());
+  }
+
+  {
+    // An ordered aggregate runs in one step after its shuffle.
+    const std::string query =
+        "SELECT a, count(l) "
+        "FROM (SELECT a, b, array_agg(c ORDER BY c) AS l FROM t GROUP BY a, b) "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(parseSelect(query), /*numDrivers=*/4),
+        matchScan("t")
+            .localPartition({"a"})
+            .singleAggregation({"a", "b"}, {"array_agg(c ORDER BY c) as l"})
+            .singleAggregation({"a"}, {"count(l) as count"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        planVelox(parseSelect(query)).plan,
+        matchScan("t")
+            .shuffle({"a"})
+            .localPartition({"a"})
+            .singleAggregation({"a", "b"}, {"array_agg(c ORDER BY c) as l"})
+            .singleAggregation({"a"}, {"count(l) as count"})
+            .gather()
+            .build());
+  }
+
+  {
+    // Few groups: the DISTINCT aggregate deduplicates its argument in an
+    // aggregation of its own before it counts.
+    testConnector_->addTable("w", ROW({"a", "b", "c", "d"}, BIGINT()))
+        ->setStats(
+            1'000'000,
+            {{"a", {.numDistinct = 2}},
+             {"b", {.numDistinct = 2}},
+             {"c", {.numDistinct = 100'000}},
+             {"d", {.numDistinct = 100'000}}});
+    const std::string query =
+        "SELECT a, sum(n) "
+        "FROM (SELECT a, b, count(DISTINCT c) AS n FROM w GROUP BY a, b) "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(parseSelect(query), /*numDrivers=*/4),
+        matchScan("w")
+            .localPartition({"a"})
+            .singleAggregation({"a", "b"}, {"count(DISTINCT c) as n"})
+            .singleAggregation({"a"}, {"sum(n)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        planVelox(parseSelect(query)).plan,
+        matchScan("w")
+            .partialAggregation({"a", "b", "c"}, {})
+            .shuffle({"a"})
+            .localPartition({"a"})
+            .finalAggregation({"a", "b", "c"}, {})
+            .singleAggregation({"a", "b"}, {"count(c) as n"})
+            .singleAggregation({"a"}, {"sum(n)"})
+            .gather()
+            .build());
+  }
+
+  {
+    // Few groups, two DISTINCT arguments: each gets a MarkDistinct.
+    const std::string query =
+        "SELECT a, sum(n), sum(m) "
+        "FROM ("
+        "  SELECT a, b, count(DISTINCT c) AS n, count(DISTINCT d) AS m "
+        "  FROM w "
+        "  GROUP BY a, b"
+        ") "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    const std::vector<std::string> masked = {
+        "count(c) filter (where m0) as n", "count(d) filter (where m1) as m"};
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(parseSelect(query), /*numDrivers=*/4),
+        matchScan("w")
+            .localPartition({"a"})
+            .markDistinct({"a", "b", "c"}, {"m0"})
+            .markDistinct({"a", "b", "d"}, {"m1"})
+            .singleAggregation({"a", "b"}, masked)
+            .singleAggregation({"a"}, {"sum(n)", "sum(m)"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        planVelox(parseSelect(query)).plan,
+        matchScan("w")
+            .shuffle({"a"})
+            .localPartition({"a"})
+            .markDistinct({"a", "b", "c"}, {"m0"})
+            .markDistinct({"a", "b", "d"}, {"m1"})
+            .singleAggregation({"a", "b"}, masked)
+            .singleAggregation({"a"}, {"sum(n)", "sum(m)"})
+            .gather()
+            .build());
+  }
+
+  {
+    // The aggregation below the GROUP BY reads a UNION of two inputs.
+    const std::string query =
+        "SELECT a, count(*) "
+        "FROM (SELECT a, b FROM t UNION SELECT x, y FROM u) "
+        "GROUP BY a";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN_V2(
+        toSingleNodePlan(parseSelect(query), /*numDrivers=*/4),
+        matchScan("t")
+            .localPartition(matchScan("u").project({"x", "y"}))
+            .partialAggregation({"a", "b"}, {})
+            .localPartition({"a"})
+            .finalAggregation({"a", "b"}, {})
+            .singleAggregation({"a"}, {"count(*) as count"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        planVelox(parseSelect(query)).plan,
+        matchScan("t")
+            .localPartition(matchScan("u").project({"x", "y"}))
+            .partialAggregation({"a", "b"}, {})
+            .shuffle({"a"})
+            .localPartition({"a"})
+            .finalAggregation({"a", "b"}, {})
+            .singleAggregation({"a"}, {"count(*) as count"})
+            .gather()
+            .build());
   }
 }
 
@@ -638,10 +786,42 @@ TEST_P(AggregationTest, rightSemiJoinPartitioning) {
           .hashJoinRightSemiFilter(
               matchScan("t").shuffle({"a"}),
               {.keys = {{"b = a"}}, .outputColumnNames = {{"a"}}})
-          .partialAggregation({"a"}, {"count(*) as count"})
-          .localPartition({"a"})
-          .finalAggregation({"a"}, {"count(count) as count"})
+          .localAggregation({"a"}, {"count(*) as count"})
           .gather()
+          .build());
+}
+
+// A GROUP BY over a join of inputs that fit on one task runs on the task that
+// runs the join, with no exchange between the join and the aggregation.
+TEST_P(AggregationTest, groupByOverGatheredJoin) {
+  testConnector_->addTable("t", ROW("a", VARCHAR()))
+      ->setStats(1'000, {{"a", {.numDistinct = 9}}});
+
+  const std::string query =
+      "SELECT x, count(a) "
+      "FROM (VALUES '1', '2', '3', '4', '5', '6', '7', '8', '9') AS s(x) "
+      "LEFT JOIN t ON x = a "
+      "GROUP BY x";
+  SCOPED_TRACE(query);
+  const auto logicalPlan = parseSelect(query);
+
+  AXIOM_ASSERT_PLAN_V2(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("t")
+          .filter()
+          .hashJoinRight(matchValues(), {.keys = {{"a = expr"}}})
+          .localAggregation({"expr"}, {"count(a) as count"})
+          .project()
+          .build());
+
+  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+      planVelox(logicalPlan).plan,
+      matchScan("t")
+          .filter()
+          .gather()
+          .hashJoinRight(matchValues(), {.keys = {{"a = expr"}}})
+          .localAggregation({"expr"}, {"count(a) as count"})
+          .project()
           .build());
 }
 
@@ -681,9 +861,7 @@ TEST_P(AggregationTest, reversedAntiJoinPartitioning) {
             .aliases({"a", "matched"})
             .filter("not(matched)")
             .project({"a"})
-            .partialAggregation({"a"}, {"count(*) as count"})
-            .localPartition({"a"})
-            .finalAggregation({"a"}, {"count(count) as count"})
+            .localAggregation({"a"}, {"count(*) as count"})
             .gather()
             .build());
   }
@@ -718,9 +896,7 @@ TEST_P(AggregationTest, reversedAntiJoinPartitioning) {
             .aliases({"a", "matched"})
             .filter("not(matched)")
             .project({"a"})
-            .partialAggregation({"a"}, {"count(*) as count"})
-            .localPartition({"a"})
-            .finalAggregation({"a"}, {"count(count) as count"})
+            .localAggregation({"a"}, {"count(*) as count"})
             .gather()
             .build());
   }
@@ -758,9 +934,7 @@ TEST_P(AggregationTest, rightJoinPartitioning) {
             .hashJoinRight(
                 matchScan("u").shuffle({"b"}),
                 {.keys = {{"a = b"}}, .outputColumnNames = {{"b"}}})
-            .partialAggregation({"b"}, {"count(*) as count"})
-            .localPartition({"b"})
-            .finalAggregation({"b"}, {"count(count) as count"})
+            .localAggregation({"b"}, {"count(*) as count"})
             .gather()
             .build());
   }
@@ -831,9 +1005,7 @@ TEST_P(AggregationTest, innerJoinPartitioning) {
             .hashJoinInner(
                 matchScan("u").shuffle({"b"}),
                 {.keys = {{"a = b"}}, .outputColumnNames = {{"a"}}})
-            .partialAggregation({"a"}, {"count(a) as count"})
-            .localPartition({"a"})
-            .finalAggregation({"a"}, {"count(count) as count"})
+            .localAggregation({"a"}, {"count(a) as count"})
             .projectIf(key == "b", {"a as b", "count"})
             .gather()
             .build());
@@ -861,9 +1033,7 @@ TEST_P(AggregationTest, innerJoinPartitioning) {
             .hashJoinInner(
                 matchScan("u").shuffle({"b"}),
                 {.keys = {{"a = b"}}, .outputColumnNames = {{"a"}}})
-            .partialAggregation({"a"}, {"count(*) as count"})
-            .localPartition({"a"})
-            .finalAggregation({"a"}, {"count(count) as count"})
+            .localAggregation({"a"}, {"count(*) as count"})
             .project({"a", "a as b", "count"})
             .gather()
             .build());
@@ -965,9 +1135,7 @@ TEST_P(AggregationTest, joinColocation) {
                     .finalAggregation({"c"}, {"max(w) as w"})
                     .shuffle({"w"}),
                 {.keys = {{"v = w"}}})
-            .partialAggregation({"c"}, {"count(*) as count"})
-            .localPartition({"c"})
-            .finalAggregation({"c"}, {"count(count) as count"})
+            .localAggregation({"c"}, {"count(*) as count"})
             .project({"c as m", "count"})
             .gather()
             .build());
@@ -1350,13 +1518,12 @@ TEST_P(AggregationTest, colocatedConsumers) {
                 {"count() filter (where marker) as n",
                  "arbitrary(a) as a",
                  "arbitrary(marker) as real_group"})
-            .localPartition({"row_id", "c"})
+            .localPartition({"row_id"})
             .finalAggregation(
                 {"row_id", "c"},
                 {"count(n) as n",
                  "arbitrary(a) as a",
                  "arbitrary(real_group) as real_group"})
-            .localPartition({"row_id"})
             .enforceDistinct({"row_id"})
             .project({"a as k", "if(real_group, n, null)"})
             .gather()
@@ -1392,9 +1559,7 @@ TEST_P(AggregationTest, bucketedAggregation) {
     auto plan = planVelox(
         logicalPlan, {.maxRemotePartitions = 4, .maxLocalPartitions = 4});
     auto matcher = matchScan("t")
-                       .partialAggregation({"k", "g"}, {"sum(v) as s"})
-                       .localPartition({"k", "g"})
-                       .finalAggregation({"k", "g"}, {"sum(s) as s"})
+                       .localAggregation({"k", "g"}, {"sum(v) as s"})
                        .bucketed()
                        .fragmentWidth(4)
                        .gather()
@@ -1852,8 +2017,8 @@ TEST_P(AggregationTest, maskWithOrderedAggregate) {
       matchScan("nation")
           .projectIf(!useV2_, projection)
           .shuffle()
-          .projectIf(useV2_, projection)
           .localPartition()
+          .projectIf(useV2_, projection)
           .singleAggregation(
               {"n_regionkey"},
               {"array_agg(n_name ORDER BY n_nationkey) FILTER (mask)"})

@@ -28,19 +28,6 @@ namespace facebook::axiom::optimizer {
 class CostModel;
 class JoinHypergraph;
 
-/// Physical properties a memo consumer requires of the plan it selects from a
-/// `PlanSet`. A nullopt field means the consumer accepts any value for it.
-///
-/// Carries only global partitioning today. Ordering will join it when its first
-/// consumer (merge join / merging gather) lands; until then no consumer
-/// requires an input order — a top-level `ORDER BY` is a structural `Sort`, and
-/// streaming aggregation reads the emitted node's local property — so the slot
-/// is omitted rather than left unused.
-struct RequiredProperties {
-  /// Required global (across-tasks) partitioning, or nullopt for "any".
-  std::optional<Partitioning> globalPartition;
-};
-
 /// The value the property-aware memo keeps per relation set: a set of physical
 /// plans (each a `MemoOp`) that are *non-dominated* on global partitioning. A
 /// plan that is pricier on cost survives if it is already partitioned a way a
@@ -51,17 +38,18 @@ struct RequiredProperties {
 /// plan and behaves as the single-best memo. At `numWorkers > 1`, exchange
 /// candidate generation creates plans of differing partitioning, which is what
 /// exercises the cross-partitioning paths (`addPlan` dominance across classes,
-/// `best` enforcement).
+/// and selection by `bestPartitionedAs` and `bestCoLocatedOn`).
 ///
 /// Usage:
 ///   PlanSet& set = memo[relationSet];
 ///   set.addPlan(std::move(candidate), graph, costModel);   // shuffle-aware
 ///   auto [plan, cost] =
-///       set.best({.globalPartition = keys}, graph, costModel);   // select
+///       set.bestPartitionedAs(partitioning, graph, costModel);   // select
 class PlanSet {
  public:
-  /// A selected plan together with its cost after any enforcement (a shuffle to
-  /// meet the requirement) folded in. `plan` is null when the set is empty.
+  /// A selected plan together with its cost, including the shuffle the
+  /// selection charges a plan that lacks the requested property. `plan` is
+  /// null when the set is empty.
   struct Selection {
     MemoOpCP plan{nullptr};
     Cost cost;
@@ -85,13 +73,23 @@ class PlanSet {
       const JoinHypergraph& graph,
       const CostModel& costModel);
 
-  /// Selects the plan with the least cost after folding in any shuffle needed
-  /// to meet `required` — a plan already in the required partitioning pays
-  /// nothing, one in another partitioning pays a remote shuffle. With no
-  /// requirement, the cheapest plan. Returns a null `plan` when the set is
+  /// Selects the plan that is cheapest once partitioned as `partitioning` (see
+  /// `Partitioning::sameClassAs`). The selected plan might be partitioned
+  /// differently; then its cost plus a shuffle is below the cost of every plan
+  /// that is partitioned that way. Returns a null `plan` when the set is
   /// empty.
-  Selection best(
-      const RequiredProperties& required,
+  Selection bestPartitionedAs(
+      const Partitioning& partitioning,
+      const JoinHypergraph& graph,
+      const CostModel& costModel) const;
+
+  /// Selects the plan that is cheapest once it co-locates rows on `keys`: all
+  /// rows on one task, or hash-partitioned on a subset of `keys`. The selected
+  /// plan might not co-locate them; then its cost plus a shuffle is below the
+  /// cost of every plan that does. Returns a null `plan` when the set is
+  /// empty.
+  Selection bestCoLocatedOn(
+      const ExprVector& keys,
       const JoinHypergraph& graph,
       const CostModel& costModel) const;
 

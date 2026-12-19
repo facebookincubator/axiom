@@ -1034,9 +1034,7 @@ TEST_P(BucketedExecutionTest, fullJoinCoBucketed) {
         matchScan("t")
             .hashJoinFull(matchScan("u"), {.keys = {{"t_k = u_k"}}})
             .project({"coalesce(t_k, u_k) as k"})
-            .partialAggregation({"k"}, {"count(*) as cnt"})
-            .localPartition({"k"})
-            .finalAggregation({"k"}, {"count(cnt) as cnt"})
+            .localAggregation({"k"}, {"count(*) as cnt"})
             .fragment({.width = 4, .bucketedScans = 2})
             .gather()
             .build());
@@ -1096,9 +1094,7 @@ TEST_P(BucketedExecutionTest, fullJoinCoBucketed) {
                 matchScan("u_plain").shuffle({"u_k"}),
                 {.keys = {{"t_j = u_j", "t_k = u_k"}}})
             .project({"coalesce(t_k, u_k) as k"})
-            .partialAggregation({"k"}, {"count(*) as cnt"})
-            .localPartition({"k"})
-            .finalAggregation({"k"}, {"count(cnt) as cnt"})
+            .localAggregation({"k"}, {"count(*) as cnt"})
             .fragment({.width = 4, .bucketedScans = 1})
             .gather()
             .build());
