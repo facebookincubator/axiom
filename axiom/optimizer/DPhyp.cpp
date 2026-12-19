@@ -174,7 +174,8 @@ class Enumerator {
       int32_t hashStageTasks,
       int64_t broadcastSizeLimit,
       std::vector<std::unique_ptr<MemoOp>>& enforcementOps,
-      bool uncosted)
+      bool uncosted,
+      ExprVector preferredKeys)
       : graph_{graph},
         costModel_{costModel},
         builder_{builder},
@@ -184,7 +185,8 @@ class Enumerator {
         hashStageTasks_{hashStageTasks},
         broadcastSizeLimit_{broadcastSizeLimit},
         enforcementOps_{enforcementOps},
-        uncosted_{uncosted} {
+        uncosted_{uncosted},
+        preferredKeys_{std::move(preferredKeys)} {
     VELOX_CHECK(!uncosted_ || numWorkers_ == 1);
   }
 
@@ -501,7 +503,9 @@ class Enumerator {
 
   // Adds a LeafOp for every relation in `relations` not already in the memo. A
   // relation an Unnest edge expands gets none: it enters a plan only as the
-  // expansion of the rows it multiplies.
+  // expansion of the rows it multiplies. A relation whose bucketed tables, read
+  // grouped, co-locate the root's preferred keys also gets a leaf that reads
+  // them so: the consumer of the root then needs no shuffle.
   void initLeaves(RelationSet relations) {
     relations.forEach([&](int32_t id) {
       if (graph_.expandedRelationIds().contains(id)) {
@@ -517,7 +521,25 @@ class Enumerator {
           graph_.relation(id).node()->physicalProperties().globalPartition);
       leaf->cost = costModel_.cost(leaf.get(), graph_);
       memo_[singleton].addPlan(std::move(leaf), graph_, costModel_);
+      if (numWorkers_ > 1 && !preferredKeys_.empty()) {
+        addGroupedLeaf(id, keysInCoverSchema(preferredKeys_, singleton));
+      }
     });
+  }
+
+  // Adds a leaf that reads relation 'relationId' grouped when its bucketed
+  // tables, read so, co-locate 'keys'. Returns false when they do not.
+  bool addGroupedLeaf(int32_t relationId, const ExprVector& keys) {
+    const Partitioning& groupedPartition = groupedRelationPartition(relationId);
+    if (!groupedPartition.coLocates(keys)) {
+      return false;
+    }
+    auto grouped = std::make_unique<LeafOp>(
+        Cost{}, static_cast<int8_t>(relationId), groupedPartition);
+    grouped->cost = costModel_.cost(grouped.get(), graph_);
+    memo_[RelationSet::singleton(relationId)].addPlan(
+        std::move(grouped), graph_, costModel_);
+    return true;
   }
 
   void emitCsg(RelationSet subgraph) {
@@ -554,6 +576,32 @@ class Enumerator {
   MemoOpCP cheapestPlan(RelationSet set) const {
     const auto it = memo_.find(set);
     return it == memo_.end() ? nullptr : it->second.cheapest();
+  }
+
+  // The plans the memo keeps for the relations 'plan' covers, 'plan' among
+  // them. An operator that keeps its input's partitioning is built over each,
+  // so a partitioning a consumer above can use survives even when its plan is
+  // not the cheapest. A copy, so adding candidates while iterating it is safe.
+  folly::small_vector<MemoOpCP, 2> alternatives(MemoOpCP plan) const {
+    folly::small_vector<MemoOpCP, 2> result;
+    for (const auto& alternative : memo_.at(plan->cover()).plans()) {
+      result.push_back(alternative.get());
+    }
+    return result;
+  }
+
+  // The cheapest of the alternatives of 'plan' partitioned as 'kind', or null
+  // when none is.
+  MemoOpCP alternativeOfKind(MemoOpCP plan, PartitionKind kind) const {
+    MemoOpCP result = nullptr;
+    for (MemoOpCP alternative : alternatives(plan)) {
+      if (alternative->outputPartitioning().is(kind) &&
+          alternative->cost.cost.has_value() &&
+          (result == nullptr || *alternative->cost.cost < *result->cost.cost)) {
+        result = alternative;
+      }
+    }
+    return result;
   }
 
   void emitCsgCmp(RelationSet subgraph, RelationSet complement) {
@@ -745,7 +793,7 @@ class Enumerator {
         return;
       }
       VELOX_DCHECK(keyEdges.empty());
-      emitUnnest(subgraph, edgeIndex, combined, std::move(filterEdges));
+      emitUnnest(subgraph, edgeIndex, combined, filterEdges);
       return;
     }
 
@@ -771,22 +819,26 @@ class Enumerator {
       RelationSet inputSet,
       size_t edgeIndex,
       RelationSet combined,
-      std::vector<size_t> filterEdges) {
-    MemoOpCP input = cheapestPlan(inputSet);
-    if (input == nullptr) {
+      const std::vector<size_t>& filterEdges) {
+    MemoOpCP cheapest = cheapestPlan(inputSet);
+    if (cheapest == nullptr) {
       return;
     }
-    budget_.consume();
-    auto candidate = std::make_unique<UnnestOp>(
-        Cost{},
-        input,
-        edgeIndex,
-        graph_.edges()[edgeIndex].rightEndpoints(),
-        std::move(filterEdges));
-    // The memo is keyed by cover, so a candidate filed under a set it does not
-    // cover would claim relations no operator below it reads.
-    VELOX_DCHECK_EQ(candidate->cover().bits(), combined.bits());
-    addCandidate(std::move(candidate), combined);
+    // An unnest expands rows within a task, so it keeps its input's
+    // partitioning.
+    for (MemoOpCP input : alternatives(cheapest)) {
+      budget_.consume();
+      auto candidate = std::make_unique<UnnestOp>(
+          Cost{},
+          input,
+          edgeIndex,
+          graph_.edges()[edgeIndex].rightEndpoints(),
+          filterEdges);
+      // The memo is keyed by cover, so a candidate filed under a set it does
+      // not cover would claim relations no operator below it reads.
+      VELOX_DCHECK_EQ(candidate->cover().bits(), combined.bits());
+      addCandidate(std::move(candidate), combined);
+    }
   }
 
   // Files `candidate` under `combined`. An uncostable candidate cannot be
@@ -975,16 +1027,9 @@ class Enumerator {
     if (cover.size() != 1) {
       return alternatives;
     }
-    const int32_t relationId = cover.min();
-    const Partitioning& groupedPartition = groupedRelationPartition(relationId);
-    if (!groupedPartition.coLocates(coverKeys)) {
+    if (!addGroupedLeaf(cover.min(), coverKeys)) {
       return alternatives;
     }
-
-    auto grouped = std::make_unique<LeafOp>(
-        Cost{}, static_cast<int8_t>(relationId), groupedPartition);
-    grouped->cost = costModel_.cost(grouped.get(), graph_);
-    it->second.addPlan(std::move(grouped), graph_, costModel_);
     // Read back rather than keeping the pointer: addPlan drops a plan an
     // existing one dominates, and enumeration asks for this cover repeatedly.
     return it->second.partitioningsOnSubsets(coverKeys);
@@ -1352,15 +1397,18 @@ class Enumerator {
       return;
     }
     if (shipsKeys) {
-      addKeyShippingCandidate(
-          left,
-          right,
-          edgeIndex,
-          joinType,
-          combined,
-          leftKeys,
-          rightKeys,
-          /*required=*/false);
+      // The probe stays in place, so each of its alternatives is offered.
+      for (MemoOpCP probe : alternatives(left)) {
+        addKeyShippingCandidate(
+            probe,
+            right,
+            edgeIndex,
+            joinType,
+            combined,
+            leftKeys,
+            rightKeys,
+            /*required=*/false);
+      }
     }
 
     // When an input already sits on one task, the join can run there: the other
@@ -1368,13 +1416,13 @@ class Enumerator {
     // replicated, so this holds for every join type, including one that
     // preserves its build side. Offered next to the partitioned strategies
     // below, which would shuffle a single-task input apart; cost decides.
-    const bool leftGathered =
-        left->outputPartitioning().is(PartitionKind::kGather);
-    const bool rightGathered =
-        right->outputPartitioning().is(PartitionKind::kGather);
-    if (leftGathered || rightGathered) {
-      MemoOpCP gatheredLeft = leftGathered ? left : gatheredSmall(left);
-      MemoOpCP gatheredRight = rightGathered ? right : gatheredSmall(right);
+    MemoOpCP leftGathered = alternativeOfKind(left, PartitionKind::kGather);
+    MemoOpCP rightGathered = alternativeOfKind(right, PartitionKind::kGather);
+    if (leftGathered != nullptr || rightGathered != nullptr) {
+      MemoOpCP gatheredLeft =
+          leftGathered != nullptr ? leftGathered : gatheredSmall(left);
+      MemoOpCP gatheredRight =
+          rightGathered != nullptr ? rightGathered : gatheredSmall(right);
       if (gatheredLeft != nullptr && gatheredRight != nullptr) {
         addDistributedJoinCandidate(
             gatheredLeft,
@@ -1395,19 +1443,20 @@ class Enumerator {
     // over both copies and its output is replicated. Every worker holds every
     // row of both inputs, so this holds for every join type, including one
     // that preserves the replicated side.
-    const bool leftReplicated =
-        left->outputPartitioning().is(PartitionKind::kBroadcast);
-    const bool rightReplicated =
-        right->outputPartitioning().is(PartitionKind::kBroadcast);
-    if (leftReplicated || rightReplicated) {
+    MemoOpCP leftReplicated =
+        alternativeOfKind(left, PartitionKind::kBroadcast);
+    MemoOpCP rightReplicated =
+        alternativeOfKind(right, PartitionKind::kBroadcast);
+    if (leftReplicated != nullptr || rightReplicated != nullptr) {
       const auto broadcast = Partitioning::globalBroadcast();
-      MemoOpCP replicatedLeft = leftReplicated ? left
-                                               : replicatedChild(
-                                                     left->cover(),
-                                                     broadcast,
-                                                     /*enforceSizeLimit=*/true);
-      MemoOpCP replicatedRight = rightReplicated
-          ? right
+      MemoOpCP replicatedLeft = leftReplicated != nullptr
+          ? leftReplicated
+          : replicatedChild(
+                left->cover(),
+                broadcast,
+                /*enforceSizeLimit=*/true);
+      MemoOpCP replicatedRight = rightReplicated != nullptr
+          ? rightReplicated
           : replicatedChild(
                 right->cover(),
                 broadcast,
@@ -1427,10 +1476,10 @@ class Enumerator {
       }
       // A replicated probe joins a scattered build where the build's rows
       // are (see `Join::canBroadcastProbe`).
-      if (leftReplicated && !rightReplicated &&
+      if (leftReplicated != nullptr && rightReplicated == nullptr &&
           Join::canBroadcastProbe(joinType) && !reversedAnti) {
         addDistributedJoinCandidate(
-            left,
+            leftReplicated,
             right,
             edgeIndex,
             joinType,
@@ -1472,24 +1521,27 @@ class Enumerator {
     // side would emit its rows on every task. A reversed anti join builds on
     // its preserved (left) side, so its build is preserved and cannot be
     // replicated. A join that cannot be partitioned has no partitioned plan,
-    // so its build is replicated whatever its size.
+    // so its build is replicated whatever its size. Each alternative of the
+    // probe is offered.
     if (Join::canBroadcastBuild(joinType) && !reversedAnti) {
-      MemoOpCP replicatedBuild = replicatedChild(
-          right->cover(),
-          left->outputPartitioning(),
-          /*enforceSizeLimit=*/partitionKeys.has_value());
-      if (replicatedBuild != nullptr) {
-        addDistributedJoinCandidate(
-            left,
-            replicatedBuild,
-            edgeIndex,
-            joinType,
-            combined,
-            reversedAnti,
-            keyEdges,
-            filterEdges,
-            leftKeys,
-            rightKeys);
+      for (MemoOpCP probe : alternatives(left)) {
+        MemoOpCP replicatedBuild = replicatedChild(
+            right->cover(),
+            probe->outputPartitioning(),
+            /*enforceSizeLimit=*/partitionKeys.has_value());
+        if (replicatedBuild != nullptr) {
+          addDistributedJoinCandidate(
+              probe,
+              replicatedBuild,
+              edgeIndex,
+              joinType,
+              combined,
+              reversedAnti,
+              keyEdges,
+              filterEdges,
+              leftKeys,
+              rightKeys);
+        }
       }
     }
   }
@@ -1883,6 +1935,10 @@ class Enumerator {
   // for a set is its plan, and `greedy` merges the first connected pair.
   // Requires a single worker, whose candidates need no exchange.
   const bool uncosted_;
+
+  // Columns the consumer of the root prefers it co-located on, empty for none.
+  const ExprVector preferredKeys_;
+
   // The edges whose author chose to ship keys that were considered with the
   // shipping leaf and the leaf at the other end alone.
   folly::F14FastSet<size_t> hintedEdgesSeen_;
@@ -1947,7 +2003,8 @@ const MemoOp* DPhyp::enumerate(const ExprVector& preferredKeys) {
       hashStageTasks_,
       broadcastSizeLimit_,
       enforcementOps_,
-      /*uncosted=*/false};
+      /*uncosted=*/false,
+      preferredKeys};
   const bool budgetExceeded = enumerator.solve();
 
   RelationSet allRelations;
@@ -2008,7 +2065,8 @@ std::vector<MemoOpCP> DPhyp::planComponents(
       hashStageTasks_,
       broadcastSizeLimit_,
       enforcementOps_,
-      uncosted};
+      uncosted,
+      /*preferredKeys=*/{}};
 
   std::vector<MemoOpCP> roots;
   roots.reserve(components.size());
