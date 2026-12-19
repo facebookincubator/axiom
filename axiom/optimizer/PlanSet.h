@@ -109,6 +109,11 @@ class PlanSet {
     return plans_.empty();
   }
 
+  /// The plans in the set.
+  const std::vector<std::unique_ptr<MemoOp>>& plans() const {
+    return plans_;
+  }
+
  private:
   std::vector<std::unique_ptr<MemoOp>> plans_;
 };
