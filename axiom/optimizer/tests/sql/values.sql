@@ -44,3 +44,9 @@ SELECT * FROM (VALUES (1, 1/0), (2, 3)) AS t(a, b)
 ----
 -- error: map key cannot be null
 SELECT * FROM (VALUES (MAP(ARRAY[CAST(NULL AS VARCHAR)], ARRAY[1]))) AS t(m)
+----
+-- Empty array literals of different types stay distinct.
+-- duckdb: SELECT 'array(array(real))', 'array(map(integer, varchar))'
+SELECT
+  typeof(CAST(ARRAY[] AS ARRAY(ARRAY(REAL)))),
+  typeof(CAST(ARRAY[] AS ARRAY(MAP(INTEGER, VARCHAR))))
