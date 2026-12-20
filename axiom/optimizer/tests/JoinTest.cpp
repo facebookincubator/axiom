@@ -328,7 +328,7 @@ TEST_F(JoinTest, repeatedJoinKey) {
                   matchScan("t").project({"t_k", "t_k + 1 as k1"}),
                   {.keys = {{"u_k = k1"}}}),
               {.keys = {{"k = u_k"}}})
-          .project({"t_k", "k as u_k", "k"})
+          .project({"t_k", "k", "k"})
           .build());
 
   // Above the join that equates the computed key with a column, the next join
@@ -905,13 +905,11 @@ TEST_F(JoinTest, pushdownFilterThroughJoin) {
   {
     SCOPED_TRACE("Inner Join");
     auto logicalPlan = makePlan(lp::JoinType::kInner);
-    auto matcher =
-        matchScan("t")
-            .filter("t_data IS NULL")
-            .hashJoin(
-                matchScan("u").filter("u_data IS NULL"), core::JoinType::kInner)
-            .project({"t_id", "t_data", "t_id as u_id", "u_data"})
-            .build();
+    auto matcher = matchScan("t")
+                       .filter("t_data IS NULL")
+                       .hashJoinInner(matchScan("u").filter("u_data IS NULL"))
+                       .project({"t_id", "t_data", "t_id", "u_data"})
+                       .build();
     auto plan = toSingleNodePlan(logicalPlan);
     AXIOM_ASSERT_PLAN(plan, matcher);
   }
@@ -921,7 +919,7 @@ TEST_F(JoinTest, pushdownFilterThroughJoin) {
     auto logicalPlan = makePlan(lp::JoinType::kLeft);
     auto matcher = matchScan("t")
                        .filter("t_data IS NULL")
-                       .hashJoin(matchScan("u"), core::JoinType::kLeft)
+                       .hashJoinLeft(matchScan("u"))
                        .filter("u_data IS NULL")
                        .build();
     auto plan = toSingleNodePlan(logicalPlan);
@@ -931,12 +929,10 @@ TEST_F(JoinTest, pushdownFilterThroughJoin) {
   {
     SCOPED_TRACE("Right Join");
     auto logicalPlan = makePlan(lp::JoinType::kRight);
-    auto matcher =
-        matchScan("t")
-            .hashJoin(
-                matchScan("u").filter("u_data IS NULL"), core::JoinType::kRight)
-            .filter("t_data IS NULL")
-            .build();
+    auto matcher = matchScan("t")
+                       .hashJoinRight(matchScan("u").filter("u_data IS NULL"))
+                       .filter("t_data IS NULL")
+                       .build();
     auto plan = toSingleNodePlan(logicalPlan);
     AXIOM_ASSERT_PLAN(plan, matcher);
   }
@@ -945,7 +941,7 @@ TEST_F(JoinTest, pushdownFilterThroughJoin) {
     SCOPED_TRACE("Full Join");
     auto logicalPlan = makePlan(lp::JoinType::kFull);
     auto matcher = matchScan("t")
-                       .hashJoin(matchScan("u"), core::JoinType::kFull)
+                       .hashJoinFull(matchScan("u"))
                        .filter("u_data IS NULL AND t_data IS NULL")
                        .build();
     auto plan = toSingleNodePlan(logicalPlan);
@@ -995,7 +991,7 @@ TEST_F(JoinTest, filterBetweenJoins) {
     SCOPED_TRACE(query);
 
     auto matcher = matchScan("events")
-                       .hashJoin(matchScan("tags"), core::JoinType::kFull)
+                       .hashJoinFull(matchScan("tags"))
                        .filter("b IS NULL OR b > 5")
                        .hashJoinLeft(matchScan("picks"), {.keys = {{"x = tx"}}})
                        .singleAggregation({}, {"count(*)"})
@@ -1027,11 +1023,9 @@ TEST_F(JoinTest, filterAboveJoins) {
             "LEFT JOIN u ON u.k = t.k "
             "WHERE coalesce(u.v, 0) < t.x"),
         matchScan("r")
-            .hashJoin(
-                matchScan("t")
-                    .hashJoin(matchScan("u"), velox::core::JoinType::kLeft)
-                    .filter("x > coalesce(v, 0)"),
-                velox::core::JoinType::kInner)
+            .hashJoinInner(matchScan("t")
+                               .hashJoinLeft(matchScan("u"))
+                               .filter("x > coalesce(v, 0)"))
             .project({"k"})
             .build());
   }
@@ -1046,10 +1040,7 @@ TEST_F(JoinTest, filterAboveJoins) {
             "LEFT JOIN u ON u.k = t.k "
             "WHERE coalesce(u.v, 0) < rand() * 10"),
         matchScan("r")
-            .hashJoin(
-                matchScan("t").hashJoin(
-                    matchScan("u"), velox::core::JoinType::kLeft),
-                velox::core::JoinType::kInner)
+            .hashJoinInner(matchScan("t").hashJoinLeft(matchScan("u")))
             .filter("cast(coalesce(v, 0) as double) < rand() * 10e0")
             .project({"k"})
             .build());
@@ -1063,7 +1054,7 @@ TEST_F(JoinTest, filterAboveJoins) {
             "FROM t "
             "WHERE EXISTS (SELECT 1 FROM u WHERE u.k = t.k) OR t.x > 50"),
         matchScan("t")
-            .hashJoin(matchScan("u"), velox::core::JoinType::kLeftSemiProject)
+            .hashJoinLeftSemiProject(matchScan("u"))
             .aliases({std::nullopt, std::nullopt, "m"})
             .filter("m OR x > 50")
             .project({"k"})
@@ -1085,14 +1076,12 @@ TEST_F(JoinTest, filterAboveJoins) {
         matchScan("r")
             .aliases({"r_rk"})
             .project({"r_rk", "y > 0 AS p"})
-            .hashJoin(
+            .hashJoinInner(
                 matchScan("t")
-                    .hashJoin(
-                        matchScan("s"), velox::core::JoinType::kLeftSemiProject)
+                    .hashJoinLeftSemiProject(matchScan("s"))
                     .aliases({std::nullopt, std::nullopt, std::nullopt, "e"})
-                    .hashJoin(matchScan("u"), velox::core::JoinType::kLeft)
+                    .hashJoinLeft(matchScan("u"))
                     .filter("e OR x > coalesce(v, 0)"),
-                velox::core::JoinType::kInner,
                 {.filter = "e OR p"})
             .project({"k"})
             .build());
@@ -1108,7 +1097,7 @@ TEST_F(JoinTest, filterAboveJoins) {
             "LEFT JOIN u ON u.k = t.k "
             "WHERE z.e > coalesce(u.v, 0)"),
         matchScan("t")
-            .hashJoin(matchScan("u"), velox::core::JoinType::kLeft)
+            .hashJoinLeft(matchScan("u"))
             .project({"k", "v", "array_constructor(k, x) as a"})
             .unnest({"k", "v"}, {"a"})
             .aliases({std::nullopt, std::nullopt, "e"})
@@ -1131,12 +1120,9 @@ TEST_F(JoinTest, filterAboveJoins) {
             "WHERE coalesce(u.v, 0) < t.x"),
         matchScan("t")
             .nestedLoopJoin(matchScan("q"))
-            .hashJoin(
-                matchScan("u"),
-                velox::core::JoinType::kLeft,
-                {.filter = "c < v"})
+            .hashJoinLeft(matchScan("u"), {.filter = "c < v"})
             .filter("x > coalesce(v, 0)")
-            .hashJoin(matchScan("r"), velox::core::JoinType::kInner)
+            .hashJoinInner(matchScan("r"))
             .project({"k"})
             .build());
   }
@@ -1154,8 +1140,8 @@ TEST_F(JoinTest, filterAboveJoins) {
             "LEFT JOIN w ON w.k = t.k "
             "WHERE coalesce(w.v, 0) < t.x"),
         matchScan("r")
-            .hashJoin(matchScan("t"), velox::core::JoinType::kInner)
-            .hashJoin(matchScan("w"), velox::core::JoinType::kLeft)
+            .hashJoinInner(matchScan("t"))
+            .hashJoinLeft(matchScan("w"))
             .filter("x > coalesce(v, 0)")
             .project({"k"})
             .build());
@@ -1181,11 +1167,8 @@ TEST_F(JoinTest, filterAboveJoinsOrder) {
           "LEFT JOIN u ON u.j = r.j "
           "WHERE u.v IS NULL OR u.v = t.x"),
       matchScan("t")
-          .hashJoin(
-              matchScan("r").hashJoin(
-                  matchScan("w"), velox::core::JoinType::kInner),
-              velox::core::JoinType::kInner)
-          .hashJoin(matchScan("u"), velox::core::JoinType::kLeft)
+          .hashJoinInner(matchScan("r").hashJoinInner(matchScan("w")))
+          .hashJoinLeft(matchScan("u"))
           .filter("v IS NULL OR x = v")
           .project({"k"})
           .build());
@@ -1232,11 +1215,9 @@ TEST_F(JoinTest, filterAboveJoinsResults) {
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("r")
-            .hashJoin(
-                matchScan("t")
-                    .hashJoin(matchScan("u"), velox::core::JoinType::kLeft)
-                    .filter("coalesce(v, b) >= 1"),
-                velox::core::JoinType::kInner)
+            .hashJoinInner(matchScan("t")
+                               .hashJoinLeft(matchScan("u"))
+                               .filter("coalesce(v, b) >= 1"))
             .project({"k"})
             .build());
     checkSameSingleNode(logicalPlan, {expected});
@@ -1253,11 +1234,9 @@ TEST_F(JoinTest, filterAboveJoinsResults) {
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchScan("r")
-            .hashJoin(
-                matchScan("t")
-                    .hashJoin(matchScan("u"), velox::core::JoinType::kLeft)
-                    .filter("1000 / coalesce(v, b) > 0"),
-                velox::core::JoinType::kInner)
+            .hashJoinInner(matchScan("t")
+                               .hashJoinLeft(matchScan("u"))
+                               .filter("1000 / coalesce(v, b) > 0"))
             .project({"k"})
             .build());
     VELOX_ASSERT_THROW(runVelox(logicalPlan, singleNode), "division by zero");
@@ -1279,7 +1258,7 @@ TEST_F(JoinTest, filterAboveJoinsResults) {
         matchScan("r")
             .hashJoinInner(
                 matchScan("t")
-                    .hashJoin(matchScan("u"), velox::core::JoinType::kLeft)
+                    .hashJoinLeft(matchScan("u"))
                     .project({"k", "b", "v", "1000 / coalesce(v, b) as d"}),
                 {.filter = "x > d"})
             .project({"k"})
@@ -1622,9 +1601,8 @@ TEST_F(JoinTest, constantSemiProjectJoinKeys) {
             .filter("a = 1")
             .project({"1", "b"})
             .aliases({"probe_key", "b"})
-            .hashJoin(
+            .hashJoinLeftSemiProject(
                 matchScan("u").filter("x = 1 OR x IS NULL"),
-                core::JoinType::kLeftSemiProject,
                 {.keys = {{"probe_key = x"}}})
             .aliases({"b", "mark"})
             .project({"b", "mark"})
@@ -1714,13 +1692,12 @@ TEST_F(JoinTest, nonDeterministicFilterBetweenJoins) {
       "AND events.x IN (SELECT tx FROM picks)";
   SCOPED_TRACE(query);
 
-  auto matcher =
-      matchScan("events")
-          .hashJoinInner(matchScan("tags"), {.keys = {{"k = bk"}}})
-          .filter("b::double > 10000.0 * rand()")
-          .hashJoin(matchScan("picks"), core::JoinType::kLeftSemiFilter)
-          .singleAggregation({}, {"count(*)"})
-          .build();
+  auto matcher = matchScan("events")
+                     .hashJoinInner(matchScan("tags"), {.keys = {{"k = bk"}}})
+                     .filter("b::double > 10000.0 * rand()")
+                     .hashJoinLeftSemiFilter(matchScan("picks"))
+                     .singleAggregation({}, {"count(*)"})
+                     .build();
 
   AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
 }
@@ -1740,13 +1717,13 @@ TEST_F(JoinTest, hyperEdge) {
                          .build();
 
   auto matcher = matchScan("t")
-                     .hashJoin(matchScan("u"), core::JoinType::kInner)
-                     .hashJoin(matchScan("v"), core::JoinType::kLeft)
+                     .hashJoinInner(matchScan("u"))
+                     .hashJoinLeft(matchScan("v"))
                      .project(
                          {"t_id",
                           "t_key",
                           "t_data",
-                          "t_id as u_id",
+                          "t_id",
                           "u_key",
                           "u_data",
                           "v_key",
@@ -1833,7 +1810,7 @@ TEST_F(JoinTest, joinWithFilterOverLimit) {
             .finalLimit(0, 100)
             .filter("b > 50")
             .hashJoin(matchScan("u").finalLimit(0, 50).filter("y < 100"))
-            .project({"a", "b", "c", "a as x", "y", "z"})
+            .project({"a", "b", "c", "a", "y", "z"})
             .build();
 
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -1857,8 +1834,8 @@ TEST_F(JoinTest, joinWithTopNOnBothSides) {
 
   auto matcher = matchScan("t")
                      .topN(10)
-                     .hashJoin(matchScan("u").topN(5), core::JoinType::kInner)
-                     .project({"a", "b", "a as x", "y"})
+                     .hashJoinInner(matchScan("u").topN(5))
+                     .project({"a", "b", "a", "y"})
                      .build();
 
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
@@ -1890,7 +1867,7 @@ TEST_F(JoinTest, outerJoinWithInnerJoin) {
         matchScan("t")
             .filter("b > 50")
             .hashJoinLeft(matchScan("u").hashJoinInner(matchScan("v")))
-            .project({"a", "b", "c", "x", "y", "z", "x as vx", "vy", "vz"})
+            .project({"a", "b", "c", "x", "y", "z", "x", "vy", "vz"})
             .build();
 
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -1923,7 +1900,7 @@ TEST_F(JoinTest, outerJoinWithInnerJoin) {
             .filter()
             .aggregation()
             .hashJoinLeft(matchScan("u").hashJoinInner(matchScan("v").filter()))
-            .project({"a", "b", "sum", "x", "y", "z", "x as vx", "vy", "vz"})
+            .project({"a", "b", "sum", "x", "y", "z", "x", "vy", "vz"})
             .build();
 
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -2064,10 +2041,8 @@ TEST_F(JoinTest, coalesceJoinKeys) {
         plan,
         matchScan("t")
             .filter("t_k > 0")
-            .hashJoin(
-                matchScan("u").filter("u_k > 0"),
-                core::JoinType::kInner,
-                {.keys = {{"t_k = u_k"}}})
+            .hashJoinInner(
+                matchScan("u").filter("u_k > 0"), {.keys = {{"t_k = u_k"}}})
             .build());
   }
 }
@@ -2308,8 +2283,8 @@ TEST_F(JoinTest, nestedOuterJoins) {
   auto plan = toSingleNodePlan(sql);
 
   auto matcher = matchScan("nation")
-                     .hashJoin(matchScan("region"), core::JoinType::kFull)
-                     .hashJoin(matchScan("region"), core::JoinType::kRight)
+                     .hashJoinFull(matchScan("region"))
+                     .hashJoinRight(matchScan("region"))
                      .aggregation()
                      .project()
                      .build();
@@ -2327,7 +2302,7 @@ TEST_F(JoinTest, joinWithComputedKeys) {
 
     auto matcher = matchScan("nation")
                        .project({"coalesce(n_regionkey, 1)"})
-                       .hashJoin(matchScan("region"), core::JoinType::kRight)
+                       .hashJoinRight(matchScan("region"))
                        .aggregation()
                        .build();
 
@@ -2563,7 +2538,7 @@ TEST_F(JoinTest, crossJoin) {
     auto matcher = matchScan("t")
                        .hashJoin(matchScan("u"))
                        .nestedLoopJoin(matchScan("v"))
-                       .project({"a", "b", "a as x", "y", "n", "m"})
+                       .project({"a", "b", "a", "y", "n", "m"})
                        .build();
 
     auto plan = toSingleNodePlan(logicalPlan);
@@ -2952,7 +2927,7 @@ TEST_F(JoinTest, rightJoin) {
 
     auto matcher = matchScan("u")
                        .project({"x", "y + 1 as z"})
-                       .hashJoin(matchScan("t"), core::JoinType::kRight)
+                       .hashJoinRight(matchScan("t"))
                        .build();
 
     auto plan = toSingleNodePlan(logicalPlan);
@@ -3790,12 +3765,11 @@ TEST_F(JoinTest, leftThenFilter) {
         "WHERE coalesce(z, 1) > 0";
     SCOPED_TRACE(query);
 
-    auto matcher = matchScan("t")
-                       .hashJoin(
-                           matchScan("u").project({"x", "y + 1 as z"}),
-                           core::JoinType::kLeft)
-                       .filter()
-                       .build();
+    auto matcher =
+        matchScan("t")
+            .hashJoinLeft(matchScan("u").project({"x", "y + 1 as z"}))
+            .filter()
+            .build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -3812,10 +3786,9 @@ TEST_F(JoinTest, leftThenFilter) {
     // key `a` after the join.
     auto matcher =
         matchScan("t")
-            .hashJoin(
-                matchScan("u").filter("y + 1 > 0").project({"x", "y + 1 as z"}),
-                core::JoinType::kInner)
-            .project({"a", "b", "c", "a as x", "z"})
+            .hashJoinInner(
+                matchScan("u").filter("y + 1 > 0").project({"x", "y + 1 as z"}))
+            .project({"a", "b", "c", "a", "z"})
             .build();
 
     auto plan = toSingleNodePlan(query);
@@ -3831,14 +3804,13 @@ TEST_F(JoinTest, leftThenFilter) {
 
     // `z` is computed before join fanout, and `x` is restored from the equal
     // key `a` after the join.
-    auto matcher = matchScan("t")
-                       .hashJoin(
-                           matchScan("u")
+    auto matcher =
+        matchScan("t")
+            .hashJoinInner(matchScan("u")
                                .filter("coalesce(y + 1, 1) > 0 AND y + 1 > 0")
-                               .project({"x", "y + 1 as z"}),
-                           core::JoinType::kInner)
-                       .project({"a", "b", "c", "a as x", "z"})
-                       .build();
+                               .project({"x", "y + 1 as z"}))
+            .project({"a", "b", "c", "a", "z"})
+            .build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -3900,11 +3872,10 @@ TEST_F(JoinTest, leftThenFilter) {
     // `z` is computed before join fanout.
     auto matcher =
         matchScan("t")
-            .hashJoin(
-                matchScan("u").filter("y + 1 > 0").project({"x", "y + 1 as z"}),
-                core::JoinType::kInner)
+            .hashJoinInner(
+                matchScan("u").filter("y + 1 > 0").project({"x", "y + 1 as z"}))
             .orderBy()
-            .project({"a", "b", "c", "a as x", "z"})
+            .project({"a", "b", "c", "a", "z"})
             .build();
 
     auto plan = toSingleNodePlan(query);
@@ -3923,13 +3894,11 @@ TEST_F(JoinTest, leftThenFilter) {
 
     // Inside the join a equals x, so `a > y` becomes the single-input `x > y`
     // below the join, with no filter after it.
-    auto matcher = matchScan("t")
-                       .hashJoin(
-                           matchScan("u").filter("x > y"),
-                           core::JoinType::kInner,
-                           {.filter = ""})
-                       .project({"a", "b", "c", "a as x", "y"})
-                       .build();
+    auto matcher =
+        matchScan("t")
+            .hashJoinInner(matchScan("u").filter("x > y"), {.filter = ""})
+            .project({"a", "b", "c", "a", "y"})
+            .build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -3951,7 +3920,7 @@ TEST_F(JoinTest, leftThenFilter) {
     SCOPED_TRACE(query);
 
     auto matcher = matchScan("card_t")
-                       .hashJoin(matchScan("card_u"), core::JoinType::kLeft)
+                       .hashJoinLeft(matchScan("card_u"))
                        .filter("cardinality(coalesce(y, b)) > 0")
                        .build();
 
@@ -3973,10 +3942,10 @@ TEST_F(JoinTest, leftThenFilter) {
     SCOPED_TRACE(query);
 
     auto matcher = matchScan("t")
-                       .hashJoin(matchScan("u"), core::JoinType::kLeft)
+                       .hashJoinLeft(matchScan("u"))
                        .filter("not(is_null(coalesce(b, y)))")
                        .project()
-                       .hashJoin(matchScan("v"), core::JoinType::kLeft)
+                       .hashJoinLeft(matchScan("v"))
                        .project()
                        .build();
 
@@ -3997,12 +3966,11 @@ TEST_F(JoinTest, fullThenFilter) {
         "WHERE coalesce(z, 1) > 0 AND is_null(a)";
     SCOPED_TRACE(query);
 
-    auto matcher = matchScan("t")
-                       .hashJoin(
-                           matchScan("u").project({"x", "y + 1 as z"}),
-                           core::JoinType::kFull)
-                       .filter("coalesce(z, 1) > 0 AND is_null(a)")
-                       .build();
+    auto matcher =
+        matchScan("t")
+            .hashJoinFull(matchScan("u").project({"x", "y + 1 as z"}))
+            .filter("coalesce(z, 1) > 0 AND is_null(a)")
+            .build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4019,9 +3987,8 @@ TEST_F(JoinTest, fullThenFilter) {
     // `z` is computed before the join.
     auto matcher =
         matchScan("t")
-            .hashJoin(
-                matchScan("u").filter("y + 1 > 0").project({"x", "y + 1 as z"}),
-                core::JoinType::kRight)
+            .hashJoinRight(
+                matchScan("u").filter("y + 1 > 0").project({"x", "y + 1 as z"}))
             .filter("is_null(a)")
             .build();
 
@@ -4035,14 +4002,12 @@ TEST_F(JoinTest, fullThenFilter) {
         "WHERE coalesce(z, 1) > 0 AND a > 0";
     SCOPED_TRACE(query);
 
-    auto matcher =
-        matchScan("t")
-            .filter("a > 0")
-            .hashJoin(
-                matchScan("u").filter("x > 0").project({"x", "y + 1 as z"}),
-                core::JoinType::kLeft)
-            .filter("coalesce(z, 1) > 0")
-            .build();
+    auto matcher = matchScan("t")
+                       .filter("a > 0")
+                       .hashJoinLeft(matchScan("u").filter("x > 0").project(
+                           {"x", "y + 1 as z"}))
+                       .filter("coalesce(z, 1) > 0")
+                       .build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4060,12 +4025,10 @@ TEST_F(JoinTest, fullThenFilter) {
     // restored from the equal key `a` after the join.
     auto matcher = matchScan("t")
                        .filter("a > 0")
-                       .hashJoin(
-                           matchScan("u")
-                               .filter("y + 1 > 0 AND x > 0")
-                               .project({"x", "y + 1 as z"}),
-                           core::JoinType::kInner)
-                       .project({"a", "b", "c", "a as x", "z"})
+                       .hashJoinInner(matchScan("u")
+                                          .filter("y + 1 > 0 AND x > 0")
+                                          .project({"x", "y + 1 as z"}))
+                       .project({"a", "b", "c", "a", "z"})
                        .build();
 
     auto plan = toSingleNodePlan(query);
@@ -4083,13 +4046,11 @@ TEST_F(JoinTest, fullThenFilter) {
 
     // Inside the join a equals x, so `a > y` becomes the single-input `x > y`
     // below the join, with no filter after it.
-    auto matcher = matchScan("t")
-                       .hashJoin(
-                           matchScan("u").filter("x > y"),
-                           core::JoinType::kInner,
-                           {.filter = ""})
-                       .project({"a", "b", "c", "a as x", "y"})
-                       .build();
+    auto matcher =
+        matchScan("t")
+            .hashJoinInner(matchScan("u").filter("x > y"), {.filter = ""})
+            .project({"a", "b", "c", "a", "y"})
+            .build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4108,9 +4069,7 @@ TEST_F(JoinTest, leftJoinOnClausePushdown) {
     SCOPED_TRACE(query);
 
     auto matcher =
-        matchScan("t")
-            .hashJoin(matchScan("u").filter("y > 0"), core::JoinType::kLeft)
-            .build();
+        matchScan("t").hashJoinLeft(matchScan("u").filter("y > 0")).build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4122,8 +4081,7 @@ TEST_F(JoinTest, leftJoinOnClausePushdown) {
     auto query = "SELECT * FROM t LEFT JOIN u ON a = x AND b > 0";
     SCOPED_TRACE(query);
 
-    auto matcher =
-        matchScan("t").hashJoin(matchScan("u"), core::JoinType::kLeft).build();
+    auto matcher = matchScan("t").hashJoinLeft(matchScan("u")).build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4134,8 +4092,7 @@ TEST_F(JoinTest, leftJoinOnClausePushdown) {
     auto query = "SELECT * FROM t LEFT JOIN u ON a = x AND b > y";
     SCOPED_TRACE(query);
 
-    auto matcher =
-        matchScan("t").hashJoin(matchScan("u"), core::JoinType::kLeft).build();
+    auto matcher = matchScan("t").hashJoinLeft(matchScan("u")).build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4151,9 +4108,8 @@ TEST_F(JoinTest, leftJoinOnClausePushdown) {
     // `z` is computed before join fanout.
     auto matcher =
         matchScan("t")
-            .hashJoin(
-                matchScan("u").filter("y + 1 > 0").project({"x", "y + 1 as z"}),
-                core::JoinType::kLeft)
+            .hashJoinLeft(
+                matchScan("u").filter("y + 1 > 0").project({"x", "y + 1 as z"}))
             .build();
 
     auto plan = toSingleNodePlan(query);
@@ -4167,13 +4123,12 @@ TEST_F(JoinTest, leftJoinOnClausePushdown) {
         " ON a = x AND s > 10";
     SCOPED_TRACE(query);
 
-    auto matcher = matchScan("t")
-                       .hashJoin(
-                           matchScan("u")
-                               .singleAggregation({"x"}, {"sum(y) as s"})
-                               .filter("s > 10"),
-                           core::JoinType::kLeft)
-                       .build();
+    auto matcher =
+        matchScan("t")
+            .hashJoinLeft(matchScan("u")
+                              .singleAggregation({"x"}, {"sum(y) as s"})
+                              .filter("s > 10"))
+            .build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4186,12 +4141,11 @@ TEST_F(JoinTest, leftJoinOnClausePushdown) {
         "ON a = x AND x > 0";
     SCOPED_TRACE(query);
 
-    auto matcher = matchScan("t")
-                       .hashJoin(
-                           matchScan("u").filter("x > 0").singleAggregation(
-                               {"x"}, {"sum(y)"}),
-                           core::JoinType::kLeft)
-                       .build();
+    auto matcher =
+        matchScan("t")
+            .hashJoinLeft(matchScan("u").filter("x > 0").singleAggregation(
+                {"x"}, {"sum(y)"}))
+            .build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4205,11 +4159,9 @@ TEST_F(JoinTest, leftJoinOnClausePushdown) {
         " ON a = x AND y > 0";
     SCOPED_TRACE(query);
 
-    auto matcher =
-        matchScan("t")
-            .hashJoin(
-                matchScan("u").limit().filter("y > 0"), core::JoinType::kLeft)
-            .build();
+    auto matcher = matchScan("t")
+                       .hashJoinLeft(matchScan("u").limit().filter("y > 0"))
+                       .build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4268,9 +4220,7 @@ TEST_F(JoinTest, impliedJoins) {
     // join.
     auto matcher =
         matchScan("u")
-            .hashJoin(
-                matchScan("t").hashJoin(matchScan("v"), core::JoinType::kInner),
-                core::JoinType::kInner)
+            .hashJoinInner(matchScan("t").hashJoinInner(matchScan("v")))
             .aggregation()
             .build();
 
@@ -4287,12 +4237,11 @@ TEST_F(JoinTest, impliedJoins) {
     SCOPED_TRACE(query);
 
     // `b` is dropped after the filter, narrowing the join input to the key `a`.
-    auto matcher = matchScan("u")
-                       .hashJoin(
-                           matchScan("t").filter("a = b").project({"a"}),
-                           core::JoinType::kInner)
-                       .aggregation()
-                       .build();
+    auto matcher =
+        matchScan("u")
+            .hashJoinInner(matchScan("t").filter("a = b").project({"a"}))
+            .aggregation()
+            .build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4303,10 +4252,8 @@ TEST_F(JoinTest, impliedJoins) {
     auto query = "SELECT count(*) FROM t JOIN u ON t.a = u.x AND t.b = u.y";
     SCOPED_TRACE(query);
 
-    auto matcher = matchScan("t")
-                       .hashJoin(matchScan("u"), core::JoinType::kInner)
-                       .aggregation()
-                       .build();
+    auto matcher =
+        matchScan("t").hashJoinInner(matchScan("u")).aggregation().build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4318,10 +4265,8 @@ TEST_F(JoinTest, impliedJoins) {
         "SELECT count(*) FROM t LEFT JOIN u ON t.a = u.x AND t.b = u.x";
     SCOPED_TRACE(query);
 
-    auto matcher = matchScan("t")
-                       .hashJoin(matchScan("u"), core::JoinType::kLeft)
-                       .aggregation()
-                       .build();
+    auto matcher =
+        matchScan("t").hashJoinLeft(matchScan("u")).aggregation().build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4336,12 +4281,9 @@ TEST_F(JoinTest, impliedJoins) {
     SCOPED_TRACE(query);
 
     // The semi join runs before the inner join.
-    // TODO: Eliminate the output-key reconstruction Project.
     auto matcher = matchScan("t")
-                       .hashJoin(
-                           matchScan("u").hashJoin(
-                               matchScan("v"), core::JoinType::kLeftSemiFilter),
-                           core::JoinType::kInner)
+                       .hashJoinInner(matchScan("u").hashJoinLeftSemiFilter(
+                           matchScan("v")))
                        .project()
                        .build();
 
@@ -4466,7 +4408,6 @@ TEST_F(JoinTest, impliedJoinChain) {
   auto plan = toSingleNodePlan(logicalPlan);
 
   // The small dimensions are successive build inputs.
-  // TODO: Eliminate the output-key reconstruction Project.
   auto matcher = matchScan("t1")
                      .hashJoin(matchScan("t2"))
                      .hashJoin(matchScan("t3"))
@@ -4532,19 +4473,19 @@ TEST_F(JoinTest, impliedFilters) {
       ->setStats(10'000, {{"a", {.numDistinct = 10'000}}});
   testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()))
       ->setStats(1'000, {{"x", {.numDistinct = 100}}});
+  testConnector_->addTable("v", ROW({"k", "m"}, BIGINT()))
+      ->setStats(100, {{"k", {.numDistinct = 100}}});
 
   // Equality propagates from t.a to u.x via the join equivalence.
   {
     auto query = "SELECT * FROM t, u WHERE t.a = u.x AND t.a = 5";
     SCOPED_TRACE(query);
 
-    auto matcher =
-        matchScan("u")
-            .filter("x = 5")
-            .hashJoin(matchScan("t").filter("a = 5"), core::JoinType::kInner)
-            // TODO: Eliminate the output-key reconstruction Project.
-            .project({"5", "b", "a as x", "y"})
-            .build();
+    auto matcher = matchScan("u")
+                       .filter("x = 5")
+                       .hashJoinInner(matchScan("t").filter("a = 5"))
+                       .project({"5", "b", "a", "y"})
+                       .build();
 
     AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
   }
@@ -4554,13 +4495,11 @@ TEST_F(JoinTest, impliedFilters) {
     auto query = "SELECT * FROM t, u WHERE t.a = u.x AND t.a > 100";
     SCOPED_TRACE(query);
 
-    auto matcher =
-        matchScan("t")
-            .filter("a > 100")
-            .hashJoin(matchScan("u").filter("x > 100"), core::JoinType::kInner)
-            // TODO: Eliminate the output-key reconstruction Project.
-            .project({"a", "b", "a as x", "y"})
-            .build();
+    auto matcher = matchScan("t")
+                       .filter("a > 100")
+                       .hashJoinInner(matchScan("u").filter("x > 100"))
+                       .project({"a", "b", "a", "y"})
+                       .build();
 
     AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
   }
@@ -4570,14 +4509,11 @@ TEST_F(JoinTest, impliedFilters) {
     auto query = "SELECT * FROM t, u WHERE t.a = u.x AND t.a IN (1, 2, 3)";
     SCOPED_TRACE(query);
 
-    auto matcher =
-        matchScan("u")
-            .filter("x IN (1, 2, 3)")
-            .hashJoin(
-                matchScan("t").filter("a IN (1, 2, 3)"), core::JoinType::kInner)
-            // TODO: Eliminate the output-key reconstruction Project.
-            .project({"a", "b", "a as x", "y"})
-            .build();
+    auto matcher = matchScan("u")
+                       .filter("x IN (1, 2, 3)")
+                       .hashJoinInner(matchScan("t").filter("a IN (1, 2, 3)"))
+                       .project({"a", "b", "a", "y"})
+                       .build();
 
     AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
   }
@@ -4598,10 +4534,84 @@ TEST_F(JoinTest, impliedFilters) {
 
     auto matcher = matchScan("t")
                        .filter("a IS NOT NULL")
-                       .hashJoin(matchScan("u"), core::JoinType::kInner)
-                       // TODO: Eliminate the output-key reconstruction Project.
-                       .project({"a", "b", "a as x", "y"})
+                       .hashJoinInner(matchScan("u"))
+                       .project({"a", "b", "a", "y"})
                        .build();
+
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
+  }
+
+  // A filter on one key reaches every key a chain of equalities makes equal
+  // to it.
+  {
+    auto query =
+        "SELECT * FROM t, u, v "
+        "WHERE t.a = u.x AND u.x = v.k AND t.a = 5";
+    SCOPED_TRACE(query);
+
+    auto matcher =
+        matchScan("u")
+            .filter("x = 5")
+            .hashJoinInner(matchScan("t").filter("a = 5").hashJoinInner(
+                matchScan("v").filter("k = 5")))
+            .project({"5", "b", "a", "y", "a", "m"})
+            .build();
+
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
+  }
+
+  // The same holds when the chain's first equality is inside a subquery.
+  {
+    auto query =
+        "SELECT * FROM (SELECT * FROM t, u WHERE t.a = u.x) "
+        "JOIN v ON x = k WHERE a = 5";
+    SCOPED_TRACE(query);
+
+    auto matcher =
+        matchScan("u")
+            .filter("x = 5")
+            .hashJoinInner(matchScan("t").filter("a = 5").hashJoinInner(
+                matchScan("v").filter("k = 5")))
+            .project({"5", "b", "a", "y", "a", "m"})
+            .build();
+
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
+  }
+
+  // The same holds when the last join of the chain is an outer join.
+  {
+    auto query =
+        "SELECT * FROM (SELECT * FROM t, u WHERE t.a = u.x AND t.a = 5) "
+        "LEFT JOIN v ON x = k";
+    SCOPED_TRACE(query);
+
+    auto matcher =
+        matchScan("u")
+            .filter("x = 5")
+            .hashJoinInner(matchScan("t").filter("a = 5").hashJoinLeft(
+                matchScan("v").filter("k = 5")))
+            .project({"5", "b", "a", "y", "k", "m"})
+            .build();
+
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
+  }
+
+  // A filter on the null-producing side of a LEFT JOIN does not reach the
+  // preserved side, whatever chain of equalities links them.
+  {
+    auto query =
+        "SELECT * FROM t LEFT JOIN "
+        "(SELECT * FROM u, v WHERE u.x = v.k AND v.k = 5) ON a = x";
+    SCOPED_TRACE(query);
+
+    auto matcher =
+        matchScan("t")
+            .hashJoinLeft(matchScan("u")
+                              .filter("x = 5")
+                              .hashJoinInner(matchScan("v").filter("k = 5"))
+                              .project({"x", "y", "m", "5"}))
+            .project({"a", "b", "x", "y", "k", "m"})
+            .build();
 
     AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
   }
@@ -4625,7 +4635,7 @@ TEST_F(JoinTest, impliedFilterNonPropagation) {
     auto matcher = matchScan("t")
                        .hashJoinInner(matchScan("u"))
                        .filter("a = cast(rand() * 100.0 as bigint)")
-                       .project({"a", "b", "a as x", "y"})
+                       .project({"a", "b", "a", "y"})
                        .build();
 
     auto plan = toSingleNodePlan(query);
@@ -4641,7 +4651,7 @@ TEST_F(JoinTest, impliedFilterNonPropagation) {
     SCOPED_TRACE(query);
 
     auto matcher = matchScan("t")
-                       .hashJoin(matchScan("u"), core::JoinType::kInner)
+                       .hashJoinInner(matchScan("u"))
                        .filter("a::double > 10000.0 * rand()")
                        .singleAggregation({}, {"count(*)"})
                        .build();
@@ -4693,13 +4703,11 @@ TEST_F(JoinTest, impliedFilterDedup) {
     auto query = "SELECT * FROM t, u WHERE t.a = u.x AND t.a = 5 AND u.x = 5";
     SCOPED_TRACE(query);
 
-    auto matcher =
-        matchScan("u")
-            .filter("x = 5")
-            .hashJoin(matchScan("t").filter("a = 5"), core::JoinType::kInner)
-            // TODO: Eliminate the output-key reconstruction Project.
-            .project({"5", "b", "5", "y"})
-            .build();
+    auto matcher = matchScan("u")
+                       .filter("x = 5")
+                       .hashJoinInner(matchScan("t").filter("a = 5"))
+                       .project({"5", "b", "5", "y"})
+                       .build();
 
     AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
   }
@@ -4773,7 +4781,7 @@ TEST_F(JoinTest, impliedSameTableEqualityBelowAggregation) {
   auto matcher = matchScan("t")
                      .filter("a = b")
                      .singleAggregation({"a", "b"}, {})
-                     .hashJoin(matchScan("u"), core::JoinType::kInner)
+                     .hashJoinInner(matchScan("u"))
                      .aggregation()
                      .build();
 
@@ -4794,14 +4802,13 @@ TEST_F(JoinTest, impliedSameTableEqualityInHaving) {
       "JOIN u ON agg.k = u.x AND agg.c = u.x";
   SCOPED_TRACE(query);
 
-  auto matcher = matchScan("u")
-                     .hashJoin(
-                         matchScan("t")
+  auto matcher =
+      matchScan("u")
+          .hashJoinInner(matchScan("t")
                              .singleAggregation({"k"}, {"count(*) as c"})
-                             .filter("k = c"),
-                         core::JoinType::kInner)
-                     .aggregation()
-                     .build();
+                             .filter("k = c"))
+          .aggregation()
+          .build();
 
   auto plan = toSingleNodePlan(query);
   AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4870,12 +4877,11 @@ TEST_F(JoinTest, impliedSameTableEqualityOuterJoin) {
         "SELECT count(*) FROM t LEFT JOIN u ON u.x = t.a AND u.y = t.a";
     SCOPED_TRACE(query);
 
-    auto matcher = matchScan("t")
-                       .hashJoin(
-                           matchScan("u").filter("x = y").project({"x"}),
-                           core::JoinType::kLeft)
-                       .aggregation()
-                       .build();
+    auto matcher =
+        matchScan("t")
+            .hashJoinLeft(matchScan("u").filter("x = y").project({"x"}))
+            .aggregation()
+            .build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4888,13 +4894,12 @@ TEST_F(JoinTest, impliedSameTableEqualityOuterJoin) {
         "SELECT count(*) FROM t LEFT JOIN u ON t.a = u.x AND t.b = u.x";
     SCOPED_TRACE(query);
 
-    auto matcher = matchScan("t")
-                       .hashJoin(
-                           matchScan("u"),
-                           core::JoinType::kLeft,
-                           {.keys = {{"a = x"}}, .filter = "a = b"})
-                       .aggregation()
-                       .build();
+    auto matcher =
+        matchScan("t")
+            .hashJoinLeft(
+                matchScan("u"), {.keys = {{"a = x"}}, .filter = "a = b"})
+            .aggregation()
+            .build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4915,12 +4920,11 @@ TEST_F(JoinTest, impliedSameTableEqualitySemiJoin) {
       "  SELECT 1 FROM u WHERE u.x = t.a AND u.y = t.a)";
   SCOPED_TRACE(query);
 
-  auto matcher = matchScan("t")
-                     .hashJoin(
-                         matchScan("u").filter("x = y").project({"x"}),
-                         core::JoinType::kLeftSemiFilter)
-                     .aggregation()
-                     .build();
+  auto matcher =
+      matchScan("t")
+          .hashJoinLeftSemiFilter(matchScan("u").filter("x = y").project({"x"}))
+          .aggregation()
+          .build();
 
   auto plan = toSingleNodePlan(query);
   AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4965,13 +4969,12 @@ TEST_F(JoinTest, impliedSameTableEqualityFullOuterJoinSkipped) {
 
   // u must have no filter — slot synthesis is unsound for FULL OUTER. x = y
   // is checked in the join condition instead.
-  auto matcher = matchScan("t")
-                     .hashJoin(
-                         matchScan("u"),
-                         core::JoinType::kFull,
-                         {.keys = {{"a = x"}}, .filter = "x = y"})
-                     .aggregation()
-                     .build();
+  auto matcher =
+      matchScan("t")
+          .hashJoinFull(
+              matchScan("u"), {.keys = {{"a = x"}}, .filter = "x = y"})
+          .aggregation()
+          .build();
 
   auto plan = toSingleNodePlan(query);
   AXIOM_ASSERT_PLAN(plan, matcher);
@@ -4991,10 +4994,8 @@ TEST_F(JoinTest, impliedSameTableEqualityMismatchedLeftKeys) {
   SCOPED_TRACE(query);
 
   // u must have no filter — u.x = u.y must not be inferred.
-  auto matcher = matchScan("t")
-                     .hashJoin(matchScan("u"), core::JoinType::kLeft)
-                     .aggregation()
-                     .build();
+  auto matcher =
+      matchScan("t").hashJoinLeft(matchScan("u")).aggregation().build();
 
   auto plan = toSingleNodePlan(query);
   AXIOM_ASSERT_PLAN(plan, matcher);
@@ -5013,10 +5014,8 @@ TEST_F(JoinTest, impliedSameTableEqualityPreservedSide) {
   SCOPED_TRACE(query);
 
   // t must have no filter — t.a = t.b must not be inferred.
-  auto matcher = matchScan("t")
-                     .hashJoin(matchScan("u"), core::JoinType::kLeft)
-                     .aggregation()
-                     .build();
+  auto matcher =
+      matchScan("t").hashJoinLeft(matchScan("u")).aggregation().build();
 
   auto plan = toSingleNodePlan(query);
   AXIOM_ASSERT_PLAN(plan, matcher);
@@ -5042,27 +5041,25 @@ TEST_F(JoinTest, leftJoinNoEqualitiesMultipleTables) {
   SCOPED_TRACE(query);
 
   // The rename of the EXISTS result runs above the LEFT join.
-  auto matcher = matchScan("nation")
-                     .hashJoin(matchScan("region"), core::JoinType::kInner)
-                     .hashJoin(
-                         matchScan("customer"),
-                         core::JoinType::kLeftSemiProject,
-                         {.nullAware = false})
-                     .aliases({std::nullopt, std::nullopt, "m"})
-                     .nestedLoopJoinLeft(
-                         matchScan("supplier"), "n_nationkey < s_nationkey")
-                     .project(
-                         {"n_nationkey",
-                          "n_name",
-                          "m",
-                          "s_suppkey",
-                          "s_name",
-                          "s_address",
-                          "s_nationkey",
-                          "s_phone",
-                          "s_acctbal",
-                          "s_comment"})
-                     .build();
+  auto matcher =
+      matchScan("nation")
+          .hashJoinInner(matchScan("region"))
+          .hashJoinLeftSemiProject(matchScan("customer"), {.nullAware = false})
+          .aliases({std::nullopt, std::nullopt, "m"})
+          .nestedLoopJoinLeft(
+              matchScan("supplier"), "n_nationkey < s_nationkey")
+          .project(
+              {"n_nationkey",
+               "n_name",
+               "m",
+               "s_suppkey",
+               "s_name",
+               "s_address",
+               "s_nationkey",
+               "s_phone",
+               "s_acctbal",
+               "s_comment"})
+          .build();
 
   auto plan = toSingleNodePlan(query);
   AXIOM_ASSERT_PLAN(plan, matcher);
@@ -5124,7 +5121,7 @@ TEST_F(JoinTest, duplicateJoinOutputColumns) {
 
     auto matcher = matchScan("u")
                        .hashJoinRight(matchScan("t"))
-                       .project({"b as x", "b as y"})
+                       .project({"b", "b"})
                        .build();
 
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -5145,7 +5142,7 @@ TEST_F(JoinTest, duplicateJoinOutputColumns) {
     auto matcher = matchScan("u")
                        .hashJoinRight(matchScan("t"))
                        .distinct()
-                       .project({"b as x", "b as y"})
+                       .project({"b", "b"})
                        .build();
 
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -5171,7 +5168,7 @@ TEST_F(JoinTest, duplicateJoinOutputColumns) {
                                           .filter("a = 1")
                                           .project({"k", "b"}))
                        .distinct()
-                       .project({"b as x", "b as y"})
+                       .project({"b", "b"})
                        .build();
 
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -5347,7 +5344,7 @@ TEST_F(JoinTest, constantInput) {
     auto plan = toSingleNodePlan(
         "SELECT t.a, v.k FROM t LEFT JOIN (VALUES 1) AS v(k) ON t.a = v.k");
     AXIOM_ASSERT_PLAN(
-        plan, matchScan("t").project({"a", "if(a = 1, 1, null) as k"}).build());
+        plan, matchScan("t").project({"a", "if(a = 1, 1, null)"}).build());
   }
 
   // An inequality against the one row restricts the other input too.
@@ -5517,10 +5514,7 @@ TEST_F(JoinTest, emptyNonPreservedInput) {
     SCOPED_TRACE(query);
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(query),
-        matchScan("t")
-            .project({"rand() as c"})
-            .project({"c + c as twice"})
-            .build());
+        matchScan("t").project({"rand() as c"}).project({"c + c"}).build());
   }
 
   // Rewrites filters above the join that reference the eliminated input.

@@ -2479,7 +2479,6 @@ TEST_F(SubqueryTest, innerJoinOnSubquery) {
                     .singleAggregation({"s_nationkey"}, {"count(*) as cnt"}),
                 velox::core::JoinType::kLeft)
             .filter("n_nationkey > coalesce(cnt, 0)")
-            // TODO: Eliminate the output-key reconstruction Project.
             .project({
                 "n_nationkey",
                 "n_name",

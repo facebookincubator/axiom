@@ -294,7 +294,6 @@ TEST_F(FilterPushdownTest, multiTableOrFilter) {
               matchHiveScan("region", test::in("r_name", {"ASIA", "EUROPE"})),
               velox::core::JoinType::kInner,
               {.filter = kCrossFilter})
-          // TODO: Eliminate the output-key reconstruction Project.
           .project()
           .build());
 }

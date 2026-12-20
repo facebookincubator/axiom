@@ -278,8 +278,7 @@ std::vector<size_t> JoinHypergraph::canonicalKeyEdges(
         edge.nullAsValue());
     bool redundant{!edge.leftKeys().empty()};
     for (size_t i = 0; i < edge.leftKeys().size(); ++i) {
-      if (classes.find(edge.leftKeys()[i]) !=
-          classes.find(edge.rightKeys()[i])) {
+      if (!classes.areEqual(edge.leftKeys()[i], edge.rightKeys()[i])) {
         redundant = false;
       }
     }
@@ -527,7 +526,7 @@ void JoinHypergraph::checkEdgesEnforced(
     }
     for (size_t i = 0; i < edge.leftKeys().size(); ++i) {
       VELOX_CHECK(
-          classes.find(edge.leftKeys()[i]) == classes.find(edge.rightKeys()[i]),
+          classes.areEqual(edge.leftKeys()[i], edge.rightKeys()[i]),
           "Plan does not enforce a join equality: {} = {}",
           edge.leftKeys()[i]->toString(),
           edge.rightKeys()[i]->toString());

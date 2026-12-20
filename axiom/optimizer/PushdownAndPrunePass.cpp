@@ -769,9 +769,6 @@ class Pushdown : public NodeRewriter<PushdownContext> {
         PlanObjectSet::fromObjects(node->left()->outputColumns());
     const PlanObjectSet rightColumns =
         PlanObjectSet::fromObjects(node->right()->outputColumns());
-    auto [leftKeys, rightKeys] = JoinPredicatePlacement::equiColumnPairs(
-        node, leftColumns, rightColumns, {});
-
     CollectedJoinFilters collected;
     collected.leftInput = collectGuaranteedFilters(node->left(), leftColumns);
     collected.rightInput =
@@ -787,6 +784,11 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     if (JoinPredicatePlacement::filterPropagation(
             node->joinType(), node->nullAware())
             .emitsOnlyMatchedRows) {
+      auto [leftKeys, rightKeys] = JoinPredicatePlacement::equiColumnPairs(
+          node,
+          leftColumns,
+          rightColumns,
+          {&collected.leftInput, &collected.rightInput});
       if (preserved.right) {
         deriveForInput(
             collected.leftInput,
@@ -843,6 +845,21 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     return scan->lookupOnly() ? scan : nullptr;
   }
 
+  // Returns the join's equal column pairs, chained through the column
+  // equalities in `pending` and in the filters each input guarantees.
+  std::pair<ColumnVector, ColumnVector> equalColumnPairs(
+      JoinCP node,
+      const PlanObjectSet& leftColumns,
+      const PlanObjectSet& rightColumns,
+      const ExprVector& pending) {
+    const auto& collected = joinFilters(node);
+    return JoinPredicatePlacement::equiColumnPairs(
+        node,
+        leftColumns,
+        rightColumns,
+        {&pending, &collected.leftInput, &collected.rightInput});
+  }
+
   // Propagates filters only toward an input whose rows the join may discard.
   void propagateAcrossJoin(
       JoinCP node,
@@ -864,14 +881,15 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       return;
     }
 
-    // Filters cross the join only through its keys.
-    auto [leftKeys, rightKeys] = JoinPredicatePlacement::equiColumnPairs(
-        node, leftColumns, rightColumns, pending);
+    // Filters cross the join only through its equal column pairs.
+    auto [leftKeys, rightKeys] =
+        equalColumnPairs(node, leftColumns, rightColumns, pending);
     if (leftKeys.empty() && node->leftKeys().empty()) {
       return;
     }
 
     const auto& collected = joinFilters(node);
+
     ExprVector leftFilters = collected.leftInput;
     ExprVector rightFilters = collected.rightInput;
     if (joinType != velox::core::JoinType::kInner) {
@@ -3514,20 +3532,19 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     return sides.has_value() && sides->first == sides->second;
   }
 
-  // Derives new pending conjuncts via each cross-side `Column == Column`
-  // equi-pair, taken from the join's keys and filter and from `pending`: a
+  // Derives new pending conjuncts via the join's equal column pairs: a
   // conjunct that references one side gets duplicated with that side's column
   // substituted for the other side's equivalent column, exposing a push to the
-  // other side.
-  // Returns true if any derived conjunct simplifies to literal `false`,
-  // signalling the caller to short-circuit the join to an empty result.
+  // other side. Returns true if any derived conjunct
+  // simplifies to literal `false`, signalling the caller to short-circuit the
+  // join to an empty result.
   bool deriveTransitive(
       JoinCP node,
       const PlanObjectSet& leftColumns,
       const PlanObjectSet& rightColumns,
       ExprVector& pending) {
-    auto [leftKeys, rightKeys] = JoinPredicatePlacement::equiColumnPairs(
-        node, leftColumns, rightColumns, pending);
+    auto [leftKeys, rightKeys] =
+        equalColumnPairs(node, leftColumns, rightColumns, pending);
     if (leftKeys.empty()) {
       return false;
     }
