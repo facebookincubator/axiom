@@ -1085,18 +1085,19 @@ std::span<const Column* const> TestTableLayout::discretePredicateColumns()
   return discreteValueColumns_;
 }
 
-std::unique_ptr<DiscretePredicates> TestTableLayout::discretePredicates(
-    [[maybe_unused]] const ConnectorSessionPtr& session,
-    [[maybe_unused]] const std::vector<const Column*>& columns,
+folly::coro::Task<std::unique_ptr<DiscretePredicates>>
+TestTableLayout::co_discretePredicates(
+    [[maybe_unused]] ConnectorSessionPtr session,
+    [[maybe_unused]] std::vector<const Column*> columns,
     [[maybe_unused]] ConnectorReadHandlePtr readHandle) const {
   if (discreteValueColumns_.empty()) {
-    return nullptr;
+    co_return nullptr;
   }
 
   // TODO: Prune 'discreteValues_' by 'columns' and by the filters in
   // 'readHandle'. For now, list all recorded values; the caller re-applies its
   // filters over them.
-  return std::make_unique<TestDiscretePredicates>(
+  co_return std::make_unique<TestDiscretePredicates>(
       discreteValueColumns_, discreteValues_);
 }
 
