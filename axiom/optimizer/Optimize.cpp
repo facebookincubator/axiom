@@ -19,6 +19,7 @@
 #include <functional>
 #include <limits>
 
+#include <folly/OperationCancelled.h>
 #include <glog/logging.h>
 
 #include "axiom/optimizer/Builder.h"
@@ -169,7 +170,11 @@ NodeCP Optimizer::planTo(
     PushdownAndPrunePass::ConnectorPushdown connectorPushdown,
     const MultiFragmentPlan::Options* options,
     const PassCallback& afterPass) {
-  const auto notifyAfterPass = [&](Pass finishedPass, NodeCP root) {
+  const auto cancellationToken = session_.cancellationToken();
+  const auto afterEachPass = [&](Pass finishedPass, NodeCP root) {
+    if (cancellationToken.isCancellationRequested()) {
+      throw folly::OperationCancelled{};
+    }
     if (afterPass) {
       afterPass(finishedPass, root);
     }
@@ -188,19 +193,19 @@ NodeCP Optimizer::planTo(
   outputColumns_ = translated.outputColumns;
   outputNames_ = translated.outputNames;
   observes_ = translated.observes;
-  notifyAfterPass(Pass::kTranslate, translated.root);
+  afterEachPass(Pass::kTranslate, translated.root);
   if (pass == Pass::kTranslate) {
     return translated.root;
   }
 
   NodeCP node = DecorrelatePass::run(translated.root, builder_, evaluator_);
-  notifyAfterPass(Pass::kDecorrelate, node);
+  afterEachPass(Pass::kDecorrelate, node);
   if (pass == Pass::kDecorrelate) {
     return node;
   }
 
   node = LimitAndOrderPass::run(node, builder_);
-  notifyAfterPass(Pass::kLimitAndOrder, node);
+  afterEachPass(Pass::kLimitAndOrder, node);
   if (pass == Pass::kLimitAndOrder) {
     return node;
   }
@@ -215,13 +220,13 @@ NodeCP Optimizer::planTo(
       connectorPushdown);
   node = pushed.root;
   outputColumns_ = std::move(pushed.outputColumns);
-  notifyAfterPass(Pass::kPushdownAndPrune, node);
+  afterEachPass(Pass::kPushdownAndPrune, node);
   if (pass == Pass::kPushdownAndPrune) {
     return node;
   }
 
   node = FoldMetadataAggregatePass::run(node, builder_, session_, evaluator_);
-  notifyAfterPass(Pass::kFoldMetadataAggregate, node);
+  afterEachPass(Pass::kFoldMetadataAggregate, node);
   if (pass == Pass::kFoldMetadataAggregate) {
     return node;
   }
@@ -229,7 +234,7 @@ NodeCP Optimizer::planTo(
   if (translated.connectorPushdownSupported) {
     node = ConnectorPushdownPass::run(
         node, builder_, schema_, schemaResolver_, session_, evaluator_);
-    notifyAfterPass(Pass::kConnectorPushdown, node);
+    afterEachPass(Pass::kConnectorPushdown, node);
   }
   if (pass == Pass::kConnectorPushdown) {
     return node;
@@ -238,7 +243,7 @@ NodeCP Optimizer::planTo(
   if (session_.options().useFilteredTableStats) {
     node = EstimateLeafStatsPass::run(
         node, outputColumns_, builder_, evaluator_, queryCtx_, session_);
-    notifyAfterPass(Pass::kEstimateLeafStats, node);
+    afterEachPass(Pass::kEstimateLeafStats, node);
   }
   if (pass == Pass::kEstimateLeafStats) {
     return node;
@@ -247,7 +252,7 @@ NodeCP Optimizer::planTo(
   if (translated.hasRepeat) {
     node = LowerRepeatPass::run(
         node, builder_, evaluator_, session_.options().recursionLimit);
-    notifyAfterPass(Pass::kLowerRepeat, node);
+    afterEachPass(Pass::kLowerRepeat, node);
   }
   if (pass == Pass::kLowerRepeat) {
     return node;
@@ -274,7 +279,7 @@ NodeCP Optimizer::planTo(
       session_.options(),
       planOptions_.maxRemotePartitions,
       planOptions_.maxLocalPartitions);
-  notifyAfterPass(Pass::kPlanPhysical, node);
+  afterEachPass(Pass::kPlanPhysical, node);
   return node;
 }
 

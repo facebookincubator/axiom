@@ -21,7 +21,6 @@
 #include "axiom/optimizer/QueryGraph.h"
 #include "axiom/optimizer/TableAccessHandle.h"
 #include "folly/String.h"
-#include "folly/coro/BlockingWait.h"
 
 namespace facebook::axiom::optimizer {
 namespace {
@@ -338,7 +337,7 @@ class Planner {
         evaluator_,
         rejected);
     const auto* layout = table.schemaTable->connectorTable->primaryLayout();
-    folly::coro::blockingWait(layout->co_checkVectorIndexCoverage(
+    session_.blockingWait(layout->co_checkVectorIndexCoverage(
         session_.context()->sessionFor(layout->connectorId()),
         handle.readHandle,
         evaluator_,

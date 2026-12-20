@@ -25,6 +25,7 @@
 #include "axiom/optimizer/MemoOp.h"
 #include "axiom/optimizer/PlanSet.h"
 #include "axiom/optimizer/RelationSet.h"
+#include "folly/CancellationToken.h"
 #include "folly/container/F14Map.h"
 
 namespace facebook::axiom::optimizer {
@@ -53,7 +54,8 @@ class DPhyp {
   /// estimated build size a broadcast candidate may replicate to every task
   /// (bytes); <= 0 disables broadcast. See
   /// `OptimizerOptions::broadcastSizeLimit`. `builder` interns the expressions
-  /// that describe a candidate's output partitioning.
+  /// that describe a candidate's output partitioning. Enumeration throws
+  /// folly::OperationCancelled once `cancellationToken` is cancelled.
   DPhyp(
       const JoinHypergraph& graph,
       const CostModel& costModel,
@@ -61,7 +63,8 @@ class DPhyp {
       int64_t enumerationBudget,
       int32_t numWorkers,
       int32_t hashStageTasks,
-      int64_t broadcastSizeLimit);
+      int64_t broadcastSizeLimit,
+      folly::CancellationToken cancellationToken);
 
   /// Runs the enumeration and returns the root `MemoOp` for the full relation
   /// set, or nullptr when no valid costable plan was produced. A nullptr
@@ -106,6 +109,7 @@ class DPhyp {
   const int32_t numWorkers_;
   const int32_t hashStageTasks_;
   const int64_t broadcastSizeLimit_;
+  const folly::CancellationToken cancellationToken_;
   folly::F14NodeMap<RelationSet, PlanSet> memo_;
 
   // Owns the remote-exchange (repartition / broadcast) MemoOps the enumeration

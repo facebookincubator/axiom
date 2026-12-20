@@ -18,6 +18,8 @@
 
 #include <algorithm>
 #include <utility>
+
+#include <folly/OperationCancelled.h>
 #include <vector>
 
 #include <folly/container/F14Map.h>
@@ -44,14 +46,16 @@ DPhyp::DPhyp(
     int64_t enumerationBudget,
     int32_t numWorkers,
     int32_t hashStageTasks,
-    int64_t broadcastSizeLimit)
+    int64_t broadcastSizeLimit,
+    folly::CancellationToken cancellationToken)
     : graph_{graph},
       costModel_{costModel},
       builder_{builder},
       enumerationBudget_{enumerationBudget},
       numWorkers_{numWorkers},
       hashStageTasks_{hashStageTasks},
-      broadcastSizeLimit_{broadcastSizeLimit} {
+      broadcastSizeLimit_{broadcastSizeLimit},
+      cancellationToken_{std::move(cancellationToken)} {
   VELOX_CHECK_GE(
       graph_.relations().size(),
       2,
@@ -173,6 +177,7 @@ class Enumerator {
       int32_t numWorkers,
       int32_t hashStageTasks,
       int64_t broadcastSizeLimit,
+      const folly::CancellationToken& cancellationToken,
       std::vector<std::unique_ptr<MemoOp>>& enforcementOps,
       bool uncosted,
       ExprVector preferredKeys)
@@ -184,6 +189,7 @@ class Enumerator {
         numWorkers_{numWorkers},
         hashStageTasks_{hashStageTasks},
         broadcastSizeLimit_{broadcastSizeLimit},
+        cancellationToken_{cancellationToken},
         enforcementOps_{enforcementOps},
         uncosted_{uncosted},
         preferredKeys_{std::move(preferredKeys)} {
@@ -605,6 +611,9 @@ class Enumerator {
   }
 
   void emitCsgCmp(RelationSet subgraph, RelationSet complement) {
+    if (cancellationToken_.isCancellationRequested()) {
+      throw folly::OperationCancelled{};
+    }
     if (budget_.consume()) {
       return;
     }
@@ -1929,6 +1938,8 @@ class Enumerator {
   // Max estimated build size a broadcast candidate may replicate; <= 0
   // disables.
   const int64_t broadcastSizeLimit_;
+  // Stops enumeration once the query is cancelled. Owned by DPhyp.
+  const folly::CancellationToken& cancellationToken_;
   // Owner of enforcement exchanges created during candidate generation.
   std::vector<std::unique_ptr<MemoOp>>& enforcementOps_;
   // True when candidates are kept without a cost: the first valid candidate
@@ -2002,6 +2013,7 @@ const MemoOp* DPhyp::enumerate(const ExprVector& preferredKeys) {
       numWorkers_,
       hashStageTasks_,
       broadcastSizeLimit_,
+      cancellationToken_,
       enforcementOps_,
       /*uncosted=*/false,
       preferredKeys};
@@ -2064,6 +2076,7 @@ std::vector<MemoOpCP> DPhyp::planComponents(
       uncosted ? 1 : numWorkers_,
       hashStageTasks_,
       broadcastSizeLimit_,
+      cancellationToken_,
       enforcementOps_,
       uncosted,
       /*preferredKeys=*/{}};

@@ -127,12 +127,16 @@ connector::StatWriterProvider QueryTestBase::connectorStatWriterProvider() {
 
 connector::ConnectorContextPtr QueryTestBase::makeConnectorContext(
     std::string queryId) {
-  return std::make_shared<connector::ConnectorContext>(
+  auto context = std::make_shared<connector::ConnectorContext>(
       std::move(queryId),
       "test",
       connectorSessionProperties_,
       connectorStatWriterProvider(),
       connector::ConnectorMetadataRegistry::global());
+  if (cancellationToken_.canBeCancelled()) {
+    context->setCancellationToken(cancellationToken_);
+  }
+  return context;
 }
 
 void QueryTestBase::configureTestConnector() {

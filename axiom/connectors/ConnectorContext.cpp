@@ -71,6 +71,23 @@ void ConnectorContext::setTokenProvider(
   *current = std::move(tokenProvider);
 }
 
+void ConnectorContext::setCancellationToken(folly::CancellationToken token) {
+  VELOX_CHECK(
+      token.canBeCancelled(),
+      "Cancellation token must be cancellable: {}",
+      queryId_);
+  auto current = cancellationToken_.wlock();
+  VELOX_CHECK(
+      !current->canBeCancelled(),
+      "Cancellation token is already set: {}",
+      queryId_);
+  *current = std::move(token);
+}
+
+folly::CancellationToken ConnectorContext::cancellationToken() const {
+  return cancellationToken_.copy();
+}
+
 StatWriterProvider ConnectorContext::noopStatWriterProvider() {
   return [](std::string_view) {
     return std::make_shared<velox::NoopRuntimeStatWriter>();

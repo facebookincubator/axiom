@@ -31,7 +31,7 @@
 #include "axiom/optimizer/PlanAndStats.h"
 #include "axiom/optimizer/PushdownAndPrunePass.h"
 #include "axiom/optimizer/Schema.h"
-#include "velox/core/Expressions.h"
+#include "velox/core/ExpressionEvaluator.h"
 #include "velox/core/QueryCtx.h"
 #include "velox/type/Variant.h"
 
@@ -67,6 +67,13 @@ struct QueryStats {
 /// Runs the v2 optimizer over a single logical plan. Construct with the plan
 /// and its resolution context, then call one entry point. Must be constructed,
 /// used and destroyed with an active QueryGraphContext.
+///
+/// Planning is cancellable through the token of the session's connector
+/// context (see ConnectorContext::setCancellationToken). The optimizer passes
+/// the token to every connector call it waits on, so a call that observes it
+/// returns early. It checks the token after each pass and between the join
+/// orders it enumerates. Other work inside a pass runs until the pass ends.
+/// Every entry point then throws folly::OperationCancelled.
 class Optimizer {
  public:
   Optimizer(
@@ -222,8 +229,9 @@ class Optimizer {
   // unset, and returns the IR as the last pass run left it.
   // `connectorPushdown` is what PushdownAndPrunePass does with the filters it
   // lands on a scan. `options` may be null only for a `pass` earlier than
-  // `kPlanPhysical`, the first one that reads them. `afterPass`, if set, is
-  // called after each pass that runs.
+  // `kPlanPhysical`, the first one that reads them. After each pass that runs,
+  // throws folly::OperationCancelled if the query is cancelled, and otherwise
+  // calls `afterPass` if set.
   NodeCP planTo(
       std::optional<Pass> pass,
       PushdownAndPrunePass::ConnectorPushdown connectorPushdown,

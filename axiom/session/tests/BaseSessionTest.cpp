@@ -16,6 +16,7 @@
 
 #include "axiom/session/BaseSession.h"
 
+#include <folly/coro/Task.h>
 #include <gtest/gtest.h>
 
 #include "axiom/connectors/tests/TestConnectorContext.h"
@@ -43,6 +44,25 @@ TEST(BaseSessionTest, propertyReadsThisComponentsSlice) {
 
   EXPECT_EQ(session.property("max_plan_objects"), "100");
   EXPECT_EQ(session.property("absent"), std::nullopt);
+}
+
+// A blocking wait runs the awaitable under the query's cancellation token.
+TEST(BaseSessionTest, blockingWait) {
+  auto context = connector::makeTestContext("q1");
+  BaseSession session{context, connector::makeTestStatWriter(), {}};
+  auto isCancelled = []() -> folly::coro::Task<bool> {
+    const auto& token = co_await folly::coro::co_current_cancellation_token;
+    co_return token.isCancellationRequested();
+  };
+
+  EXPECT_FALSE(session.blockingWait(isCancelled()));
+
+  folly::CancellationSource source;
+  context->setCancellationToken(source.getToken());
+  EXPECT_FALSE(session.blockingWait(isCancelled()));
+
+  source.requestCancellation();
+  EXPECT_TRUE(session.blockingWait(isCancelled()));
 }
 
 TEST(BaseSessionTest, aContextIsRequired) {

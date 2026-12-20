@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <folly/CancellationToken.h>
 #include <gflags/gflags.h>
 #include "axiom/connectors/SchemaResolver.h"
 #include "axiom/connectors/tests/TestConnector.h"
@@ -537,6 +538,10 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
   // When set, called after each v2 optimizer pass in every planVelox call of
   // the test. Set it while debugging to inspect the IR between passes.
   Optimizer::PassCallback afterPass_;
+
+  // The token that cancels every query the test plans. Never cancelled unless
+  // the test sets one.
+  folly::CancellationToken cancellationToken_;
 
   // Connector used by parseSelect(sql). Subclasses may change it in SetUp.
   std::string defaultConnectorId_{kTestConnectorId};

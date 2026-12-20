@@ -164,6 +164,30 @@ TEST_F(ConnectorContextTest, tokenProvider) {
   EXPECT_EQ(session->tokenProvider(), provider);
 }
 
+// The cancellation token is set once and must be cancellable. Until then the
+// context returns a token that is never cancelled.
+TEST_F(ConnectorContextTest, cancellationToken) {
+  velox::ConcurrentRuntimeStatWriter writer;
+  std::atomic<int32_t> writerCalls{0};
+  auto context = makeContext({}, &writerCalls, writer);
+  EXPECT_FALSE(context->cancellationToken().canBeCancelled());
+
+  VELOX_ASSERT_THROW(
+      context->setCancellationToken(folly::CancellationToken{}),
+      "Cancellation token must be cancellable");
+
+  folly::CancellationSource source;
+  context->setCancellationToken(source.getToken());
+  EXPECT_FALSE(context->cancellationToken().isCancellationRequested());
+  source.requestCancellation();
+  EXPECT_TRUE(context->cancellationToken().isCancellationRequested());
+
+  folly::CancellationSource other;
+  VELOX_ASSERT_THROW(
+      context->setCancellationToken(other.getToken()),
+      "Cancellation token is already set");
+}
+
 // The contract is that concurrent callers get one session, not merely one per
 // caller, so the writer is requested exactly once. Each caller also sees the
 // session's query state already initialized.

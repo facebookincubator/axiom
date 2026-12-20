@@ -28,7 +28,6 @@
 #include "axiom/optimizer/TableAccessHandle.h"
 
 #include <folly/container/F14Set.h>
-#include "folly/coro/BlockingWait.h"
 #include "folly/coro/Collect.h"
 
 #include "axiom/connectors/ConnectorMetadata.h"
@@ -650,8 +649,8 @@ NodeCP EstimateLeafStatsPass::run(
   // are still launched together so a connector that suspends on I/O can
   // overlap them.
   auto estimateStart = std::chrono::steady_clock::now();
-  auto results = folly::coro::blockingWait(
-      folly::coro::collectAllRange(std::move(requests)));
+  auto results =
+      session.blockingWait(folly::coro::collectAllRange(std::move(requests)));
   session.statsWriter().addTiming(
       OptimizerMetrics::kEstimateStatsWallNanos,
       std::chrono::steady_clock::now() - estimateStart);

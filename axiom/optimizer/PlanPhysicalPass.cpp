@@ -2436,7 +2436,8 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
         options_.dphypEnumerationBudget,
         numWorkers_,
         options_.hashStageTasks(numWorkers_),
-        options_.broadcastSizeLimit};
+        options_.broadcastSizeLimit,
+        session_.cancellationToken()};
     std::vector<MemoOpCP> roots;
     if (components.size() == 1) {
       if (MemoOpCP root = dphyp.enumerate(preferredKeys); root != nullptr) {
