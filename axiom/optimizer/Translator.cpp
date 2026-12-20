@@ -1338,11 +1338,13 @@ const optimizer::Aggregate* Translator::toAggregateCall(
         translateOrdering(aggregateExpr.ordering(), scope, liftTarget);
   }
 
+  const auto& functionRegistry = queryCtx()->functionRegistry();
   FunctionSet funcs;
   if (metadata.ignoreDuplicates) {
     funcs = funcs | FunctionSet::kIgnoreDuplicatesAggregate;
   } else if (
-      (aggName == toName("min") || aggName == toName("max")) &&
+      (aggName == functionRegistry.min() ||
+       aggName == functionRegistry.max()) &&
       arguments.size() == 1) {
     // min(x)/max(x) ignore duplicates; min(x, n)/max(x, n) do not.
     // TODO: Push this distinction into per-signature metadata.
@@ -4627,6 +4629,35 @@ ExprCP Translator::tryInListFromDiscreteValues(ExprCP lhs, NodeCP body) {
   return makeConstantIn(lhs, std::move(values));
 }
 
+namespace {
+
+// Returns kMin when 'aggregate' is a global min(column) and kMax when it is a
+// global max(column), with no FILTER clause. Returns std::nullopt otherwise.
+std::optional<connector::DiscreteValueExtreme> foldExtreme(
+    const Aggregation::Key& aggregate,
+    ColumnCP column) {
+  if (!aggregate.groupingKeys.empty() || aggregate.aggregates.size() != 1) {
+    return std::nullopt;
+  }
+
+  const optimizer::Aggregate& call = *aggregate.aggregates[0];
+  if (call.condition() != nullptr || call.args().size() != 1 ||
+      call.args()[0] != column) {
+    return std::nullopt;
+  }
+
+  const auto& registry = queryCtx()->functionRegistry();
+  if (call.name() == registry.min()) {
+    return connector::DiscreteValueExtreme::kMin;
+  }
+  if (call.name() == registry.max()) {
+    return connector::DiscreteValueExtreme::kMax;
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
 std::optional<std::vector<velox::Variant>>
 Translator::tryEvaluateOverDiscreteValues(const Aggregation::Key& aggregate) {
   // A correlated body reads columns of an enclosing scope, which the listing
@@ -4679,9 +4710,8 @@ Translator::tryEvaluateOverDiscreteValues(const Aggregation::Key& aggregate) {
     return std::nullopt;
   }
 
-  // Offer the filters to the connector so it narrows the listing. Which of
-  // them it takes does not matter: the Filter over the listed values re-applies
-  // all of them, so 'rejected' is not read.
+  // Offer the filters to the connector so it narrows the listing. The Filter
+  // over the listed values re-applies all of them.
   ExprVector rejected;
   // This handle only asks the connector for its discrete values; nothing reads
   // through it, so it requests no subfields.
@@ -4694,6 +4724,14 @@ Translator::tryEvaluateOverDiscreteValues(const Aggregation::Key& aggregate) {
       evaluator_,
       rejected);
 
+  // A connector that knows the fold needs only one extreme value can skip the
+  // rest. The hint is safe only when the connector accepts every filter: a
+  // rejected filter is absent from the listing, and an extreme value that fails
+  // it would hide the next one.
+  const auto extreme = rejected.empty() && scan->outputColumns().size() == 1
+      ? foldExtreme(aggregate, scan->outputColumns()[0])
+      : std::nullopt;
+
   auto connectorSession =
       session_.context()->sessionFor(discreteLayout.layout->connectorId());
   const auto listingStart = std::chrono::steady_clock::now();
@@ -4701,7 +4739,8 @@ Translator::tryEvaluateOverDiscreteValues(const Aggregation::Key& aggregate) {
       session_.blockingWait(discreteLayout.layout->co_discretePredicates(
           std::move(connectorSession),
           discreteLayout.connectorColumns,
-          handle.readHandle));
+          handle.readHandle,
+          extreme));
   session_.statsWriter().addTiming(
       OptimizerMetrics::kDiscretePredicatesWallNanos,
       std::chrono::steady_clock::now() - listingStart);

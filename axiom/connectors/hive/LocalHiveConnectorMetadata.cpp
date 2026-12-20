@@ -861,7 +861,8 @@ folly::coro::Task<std::unique_ptr<DiscretePredicates>>
 LocalHiveTableLayout::co_discretePredicates(
     ConnectorSessionPtr session,
     std::vector<const Column*> columns,
-    ConnectorReadHandlePtr readHandle) const {
+    ConnectorReadHandlePtr readHandle,
+    std::optional<DiscreteValueExtreme> /*extreme*/) const {
   if (hivePartitionColumns().empty()) {
     co_return nullptr;
   }
