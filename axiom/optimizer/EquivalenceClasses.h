@@ -26,13 +26,11 @@ namespace facebook::axiom::optimizer {
 ///   EquivalenceClasses<ColumnCP> classes;
 ///   classes.merge(a, b);
 ///   classes.merge(b, c);
-///   classes.find(a) == classes.find(c); // true
+///   classes.areEqual(a, c); // true
 ///
-/// Each class has one member that stands for it, its representative. find
-/// returns it, so two values are in one class exactly when find returns the
-/// same value for both. When two classes merge, merge(a, b) keeps a's
-/// representative, so a caller that needs a particular representative passes
-/// it first.
+/// Each class has one member that stands for it, its representative, which
+/// find returns. When two classes merge, merge(a, b) keeps a's representative,
+/// so a caller that needs a particular representative passes it first.
 template <typename T>
 class EquivalenceClasses {
  public:
@@ -52,6 +50,11 @@ class EquivalenceClasses {
       value = next;
     }
     return root;
+  }
+
+  /// Returns true if 'left' and 'right' are in one class.
+  bool areEqual(T left, T right) {
+    return find(left) == find(right);
   }
 
   /// Records that 'left' and 'right' are equal. Afterwards find returns one

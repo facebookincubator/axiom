@@ -132,6 +132,35 @@ SELECT count(*)
 FROM t, u
 WHERE t.a = u.x AND t.a = 2
 ----
+-- A filter on one join key applies to every key a chain of equalities makes
+-- equal to it.
+WITH
+t(a) AS (VALUES (1), (2)),
+u(x) AS (VALUES (1), (2), (2)),
+v(k) AS (VALUES (1), (2), (2), (3))
+SELECT count(*)
+FROM t, u, v
+WHERE t.a = u.x AND u.x = v.k AND t.a = 2
+----
+-- The same holds when the last join of the chain is an outer join.
+WITH
+t(a) AS (VALUES (1), (2), (3)),
+u(x) AS (VALUES (1), (2), (3)),
+v(k) AS (VALUES (1), (2), (2))
+SELECT *
+FROM (SELECT * FROM t, u WHERE t.a = u.x AND t.a IN (2, 3))
+LEFT JOIN v ON x = k
+----
+-- A filter on the null-producing side of a LEFT JOIN does not reach the
+-- preserved side, whatever chain of equalities links them.
+WITH
+t(a) AS (VALUES (1), (2), (5)),
+u(x) AS (VALUES (2), (5)),
+v(k) AS (VALUES (2), (5))
+SELECT *
+FROM t
+LEFT JOIN (SELECT * FROM u, v WHERE u.x = v.k AND v.k = 5) ON a = x
+----
 -- Two equalities that share a key both restrict the join.
 WITH
 t(a) AS (VALUES (1), (2), (3)),
