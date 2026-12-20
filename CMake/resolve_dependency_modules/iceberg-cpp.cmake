@@ -14,6 +14,7 @@
 
 include_guard(GLOBAL)
 
+find_package(ZLIB REQUIRED)
 find_package(nanoarrow 0.9.0 EXACT CONFIG REQUIRED)
 set(ICEBERG_CXX20_COMPAT OFF)
 # Iceberg 0.5.0 installs icebergconfig-version.cmake, which CMake does not
