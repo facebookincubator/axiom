@@ -874,41 +874,6 @@ class ProjectMatcher : public PlanMatcherImpl<ProjectNode> {
   const std::vector<std::string> expressions_;
 };
 
-class ParallelProjectMatcher : public PlanMatcherImpl<ParallelProjectNode> {
- public:
-  explicit ParallelProjectMatcher(const std::shared_ptr<PlanMatcher>& matcher)
-      : PlanMatcherImpl<ParallelProjectNode>({matcher}) {}
-
-  ParallelProjectMatcher(
-      const std::shared_ptr<PlanMatcher>& matcher,
-      const std::vector<std::string>& expressions)
-      : PlanMatcherImpl<ParallelProjectNode>({matcher}),
-        expressions_{expressions} {}
-
-  MatchResult matchDetails(
-      const ParallelProjectNode& plan,
-      const std::unordered_map<std::string, std::string>& symbols)
-      const override {
-    SCOPED_TRACE(plan.toString(true, false));
-
-    if (!expressions_.empty()) {
-      EXPECT_EQ(plan.projections().size(), expressions_.size());
-      AXIOM_TEST_RETURN_IF_FAILURE
-
-      for (auto i = 0; i < expressions_.size(); ++i) {
-        auto expected = parseExpr(expressions_[i]);
-        ExprMatcher::match(plan.projections()[i], expected->dropAlias());
-        AXIOM_TEST_RETURN_IF_FAILURE
-      }
-    }
-
-    return MatchResult::success();
-  }
-
- private:
-  const std::vector<std::string> expressions_;
-};
-
 class UnnestMatcher : public PlanMatcherImpl<UnnestNode> {
  public:
   explicit UnnestMatcher(const std::shared_ptr<PlanMatcher>& matcher)
@@ -3044,19 +3009,6 @@ PlanMatcherBuilder& PlanMatcherBuilder::project(
     const parse::ParseOptions& options) {
   VELOX_USER_CHECK_NOT_NULL(matcher_);
   matcher_ = std::make_shared<ProjectMatcher>(matcher_, expressions, options);
-  return *this;
-}
-
-PlanMatcherBuilder& PlanMatcherBuilder::parallelProject() {
-  VELOX_USER_CHECK_NOT_NULL(matcher_);
-  matcher_ = std::make_shared<ParallelProjectMatcher>(matcher_);
-  return *this;
-}
-
-PlanMatcherBuilder& PlanMatcherBuilder::parallelProject(
-    const std::vector<std::string>& expressions) {
-  VELOX_USER_CHECK_NOT_NULL(matcher_);
-  matcher_ = std::make_shared<ParallelProjectMatcher>(matcher_, expressions);
   return *this;
 }
 

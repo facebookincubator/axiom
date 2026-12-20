@@ -89,9 +89,6 @@ target_link_libraries(
   Boost::headers
 )
 
-# Holds a support library and no suite, so it follows the libraries above.
-add_subdirectory(utils)
-
 if(AXIOM_BUILD_TESTING)
   add_executable(axiom_optimizer_tpch_plan_test TpchPlanTest.cpp TpchResultTest.cpp)
 
@@ -158,7 +155,6 @@ if(AXIOM_BUILD_TESTING)
     SyntacticJoinOrderTest.cpp
     TableFunctionTest.cpp
     TableSampleTest.cpp
-    FeatureGen.cpp
     GraphTableTest.cpp
     Genies.cpp
     BucketedExecutionTest.cpp
@@ -192,7 +188,6 @@ if(AXIOM_BUILD_TESTING)
 
   target_link_libraries(
     axiom_optimizer_tests
-    axiom_optimizer_test_utils
     axiom_optimizer
     axiom_optimizer_core
     axiom_logical_plan_builder
