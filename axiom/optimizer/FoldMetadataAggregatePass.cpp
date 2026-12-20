@@ -18,7 +18,6 @@
 
 #include "folly/container/F14Map.h"
 #include "folly/container/F14Set.h"
-#include "folly/coro/BlockingWait.h"
 
 #include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/optimizer/ExprFactory.h"
@@ -154,7 +153,7 @@ class Folder : public NodeRewriter<NoContext> {
     auto connectorSession =
         session_.context()->sessionFor(layout->connectorId());
     const auto countsStart = std::chrono::steady_clock::now();
-    auto result = folly::coro::blockingWait(layout->co_metadataCounts(
+    auto result = session_.blockingWait(layout->co_metadataCounts(
         std::move(connectorSession),
         handle.readHandle,
         evaluator_,

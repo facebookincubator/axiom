@@ -21,6 +21,9 @@
 #include <string_view>
 #include <utility>
 
+#include <folly/coro/BlockingWait.h>
+#include <folly/coro/WithCancellation.h>
+
 #include "axiom/connectors/ConnectorContext.h"
 
 namespace facebook::axiom {
@@ -90,6 +93,22 @@ class BaseSession {
       return std::nullopt;
     }
     return it->second;
+  }
+
+  /// Returns the token that cancels the query (see
+  /// ConnectorContext::setCancellationToken()).
+  folly::CancellationToken cancellationToken() const {
+    return context_->cancellationToken();
+  }
+
+  /// Runs 'awaitable' to completion on the calling thread under the query's
+  /// cancellation token. Throws folly::OperationCancelled if the query is
+  /// cancelled before 'awaitable' finishes and 'awaitable' observes the token.
+  template <typename Awaitable>
+  auto blockingWait(Awaitable&& awaitable) const {
+    return folly::coro::blockingWait(
+        folly::coro::co_withCancellation(
+            cancellationToken(), std::forward<Awaitable>(awaitable)));
   }
 
   /// Returns this component's write handle into the query's stats.

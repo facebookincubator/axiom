@@ -26,7 +26,6 @@
 #include "axiom/optimizer/TableAccessHandle.h"
 #include "folly/container/F14Map.h"
 #include "folly/container/F14Set.h"
-#include "folly/coro/BlockingWait.h"
 #include "folly/coro/Collect.h"
 
 namespace facebook::axiom::optimizer {
@@ -370,7 +369,7 @@ NodeCP ConnectorPushdownPass::run(
   }
 
   auto responses =
-      folly::coro::blockingWait(folly::coro::collectAllRange(std::move(tasks)));
+      session.blockingWait(folly::coro::collectAllRange(std::move(tasks)));
 
   ReplacementByRoot replacements;
   for (const auto& response : responses) {

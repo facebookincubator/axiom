@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 
+#include <folly/CancellationToken.h>
 #include <folly/Synchronized.h>
 #include <folly/container/F14Map.h>
 #include <folly/synchronization/CallOnce.h>
@@ -46,7 +47,9 @@ using ConnectorContextPtr = std::shared_ptr<ConnectorContext>;
 /// session once. The application makes one when a query begins,
 /// drops it when the query is finished with, and gives every component session
 /// of that query the same one. A query that optimizes more than one plan gives
-/// each optimization a context of its own.
+/// each optimization a context of its own. It also carries query-wide state the
+/// engine sets once: the query kind, the storage token provider and the
+/// cancellation token.
 ///
 /// A component is handed its property slice and writer directly
 /// (`BaseSession(context, stats.writerFor(kOptimizer), properties)`) while a
@@ -110,6 +113,19 @@ class ConnectorContext {
   void setTokenProvider(
       std::shared_ptr<velox::filesystems::TokenProvider> tokenProvider);
 
+  /// Records the token that cancels the query. The engine calls it at most
+  /// once, before it plans or runs the query, and not at all for a query it
+  /// cannot cancel. Planning stops at the next pass boundary once it is
+  /// cancelled, and the connector coroutines planning waits on run with it as
+  /// their cancellation token. Connector sessions do not carry it. Safe to call
+  /// concurrently with cancellationToken(). Fails if 'token' cannot be
+  /// cancelled or a token is already set.
+  void setCancellationToken(folly::CancellationToken token);
+
+  /// Returns the token set by setCancellationToken(), or a token that is never
+  /// cancelled if none is set.
+  folly::CancellationToken cancellationToken() const;
+
   /// Returns 'connectorId's session, made on first use. Concurrent callers get
   /// the same one after its query state is initialized, and it is the same one
   /// for the life of this context. Fails if connector metadata is not
@@ -141,6 +157,8 @@ class ConnectorContext {
   // Shared with every session of this context.
   const std::shared_ptr<TokenProviderState> tokenProvider_{
       std::make_shared<TokenProviderState>()};
+  // Never cancelled until setCancellationToken().
+  folly::Synchronized<folly::CancellationToken> cancellationToken_;
   // The lock guards the map alone; a session is built under its entry's flag.
   folly::Synchronized<folly::F14FastMap<std::string, std::shared_ptr<Entry>>>
       sessions_;
