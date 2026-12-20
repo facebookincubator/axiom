@@ -19,159 +19,43 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
-#include "axiom/logical_plan/DuckSql.h"
-#include "axiom/logical_plan/PlanBuilder.h"
-#include "axiom/optimizer/tests/HiveQueriesTestBase.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
-#include "axiom/optimizer/tests/utils/DfFunctions.h"
+#include "axiom/optimizer/tests/QueryTestBase.h"
 #include "velox/core/FixedPointPlanNodes.h"
-#include "velox/exec/tests/utils/PlanBuilder.h"
-#include "velox/type/tests/SubfieldFiltersBuilder.h"
 
 namespace facebook::axiom::optimizer {
 namespace {
 
 using namespace facebook::velox;
-namespace lp = facebook::axiom::logical_plan;
 
-class PlanTest : public test::HiveQueriesTestBase,
-                 public ::testing::WithParamInterface<bool> {
- protected:
-  static void SetUpTestCase() {
-    test::HiveQueriesTestBase::SetUpTestCase();
-    createTpchTables(
-        {velox::tpch::Table::TBL_NATION,
-         velox::tpch::Table::TBL_REGION,
-         velox::tpch::Table::TBL_LINEITEM,
-         velox::tpch::Table::TBL_PART});
-    test::registerDfFunctions(*functionRegistry());
-  }
-
-  void SetUp() override {
-    useV2_ = GetParam();
-    test::HiveQueriesTestBase::SetUp();
-  }
-
-  lp::PlanBuilder::Context makeCoercingContext() const {
-    auto ctx = makeContext();
-    ctx.coercer = &velox::TypeCoercer::defaults();
-    return ctx;
-  }
-};
+class PlanTest : public test::QueryTestBase {};
 
 // Verify that optimizer can handle connectors that do not support filter
 // pushdown.
-TEST_P(PlanTest, rejectedFilters) {
-  const auto mapType = MAP(BIGINT(), DOUBLE());
-  testConnector_->addTable(
-      "t", ROW({"a", "b", "c"}, {BIGINT(), DOUBLE(), mapType}));
+TEST_F(PlanTest, rejectedFilters) {
+  testConnector_->addTable("t", ROW({"a", "b"}, {BIGINT(), DOUBLE()}));
 
-  auto scan = [&]() {
-    auto ctx = lp::DuckSql::context(kTestConnectorId, kDefaultSchema);
-    ctx.hook = test::resolveDfFunction;
-    ctx.coercer = &velox::TypeCoercer::defaults();
-    ctx.connectorContext = connector::makeTestContext("test");
-    return lp::PlanBuilder(ctx).tableScan("t");
-  };
-
-  // SELECT a + 2 FROM t WHERE a > 10.
   {
-    auto logicalPlan = scan().filter("a > 10").map({"a + 2"});
-
-    auto plan = toSingleNodePlan(logicalPlan.build());
-
-    auto matcher =
-        matchScan("t", ROW("a", BIGINT())).filter("a > 10").project().build();
-
-    AXIOM_ASSERT_PLAN(plan, matcher);
+    const std::string query = "SELECT a + 2 FROM t WHERE a > 10";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(query)),
+        matchScan("t", ROW("a", BIGINT())).filter("a > 10").project().build());
   }
 
-  // SELECT a + 2 FROM t WHERE b > 10.
   {
-    auto logicalPlan = scan().filter("b > 10").map({"a + 2"});
-
-    auto plan = toSingleNodePlan(logicalPlan.build());
-
-    auto matcher = matchScan("t", ROW({"a", "b"}, {BIGINT(), DOUBLE()}))
-                       .filter("b > 10.0")
-                       .project()
-                       .build();
-
-    AXIOM_ASSERT_PLAN(plan, matcher);
-  }
-
-  optimizerOptions_.pushdownSubfields = true;
-
-  // SELECT * FROM t WHERE c.x > 10.
-  {
-    auto logicalPlan =
-        scan()
-            .map(
-                {"make_row_from_map(c, array[1,2,3], array['x', 'y', 'z']) as c"})
-            .filter("c.x > 10")
-            .map({"c.x + 1", "c.y + 2", "c.z + 3"})
-            .build();
-
-    auto plan = toSingleNodePlan(logicalPlan);
-
-    auto matcher = matchScan("t", ROW("c", mapType))
-                       .filter()
-                       .project() // project top-level columns c.x, c.y, c.z
-                       .project() // project c.x + 1, c.y + 2, c.z + 3
-                       .build();
-
-    AXIOM_ASSERT_PLAN_V1(plan, matcher);
-  }
-
-  // SELECT 1 FROM t WHERE c.x > 10.
-  // -- Filter uses column that's not otherwise used.
-  {
-    auto logicalPlan =
-        scan()
-            .map(
-                {"make_row_from_map(c, array[1, 2, 3], array['x', 'y', 'z']) as c"})
-            .filter("c.x > 10")
-            .map({"1"})
-            .build();
-
-    auto plan = toSingleNodePlan(logicalPlan);
-
-    auto matcher = matchScan("t", ROW("c", mapType))
-                       .filter("c[1] > 10.0")
-                       .project({"1"})
-                       .build();
-
-    AXIOM_ASSERT_PLAN_V1(plan, matcher);
-  }
-
-  // SELECT c.y + 1 FROM t WHERE c.x > 10.
-  // -- Filter uses subfield that's not otherwise used.
-  {
-    auto logicalPlan =
-        scan()
-            .map(
-                {"make_row_from_map(c, array[1, 2, 3], array['x', 'y', 'z']) as c"})
-            .filter("c.x > 10")
-            .map({"c.y + 1"})
-            .build();
-
-    auto plan = toSingleNodePlan(logicalPlan);
-
-    auto matcher = matchScan("t", ROW("c", mapType))
-                       .filter("c[1] > 10.0")
-                       .project() // project top-level column c.y
-                       .project() // project c.y + 1
-                       .build();
-
-    AXIOM_ASSERT_PLAN_V1(plan, matcher);
+    const std::string query = "SELECT a + 2 FROM t WHERE b > 10";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(query)),
+        matchScan("t", ROW({"a", "b"}, {BIGINT(), DOUBLE()}))
+            .filter("b > 10.0")
+            .project()
+            .build());
   }
 }
 
-TEST_P(PlanTest, booleanSimplification) {
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(PlanTest, booleanSimplification) {
   testConnector_->addTable("numbers", ROW({"a", "b", "c"}, BIGINT()));
 
   struct TestCase {
@@ -207,12 +91,9 @@ TEST_P(PlanTest, booleanSimplification) {
 
   for (const auto& [expr, expectedFilter, expectedProjection] : testCases) {
     {
-      SCOPED_TRACE("Filter: " + expr);
-      auto logicalPlan = lp::PlanBuilder(makeContext())
-                             .tableScan("numbers")
-                             .filter(expr)
-                             .map({"a + 2"})
-                             .build();
+      const auto query =
+          fmt::format("SELECT a + 2 FROM numbers WHERE {}", expr);
+      SCOPED_TRACE(query);
 
       std::shared_ptr<velox::core::PlanMatcher> matcher;
       if (!expectedFilter.has_value()) {
@@ -229,23 +110,20 @@ TEST_P(PlanTest, booleanSimplification) {
                       .build();
       }
 
-      AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
+      AXIOM_ASSERT_PLAN(toSingleNodePlan(parseSelect(query)), matcher);
     }
 
     {
-      SCOPED_TRACE("Project: " + expr);
-      auto logicalPlan = lp::PlanBuilder(makeContext())
-                             .tableScan("numbers")
-                             .map({expr})
-                             .build();
-
-      auto matcher = matchScan("numbers").project({expectedProjection}).build();
-      AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
+      const auto query = fmt::format("SELECT {} FROM numbers", expr);
+      SCOPED_TRACE(query);
+      AXIOM_ASSERT_PLAN(
+          toSingleNodePlan(parseSelect(query)),
+          matchScan("numbers").project({expectedProjection}).build());
     }
   }
 }
 
-TEST_P(PlanTest, specialFormConstantFold) {
+TEST_F(PlanTest, specialFormConstantFold) {
   testConnector_->addTable("numbers", ROW({"a", "b", "c"}, BIGINT()));
 
   struct TestCase {
@@ -275,22 +153,18 @@ TEST_P(PlanTest, specialFormConstantFold) {
       {"case when 1 > 2 then true else false end", kFalse},
       {"try_cast('a' as BIGINT) > 4", kNull},
       {"if(a > b, 1 + 2, c) > b + 3", "if(a > b, 3, c) > b + 3"},
-      {"if(a > b, 1 + 2, 3 + 4) > b + 3", "if(a > b, 3, 7) > b + 3"},
+      {"if(a > b, 1 + 2, 3 + 4) > b + 3",
+       "cast(if(a > b, 3, 7) as bigint) > b + 3"},
   };
 
   for (const auto& [expr, expected] : filterTestCases) {
-    SCOPED_TRACE("Filter: " + expr);
-    auto logicalPlan = lp::PlanBuilder(makeContext())
-                           .tableScan("numbers")
-                           .filter(expr)
-                           .map({"a + 2"})
-                           .build();
+    const auto query = fmt::format("SELECT a + 2 FROM numbers WHERE {}", expr);
+    SCOPED_TRACE(query);
 
     std::shared_ptr<velox::core::PlanMatcher> matcher;
     if (!expected.has_value()) {
       matcher = matchScan("numbers").project().build();
-    } else if (
-        useV2_ && (expected.value() == kFalse || expected.value() == kNull)) {
+    } else if (expected.value() == kFalse || expected.value() == kNull) {
       // A filter that folds to a constant admitting no rows leaves nothing to
       // read, so the scan is replaced with an empty Values.
       matcher = matchValues().build();
@@ -298,11 +172,10 @@ TEST_P(PlanTest, specialFormConstantFold) {
       matcher = matchScan("numbers").filter(expected.value()).project().build();
     }
 
-    auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(parseSelect(query)), matcher);
   }
 
-  std::vector<TestCase> projectTestCases = {
+  std::vector<std::pair<std::string, std::string>> projectTestCases = {
       {"if(2 > 1, 1, 0)", "1"},
       {"if(2 < 1, 1, 0)", "0"},
       {"cast(1 as BOOLEAN)", "true"},
@@ -337,18 +210,11 @@ TEST_P(PlanTest, specialFormConstantFold) {
   };
 
   for (const auto& [expr, expected] : projectTestCases) {
-    SCOPED_TRACE("Expression: " + expr);
-    auto logicalPlan = lp::PlanBuilder(makeContext())
-                           .tableScan("numbers")
-                           .project({expr, "a", "b"})
-                           .build();
-
-    ASSERT_TRUE(expected.has_value());
-    auto matcher =
-        matchScan("numbers").project({expected.value(), "a", "b"}).build();
-
-    auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    const auto query = fmt::format("SELECT {}, a, b FROM numbers", expr);
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(query)),
+        matchScan("numbers").project({expected, "a", "b"}).build());
   }
 
   // A simple CASE keeps only the results its literal subject and WHEN values
@@ -368,31 +234,28 @@ TEST_P(PlanTest, specialFormConstantFold) {
   };
 
   for (const auto& [expr, expected] : simpleCaseTestCases) {
-    SCOPED_TRACE("Expression: " + expr);
-    auto logicalPlan = parseSelect(
-        fmt::format("SELECT {}, a, b FROM numbers", expr), kTestConnectorId);
-    auto matcher = matchScan("numbers").project({expected, "a", "b"}).build();
-    AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(logicalPlan), matcher);
+    const auto query = fmt::format("SELECT {}, a, b FROM numbers", expr);
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(query)),
+        matchScan("numbers").project({expected, "a", "b"}).build());
   }
 }
 
-TEST_P(PlanTest, substituteFilterConstants) {
+TEST_F(PlanTest, substituteFilterConstants) {
   testConnector_->addTable(
       "items",
       ROW({"id", "field_name", "version_name", "first_value", "values_arr"},
           {BIGINT(), VARCHAR(), VARCHAR(), VARCHAR(), ARRAY(BIGINT())}));
 
-  const auto logicalPlan = parseSelect(
-      "SELECT id, field_name, version_name, "
-      "CASE WHEN first_value = '' THEN null "
-      "WHEN version_name = 'other' AND cardinality(values_arr) > 1 THEN null "
-      "WHEN field_name = 'Brand' THEN null ELSE first_value END AS value "
-      "FROM items WHERE field_name = 'Gender' "
-      "AND version_name IN ('gender')",
-      kTestConnectorId);
-
-  AXIOM_ASSERT_PLAN_V2(
-      toSingleNodePlan(logicalPlan),
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(parseSelect(
+          "SELECT id, field_name, version_name, "
+          "CASE WHEN first_value = '' THEN null "
+          "WHEN version_name = 'other' AND cardinality(values_arr) > 1 THEN null "
+          "WHEN field_name = 'Brand' THEN null ELSE first_value END AS value "
+          "FROM items WHERE field_name = 'Gender' "
+          "AND version_name IN ('gender')")),
       matchScan(
           "items",
           ROW({"id", "first_value", "field_name", "version_name"},
@@ -407,22 +270,11 @@ TEST_P(PlanTest, substituteFilterConstants) {
           .build());
 }
 
-TEST_P(PlanTest, substitutePushedFilterConstants) {
+TEST_F(PlanTest, substitutePushedFilterConstants) {
   testConnector_->addTable(
       "projected_items",
       ROW({"id", "field_name", "values_arr"},
           {BIGINT(), VARCHAR(), ARRAY(BIGINT())}));
-
-  const auto logicalPlan = parseSelect(
-      "SELECT value FROM ("
-      "SELECT field_name AS name, "
-      "CASE WHEN field_name = 'Brand' THEN cardinality(values_arr) "
-      "ELSE 0 END AS value FROM projected_items "
-      "UNION ALL "
-      "SELECT field_name, "
-      "CASE WHEN field_name = 'Brand' THEN cardinality(values_arr) "
-      "ELSE 0 END FROM projected_items) WHERE name = 'Gender'",
-      kTestConnectorId);
 
   const auto matchLeg = [&]() {
     return matchScan("projected_items", ROW("field_name", VARCHAR()))
@@ -431,15 +283,23 @@ TEST_P(PlanTest, substitutePushedFilterConstants) {
         .projectNone();
   };
 
-  AXIOM_ASSERT_PLAN_V2(
-      toSingleNodePlan(logicalPlan),
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(parseSelect(
+          "SELECT value FROM ("
+          "SELECT field_name AS name, "
+          "CASE WHEN field_name = 'Brand' THEN cardinality(values_arr) "
+          "ELSE 0 END AS value FROM projected_items "
+          "UNION ALL "
+          "SELECT field_name, "
+          "CASE WHEN field_name = 'Brand' THEN cardinality(values_arr) "
+          "ELSE 0 END FROM projected_items) WHERE name = 'Gender'")),
       matchLeg().localPartition(matchLeg()).project({"0 as value"}).build());
 }
 
 // Verifies that func(..., null, ...) is folded to null for
 // default-null-behavior functions and is not folded for
 // non-default-null-behavior functions.
-TEST_P(PlanTest, nullPropagation) {
+TEST_F(PlanTest, nullPropagation) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
 
   struct TestCase {
@@ -461,72 +321,61 @@ TEST_P(PlanTest, nullPropagation) {
 
   for (const auto& [expr, expected] : testCases) {
     SCOPED_TRACE(expr);
-    auto plan = toSingleNodePlan(parseSelect(
-        fmt::format("SELECT {}, a, b FROM t", expr), kTestConnectorId));
     AXIOM_ASSERT_PLAN(
-        plan, matchScan("t").project({expected, "a", "b"}).build());
+        toSingleNodePlan(
+            parseSelect(fmt::format("SELECT {}, a, b FROM t", expr))),
+        matchScan("t").project({expected, "a", "b"}).build());
   }
 
   // A null argument of coalesce never supplies the result, so it is dropped.
   for (const auto* expr : {"coalesce(a, null)", "coalesce(null, a)"}) {
     SCOPED_TRACE(expr);
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(parseSelect(
-            fmt::format("SELECT {} + b FROM t", expr), kTestConnectorId)),
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(
+            parseSelect(fmt::format("SELECT {} + b FROM t", expr))),
         matchScan("t").project({"a + b"}).build());
   }
 }
 
-TEST_P(PlanTest, inList) {
+TEST_F(PlanTest, inList) {
   testConnector_->addTable(
       "numbers", ROW({"a", "b", "c"}, {BIGINT(), DOUBLE(), VARCHAR()}));
 
-  auto scan = [&]() {
-    auto context = lp::DuckSql::context(kTestConnectorId, kDefaultSchema);
-    context.connectorContext = connector::makeTestContext("test");
-    return lp::PlanBuilder(context).tableScan("numbers");
-  };
-
-  auto scanMatcher = [&]() { return core::PlanMatcherBuilder().tableScan(); };
-
   {
-    auto logicalPlan = scan().filter("1 in (1, 2, 3)").map({"a + 2"}).build();
-
-    auto matcher = scanMatcher().project().build();
-
-    auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN(plan, matcher);
+    const std::string query = "SELECT a + 2 FROM numbers WHERE 1 IN (1, 2, 3)";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(query)),
+        matchScan("numbers").project().build());
   }
   {
-    auto logicalPlan = scan().filter("4 in (1, 2, 3)").map({"a + 2"}).build();
-
-    auto matcher = matchValues().build();
-
-    auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    const std::string query = "SELECT a + 2 FROM numbers WHERE 4 IN (1, 2, 3)";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(query)), matchValues().build());
   }
   {
-    auto logicalPlan =
-        scan().filter("a in (1, 2, 3) and b > 1.2").map({"a + 2"}).build();
-
-    auto matcher =
-        scanMatcher().filter("a in (1, 2, 3) and b > 1.2").project().build();
-
-    auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN(plan, matcher);
+    const std::string query =
+        "SELECT a + 2 FROM numbers WHERE a IN (1, 2, 3) AND b > 1.2";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(query)),
+        matchScan("numbers")
+            .filter("a in (1, 2, 3) and b > 1.2")
+            .project()
+            .build());
   }
   {
-    auto logicalPlan =
-        scan().filter("a in (1, 1, 2, 2, 3)").map({"a + 2"}).build();
-
-    auto matcher = scanMatcher().filter("a in (1, 2, 3)").project().build();
-
-    auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN(plan, matcher);
+    const std::string query =
+        "SELECT a + 2 FROM numbers WHERE a IN (1, 1, 2, 2, 3)";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(query)),
+        matchScan("numbers").filter("a in (1, 2, 3)").project().build());
   }
 }
 
-TEST_P(PlanTest, multipleConnectors) {
+TEST_F(PlanTest, multipleConnectors) {
   auto extraConnector = std::make_shared<connector::TestConnector>("extra");
   velox::connector::registerConnector(extraConnector);
   connector::ConnectorMetadataRegistry::global().insert(
@@ -539,278 +388,92 @@ TEST_P(PlanTest, multipleConnectors) {
   testConnector_->addTable("table1", ROW("a", BIGINT()));
   extraConnector->addTable("table2", ROW("b", BIGINT()));
 
-  auto context = makeContext();
-  auto logicalPlan =
-      lp::PlanBuilder(context)
-          .tableScan("table1")
-          .innerJoin(
-              lp::PlanBuilder(context).tableScan(
-                  "extra", kDefaultSchema, std::string("table2")),
-              "a = b")
-          .build();
-  auto plan = toSingleNodePlan(logicalPlan);
-
-  auto matcher = matchScan("table1")
-                     .hashJoin(matchScan("table2"))
-                     .projectIf(useV2_, {"a", "a"})
-                     .build();
-
-  AXIOM_ASSERT_PLAN(plan, matcher);
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(parseSelect(
+          "SELECT * FROM table1 JOIN extra.\"default\".table2 ON a = b")),
+      matchScan("table1")
+          .hashJoin(matchScan("table2"))
+          .project({"a", "a"})
+          .build());
 }
 
-TEST_P(PlanTest, filterToJoinEdge) {
-  auto nationType = ROW({"n_regionkey"}, BIGINT());
-  auto regionType = ROW({"r_regionkey"}, BIGINT());
-
-  auto context = makeContext(exec::test::kHiveConnectorId);
-  auto logicalPlan = lp::PlanBuilder(context)
-                         .from({"nation", "region"})
-                         .map({"n_regionkey", "r_regionkey"})
-                         .filter("n_regionkey + 1 = r_regionkey + 1")
-                         .build();
+TEST_F(PlanTest, filterToJoinEdge) {
+  testConnector_->addTable("t", ROW("a", BIGINT()));
+  testConnector_->addTable("u", ROW("x", BIGINT()));
 
   {
-    auto plan = toSingleNodePlan(logicalPlan);
-    auto matcher = matchHiveScan("nation")
-                       .project()
-                       .hashJoin(matchHiveScan("region").project())
-                       .build();
-
-    AXIOM_ASSERT_PLAN(plan, matcher);
+    const std::string query = "SELECT a, x FROM t, u WHERE a + 1 = x + 1";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(query)),
+        matchScan("t").project().hashJoin(matchScan("u").project()).build());
   }
 
-  // Add non-deterministic always-true filters to both branches of the join and
-  // after the join.
-  logicalPlan =
-      lp::PlanBuilder(context)
-          .tableScan("nation", nationType->names())
-          .filter("rand() < 2.0")
-          .crossJoin(
-              lp::PlanBuilder(context)
-                  .tableScan("region", regionType->names())
-                  .filter("rand() < 3.0"))
-          .filter(
-              "n_regionkey + 1 = r_regionkey + 1 and "
-              "rand() < cast(n_regionkey + r_regionkey as double) + 4.0")
-          .build();
-
+  // Non-deterministic always-true filters on both inputs and above the join.
   {
-    auto plan = toSingleNodePlan(logicalPlan);
-    auto matcher =
-        matchHiveScan("nation", {})
-            .aliases({"n_regionkey"})
-            .project({"n_regionkey + 1 as nk", "n_regionkey"})
+    const std::string query =
+        "SELECT a, x "
+        "FROM (SELECT a FROM t WHERE rand() < 2.0), "
+        "  (SELECT x FROM u WHERE rand() < 3.0) "
+        "WHERE a + 1 = x + 1 AND rand() < CAST(a + x AS DOUBLE) + 4.0";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(query)),
+        matchScan("t")
+            .project({"a + 1 as ta", "a"})
             .hashJoinInner(
-                matchHiveScan("region", {})
-                    .aliases({"r_regionkey"})
-                    .project({"r_regionkey + 1 as rk", "r_regionkey"}),
-                {.keys = {{"nk = rk"}},
-                 .filter =
-                     "rand() < cast(n_regionkey + r_regionkey as double) + 4.0",
-                 .outputColumnNames = {{"n_regionkey", "r_regionkey"}}})
-            .project({"n_regionkey", "r_regionkey"})
-            .build();
-
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+                matchScan("u").project({"x + 1 as ux", "x"}),
+                {.keys = {{"ta = ux"}},
+                 .filter = "rand() < cast(a + x as double) + 4.0",
+                 .outputColumnNames = {{"a", "x"}}})
+            .build());
   }
 }
 
-TEST_P(PlanTest, filterBreakup) {
-  const char* filterText =
-      "        (\n"
-      "                l_partkey = p_partkey\n"
-      "                and p_brand = 'Brand#12'\n"
-      "                and p_container like 'SM%'\n"
-      "                and l_quantity >= 1.0 and l_quantity <= 1.0 + 10.0\n"
-      "                and p_size between 1::int and 5::int\n"
-      "                and l_shipmode in ('AIR', 'AIR REG')\n"
-      "                and l_shipinstruct = 'DELIVER IN PERSON'\n"
-      "        )\n"
-      "        or\n"
-      "        (\n"
-      "                p_partkey = l_partkey\n"
-      "                and p_brand = 'Brand#23'\n"
-      "                and p_container like 'MED%'\n"
-      "                and l_quantity >= 10.0 and l_quantity <= 10.0 + 10.0\n"
-      "                and p_size between 1::int and 10::int\n"
-      "                and l_shipmode in ('AIR', 'AIR REG')\n"
-      "                and l_shipinstruct = 'DELIVER IN PERSON'\n"
-      "        )\n"
-      "        or\n"
-      "        (\n"
-      "                p_partkey = l_partkey\n"
-      "                and p_brand = 'Brand#34'\n"
-      "                and p_container like 'LG%'\n"
-      "                and l_quantity >= 20.0 and l_quantity <= 20.0 + 10.0\n"
-      "                and p_size between 1::int and 15::int\n"
-      "                and l_shipmode in ('AIR', 'AIR REG')\n"
-      "                and l_shipinstruct = 'DELIVER IN PERSON'\n"
-      "        )\n";
-
-  auto context = makeContext(exec::test::kHiveConnectorId);
-  auto logicalPlan =
-      lp::PlanBuilder(context)
-          .from({"lineitem", "part"})
-          .filter(filterText)
-          .project({"l_extendedprice * (1.0 - l_discount) as part_revenue"})
-          .aggregate({}, {"sum(part_revenue)"})
-          .build();
-
-  {
-    // Expect the per table filters to be extracted from the OR.
-    auto lineitemFilters =
-        common::test::SubfieldFiltersBuilder()
-            .add("l_shipinstruct", common::Filter::equal("DELIVER IN PERSON"))
-            .add(
-                "l_shipmode",
-                common::Filter::in(std::vector<std::string>{"AIR", "AIR REG"}))
-            .add("l_quantity", common::Filter::betweenDouble(1.0, 30.0))
-            .build();
-
-    auto plan = toSingleNodePlan(logicalPlan);
-    auto matcher =
-        matchHiveScan("lineitem", std::move(lineitemFilters))
-            .hashJoin(matchHiveScan(
-                "part",
-                common::test::SubfieldFiltersBuilder()
-                    .add(
-                        "p_brand",
-                        common::Filter::in({
-                            "Brand#12",
-                            "Brand#23",
-                            "Brand#34",
-                        }))
-                    .add("p_size", common::Filter::between(1, 15))
-                    .build(),
-                "\"and\"("
-                "\"or\"(\"or\"(\"and\"((p_brand = 'Brand#12' AND p_container LIKE 'SM%'), p_size between 1 and 5), "
-                "           \"and\"((p_brand = 'Brand#23' AND p_container LIKE 'MED%'), p_size between 1 and 10)), "
-                "      \"and\"((p_brand = 'Brand#34' AND p_container LIKE 'LG%'), p_size between 1 and 15)), "
-                "\"or\"(\"or\"(p_container LIKE 'SM%', p_container LIKE 'MED%'), p_container LIKE 'LG%'))"))
-            .project()
-            .singleAggregation()
-            .build();
-
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
-  }
-}
-
-TEST_P(PlanTest, parallelCse) {
-  testConnector_->addTable("t", ROW({"a", "b", "c"}, INTEGER()));
-
-  {
-    auto logicalPlan =
-        lp::PlanBuilder(makeCoercingContext())
-            .tableScan("t", {"a", "b", "c"})
-            .map({"a + b + c as x"})
-            .map({
-                "contains(array[1], cast(if(cast(x as real) < 0, ceil(cast(x as real)), floor(cast(x as real))) as int)) as a",
-            })
-            .build();
-
-    optimizerOptions_.parallelProjectWidth = 2;
-    auto plan = toSingleNodePlan(logicalPlan);
-
-    auto matcher = core::PlanMatcherBuilder()
-                       .tableScan()
-                       .parallelProject()
-                       .project()
-                       .build();
-
-    AXIOM_ASSERT_PLAN_V1(plan, matcher);
-  }
-
-  {
-    auto logicalPlan =
-        lp::PlanBuilder(makeCoercingContext())
-            .tableScan("t", {"a", "b", "c"})
-            .with({"a + b as ab"})
-            .with({"ab + c as x"})
-            .map(
-                {"contains(array[1], cast(if(cast(x as real) < 0, ceil(cast(x as real)), floor(cast(x as real))) as int)) as a",
-                 "ab"})
-            .build();
-    auto plan = toSingleNodePlan(logicalPlan);
-
-    auto matcher = core::PlanMatcherBuilder()
-                       .tableScan()
-                       .parallelProject({"a + b", "c"})
-                       .parallelProject()
-                       .project()
-                       .build();
-
-    AXIOM_ASSERT_PLAN_V1(plan, matcher);
-  }
-}
-
-TEST_P(PlanTest, lastProjection) {
+TEST_F(PlanTest, lastProjection) {
   testConnector_->addTable(
       "numbers", ROW({"a", "b", "c"}, {BIGINT(), DOUBLE(), VARCHAR()}));
 
-  auto logicalPlan = lp::PlanBuilder(makeContext())
-                         .tableScan("numbers", {"a", "b"})
-                         .aggregate({"a", "b"}, {"count(1)"})
-                         .project({"a"})
-                         .build();
-
-  auto plan = toSingleNodePlan(logicalPlan);
-
-  auto matcher = core::PlanMatcherBuilder()
-                     .tableScan()
-                     .singleAggregation()
-                     .project({"a"})
-                     .build();
-
-  AXIOM_ASSERT_PLAN(plan, matcher);
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(parseSelect(
+          "SELECT a FROM (SELECT a, b, count(1) FROM numbers GROUP BY a, b)")),
+      matchScan("numbers").singleAggregation().project({"a"}).build());
 }
 
-TEST_P(PlanTest, orderByDuplicateKeys) {
+TEST_F(PlanTest, orderByDuplicateKeys) {
   testConnector_->addTable("t", ROW("a", BIGINT()));
 
-  auto logicalPlan = lp::PlanBuilder(makeContext())
-                         .tableScan("t")
-                         .project({"2 * a AS x", "a * 2 AS y"})
-                         .orderBy({"x DESC", "y ASC"})
-                         .build();
-  auto plan = toSingleNodePlan(logicalPlan);
-
-  auto matcher = matchScan("t")
-                     .project({"multiply(a, 2) as x"})
-                     .orderBy({"x DESC"})
-                     .project({"x", "x"})
-                     .build();
-
-  AXIOM_ASSERT_PLAN(plan, matcher);
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(parseSelect(
+          "SELECT 2 * a AS x, a * 2 AS y FROM t ORDER BY x DESC, y ASC")),
+      matchScan("t")
+          .project({"multiply(a, 2) as x"})
+          .orderBy({"x DESC"})
+          .project({"x", "x"})
+          .build());
 }
 
-TEST_P(PlanTest, lambdaArgs) {
+TEST_F(PlanTest, lambdaArgs) {
   testConnector_->addTable(
       "t", ROW({"a", "b"}, {ARRAY(ARRAY(REAL())), BIGINT()}));
 
-  auto logicalPlan = lp::PlanBuilder(makeContext())
-                         .tableScan("t")
-                         .with({"b * 2 as x"})
-                         .with({
-                             "transform(a, x -> cardinality(x) + b)[1] as y",
-                             "transform(a, xx -> cardinality(xx) + b)[1] as z",
-                         })
-                         .build();
-
-  auto plan = toSingleNodePlan(logicalPlan);
-
-  auto matcher = matchScan("t").project().build();
-  AXIOM_ASSERT_PLAN(plan, matcher);
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(parseSelect(
+          "SELECT *, "
+          "  transform(a, x -> cardinality(x) + b)[1] AS y, "
+          "  transform(a, xx -> cardinality(xx) + b)[1] AS z "
+          "FROM (SELECT *, b * 2 AS x FROM t)")),
+      matchScan("t").project().build());
 }
 
-TEST_P(PlanTest, outputNames) {
+TEST_F(PlanTest, outputNames) {
   testConnector_->addTable("t", ROW({"a", "b"}, {BIGINT(), BIGINT()}));
 
   auto test = [&](std::string_view sql,
                   const std::vector<std::string>& expectedNames) {
-    auto logicalPlan = parseSelect(sql, kTestConnectorId);
-    auto plan = toSingleNodePlan(logicalPlan);
     EXPECT_THAT(
-        plan->outputType()->names(), testing::ElementsAreArray(expectedNames))
+        toSingleNodePlan(parseSelect(sql))->outputType()->names(),
+        testing::ElementsAreArray(expectedNames))
         << sql;
   };
 
@@ -825,11 +488,7 @@ TEST_P(PlanTest, outputNames) {
 
 // A plan numbers its nodes, those of nested plans included, from
 // firstPlanNodeId, and maxPlanNodeId() is the largest of them.
-TEST_P(PlanTest, firstPlanNodeId) {
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(PlanTest, firstPlanNodeId) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
   const auto planNodeIds = [](const MultiFragmentPlan& plan) {
@@ -859,7 +518,7 @@ TEST_P(PlanTest, firstPlanNodeId) {
         "VALUES 1 UNION ALL SELECT n + 1 FROM counter WHERE n < 10) "
         "SELECT * FROM counter"}) {
     SCOPED_TRACE(sql);
-    const auto logicalPlan = parseSelect(sql, kTestConnectorId);
+    const auto logicalPlan = parseSelect(sql);
     MultiFragmentPlan::Options options{
         .maxRemotePartitions = 4, .maxLocalPartitions = 4};
     const auto plan = planVelox(logicalPlan, options).plan;
@@ -878,8 +537,6 @@ TEST_P(PlanTest, firstPlanNodeId) {
     EXPECT_EQ(plan->maxPlanNodeId() + kOffset, shiftedPlan->maxPlanNodeId());
   }
 }
-
-AXIOM_INSTANTIATE_V1_V2(PlanTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer

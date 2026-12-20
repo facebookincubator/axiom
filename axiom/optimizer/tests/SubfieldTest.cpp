@@ -17,17 +17,13 @@
 #include <gmock/gmock.h>
 #include "axiom/connectors/hive/HiveMetadataConfig.h"
 #include "axiom/connectors/hive/LocalTableMetadata.h"
-#include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/FunctionRegistry.h"
-#include "axiom/optimizer/tests/FeatureGen.h"
 #include "axiom/optimizer/tests/Genies.h"
 #include "axiom/optimizer/tests/HiveQueriesTestBase.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
-#include "axiom/optimizer/tests/utils/DfFunctions.h"
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/exec/tests/utils/PlanBuilder.h"
-#include "velox/vector/tests/utils/VectorMaker.h"
 
 DECLARE_uint32(optimizer_trace);
 
@@ -112,7 +108,6 @@ class SubfieldTest : public HiveQueriesTestBase,
     HiveQueriesTestBase::SetUpTestCase();
 
     localFileFormat_ = velox::dwio::common::FileFormat::DWRF;
-    registerDfFunctions(*functionRegistry());
   }
 
   void SetUp() override {
@@ -222,45 +217,42 @@ class SubfieldTest : public HiveQueriesTestBase,
     return result;
   }
 
-  std::vector<RowVectorPtr> extractAndIncrementIdList(
-      const std::vector<RowVectorPtr>& vectors,
+  // Returns a single-column row vector with the 'key' entry of each row's
+  // id_list_features with every id incremented by one, or null if 'key' is
+  // missing.
+  RowVectorPtr extractAndIncrementIdList(
+      const RowVectorPtr& features,
       int32_t key) {
-    std::vector<RowVectorPtr> result;
-    velox::test::VectorMaker vectorMaker(pool());
+    const auto* map = features->childAt("id_list_features")->as<MapVector>();
+    const auto* keys = map->mapKeys()->as<FlatVector<int32_t>>();
+    const auto* values = map->mapValues()->as<ArrayVector>();
 
-    for (auto& row : vectors) {
-      const auto* map = row->childAt("id_list_features")->as<MapVector>();
-      const auto* keys = map->mapKeys()->as<FlatVector<int32_t>>();
-      const auto* values = map->mapValues()->as<ArrayVector>();
+    auto ids = BaseVector::create<ArrayVector>(
+        ARRAY(BIGINT()), features->size(), pool());
+    auto* elements = ids->elements()->as<FlatVector<int64_t>>();
+    for (auto i = 0; i < features->size(); ++i) {
+      bool found = false;
+      const auto mapOffset = map->offsetAt(i);
+      const auto mapSize = map->sizeAt(i);
+      for (auto k = mapOffset; k < mapOffset + mapSize; ++k) {
+        if (keys->valueAt(k) == key) {
+          ids->copy(values, i, k, 1);
 
-      auto ids =
-          BaseVector::create<ArrayVector>(ARRAY(BIGINT()), row->size(), pool());
-      auto* elements = ids->elements()->as<FlatVector<int64_t>>();
-      for (auto i = 0; i < row->size(); ++i) {
-        bool found = false;
-        const auto mapOffset = map->offsetAt(i);
-        const auto mapSize = map->sizeAt(i);
-        for (auto k = mapOffset; k < mapOffset + mapSize; ++k) {
-          if (keys->valueAt(k) == key) {
-            ids->copy(values, i, k, 1);
-
-            const auto arrayOffset = ids->offsetAt(i);
-            const auto arraySize = ids->sizeAt(i);
-            for (auto e = arrayOffset; e < arrayOffset + arraySize; ++e) {
-              elements->set(e, elements->valueAt(e) + 1);
-            }
-            found = true;
-            break;
+          const auto arrayOffset = ids->offsetAt(i);
+          const auto arraySize = ids->sizeAt(i);
+          for (auto e = arrayOffset; e < arrayOffset + arraySize; ++e) {
+            elements->set(e, elements->valueAt(e) + 1);
           }
-        }
-        if (!found) {
-          ids->setNull(i, true);
+          found = true;
+          break;
         }
       }
-      result.push_back(vectorMaker.rowVector({ids}));
+      if (!found) {
+        ids->setNull(i, true);
+      }
     }
 
-    return result;
+    return makeRowVector({ids});
   }
 
   std::string subfield(std::string_view first, std::string_view rest = "")
@@ -269,48 +261,9 @@ class SubfieldTest : public HiveQueriesTestBase,
                            : fmt::format("[{}]{}", first, rest);
   };
 
-  void testMakeRowFromMap() {
-    auto ctx =
-        lp::DuckSql::context(exec::test::kHiveConnectorId, kDefaultSchema);
-    ctx.hook = resolveDfFunction;
-    ctx.connectorContext = connector::makeTestContext("test");
-    auto logicalPlan =
-        lp::PlanBuilder(ctx)
-            .tableScan("features")
-            .unionAll(lp::PlanBuilder(ctx).tableScan("features"))
-            .project({"float_features as float_features_1"})
-            .project({"float_features_1 as float_features_2"})
-            .project(
-                {"make_row_from_map(float_features_2, array[10010, 10020, 10030], array['f1', 'f2', 'f3']) as r"})
-            .project({"r as r1"})
-            .project({"r1 as r2"})
-            .project(
-                {"make_named_row('f1b', r2.f1 + 1::REAL, 'f2b', r2.f2 + 2::REAL) as named"})
-            .project({"named as named1"})
-            .project(
-                {"make_named_row('f1b', named1.f1b, 'f2b', named1.f2b + 3::REAL) as named3"})
-            .project({"named3 as named2"})
-            .filter("named2.f1b < 10000::REAL")
-            .project({"make_named_row('rf2', named2.f2b * 2::REAL) as fin"})
-            .build();
-
-    const auto plan = toSingleNodePlan(logicalPlan);
-
-    auto scan = [this] {
-      return matchHiveScanWithFilter(
-          "features",
-          {{"float_features", {subfield("10010"), subfield("10020")}}},
-          "float_features[10010] + 1 < 10000");
-    };
-
-    auto matcher = scan().localPartition(scan().project()).project().build();
-
-    ASSERT_TRUE(matcher->match(plan));
-  }
-
   void createTable(
       const std::string& name,
-      const std ::vector<RowVectorPtr>& vectors,
+      const RowVectorPtr& data,
       const std::shared_ptr<dwrf::Config>& config =
           std::make_shared<dwrf::Config>()) {
     auto fs = filesystems::getFileSystem(localDataPath_, {});
@@ -318,18 +271,14 @@ class SubfieldTest : public HiveQueriesTestBase,
     fs->mkdir(tablePath);
 
     const auto filePath = fmt::format("{}/{}.dwrf", tablePath, name);
-    writeToFile(filePath, vectors, config);
+    writeToFile(filePath, {data}, config);
 
     // Write .schema and .stats metadata so that
     // LocalHiveConnectorMetadata::loadTable() can load the table.
     connector::hive::SchemaFile::write(
-        tablePath, vectors[0]->rowType(), dwio::common::FileFormat::DWRF);
-
-    uint64_t totalRows = 0;
-    for (const auto& vector : vectors) {
-      totalRows += vector->size();
-    }
-    connector::hive::PersistedStats::write(tablePath, {totalRows, {}});
+        tablePath, data->rowType(), dwio::common::FileFormat::DWRF);
+    connector::hive::PersistedStats::write(
+        tablePath, {static_cast<uint64_t>(data->size()), {}});
 
     // Re-read the data directory to pick up the new table.
     hiveMetadata().reinitialize();
@@ -405,30 +354,83 @@ class SubfieldTest : public HiveQueriesTestBase,
   void createArrayTable() {
     createTable(
         "t",
-        {makeNamedRowVector(
-            "a",
-            makeArrayVectorFromJson<int64_t>({"[1, 2, 3]", "[4, 5, 6]"}))});
+        makeNamedRowVector(
+            "a", makeArrayVectorFromJson<int64_t>({"[1, 2, 3]", "[4, 5, 6]"})));
   }
 
-  std::vector<velox::RowVectorPtr> createFeaturesTable(FeatureOptions& opts) {
-    opts.rng.seed(1);
-    auto vectors = makeFeatures(1, 100, opts, pool_.get());
+  // Creates table 'features' with 100 rows of uid, ts and three flat-map
+  // columns: float_features (10 keys), id_list_features (10 keys, lists of 10
+  // to 901 ids) and id_score_list_features (5 keys).
+  RowVectorPtr createFeaturesTable() {
+    constexpr int32_t kNumRows{100};
+    constexpr int32_t kNumFloatKeys{10};
+    constexpr int32_t kNumIdListKeys{10};
+    constexpr int32_t kNumIdScoreListKeys{5};
 
-    const auto rowType = vectors[0]->rowType();
+    // Makes a map vector of kNumRows maps with 'numKeys' entries each.
+    auto makeMap =
+        [&](int32_t numKeys, const VectorPtr& keys, const VectorPtr& values) {
+          std::vector<vector_size_t> offsets(kNumRows);
+          for (auto row = 0; row < kNumRows; ++row) {
+            offsets[row] = row * numKeys;
+          }
+          return makeMapVector(offsets, keys, values);
+        };
+
+    auto idListSize = [](vector_size_t row) {
+      return 10 + (row % kNumIdListKeys) * 99;
+    };
+    auto features = makeNamedRowVector({
+        {"uid",
+         makeFlatVector<int64_t>(kNumRows, [](auto row) { return row; })},
+        {"ts",
+         makeFlatVector<int64_t>(kNumRows, [](auto row) { return 100 * row; })},
+        {"float_features",
+         makeMap(
+             kNumFloatKeys,
+             makeFlatVector<int32_t>(
+                 kNumRows * kNumFloatKeys,
+                 [](auto row) { return (row % kNumFloatKeys) * 100 + 10'000; }),
+             makeFlatVector<float>(
+                 kNumRows * kNumFloatKeys,
+                 [](auto row) { return (row % 123) / 100.0; }))},
+        {"id_list_features",
+         makeMap(
+             kNumIdListKeys,
+             makeFlatVector<int32_t>(
+                 kNumRows * kNumIdListKeys,
+                 [](auto row) {
+                   return (row % kNumIdListKeys) * 200 + 200'000;
+                 }),
+             makeArrayVector<int64_t>(
+                 kNumRows * kNumIdListKeys,
+                 idListSize,
+                 [](vector_size_t index) { return index * 100 + 1; }))},
+        {"id_score_list_features",
+         makeMap(
+             kNumIdScoreListKeys,
+             makeFlatVector<int32_t>(
+                 kNumRows * kNumIdScoreListKeys,
+                 [](auto row) {
+                   return (row % kNumIdScoreListKeys) * 200 + 200'000;
+                 }),
+             makeMapVector<int64_t, float>(
+                 kNumRows * kNumIdScoreListKeys,
+                 [&](auto row) {
+                   return idListSize(row % kNumIdScoreListKeys);
+                 },
+                 [](auto index) { return index * 100 + 1; },
+                 [](auto index) { return 1.2 * index; }))},
+    });
 
     auto config = std::make_shared<dwrf::Config>();
     config->set(dwrf::Config::FLATTEN_MAP, true);
     config->set<const std::vector<uint32_t>>(
         dwrf::Config::MAP_FLAT_COLS, {2, 3, 4});
 
-    createTable("features", vectors, config);
+    createTable("features", features, config);
 
-    return vectors;
-  }
-
-  std::vector<velox::RowVectorPtr> createFeaturesTable() {
-    FeatureOptions opts;
-    return createFeaturesTable(opts);
+    return features;
   }
 
   static lp::PlanBuilder::Context makeContext() {
@@ -446,8 +448,7 @@ TEST_P(SubfieldTest, structs) {
        })},
       {"i", BIGINT()},
   });
-  auto vectors = makeVectors(rowType, 1, 1);
-  createTable("structs", vectors);
+  createTable("structs", makeVectors(rowType, 1, 1)[0]);
 
   {
     // Dereference struct fields by name.
@@ -501,8 +502,7 @@ TEST_P(SubfieldTest, anonymousStructs) {
   }
 
   auto rowType = ROW({"a", "b", "c"}, {BIGINT(), BIGINT(), ARRAY(BIGINT())});
-  auto vectors = makeVectors(rowType, 1, 1);
-  createTable("anon_structs", vectors);
+  createTable("anon_structs", makeVectors(rowType, 1, 1)[0]);
 
   {
     // Dereference anonymous struct field in projection.
@@ -555,8 +555,7 @@ TEST_P(SubfieldTest, anonymousStructTableScan) {
   // fields reads that struct whole.
   auto innerType = ROW({"s1", "", ""}, {BIGINT(), BIGINT(), ARRAY(BIGINT())});
   auto rowType = ROW({"s"}, {innerType});
-  auto vectors = makeVectors(rowType, 1, 1);
-  createTable("anon_scan", vectors);
+  createTable("anon_scan", makeVectors(rowType, 1, 1)[0]);
 
   {
     SCOPED_TRACE("project");
@@ -602,7 +601,7 @@ TEST_P(SubfieldTest, positionalFields) {
   };
   createTable(
       "cut",
-      {makeRowVector(
+      makeRowVector(
           {"m", "a", "s"},
           {
               makeMapVector(
@@ -612,7 +611,7 @@ TEST_P(SubfieldTest, positionalFields) {
               makeArrayVector(
                   {0, 2}, structs({3, 4, 13, 14}, {30, 40, 130, 140})),
               structs({5, 15}, {50, 150}),
-          })});
+          }));
 
   {
     SCOPED_TRACE("a map key");
@@ -751,13 +750,7 @@ TEST_P(SubfieldTest, genie) {
 }
 
 TEST_P(SubfieldTest, maps) {
-  auto vectors = createFeaturesTable();
-
-  if (!useV2_) {
-    // make_row_from_map has no Velox implementation; only v1 removes it
-    // before execution.
-    testMakeRowFromMap();
-  }
+  auto features = createFeaturesTable();
 
   {
     auto ctx = makeContext();
@@ -881,8 +874,8 @@ TEST_P(SubfieldTest, maps) {
         "FROM features");
 
     auto result = runVelox(logicalPlan);
-    auto expected = extractAndIncrementIdList(vectors, 201800);
-    assertEqualResults(expected, result.results);
+    assertEqualResults(
+        {extractAndIncrementIdList(features, 201800)}, result.results);
   }
 }
 
@@ -1184,69 +1177,12 @@ TEST_P(SubfieldTest, mapFunctions) {
   }
 }
 
-TEST_P(SubfieldTest, parallelExpr) {
-  // v2 does not split an expression across parallel projections.
-  if (useV2_) {
-    return;
-  }
-
-  FeatureOptions opts;
-  const auto vectors = createFeaturesTable(opts);
-  const auto rowType = vectors[0]->rowType();
-
-  // No randoms in test expr, different runs must come out the same.
-  opts.randomPct = 0;
-
-  runner::test::DistributedPlanBuilder reference(
-      MultiFragmentPlan::Options::singleNode(),
-      std::make_shared<core::PlanNodeIdGenerator>());
-  {
-    std::vector<std::string> names;
-    std::vector<core::TypedExprPtr> exprs;
-
-    opts.rng.seed(1);
-    makeExprs(opts, names, exprs);
-
-    hiveScan(reference, "features", rowType)
-        .addNode([&](const std::string& id, auto node) {
-          return std::make_shared<core::ProjectNode>(
-              id, std::move(names), std::move(exprs), node);
-        });
-  }
-
-  std::vector<std::string> names;
-  std::vector<lp::ExprPtr> exprs;
-
-  opts.rng.seed(1);
-  makeLogicalExprs(opts, names, exprs);
-
-  auto ctx = makeContext();
-  auto logicalPlan = std::make_shared<lp::ProjectNode>(
-      ctx.planNodeIdGenerator->next(),
-      lp::PlanBuilder(ctx).tableScan("features", rowType->names()).build(),
-      std::move(names),
-      std::move(exprs));
-
-  optimizerOptions_.parallelProjectWidth = 8;
-  auto fragmentedPlan = planVelox(logicalPlan);
-
-  auto* parallelProject = core::PlanNode::findFirstNode(
-      fragmentedPlan.plan->stages().at(0).plan.get(),
-      [](const core::PlanNode* node) {
-        return node->is<core::ParallelProjectNode>();
-      });
-
-  ASSERT_TRUE(parallelProject != nullptr);
-
-  checkSame(fragmentedPlan, *reference.build());
-}
-
 TEST_P(SubfieldTest, unnest) {
   createTable(
       "t_unnest",
-      {makeNamedRowVector(
+      makeNamedRowVector(
           "a",
-          makeNestedArrayVectorFromJson<int64_t>({"[[1, 2], [3, 4]]", "[]"}))});
+          makeNestedArrayVectorFromJson<int64_t>({"[[1, 2], [3, 4]]", "[]"})));
 
   auto logicalPlan = parseSelect(
       "SELECT u, a[3] FROM t_unnest CROSS JOIN UNNEST(a[1]) AS t(u)");
@@ -1263,13 +1199,13 @@ TEST_P(SubfieldTest, unnest) {
 TEST_P(SubfieldTest, aggregateMaskAndOrderKeys) {
   createTable(
       "t_agg",
-      {makeRowVector(
+      makeRowVector(
           {"a", "b", "c"},
           {
               makeArrayVectorFromJson<int64_t>({"[1, 2]", "[1, 2, 3]"}),
               makeArrayVectorFromJson<int64_t>({"[10, 20]", "[10, 20, 30]"}),
               makeArrayVectorFromJson<int64_t>({"[5, 6]", "[5, 6, 7]"}),
-          })});
+          }));
 
   // A FILTER mask and an ORDER BY key narrow the scan to the same subfields an
   // argument does.
@@ -1475,10 +1411,10 @@ TEST_P(SubfieldTest, walkProperty) {
 
   createTable(
       "person",
-      {makeRowVector(
+      makeRowVector(
           {"id", "name"},
           {makeFlatVector<int64_t>({1, 2, 3}),
-           makeFlatVector<std::string>({"a", "b", "c"})})});
+           makeFlatVector<std::string>({"a", "b", "c"})}));
   runCtas(
       "CREATE TABLE knows AS "
       "SELECT CAST(src AS BIGINT) AS src, CAST(dst AS BIGINT) AS dst, "
@@ -1565,7 +1501,7 @@ TEST_P(SubfieldTest, mapOfRow) {
       {"n", MAP(INTEGER(), ROW("f1", BIGINT()))},
       {"i", INTEGER()},
   });
-  createTable("t_map_of_row", makeVectors(rowType, 1, 1));
+  createTable("t_map_of_row", makeVectors(rowType, 1, 1)[0]);
 
   // A constant map key followed by a field reads one key and one field.
   {
@@ -1723,17 +1659,15 @@ TEST_P(SubfieldTest, orderBy) {
 TEST_P(SubfieldTest, subquery) {
   createTable(
       "t_subquery",
-      {
-          makeNamedRowVector(
-              "a",
-              makeRowVector(
-                  {"x", "y", "z"},
-                  {
-                      makeFlatVector<int32_t>({1, 2, 3}),
-                      makeFlatVector<int32_t>({10, 20, 30}),
-                      makeFlatVector<int32_t>({11, 22, 33}),
-                  })),
-      });
+      makeNamedRowVector(
+          "a",
+          makeRowVector(
+              {"x", "y", "z"},
+              {
+                  makeFlatVector<int32_t>({1, 2, 3}),
+                  makeFlatVector<int32_t>({10, 20, 30}),
+                  makeFlatVector<int32_t>({11, 22, 33}),
+              })));
 
   // This test verifies subfield pushdown, not join ordering. The decorrelated
   // subquery join has two cost-equivalent commutations, so use syntactic join
@@ -1778,12 +1712,12 @@ TEST_P(SubfieldTest, subquery) {
 TEST_P(SubfieldTest, overAggregation) {
   createTable(
       "t",
-      {makeRowVector(
+      makeRowVector(
           {"a", "b"},
           {
               makeArrayVectorFromJson<int64_t>({"[1, 2]", "[1, 2, 3]"}),
               makeArrayVectorFromJson<int64_t>({"[10, 20]", "[10, 20, 30]"}),
-          })});
+          }));
 
   auto logicalPlan = parseSelect(
       "SELECT a[2], c[1] FROM ("
@@ -1798,33 +1732,6 @@ TEST_P(SubfieldTest, overAggregation) {
                      .build();
 
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
-}
-
-TEST_P(SubfieldTest, blackbox) {
-  auto data = makeRowVector(
-      {"id", "m"},
-      {
-          makeFlatVector<int64_t>({1, 2}),
-          makeMapVectorFromJson<int32_t, float>(
-              {"{1: 0.1, 2: 0.2}", "{3: 0.3, 4: 0.4}"}),
-      });
-
-  createTable("t", {data});
-
-  auto ctx = lp::DuckSql::context(kHiveConnectorId, kDefaultSchema);
-  ctx.hook = resolveDfFunction;
-  ctx.connectorContext = connector::makeTestContext("test");
-
-  auto logicalPlan =
-      lp::PlanBuilder(ctx)
-          .tableScan("t")
-          .project(
-              {"make_row_from_map(m, array[1, 2, 3], array['f1', 'f2', 'f3']) as m"})
-          .project({"make_named_row('x', m.f1, 'y', m.f2) as m"})
-          .project({"m.x", "m.y"})
-          .build();
-
-  ASSERT_NO_THROW(toSingleNodePlan(logicalPlan));
 }
 
 // A struct column crosses a DT boundary (the inner aggregation triggers

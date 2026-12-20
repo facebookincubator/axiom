@@ -51,9 +51,8 @@ class ExprResolver {
       const std::optional<std::string>& alias,
       const std::string& fieldName)>;
 
-  /// Maps from an untyped call and resolved arguments to a resolved function
-  /// call. Use only for anomalous functions where the type depends on constant
-  /// arguments, e.g. Koski's make_row_from_map().
+  /// Maps a function call to a custom expression, e.g. a PythonCallExpr.
+  /// Returns nullptr to resolve the call as usual.
   using FunctionRewriteHook = std::function<
       ExprPtr(const std::string& name, const std::vector<ExprPtr>& args)>;
 
