@@ -15,6 +15,7 @@
  */
 
 #include "axiom/optimizer/JoinFanout.h"
+#include "axiom/common/Zip.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -54,9 +55,9 @@ std::optional<MatchableKeys> matchableKeys(
   }
   float jointNdvLeft{1};
   float jointNdvRight{1};
-  for (size_t i = 0; i < leftKeys.size(); ++i) {
-    const auto leftNdv = value(constraints, leftKeys[i]).cardinality;
-    const auto rightNdv = value(constraints, rightKeys[i]).cardinality;
+  for (auto [leftKey, rightKey] : zip(leftKeys, rightKeys)) {
+    const auto leftNdv = value(constraints, leftKey).cardinality;
+    const auto rightNdv = value(constraints, rightKey).cardinality;
     if (!leftNdv.has_value() || !rightNdv.has_value()) {
       return std::nullopt;
     }

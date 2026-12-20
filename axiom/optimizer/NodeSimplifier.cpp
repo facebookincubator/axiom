@@ -15,6 +15,7 @@
  */
 
 #include "axiom/optimizer/NodeSimplifier.h"
+#include "axiom/common/Zip.h"
 
 #include <folly/container/F14Set.h>
 
@@ -237,9 +238,7 @@ NodeSimplifier::SimplifiedNode NodeSimplifier::make(
   PlanSubstitutions outputSubstitutions{std::move(input.substitutions)};
   keptExpressions.reserve(key.exprs.size());
   keptOutputs.reserve(key.outputColumns.size());
-  for (size_t i = 0; i < key.exprs.size(); ++i) {
-    ExprCP expression = key.exprs[i];
-    ColumnCP output = key.outputColumns[i];
+  for (auto [expression, output] : zip(key.exprs, key.outputColumns)) {
     if (expression->isLiteral()) {
       outputSubstitutions.set(output, expression);
       continue;
@@ -1583,9 +1582,7 @@ void NodeSimplifier::addJoinKeySubstitutions(
   };
 
   if (joinType == velox::core::JoinType::kFull) {
-    for (size_t i = 0; i < leftKeys.size(); ++i) {
-      ExprCP leftKey = leftKeys[i];
-      ExprCP rightKey = rightKeys[i];
+    for (auto [leftKey, rightKey] : zip(leftKeys, rightKeys)) {
       if (leftKey->containsNonDefaultNullBehavior() ||
           rightKey->containsNonDefaultNullBehavior()) {
         continue;

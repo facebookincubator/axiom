@@ -15,6 +15,7 @@
  */
 
 #include "axiom/optimizer/PushdownAndPrunePass.h"
+#include "axiom/common/Zip.h"
 
 #include "axiom/optimizer/PrecomputeProjections.h"
 
@@ -1533,8 +1534,8 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     outputsKept.unionColumns(result.above);
     result.outputColumns.reserve(node->outputColumns().size());
     result.sourceColumns.reserve(node->sourceColumns().size());
-    for (size_t i = 0; i < node->outputColumns().size(); ++i) {
-      const ColumnCP column = node->outputColumns()[i];
+    for (auto [column, sourceColumn] :
+         zip(node->outputColumns(), node->sourceColumns())) {
       // Consumers above name the original output, while the predicates kept
       // above, rewritten by prepareJoin, name the rewritten one.
       const ColumnCP rewritten =
@@ -1543,7 +1544,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       if (column != prepared.fusedMark &&
           (outputsKept.contains(column) || outputsKept.contains(rewritten))) {
         result.outputColumns.push_back(rewritten);
-        result.sourceColumns.push_back(node->sourceColumns()[i]);
+        result.sourceColumns.push_back(sourceColumn);
       }
     }
     return result;
@@ -3155,8 +3156,9 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     if (node->convergence() != nullptr) {
       access_.addSubtree(*node->convergence());
     }
-    for (size_t i = 0; i < node->outputColumns().size(); ++i) {
-      access_.addProducing(node->sourceColumns()[i], node->outputColumns()[i]);
+    for (auto [output, source] :
+         zip(node->outputColumns(), node->sourceColumns())) {
+      access_.addProducing(source, output);
     }
 
     PushdownContext anchorContext;
@@ -3584,9 +3586,9 @@ class Pushdown : public NodeRewriter<PushdownContext> {
 
     auto suppliesPair = [&](ExprCP conjunct) {
       if (const auto sides = ExprFactory::equality(conjunct)) {
-        for (size_t i = 0; i < leftKeys.size(); ++i) {
-          if ((sides->first == leftKeys[i] && sides->second == rightKeys[i]) ||
-              (sides->first == rightKeys[i] && sides->second == leftKeys[i])) {
+        for (auto [leftKey, rightKey] : zip(leftKeys, rightKeys)) {
+          if ((sides->first == leftKey && sides->second == rightKey) ||
+              (sides->first == rightKey && sides->second == leftKey)) {
             return true;
           }
         }

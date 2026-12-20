@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "axiom/optimizer/VectorIndexSearch.h"
+#include "axiom/common/Zip.h"
 
 #include "axiom/optimizer/AppendAll.h"
 #include "axiom/optimizer/ExprFactory.h"
@@ -565,8 +566,8 @@ class Planner {
     ColumnVector buildOutputColumns;
     ColumnVector buildSourceColumns;
     folly::F14FastMap<ColumnCP, ExprCP> outputs;
-    for (size_t i = 0; i < node->sourceColumns().size(); ++i) {
-      ColumnCP source = node->sourceColumns()[i];
+    for (auto [source, output] :
+         zip(node->sourceColumns(), node->outputColumns())) {
       if (source == node->score() || probeColumns.contains(source) ||
           resolve(source) == indexClusterId) {
         continue;
@@ -576,7 +577,6 @@ class Planner {
       buildColumns.push_back(source);
       // The search outputs the column as 'node' does: under a fresh identity
       // in a left search.
-      ColumnCP output = node->outputColumns()[i];
       buildOutputColumns.push_back(output);
       buildSourceColumns.push_back(source);
       outputs.emplace(source, output);

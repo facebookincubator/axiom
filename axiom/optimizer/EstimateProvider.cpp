@@ -15,6 +15,7 @@
  */
 
 #include "axiom/optimizer/EstimateProvider.h"
+#include "axiom/common/Zip.h"
 
 #include <algorithm>
 #include <cmath>
@@ -292,9 +293,8 @@ void addOutputConstraints(
   const Join::Sides preserved = Join::preservedSides(join.joinType());
   const auto leftColumns =
       PlanObjectSet::fromObjects(join.left()->outputColumns());
-  for (size_t i = 0; i < join.outputColumns().size(); ++i) {
-    ColumnCP source = join.sourceColumns()[i];
-    ColumnCP output = join.outputColumns()[i];
+  for (auto [output, source] :
+       zip(join.outputColumns(), join.sourceColumns())) {
     if (output == source) {
       continue;
     }
@@ -816,8 +816,8 @@ Estimate EstimateProvider::compute(NodeCP node) {
       Estimate result = input;
       ConstraintMap expressions = input.constraints;
       ExprEstimator estimator{expressions};
-      for (size_t i = 0; i < project->exprs().size(); ++i) {
-        ExprCP expr = project->exprs()[i];
+      for (auto [expr, outputColumn] :
+           zip(project->exprs(), project->outputColumns())) {
         Value output = estimator.estimate(expr);
         if (output.type->isBoolean() && expr->isCall()) {
           if (const auto selectivity =
@@ -826,8 +826,7 @@ Estimate EstimateProvider::compute(NodeCP node) {
             output.nullFraction = selectivity->nullFraction;
           }
         }
-        result.constraints.insert_or_assign(
-            project->outputColumns()[i], std::move(output));
+        result.constraints.insert_or_assign(outputColumn, std::move(output));
       }
       return result;
     }

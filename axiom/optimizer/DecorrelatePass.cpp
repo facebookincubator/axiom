@@ -15,6 +15,7 @@
  */
 
 #include "axiom/optimizer/DecorrelatePass.h"
+#include "axiom/common/Zip.h"
 
 #include <algorithm>
 
@@ -1071,9 +1072,9 @@ class Decorrelator : public NodeRewriter<> {
   ExprVector flattenJoinPredicate(JoinCP joinBody) {
     ExprVector conjuncts;
     conjuncts.reserve(joinBody->leftKeys().size() + joinBody->filter().size());
-    for (size_t i = 0; i < joinBody->leftKeys().size(); ++i) {
-      conjuncts.push_back(exprFactory_.makeEq(
-          joinBody->leftKeys()[i], joinBody->rightKeys()[i]));
+    for (auto [leftKey, rightKey] :
+         zip(joinBody->leftKeys(), joinBody->rightKeys())) {
+      conjuncts.push_back(exprFactory_.makeEq(leftKey, rightKey));
     }
     appendAll(conjuncts, joinBody->filter());
     return conjuncts;
@@ -2244,12 +2245,12 @@ class Decorrelator : public NodeRewriter<> {
     // the outer's (kLeft only).
     ExprVector finalExprs;
     finalExprs.reserve(node->outputColumns().size());
-    for (size_t i = 0; i < node->outputColumns().size(); ++i) {
-      ColumnCP outputColumn = node->outputColumns()[i];
+    for (auto [outputColumn, sourceColumn] :
+         zip(node->outputColumns(), node->sourceColumns())) {
       if (node->isLeft() && outputColumn == node->includeMarker()) {
         finalExprs.push_back(innerIncludeMarker);
       } else {
-        finalExprs.push_back(node->sourceColumns()[i]);
+        finalExprs.push_back(sourceColumn);
       }
     }
     finalExprs = exprFactory_.substitute(

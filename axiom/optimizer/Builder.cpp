@@ -15,6 +15,7 @@
  */
 
 #include "axiom/optimizer/Builder.h"
+#include "axiom/common/Zip.h"
 
 #include <algorithm>
 
@@ -341,18 +342,18 @@ void dropEnforcedKeyPairs(
 
   ExprVector leftKeys;
   ExprVector rightKeys;
-  for (size_t i = 0; i < key.leftKeys.size(); ++i) {
+  for (auto [leftKey, rightKey] : zip(key.leftKeys, key.rightKeys)) {
     bool redundant = false;
     for (size_t kept = 0; kept < leftKeys.size(); ++kept) {
-      if (isEnforcedEqual(leftEnforced, leftKeys[kept], key.leftKeys[i]) &&
-          isEnforcedEqual(rightEnforced, rightKeys[kept], key.rightKeys[i])) {
+      if (isEnforcedEqual(leftEnforced, leftKeys[kept], leftKey) &&
+          isEnforcedEqual(rightEnforced, rightKeys[kept], rightKey)) {
         redundant = true;
         break;
       }
     }
     if (!redundant) {
-      leftKeys.push_back(key.leftKeys[i]);
-      rightKeys.push_back(key.rightKeys[i]);
+      leftKeys.push_back(leftKey);
+      rightKeys.push_back(rightKey);
     }
   }
   key.leftKeys = std::move(leftKeys);

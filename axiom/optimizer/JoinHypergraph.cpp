@@ -15,6 +15,7 @@
  */
 
 #include "axiom/optimizer/JoinHypergraph.h"
+#include "axiom/common/Zip.h"
 
 #include <algorithm>
 #include <utility>
@@ -301,9 +302,7 @@ folly::F14FastMap<ColumnCP, ColumnCP> JoinHypergraph::keyClasses() const {
     if (!edge.isPlainInner()) {
       continue;
     }
-    for (size_t i = 0; i < edge.leftKeys().size(); ++i) {
-      ExprCP left = edge.leftKeys()[i];
-      ExprCP right = edge.rightKeys()[i];
+    for (auto [left, right] : zip(edge.leftKeys(), edge.rightKeys())) {
       if (!left->isColumn() || !right->isColumn()) {
         continue;
       }

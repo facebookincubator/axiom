@@ -18,6 +18,7 @@ add_executable(
   EnumsTest.cpp
   SchemaTableNameTest.cpp
   SessionConfigTest.cpp
+  ZipTest.cpp
 )
 
 add_test(axiom_common_tests axiom_common_tests)
