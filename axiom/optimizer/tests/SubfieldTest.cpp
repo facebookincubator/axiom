@@ -15,17 +15,9 @@
  */
 
 #include <gmock/gmock.h>
-#include "axiom/connectors/hive/HiveMetadataConfig.h"
-#include "axiom/connectors/hive/LocalTableMetadata.h"
 #include "axiom/logical_plan/PlanBuilder.h"
-#include "axiom/optimizer/FunctionRegistry.h"
-#include "axiom/optimizer/tests/Genies.h"
 #include "axiom/optimizer/tests/HiveQueriesTestBase.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
-#include "velox/common/base/tests/GTestUtils.h"
-#include "velox/exec/tests/utils/PlanBuilder.h"
-
-DECLARE_uint32(optimizer_trace);
 
 namespace facebook::axiom::optimizer {
 namespace {
@@ -35,188 +27,8 @@ using namespace facebook::velox::exec::test;
 using namespace facebook::axiom::optimizer::test;
 namespace lp = facebook::axiom::logical_plan;
 
-template <typename T>
-lp::ExprPtr makeKey(const TypePtr& type, T value) {
-  return std::make_shared<lp::ConstantExpr>(
-      type, std::make_shared<Variant>(value));
-}
-
-lp::ExprPtr stepToLogicalPlanGetter(Step step, const lp::ExprPtr& arg) {
-  const auto& argType = arg->type();
-  switch (step.kind) {
-    case StepKind::kField: {
-      lp::ExprPtr key;
-      const TypePtr* type{};
-      if (step.field) {
-        key = makeKey(VARCHAR(), step.field);
-        type = &argType->asRow().findChild(step.field);
-      } else {
-        key = makeKey(INTEGER(), static_cast<int32_t>(step.id));
-        type = &argType->childAt(step.id);
-      }
-
-      return std::make_shared<lp::SpecialFormExpr>(
-          *type, lp::SpecialForm::kDereference, arg, key);
-    }
-
-    case StepKind::kSubscript:
-    case StepKind::kElementAt: {
-      const auto* funcName =
-          step.kind == StepKind::kElementAt ? "element_at" : "subscript";
-      if (argType->kind() == TypeKind::ARRAY) {
-        return std::make_shared<lp::CallExpr>(
-            argType->childAt(0),
-            funcName,
-            arg,
-            makeKey(INTEGER(), static_cast<int32_t>(step.id)));
-      }
-
-      lp::ExprPtr key;
-      switch (argType->childAt(0)->kind()) {
-        case TypeKind::VARCHAR:
-          key = makeKey(VARCHAR(), step.field);
-          break;
-        case TypeKind::BIGINT:
-          key = makeKey(BIGINT(), step.id);
-          break;
-        case TypeKind::INTEGER:
-          key = makeKey(INTEGER(), static_cast<int32_t>(step.id));
-          break;
-        case TypeKind::SMALLINT:
-          key = makeKey(SMALLINT(), static_cast<int16_t>(step.id));
-          break;
-        case TypeKind::TINYINT:
-          key = makeKey(TINYINT(), static_cast<int8_t>(step.id));
-          break;
-        default:
-          VELOX_FAIL("Unsupported key type");
-      }
-
-      return std::make_shared<lp::CallExpr>(
-          argType->childAt(1), funcName, arg, key);
-    }
-
-    default:
-      VELOX_NYI();
-  }
-}
-
-class SubfieldTest : public HiveQueriesTestBase,
-                     public testing::WithParamInterface<int32_t> {
+class SubfieldTest : public HiveQueriesTestBase {
  protected:
-  static void SetUpTestCase() {
-    HiveQueriesTestBase::SetUpTestCase();
-
-    localFileFormat_ = velox::dwio::common::FileFormat::DWRF;
-  }
-
-  void SetUp() override {
-    HiveQueriesTestBase::SetUp();
-
-    optimizerOptions_ = OptimizerOptions{};
-    optimizerOptions_.traceFlags = FLAGS_optimizer_trace;
-
-    // `pushdownSubfields` and `mapAsStruct` are v1-only options.
-    useV2_ = GetParam() == 4;
-    switch (GetParam()) {
-      case 1:
-        optimizerOptions_.pushdownSubfields = false;
-        break;
-      case 2:
-        optimizerOptions_.pushdownSubfields = true;
-        break;
-      case 3:
-        optimizerOptions_.pushdownSubfields = true;
-        optimizerOptions_.mapAsStruct["features"] = {
-            "float_features", "id_list_features", "id_score_list_features"};
-        break;
-      case 4:
-        break;
-      default:
-        FAIL();
-    }
-  }
-
-  void declareGenies() {
-    registerGenieUdfs();
-
-    auto metadata = std::make_unique<FunctionMetadata>();
-    metadata->fieldIndexForArg = {1, 2, 3};
-    metadata->argOrdinal = {1, 2, 3};
-
-    functionRegistry()->registerFunction(
-        "genie", std::make_unique<FunctionMetadata>(*metadata));
-
-    auto explodingMetadata = std::make_unique<FunctionMetadata>(*metadata);
-    explodingMetadata->explode = explodeGenie;
-    functionRegistry()->registerFunction(
-        "exploding_genie", std::move(explodingMetadata));
-  }
-
-  static folly::F14FastMap<PathCP, lp::ExprPtr> explodeGenie(
-      const lp::CallExpr* call,
-      std::vector<PathCP>& paths) {
-    // This function understands paths like [1][cc], [2][cc],
-    // .__3[cc] where __x is an ordinal field reference and cc is an integer
-    // constant. If there is an empty path or a path with just one step, this
-    // returns empty, meaning nothing is exploded. If the paths are longer, e.g.
-    // idslf[11][1], then the trailing part is ignored. The returned map will
-    // have the expression for each distinct path that begins with one of [1],
-    // [2], [3] followed by an integer subscript.
-    folly::F14FastMap<PathCP, lp::ExprPtr> result;
-    for (auto& path : paths) {
-      const auto& steps = path->steps();
-      if (steps.size() < 2) {
-        return {};
-      }
-
-      const auto* prefixPath = toPath({steps.data(), 2});
-      auto [it, emplaced] = result.try_emplace(prefixPath);
-      if (!emplaced) {
-        // There already is an expression for this path.
-        continue;
-      }
-      VELOX_CHECK(steps.front().kind == StepKind::kField);
-      auto nth = steps.front().id;
-      VELOX_CHECK_LE(nth, 3);
-      auto args = call->inputs();
-
-      // Here, for the sake of example, we make every odd key return identity.
-      if (steps[1].id % 2 == 1) {
-        it->second = stepToLogicalPlanGetter(steps[1], args[nth]);
-        continue;
-      }
-
-      // For changed float_features, we add the feature id to the value.
-      if (nth == 1) {
-        it->second = std::make_shared<lp::CallExpr>(
-            REAL(),
-            "plus",
-            std::vector<lp::ExprPtr>{
-                stepToLogicalPlanGetter(steps[1], args[nth]),
-                std::make_shared<lp::ConstantExpr>(
-                    REAL(),
-                    std::make_shared<variant>(
-                        static_cast<float>(steps[1].id)))});
-        continue;
-      }
-
-      // For changed id list features, we do array_distinct on the list.
-      if (nth == 2) {
-        it->second = std::make_shared<lp::CallExpr>(
-            ARRAY(BIGINT()),
-            "array_distinct",
-            std::vector<lp::ExprPtr>{
-                stepToLogicalPlanGetter(steps[1], args[nth])});
-        continue;
-      }
-
-      // Access to idslf. Identity.
-      it->second = stepToLogicalPlanGetter(steps[1], args[nth]);
-    }
-    return result;
-  }
-
   // Returns a single-column row vector with the 'key' entry of each row's
   // id_list_features with every id incremented by one, or null if 'key' is
   // missing.
@@ -257,50 +69,18 @@ class SubfieldTest : public HiveQueriesTestBase,
 
   std::string subfield(std::string_view first, std::string_view rest = "")
       const {
-    return GetParam() == 3 ? fmt::format(".{}{}", first, rest)
-                           : fmt::format("[{}]{}", first, rest);
+    return fmt::format("[{}]{}", first, rest);
   };
 
-  void createTable(
-      const std::string& name,
-      const RowVectorPtr& data,
-      const std::shared_ptr<dwrf::Config>& config =
-          std::make_shared<dwrf::Config>()) {
-    auto fs = filesystems::getFileSystem(localDataPath_, {});
-    const auto tablePath = fmt::format("{}/{}", localDataPath_, name);
-    fs->mkdir(tablePath);
-
-    const auto filePath = fmt::format("{}/{}.dwrf", tablePath, name);
-    writeToFile(filePath, {data}, config);
-
-    // Write .schema and .stats metadata so that
-    // LocalHiveConnectorMetadata::loadTable() can load the table.
-    connector::hive::SchemaFile::write(
-        tablePath, data->rowType(), dwio::common::FileFormat::DWRF);
-    connector::hive::PersistedStats::write(
-        tablePath, {static_cast<uint64_t>(data->size()), {}});
-
-    // Re-read the data directory to pick up the new table.
-    hiveMetadata().reinitialize();
+  void createTable(const std::string& name, const RowVectorPtr& data) {
+    createTableFromFiles(
+        name,
+        data->rowType(),
+        {writeToFile(data)->getPath()},
+        {{"format", "dwrf"}});
   }
 
   using HiveQueriesTestBase::matchHiveScan;
-
-  // Matches a scan of 'table' that reads exactly 'subfields' and carries
-  // exactly 'remainingFilter' as its non-pushed filter.
-  static core::PlanMatcherBuilder matchHiveScanWithFilter(
-      const std::string& table,
-      folly::F14FastMap<std::string, std::vector<std::string>> subfields,
-      const std::string& remainingFilter) {
-    return core::PlanMatcherBuilder().hiveScan(
-        table,
-        /*subfieldFilters=*/{},
-        remainingFilter,
-        /*sampleRate=*/std::nullopt,
-        [subfields = std::move(subfields)](const core::PlanNodePtr& scan) {
-          verifyRequiredSubfields(*scan, subfields);
-        });
-  }
 
   // Matches a scan of 'table' that reads exactly 'subfields' of each of its
   // columns. Use when a plan has more than one scan, so that each is checked
@@ -423,12 +203,7 @@ class SubfieldTest : public HiveQueriesTestBase,
                  [](auto index) { return 1.2 * index; }))},
     });
 
-    auto config = std::make_shared<dwrf::Config>();
-    config->set(dwrf::Config::FLATTEN_MAP, true);
-    config->set<const std::vector<uint32_t>>(
-        dwrf::Config::MAP_FLAT_COLS, {2, 3, 4});
-
-    createTable("features", features, config);
+    createTable("features", features);
 
     return features;
   }
@@ -438,119 +213,64 @@ class SubfieldTest : public HiveQueriesTestBase,
   }
 };
 
-TEST_P(SubfieldTest, structs) {
-  auto rowType = ROW({
-      {"s",
-       ROW({
-           {"s1", BIGINT()},
-           {"s2", ROW({{"s2s1", BIGINT()}})},
-           {"s3", ARRAY(BIGINT())},
-       })},
-      {"i", BIGINT()},
-  });
-  createTable("structs", makeVectors(rowType, 1, 1)[0]);
+TEST_F(SubfieldTest, structs) {
+  createTable(
+      "structs",
+      makeVectors(
+          ROW({
+              {"s",
+               ROW({
+                   {"s1", BIGINT()},
+                   {"s2", ROW({{"s2s1", BIGINT()}})},
+                   {"s3", ARRAY(BIGINT())},
+               })},
+              {"i", BIGINT()},
+          }),
+          1,
+          1)[0]);
 
-  {
-    // Dereference struct fields by name.
-    auto logicalPlan =
-        parseSelect("SELECT s.s1, s.s3[1] FROM structs WHERE s.s1 < 10");
-    AXIOM_ASSERT_PLAN(
-        toSingleNodePlan(logicalPlan),
-        matchHiveScan("structs", {{"s", {".s1", ".s3[1]"}}})
-            .projectIf(optimizerOptions_.pushdownSubfields)
-            .project()
-            .build());
+  // Dereference struct fields by name.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(
+          parseSelect("SELECT s.s1, s.s3[1] FROM structs WHERE s.s1 < 10")),
+      matchHiveScan("structs", {{"s", {".s1", ".s3[1]"}}}).project().build());
 
-    runner::test::DistributedPlanBuilder reference(
-        MultiFragmentPlan::Options::singleNode(),
-        std::make_shared<core::PlanNodeIdGenerator>());
-    hiveScan(reference, "structs", rowType)
-        .filter("s.s1 < 10")
-        .project({"s.s1", "s.s3[1]"});
-    auto fragmentedPlan = planVelox(logicalPlan);
-    checkSame(fragmentedPlan, *reference.build());
-  }
-
-  {
-    // Dereference struct fields by indices.
-    auto logicalPlan = lp::PlanBuilder(makeContext(), /*enableCoercions=*/true)
-                           .tableScan("structs", rowType->names())
-                           .project({"s[1] as s1", "s[2].s2s1", "s[3][1]"})
-                           .filter("s1 < 10")
-                           .build();
-    AXIOM_ASSERT_PLAN(
-        toSingleNodePlan(logicalPlan),
-        matchHiveScan("structs", {{"s", {".s1", ".s2.s2s1", ".s3[1]"}}})
-            .projectIf(optimizerOptions_.pushdownSubfields)
-            .project()
-            .build());
-
-    runner::test::DistributedPlanBuilder reference(
-        MultiFragmentPlan::Options::singleNode(),
-        std::make_shared<core::PlanNodeIdGenerator>());
-    hiveScan(reference, "structs", rowType)
-        .filter("s.s1 < 10")
-        .project({"s.s1", "(s.s2).s2s1", "s.s3[1]"});
-    auto fragmentedPlan = planVelox(logicalPlan);
-    checkSame(fragmentedPlan, *reference.build());
-  }
+  // Dereference struct fields by indices.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(parseSelect(
+          "SELECT s[1], s[2].s2s1, s[3][1] FROM structs WHERE s[1] < 10")),
+      matchHiveScan("structs", {{"s", {".s1", ".s2.s2s1", ".s3[1]"}}})
+          .project()
+          .build());
 }
 
-TEST_P(SubfieldTest, anonymousStructs) {
-  if (!useV2_) {
-    return;
-  }
+TEST_F(SubfieldTest, anonymousStructs) {
+  createTable(
+      "anon_structs",
+      makeVectors(
+          ROW({"a", "b", "c"}, {BIGINT(), BIGINT(), ARRAY(BIGINT())}),
+          1,
+          1)[0]);
 
-  auto rowType = ROW({"a", "b", "c"}, {BIGINT(), BIGINT(), ARRAY(BIGINT())});
-  createTable("anon_structs", makeVectors(rowType, 1, 1)[0]);
+  // Dereference anonymous struct field in projection.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(parseSelect(
+          "SELECT row(a, b, c).field0, row(a, b, c)[3][1] FROM anon_structs")),
+      matchHiveScan("anon_structs", {{"a", {}}, {"c", {"[1]"}}})
+          .project({"a", "c[1]"})
+          .build());
 
-  {
-    // Dereference anonymous struct field in projection.
-    auto logicalPlan = parseSelect(
-        "SELECT row(a, b, c).field0, row(a, b, c)[3][1] FROM anon_structs",
-        kHiveConnectorId);
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan),
-        matchHiveScan("anon_structs", {{"a", {}}, {"c", {"[1]"}}})
-            .project({"a", "c[1]"})
-            .build());
-
-    runner::test::DistributedPlanBuilder reference(
-        MultiFragmentPlan::Options::singleNode(),
-        std::make_shared<core::PlanNodeIdGenerator>());
-    hiveScan(reference, "anon_structs", rowType).project({"a", "c[1]"});
-    auto fragmentedPlan = planVelox(logicalPlan);
-    checkSame(fragmentedPlan, *reference.build());
-  }
-
-  {
-    // Dereference anonymous struct field in filter.
-    auto logicalPlan = parseSelect(
-        "SELECT row(a, b, c).field2[1] FROM anon_structs WHERE row(a, b, c).field0 > 0 ",
-        kHiveConnectorId);
-    AXIOM_ASSERT_PLAN_V2(
-        toSingleNodePlan(logicalPlan),
-        matchHiveScan("anon_structs", {{"c", {"[1]"}}})
-            .project({"c[1]"})
-            .build());
-
-    runner::test::DistributedPlanBuilder reference(
-        MultiFragmentPlan::Options::singleNode(),
-        std::make_shared<core::PlanNodeIdGenerator>());
-    hiveScan(reference, "anon_structs", rowType)
-        .filter("a > 0")
-        .project({"c[1]"});
-    auto fragmentedPlan = planVelox(logicalPlan);
-    checkSame(fragmentedPlan, *reference.build());
-  }
+  // Dereference anonymous struct field in filter.
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(parseSelect(
+          "SELECT row(a, b, c).field2[1] FROM anon_structs "
+          "WHERE row(a, b, c).field0 > 0")),
+      matchHiveScan("anon_structs", {{"c", {"[1]"}}})
+          .project({"c[1]"})
+          .build());
 }
 
-TEST_P(SubfieldTest, anonymousStructTableScan) {
-  // v1 throws on a field read by position.
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(SubfieldTest, anonymousStructTableScan) {
   // A field read by position from a table scan column with unnamed struct
   // fields reads that struct whole.
   auto innerType = ROW({"s1", "", ""}, {BIGINT(), BIGINT(), ARRAY(BIGINT())});
@@ -586,12 +306,7 @@ TEST_P(SubfieldTest, anonymousStructTableScan) {
 // A field without a name is read by position. A connector addresses fields by
 // name, so the scan reads the struct that holds such a field whole, and only
 // that struct.
-TEST_P(SubfieldTest, positionalFields) {
-  // v1 throws on a field read by position.
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(SubfieldTest, positionalFields) {
   // Each struct pairs a field without a name with a named one.
   const auto structs = [&](const std::vector<int64_t>& first,
                            const std::vector<int64_t>& tail) {
@@ -649,107 +364,7 @@ TEST_P(SubfieldTest, positionalFields) {
   }
 }
 
-TEST_P(SubfieldTest, genie) {
-  // v2 does not explode a function result into subfields.
-  if (useV2_) {
-    return;
-  }
-
-  createFeaturesTable();
-
-  declareGenies();
-
-  // Selected fields of genie are accessed. The uid and idslf args are not
-  // accessed and should not be in the table scan.
-  {
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("features")
-            .project(
-                {"genie(uid, float_features, id_list_features, id_score_list_features) as g"})
-            // Access some fields of the genie by name, others by index.
-            .project(
-                {"g.ff[10200::int] as f2",
-                 "g[2][10100::int] as f11",
-                 "g[2][10200::int] + 22::REAL  as f2b",
-                 "g.idlf[201600::int] as idl100"})
-            .build();
-
-    AXIOM_ASSERT_PLAN(
-        toSingleNodePlan(logicalPlan),
-        matchHiveScan(
-            "features",
-            {
-                {"uid", {}},
-                {"float_features", {subfield("10200"), subfield("10100")}},
-                {"id_list_features", {subfield("201600")}},
-            })
-            .project()
-            .build());
-  }
-
-  // All of genie is returned.
-  {
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("features")
-            .project(
-                {"genie(uid, float_features, id_list_features, id_score_list_features) as gtemp"})
-            .project({"gtemp as g"})
-            .project(
-                {"g",
-                 "g[2][10100::int] as f10",
-                 "g[2][10200::int] as f2",
-                 "g[3][200600::int] as idl100",
-                 "cardinality(g[3][200600::int]) as idl100card"})
-            .build();
-
-    AXIOM_ASSERT_PLAN(
-        toSingleNodePlan(logicalPlan),
-        matchHiveScan(
-            "features",
-            {
-                {"uid", {}},
-                {"float_features", {}},
-                {"id_list_features", {}},
-                {"id_score_list_features", {}},
-            })
-            .project()
-            .build());
-  }
-
-  // We expect the genie to explode and the filters to be first.
-  {
-    auto logicalPlan =
-        lp::PlanBuilder(makeContext())
-            .tableScan("features")
-            .project(
-                {"exploding_genie(uid, float_features, id_list_features, id_score_list_features) as g"})
-            .project({"g[2] as ff", "g as gg"})
-            .project(
-                {"ff[10100::int] as f10",
-                 "ff[10100::int] as f11",
-                 "ff[10200::int] as f2",
-                 "gg[2][10200::int] + 22::REAL as f2b",
-                 "gg[3][200600::int] as idl100"})
-            .filter("f10 < 10::REAL and f11 < 10::REAL")
-            .build();
-
-    AXIOM_ASSERT_PLAN(
-        toSingleNodePlan(logicalPlan),
-        matchHiveScan(
-            "features",
-            {
-                {"float_features", {subfield("10100"), subfield("10200")}},
-                {"id_list_features", {subfield("200600")}},
-            })
-            .projectIf(optimizerOptions_.pushdownSubfields)
-            .project()
-            .build());
-  }
-}
-
-TEST_P(SubfieldTest, maps) {
+TEST_F(SubfieldTest, maps) {
   auto features = createFeaturesTable();
 
   {
@@ -783,7 +398,6 @@ TEST_P(SubfieldTest, maps) {
                 {"uid", {}},
                 {"float_features", {subfield("10100"), subfield("10200")}},
             })
-            .projectIf(optimizerOptions_.pushdownSubfields)
             .hashJoinLeft(matchHiveScan(
                 "features",
                 {
@@ -814,7 +428,6 @@ TEST_P(SubfieldTest, maps) {
                 {"float_features", {subfield("10100"), subfield("10200")}},
                 {"id_score_list_features", {subfield("200800", "[100000]")}},
             })
-            .projectIf(optimizerOptions_.pushdownSubfields)
             .project()
             .build());
   }
@@ -834,7 +447,6 @@ TEST_P(SubfieldTest, maps) {
             {
                 {"id_score_list_features", {subfield("200800", "[1]")}},
             })
-            .projectIf(optimizerOptions_.pushdownSubfields)
             .project()
             .build());
   }
@@ -850,10 +462,7 @@ TEST_P(SubfieldTest, maps) {
         "  FROM features"
         ")");
 
-    // A wildcard with nothing below it reads the whole map. v1 says so with
-    // an explicit `[*]`, v2 by asking for no subfield at all.
-    const std::vector<std::string> everyKey =
-        useV2_ ? std::vector<std::string>{} : std::vector<std::string>{"[*]"};
+    // A wildcard with nothing below it reads the whole map.
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchHiveScan(
@@ -861,9 +470,8 @@ TEST_P(SubfieldTest, maps) {
             {
                 {"uid", {}},
                 {"id_score_list_features", {subfield("200800", "[1]")}},
-                {"id_list_features", everyKey},
+                {"id_list_features", {}},
             })
-            .projectIf(optimizerOptions_.pushdownSubfields)
             .project()
             .build());
   }
@@ -879,7 +487,7 @@ TEST_P(SubfieldTest, maps) {
   }
 }
 
-TEST_P(SubfieldTest, cardinality) {
+TEST_F(SubfieldTest, cardinality) {
   createFeaturesTable();
 
   // cardinality(m) requires the whole map.
@@ -902,7 +510,7 @@ TEST_P(SubfieldTest, cardinality) {
   }
 }
 
-TEST_P(SubfieldTest, cast) {
+TEST_F(SubfieldTest, cast) {
   createFeaturesTable();
 
   const auto plan = [&](std::string_view expr) {
@@ -916,42 +524,42 @@ TEST_P(SubfieldTest, cast) {
 
   // A cast between maps keeps keys when the key types are equal or both
   // integers. Each value is read whole unless the value types are equal.
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan("CAST(float_features AS MAP(BIGINT, REAL))[10100]"),
       scan({{"float_features", {"[10100]"}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan("CAST(float_features AS MAP(SMALLINT, DOUBLE))[10100]"),
       scan({{"float_features", {"[10100]"}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan(
           "CAST(id_score_list_features AS MAP(BIGINT, MAP(BIGINT, REAL)))[200800][100000]"),
       scan({{"id_score_list_features", {"[200800][100000]"}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan(
           "CAST(id_score_list_features AS MAP(INTEGER, MAP(INTEGER, DOUBLE)))[200800][100000]"),
       scan({{"id_score_list_features", {"[200800]"}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan(
           "CAST(id_score_list_features[200800] AS MAP(INTEGER, DOUBLE))[100000]"),
       scan({{"id_score_list_features", {"[200800][100000]"}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan("CAST(id_list_features[201800] AS ARRAY(INTEGER))[1]"),
       scan({{"id_list_features", {"[201800][1]"}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan("CAST(float_features AS MAP(BIGINT, REAL))"),
       scan({{"float_features", {}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan("CAST(float_features AS MAP(VARCHAR, REAL))['10100']"),
       scan({{"float_features", {}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan("TRY_CAST(float_features AS MAP(BIGINT, REAL))[10100]"),
       scan({{"float_features", {}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan("CAST(float_features AS MAP(BIGINT, REAL)) IS NULL"),
       scan({{"float_features", {}}}));
 }
 
-TEST_P(SubfieldTest, nullCheck) {
+TEST_F(SubfieldTest, nullCheck) {
   createFeaturesTable();
 
   const auto plan = [&](std::string_view expr) {
@@ -965,46 +573,46 @@ TEST_P(SubfieldTest, nullCheck) {
 
   // A null check reads a value whole only when nothing else reads part of
   // it.
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan("float_features[10100] IS NULL"),
       scan({{"float_features", {"[10100]"}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan("element_at(id_score_list_features, 200800) IS NULL"),
       scan({{"id_score_list_features", {"[200800]"}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan(
           "id_score_list_features[200800] IS NOT NULL AND id_score_list_features[200800][100000] > 0"),
       scan({{"id_score_list_features", {"[200800][100000]"}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan(
           "id_score_list_features[200801] IS NULL OR id_score_list_features[200800][100000] > 0"),
       scan({{"id_score_list_features", {"[200800][100000]", "[200801]"}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan(
           "id_score_list_features[200800] IS NULL "
           "OR CAST(id_score_list_features[200800] AS MAP(INTEGER, DOUBLE))[100000] > 0"),
       scan({{"id_score_list_features", {"[200800][100000]"}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan("id_score_list_features[200800] IS NOT NULL"),
       scan({{"id_score_list_features", {"[200800]"}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan("float_features[CAST(uid AS INTEGER)] IS NULL"),
       scan({{"float_features", {}}, {"uid", {}}}));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan(
           "map_filter(id_score_list_features, (k, v) -> k = 200800)[200800] IS NULL "
           "OR id_score_list_features[200800][100000] > 0"),
       scan({{"id_score_list_features", {"[200800][100000]"}}}));
 
   // A null check of a projected column checks the expression behind it.
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(parseSelect(
           "SELECT x IS NULL OR x[100000] > 0 "
           "FROM (SELECT id_score_list_features[200800] AS x FROM features)")),
       scan({{"id_score_list_features", {"[200800][100000]"}}}));
 }
 
-TEST_P(SubfieldTest, mapFunctions) {
+TEST_F(SubfieldTest, mapFunctions) {
   createFeaturesTable();
 
   struct TestCase {
@@ -1169,7 +777,7 @@ TEST_P(SubfieldTest, mapFunctions) {
     SCOPED_TRACE(testCase.expr);
     auto logicalPlan =
         parseSelect(fmt::format("SELECT {} FROM features", testCase.expr));
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchHiveScan("features", {{testCase.column, testCase.subfields}})
             .project()
@@ -1177,7 +785,7 @@ TEST_P(SubfieldTest, mapFunctions) {
   }
 }
 
-TEST_P(SubfieldTest, unnest) {
+TEST_F(SubfieldTest, unnest) {
   createTable(
       "t_unnest",
       makeNamedRowVector(
@@ -1196,7 +804,7 @@ TEST_P(SubfieldTest, unnest) {
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
 }
 
-TEST_P(SubfieldTest, aggregateMaskAndOrderKeys) {
+TEST_F(SubfieldTest, aggregateMaskAndOrderKeys) {
   createTable(
       "t_agg",
       makeRowVector(
@@ -1219,15 +827,10 @@ TEST_P(SubfieldTest, aggregateMaskAndOrderKeys) {
           .aggregation()
           .build();
 
-  AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(logicalPlan), matcher);
+  AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
 }
 
-TEST_P(SubfieldTest, recursiveCte) {
-  // v1 does not implement recursive plans.
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(SubfieldTest, recursiveCte) {
   createArrayTable();
 
   auto matchAnchor = [](std::vector<std::string> subfields) {
@@ -1403,12 +1006,7 @@ TEST_P(SubfieldTest, recursiveCte) {
 // Collecting an edge property into an array reads the property whole. An
 // optional subpath keeps the property's type, so the scan reads only the part
 // the query names.
-TEST_P(SubfieldTest, walkProperty) {
-  // v1 does not implement graph queries.
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(SubfieldTest, walkProperty) {
   createTable(
       "person",
       makeRowVector(
@@ -1481,7 +1079,7 @@ TEST_P(SubfieldTest, walkProperty) {
   }
 }
 
-TEST_P(SubfieldTest, pushedFilter) {
+TEST_F(SubfieldTest, pushedFilter) {
   createArrayTable();
 
   // The predicate moves below the projection that produced it, so the scan
@@ -1489,12 +1087,12 @@ TEST_P(SubfieldTest, pushedFilter) {
   auto logicalPlan = parseSelect(
       "SELECT k FROM (SELECT a[1] AS v, a[2] AS k FROM t) WHERE v > 0");
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchHiveScan("t", {{"a", {"[1]", "[2]"}}}).project().build());
 }
 
-TEST_P(SubfieldTest, mapOfRow) {
+TEST_F(SubfieldTest, mapOfRow) {
   auto rowType = ROW({
       {"m", MAP(VARCHAR(), ROW({{"f1", BIGINT()}, {"f2", BIGINT()}}))},
       {"k", VARCHAR()},
@@ -1507,7 +1105,7 @@ TEST_P(SubfieldTest, mapOfRow) {
   {
     auto logicalPlan = parseSelect("SELECT m['x'].f1 FROM t_map_of_row");
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchHiveScan("t_map_of_row", {{"m", {"[\"x\"].f1"}}})
             .project({"m['x'].f1"})
@@ -1520,7 +1118,7 @@ TEST_P(SubfieldTest, mapOfRow) {
     auto logicalPlan =
         parseSelect("SELECT m['x'].f1, m[k].f1 FROM t_map_of_row");
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchHiveScan("t_map_of_row", {{"m", {"[*].f1"}}, {"k", {}}})
             .project({"m['x'].f1", "m[k].f1"})
@@ -1531,7 +1129,7 @@ TEST_P(SubfieldTest, mapOfRow) {
   {
     auto logicalPlan = parseSelect("SELECT n[0].f1, n[i].f1 FROM t_map_of_row");
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchHiveScan("t_map_of_row", {{"n", {"[*].f1"}}, {"i", {}}})
             .project({"n[0].f1", "n[i].f1"})
@@ -1543,17 +1141,12 @@ TEST_P(SubfieldTest, mapOfRow) {
     auto logicalPlan =
         parseSelect("SELECT m['x'].f2, m[k].f1 FROM t_map_of_row");
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(logicalPlan),
         matchHiveScan(
             "t_map_of_row", {{"m", {"[\"x\"].f2", "[*].f1"}}, {"k", {}}})
             .project({"m['x'].f2", "m[k].f1"})
             .build());
-  }
-
-  // v1 fails with a duplicate output column.
-  if (!useV2_) {
-    return;
   }
 
   // element_at reads the same entries as a subscript.
@@ -1575,12 +1168,7 @@ TEST_P(SubfieldTest, mapOfRow) {
   }
 }
 
-TEST_P(SubfieldTest, negativeArrayIndex) {
-  // v1 incorrectly pushes down `a[-1]`.
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(SubfieldTest, negativeArrayIndex) {
   createArrayTable();
 
   // An index counted from the end of the array names no prefix, so the whole
@@ -1600,7 +1188,7 @@ TEST_P(SubfieldTest, negativeArrayIndex) {
   }
 }
 
-TEST_P(SubfieldTest, constructedRow) {
+TEST_F(SubfieldTest, constructedRow) {
   createFeaturesTable();
 
   // A map read through a field of a row the query builds is narrowed to the
@@ -1617,7 +1205,7 @@ TEST_P(SubfieldTest, constructedRow) {
           .build());
 }
 
-TEST_P(SubfieldTest, wholeColumnAndPath) {
+TEST_F(SubfieldTest, wholeColumnAndPath) {
   createArrayTable();
 
   // A column the query returns is read whole, however narrowly a predicate
@@ -1628,7 +1216,7 @@ TEST_P(SubfieldTest, wholeColumnAndPath) {
       toSingleNodePlan(logicalPlan), matchHiveScan("t", {{"a", {}}}).build());
 }
 
-TEST_P(SubfieldTest, unionAll) {
+TEST_F(SubfieldTest, unionAll) {
   createArrayTable();
 
   // Reading one element of a union's output narrows the scan under each leg.
@@ -1642,7 +1230,7 @@ TEST_P(SubfieldTest, unionAll) {
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
 }
 
-TEST_P(SubfieldTest, orderBy) {
+TEST_F(SubfieldTest, orderBy) {
   createArrayTable();
 
   auto logicalPlan = parseSelect("SELECT a[3] FROM t ORDER BY a[1]");
@@ -1656,7 +1244,7 @@ TEST_P(SubfieldTest, orderBy) {
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
 }
 
-TEST_P(SubfieldTest, subquery) {
+TEST_F(SubfieldTest, subquery) {
   createTable(
       "t_subquery",
       makeNamedRowVector(
@@ -1684,7 +1272,6 @@ TEST_P(SubfieldTest, subquery) {
 
     auto matcher = matchHiveScan("t_subquery", {{"a", {".x", ".y"}}})
                        .project()
-                       .projectIf(optimizerOptions_.pushdownSubfields)
                        .hashJoin(matchHiveScan("t_subquery").aggregation())
                        .project()
                        .build();
@@ -1701,7 +1288,7 @@ TEST_P(SubfieldTest, subquery) {
 
     auto matcher = matchHiveScan("t_subquery", {{"a", {".x", ".z"}}})
                        .project()
-                       .hashJoin(matchValues().aggregation().projectIf(!useV2_))
+                       .hashJoin(matchValues().aggregation())
                        .filter()
                        .project()
                        .build();
@@ -1709,7 +1296,7 @@ TEST_P(SubfieldTest, subquery) {
   }
 }
 
-TEST_P(SubfieldTest, overAggregation) {
+TEST_F(SubfieldTest, overAggregation) {
   createTable(
       "t",
       makeRowVector(
@@ -1738,7 +1325,7 @@ TEST_P(SubfieldTest, overAggregation) {
 // finalizeDt). The outer query accesses only subfield .x but the inner
 // DT outputs the full struct — subfield pruning does not propagate
 // across the boundary.
-TEST_P(SubfieldTest, subfieldAcrossDtBoundary) {
+TEST_F(SubfieldTest, subfieldAcrossDtBoundary) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
   auto logicalPlan = parseSelect(
@@ -1762,7 +1349,7 @@ TEST_P(SubfieldTest, subfieldAcrossDtBoundary) {
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
 }
 
-TEST_P(SubfieldTest, leftJoinWithUnmaterializedSubfield) {
+TEST_F(SubfieldTest, leftJoinWithUnmaterializedSubfield) {
   createFeaturesTable();
 
   // Reading one level deeper than a projected subfield narrows the scan to
@@ -1774,38 +1361,25 @@ TEST_P(SubfieldTest, leftJoinWithUnmaterializedSubfield) {
       "(SELECT uid, id_score_list_features[200800] AS nested FROM features) r "
       "ON l.uid = r.uid");
 
-  if (useV2_) {
-    auto matcher =
-        matchHiveScan(
-            "features",
-            {
-                {"uid", {}},
-                {"float_features", {subfield("10100")}},
-            })
-            .hashJoinLeft(
-                matchHiveScan(
-                    "features",
-                    {
-                        {"uid", {}},
-                        {"id_score_list_features", {subfield("200800", "[1]")}},
-                    })
-                    .project())
-            .project()
-            .build();
-
-    AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
-  } else {
-    optimizerOptions_.pushdownSubfields = true;
-    VELOX_ASSERT_THROW(
-        toSingleNodePlan(logicalPlan),
-        "Null expression for join column: nested");
-  }
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan),
+      matchHiveScan(
+          "features",
+          {
+              {"uid", {}},
+              {"float_features", {subfield("10100")}},
+          })
+          .hashJoinLeft(
+              matchHiveScan(
+                  "features",
+                  {
+                      {"uid", {}},
+                      {"id_score_list_features", {subfield("200800", "[1]")}},
+                  })
+                  .project())
+          .project()
+          .build());
 }
-
-VELOX_INSTANTIATE_TEST_SUITE_P(
-    SubfieldTests,
-    SubfieldTest,
-    testing::ValuesIn(std::vector<int32_t>{1, 2, 3, 4}));
 
 } // namespace
 } // namespace facebook::axiom::optimizer

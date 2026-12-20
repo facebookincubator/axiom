@@ -156,7 +156,6 @@ if(AXIOM_BUILD_TESTING)
     TableFunctionTest.cpp
     TableSampleTest.cpp
     GraphTableTest.cpp
-    Genies.cpp
     BucketedExecutionTest.cpp
     ConstantExprEvaluatorTest.cpp
     HiveBucketedExecutionTest.cpp

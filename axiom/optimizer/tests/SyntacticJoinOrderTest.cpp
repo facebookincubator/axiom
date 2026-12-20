@@ -69,20 +69,15 @@ TEST_F(SyntacticJoinOrderTest, innerJoins) {
   runner::test::DistributedPlanBuilder referencePlan(
       MultiFragmentPlan::Options::singleNode(),
       std::make_shared<core::PlanNodeIdGenerator>());
-  hiveScan(referencePlan, "lineitem", getSchema("lineitem"))
+  auto orders = referencePlan.leaf();
+  hiveScan(orders, "orders").filter("o_orderdate < date '1995-03-15'");
+  auto customer = referencePlan.leaf();
+  hiveScan(customer, "customer")
+      .filter("c_mktsegment = 'BUILDING'")
+      .hashJoin("c_custkey = o_custkey", orders.planNode(), {"o_orderkey"});
+  hiveScan(referencePlan, "lineitem")
       .filter("l_shipdate > date '1995-03-15'")
-      .hashJoin(
-          "l_orderkey = o_orderkey",
-          hiveScan(referencePlan.leaf(), "customer", getSchema("customer"))
-              .filter("c_mktsegment = 'BUILDING'")
-              .hashJoin(
-                  "c_custkey = o_custkey",
-                  hiveScan(referencePlan.leaf(), "orders", getSchema("orders"))
-                      .filter("o_orderdate < date '1995-03-15'")
-                      .planNode(),
-                  {"o_orderkey"})
-              .planNode(),
-          {})
+      .hashJoin("l_orderkey = o_orderkey", customer.planNode(), {})
       .singleAggregation({}, {"count(1)"});
 
   const auto referenceResults = runVelox(*referencePlan.build()).results;
@@ -209,11 +204,12 @@ TEST_F(SyntacticJoinOrderTest, outerJoins) {
   runner::test::DistributedPlanBuilder referencePlan(
       MultiFragmentPlan::Options::singleNode(),
       std::make_shared<core::PlanNodeIdGenerator>());
-  hiveScan(referencePlan, "lineitem", getSchema("lineitem"))
+  auto orders = referencePlan.leaf();
+  hiveScan(orders, "orders");
+  hiveScan(referencePlan, "lineitem")
       .hashJoin(
           "l_orderkey = o_orderkey AND l_returnflag = 'R'",
-          hiveScan(referencePlan.leaf(), "orders", getSchema("orders"))
-              .planNode(),
+          orders.planNode(),
           {},
           core::JoinType::kLeft)
       .singleAggregation({}, {"count(1)"});

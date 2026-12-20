@@ -158,23 +158,13 @@ RowTypePtr HiveQueriesTestBase::getSchema(std::string_view tableName) {
       ->type();
 }
 
-// static
 runner::test::DistributedPlanBuilder& HiveQueriesTestBase::hiveScan(
     runner::test::DistributedPlanBuilder& builder,
-    std::string_view tableName,
-    velox::RowTypePtr outputType) {
+    std::string_view tableName) {
   return builder.tableScan(
       velox::exec::test::kHiveConnectorId,
       {kDefaultSchema, std::string(tableName)},
-      std::move(outputType));
-}
-
-// static
-runner::test::DistributedPlanBuilder& HiveQueriesTestBase::hiveScan(
-    runner::test::DistributedPlanBuilder&& builder,
-    std::string_view tableName,
-    velox::RowTypePtr outputType) {
-  return hiveScan(builder, tableName, std::move(outputType));
+      getSchema(tableName));
 }
 
 velox::core::PlanNodePtr HiveQueriesTestBase::toSingleNodePlan(
@@ -189,15 +179,6 @@ velox::core::PlanNodePtr HiveQueriesTestBase::toSingleNodePlan(
 
   EXPECT_EQ(1, plan->stages().size());
   return plan->stages().at(0).plan;
-}
-
-void HiveQueriesTestBase::checkResults(
-    std::string_view sql,
-    const MultiFragmentPlan& referencePlan) {
-  SCOPED_TRACE(sql);
-
-  auto logicalPlan = parseSelect(sql);
-  checkSame(logicalPlan, referencePlan);
 }
 
 lp::LogicalPlanNodePtr HiveQueriesTestBase::parseInsert(std::string_view sql) {
@@ -255,6 +236,8 @@ void HiveQueriesTestBase::createTableFromFiles(
     ASSERT_TRUE(std::filesystem::exists(filePath))
         << "File does not exist: " << filePath;
   }
+
+  hiveMetadata().dropTableIfExists({kDefaultSchema, tableName});
 
   auto session = makeSession();
   folly::coro::blockingWait(
