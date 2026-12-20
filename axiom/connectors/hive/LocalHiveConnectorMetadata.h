@@ -200,7 +200,8 @@ class LocalHiveTableLayout : public HiveTableLayout {
   folly::coro::Task<std::unique_ptr<DiscretePredicates>> co_discretePredicates(
       ConnectorSessionPtr session,
       std::vector<const Column*> columns,
-      ConnectorReadHandlePtr readHandle) const override;
+      ConnectorReadHandlePtr readHandle,
+      std::optional<DiscreteValueExtreme> extreme) const override;
 
  private:
   // The metadata that owns this layout's table.

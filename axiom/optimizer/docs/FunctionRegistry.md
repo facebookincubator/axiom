@@ -313,7 +313,9 @@ with different semantics gives wrong results. Presto's names are shown.
 
 `registerStatsAggregates` names the aggregates that compute column statistics
 when a table is written: `min`, `max`, `count_if`, `approx_distinct`, and two
-that measure data size and vector index size.
+that measure data size and vector index size. The optimizer also uses `min` and
+`max` to recognize those aggregates: both ignore duplicate inputs, and a fold of
+one asks the connector for only the extreme partition value.
 [FunctionRegistry.h](../FunctionRegistry.h) gives the semantics of each.
 
 `registerReversibleFunction` names a function whose two arguments can swap,

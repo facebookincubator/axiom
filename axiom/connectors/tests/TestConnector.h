@@ -176,7 +176,8 @@ class TestTableLayout : public TableLayout {
   folly::coro::Task<std::unique_ptr<DiscretePredicates>> co_discretePredicates(
       ConnectorSessionPtr session,
       std::vector<const Column*> columns,
-      ConnectorReadHandlePtr readHandle) const override;
+      ConnectorReadHandlePtr readHandle,
+      std::optional<DiscreteValueExtreme> extreme) const override;
 
   /// The partitions of a table and of its index table are the values
   /// setDiscreteValues records: the index covers each partition its index
@@ -1407,6 +1408,24 @@ class TestConnector : public velox::connector::Connector {
     return onCreateReadHandle_;
   }
 
+  /// Callback receiving the columns and extreme hint the optimizer passes to a
+  /// listing. Installed by tests to inspect what the connector is asked for.
+  using DiscretePredicatesInspector = std::function<void(
+      const std::vector<const Column*>& columns,
+      std::optional<DiscreteValueExtreme> extreme)>;
+
+  /// Installs a callback invoked with the 'columns' and 'extreme' arguments of
+  /// every TestTableLayout::co_discretePredicates call.
+  void setOnDiscretePredicates(DiscretePredicatesInspector inspector) {
+    onDiscretePredicates_ = std::move(inspector);
+  }
+
+  /// Returns the installed inspector, or an empty std::function if none was
+  /// set.
+  const DiscretePredicatesInspector& onDiscretePredicates() const {
+    return onDiscretePredicates_;
+  }
+
   /// Callback receiving the row identifiers each writer of a finished DELETE
   /// staged, one list per writer that staged rows, in its staging order.
   using DeleteInspector =
@@ -1463,6 +1482,7 @@ class TestConnector : public velox::connector::Connector {
   const std::shared_ptr<velox::memory::MemoryPool> rootPool_;
   const std::shared_ptr<TestConnectorMetadata> metadata_;
   FilterInspector onCreateReadHandle_;
+  DiscretePredicatesInspector onDiscretePredicates_;
   DeleteInspector onFinishDelete_;
   std::function<void()> onAbortDelete_;
   SessionInspector onListPartitions_;

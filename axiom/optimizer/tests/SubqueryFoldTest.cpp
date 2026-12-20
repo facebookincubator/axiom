@@ -15,6 +15,7 @@
  */
 
 #include <folly/ScopeGuard.h>
+#include <gmock/gmock.h>
 #include "axiom/connectors/hive/HiveMetadataConfig.h"
 #include "axiom/optimizer/tests/HiveQueriesTestBase.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
@@ -184,6 +185,44 @@ TEST_F(SubqueryFoldTest, foldable) {
                                           .aggregation())
                        .build();
     AXIOM_ASSERT_PLAN(plan, matcher);
+  }
+}
+
+// A fold that is a single min or max of its one column passes that extreme to
+// the connector. Any other fold, or one with a filter the connector rejects,
+// passes no hint.
+TEST_F(SubqueryFoldTest, discreteValueExtreme) {
+  auto table = testConnector_->addTable("t", ROW({"ds"}, {VARCHAR()}));
+  table->setDiscreteValues(
+      {"ds"}, {Variant::row({"2025-10-29"}), Variant::row({"2025-10-30"})});
+  const auto* layout = table->mutableLayout();
+  std::vector<std::optional<connector::DiscreteValueExtreme>> received;
+  testConnector_->setOnDiscretePredicates(
+      [&](const auto& columns, auto extreme) {
+        EXPECT_THAT(columns, ::testing::ElementsAre(layout->findColumn("ds")));
+        received.push_back(extreme);
+      });
+
+  using connector::DiscreteValueExtreme;
+  const std::vector<std::pair<std::string, std::optional<DiscreteValueExtreme>>>
+      cases = {
+          {"SELECT max(ds) FROM t", DiscreteValueExtreme::kMax},
+          {"SELECT min(ds) FROM t", DiscreteValueExtreme::kMin},
+          {"SELECT max(ds), min(ds) FROM t", std::nullopt},
+          {"SELECT max(ds) FILTER (WHERE ds > '2025-10-29') FROM t",
+           std::nullopt},
+          // TestConnector rejects every filter, so the listing does not apply
+          // it.
+          {"SELECT max(ds) FROM t WHERE ds < '2025-10-30'", std::nullopt},
+          {"SELECT DISTINCT ds FROM t", std::nullopt},
+      };
+  for (const auto& [sql, expected] : cases) {
+    SCOPED_TRACE(sql);
+    received.clear();
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(sql, kTestConnectorId)),
+        matchValues().build());
+    EXPECT_THAT(received, ::testing::ElementsAre(expected));
   }
 }
 

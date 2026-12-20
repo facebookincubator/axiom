@@ -450,7 +450,8 @@ Literal* tryFoldConstantDt(DerivedTableP dt) {
       folly::coro::blockingWait(discreteLayout.layout->co_discretePredicates(
           std::move(session),
           discreteLayout.connectorColumns,
-          leaf->readHandle));
+          leaf->readHandle,
+          /*extreme=*/std::nullopt));
   if (discretePredicates == nullptr) {
     return nullptr;
   }

@@ -1088,8 +1088,14 @@ std::span<const Column* const> TestTableLayout::discretePredicateColumns()
 folly::coro::Task<std::unique_ptr<DiscretePredicates>>
 TestTableLayout::co_discretePredicates(
     [[maybe_unused]] ConnectorSessionPtr session,
-    [[maybe_unused]] std::vector<const Column*> columns,
-    [[maybe_unused]] ConnectorReadHandlePtr readHandle) const {
+    std::vector<const Column*> columns,
+    [[maybe_unused]] ConnectorReadHandlePtr readHandle,
+    std::optional<DiscreteValueExtreme> extreme) const {
+  auto* testConnector = dynamic_cast<TestConnector*>(connector());
+  VELOX_CHECK_NOT_NULL(testConnector);
+  if (const auto& inspector = testConnector->onDiscretePredicates()) {
+    inspector(columns, extreme);
+  }
   if (discreteValueColumns_.empty()) {
     co_return nullptr;
   }

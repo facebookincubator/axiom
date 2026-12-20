@@ -392,7 +392,8 @@ using FunctionMetadataCP = const FunctionMetadata*;
 
 /// Names of aggregate functions used for computing column statistics during
 /// table writes. Registered by the dialect (e.g., Presto) to map semantic
-/// slots to concrete Velox function names.
+/// slots to concrete Velox function names. The optimizer also reads 'min' and
+/// 'max' to recognize those aggregates; see FunctionRegistry::min() and max().
 ///
 /// All functions take a single argument. 'count' is not included here since
 /// it has its own slot via registerCount().
@@ -559,6 +560,24 @@ class FunctionRegistry {
   /// Returns the stats aggregate function names, if registered.
   const std::optional<StatsAggregates>& statsAggregates() const {
     return statsAggregates_;
+  }
+
+  /// Returns the name of the 'min' aggregate function, if registered through
+  /// registerStatsAggregates.
+  std::optional<std::string_view> min() const {
+    if (!statsAggregates_.has_value()) {
+      return std::nullopt;
+    }
+    return statsAggregates_->min;
+  }
+
+  /// Returns the name of the 'max' aggregate function, if registered through
+  /// registerStatsAggregates.
+  std::optional<std::string_view> max() const {
+    if (!statsAggregates_.has_value()) {
+      return std::nullopt;
+    }
+    return statsAggregates_->max;
   }
 
   /// Records the prefix of the internal functions: those the optimizer adds to

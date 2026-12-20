@@ -475,6 +475,12 @@ class DiscretePredicates {
   const std::vector<const Column*> columns_;
 };
 
+/// Tells co_discretePredicates that the caller needs only the smallest or the
+/// largest non-null value, as for a fold of min(ds) or max(ds).
+enum class DiscreteValueExtreme { kMin, kMax };
+
+AXIOM_DECLARE_ENUM_NAME(DiscreteValueExtreme);
+
 /// Result of sampling a table layout. Both fields are non-negative and
 /// numMatched <= numSampled. numSampled may be zero for empty tables; the
 /// caller treats this as selectivity 1.0.
@@ -666,11 +672,16 @@ class TableLayout {
   /// @param readHandle Read handle carrying the pushed filters that
   /// restrict the listing (built via createReadHandle). Its filters must
   /// reference only 'discretePredicateColumns'.
+  /// @param extreme If set, 'columns' has one column and the caller needs only
+  /// the smallest or largest value that passes the filters in 'readHandle'.
+  /// The listing may then hold just that value. A connector may ignore this
+  /// and list everything.
   virtual folly::coro::Task<std::unique_ptr<DiscretePredicates>>
   co_discretePredicates(
       [[maybe_unused]] ConnectorSessionPtr session,
       [[maybe_unused]] std::vector<const Column*> columns,
-      [[maybe_unused]] ConnectorReadHandlePtr readHandle) const {
+      [[maybe_unused]] ConnectorReadHandlePtr readHandle,
+      [[maybe_unused]] std::optional<DiscreteValueExtreme> extreme) const {
     co_return nullptr;
   }
 

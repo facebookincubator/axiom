@@ -104,6 +104,21 @@ const auto& writeKindNames() {
 
 AXIOM_DEFINE_ENUM_NAME(WriteKind, writeKindNames);
 
+namespace {
+
+const auto& discreteValueExtremeNames() {
+  static const folly::F14FastMap<DiscreteValueExtreme, std::string_view>
+      kNames = {
+          {DiscreteValueExtreme::kMin, "MIN"},
+          {DiscreteValueExtreme::kMax, "MAX"},
+      };
+  return kNames;
+}
+
+} // namespace
+
+AXIOM_DEFINE_ENUM_NAME(DiscreteValueExtreme, discreteValueExtremeNames);
+
 // static
 DeleteLayout DeleteLayout::metadata() {
   return DeleteLayout(false, {}, {}, nullptr, {}, {});
