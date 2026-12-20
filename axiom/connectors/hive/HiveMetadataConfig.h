@@ -37,7 +37,7 @@ class HiveMetadataConfig {
   static constexpr const char* kLocalFileFormat = "hive_local_file_format";
 
   /// Session property: the maximum number of partitions a discrete-predicate
-  /// listing (see TableLayout::discretePredicates) may return before the
+  /// listing (see TableLayout::co_discretePredicates) may return before the
   /// connector fails the query. Unset means unlimited.
   static constexpr const char* kMaxPartitionsPerDiscretePredicates =
       "hive_max_partitions_per_discrete_predicates";

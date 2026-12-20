@@ -857,12 +857,13 @@ std::span<const Column* const> LocalHiveTableLayout::discretePredicateColumns()
   return hivePartitionColumns();
 }
 
-std::unique_ptr<DiscretePredicates> LocalHiveTableLayout::discretePredicates(
-    const ConnectorSessionPtr& session,
-    const std::vector<const Column*>& columns,
+folly::coro::Task<std::unique_ptr<DiscretePredicates>>
+LocalHiveTableLayout::co_discretePredicates(
+    ConnectorSessionPtr session,
+    std::vector<const Column*> columns,
     ConnectorReadHandlePtr readHandle) const {
   if (hivePartitionColumns().empty()) {
-    return nullptr;
+    co_return nullptr;
   }
 
   std::optional<int64_t> maxPartitions;
@@ -893,7 +894,7 @@ std::unique_ptr<DiscretePredicates> LocalHiveTableLayout::discretePredicates(
       // precondition).
       VELOX_CHECK(
           columnIt != partitionColumnsByName.end(),
-          "discretePredicates got a filter on non-partition column '{}'",
+          "co_discretePredicates got a filter on non-partition column '{}'",
           subfield.baseName());
       auto valueIt = partition.partitionKeys.find(subfield.baseName());
       VELOX_CHECK(
@@ -931,7 +932,8 @@ std::unique_ptr<DiscretePredicates> LocalHiveTableLayout::discretePredicates(
     }
   }
 
-  return std::make_unique<HiveDiscretePredicates>(columns, std::move(rows));
+  co_return std::make_unique<HiveDiscretePredicates>(
+      std::move(columns), std::move(rows));
 }
 
 namespace {

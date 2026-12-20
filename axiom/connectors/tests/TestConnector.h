@@ -165,7 +165,7 @@ class TestTableLayout : public TableLayout {
   }
 
   /// Records discrete values to use in 'discretePredicateColumns' and
-  /// 'discretePredicates' APIs. If called repeatedly, overwrites previous
+  /// 'co_discretePredicates' APIs. If called repeatedly, overwrites previous
   /// values.
   void setDiscreteValues(
       const std::vector<std::string>& columnNames,
@@ -173,9 +173,9 @@ class TestTableLayout : public TableLayout {
 
   std::span<const Column* const> discretePredicateColumns() const override;
 
-  std::unique_ptr<DiscretePredicates> discretePredicates(
-      const ConnectorSessionPtr& session,
-      const std::vector<const Column*>& columns,
+  folly::coro::Task<std::unique_ptr<DiscretePredicates>> co_discretePredicates(
+      ConnectorSessionPtr session,
+      std::vector<const Column*> columns,
       ConnectorReadHandlePtr readHandle) const override;
 
   /// The partitions of a table and of its index table are the values

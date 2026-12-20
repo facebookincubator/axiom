@@ -446,8 +446,11 @@ Literal* tryFoldConstantDt(DerivedTableP dt) {
 
   auto session = optimization->optimizerSession()->context()->sessionFor(
       discreteLayout.layout->connectorId());
-  auto discretePredicates = discreteLayout.layout->discretePredicates(
-      session, discreteLayout.connectorColumns, leaf->readHandle);
+  auto discretePredicates =
+      folly::coro::blockingWait(discreteLayout.layout->co_discretePredicates(
+          std::move(session),
+          discreteLayout.connectorColumns,
+          leaf->readHandle));
   if (discretePredicates == nullptr) {
     return nullptr;
   }

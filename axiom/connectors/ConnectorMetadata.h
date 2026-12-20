@@ -642,7 +642,7 @@ class TableLayout {
   }
 
   /// Set of columns that have discrete values that can be enumerated using
-  /// 'discretePredicates' API.
+  /// 'co_discretePredicates' API.
   /// For example, Hive connector returns a list of partition keys.
   virtual std::span<const Column* const> discretePredicateColumns() const {
     return {};
@@ -666,11 +666,12 @@ class TableLayout {
   /// @param readHandle Read handle carrying the pushed filters that
   /// restrict the listing (built via createReadHandle). Its filters must
   /// reference only 'discretePredicateColumns'.
-  virtual std::unique_ptr<DiscretePredicates> discretePredicates(
-      [[maybe_unused]] const ConnectorSessionPtr& session,
-      [[maybe_unused]] const std::vector<const Column*>& columns,
+  virtual folly::coro::Task<std::unique_ptr<DiscretePredicates>>
+  co_discretePredicates(
+      [[maybe_unused]] ConnectorSessionPtr session,
+      [[maybe_unused]] std::vector<const Column*> columns,
       [[maybe_unused]] ConnectorReadHandlePtr readHandle) const {
-    return nullptr;
+    co_return nullptr;
   }
 
   /// Returns the key columns usable for index lookup. This is modeled
