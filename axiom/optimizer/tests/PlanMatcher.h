@@ -514,15 +514,6 @@ class PlanMatcherBuilder {
     return condition ? project(expressions, options) : *this;
   }
 
-  /// Matches any ParallelProject node regardless of expressions.
-  PlanMatcherBuilder& parallelProject();
-
-  /// Matches a ParallelProject node with the specified projection expressions.
-  /// @param expressions The expected projection expressions (DuckDB SQL
-  /// syntax).
-  PlanMatcherBuilder& parallelProject(
-      const std::vector<std::string>& expressions);
-
   /// Matches any Unnest node regardless of expressions.
   PlanMatcherBuilder& unnest();
 
