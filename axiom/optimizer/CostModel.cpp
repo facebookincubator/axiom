@@ -15,6 +15,7 @@
  */
 
 #include "axiom/optimizer/CostModel.h"
+#include "axiom/common/Zip.h"
 
 #include <folly/container/F14Set.h>
 
@@ -94,11 +95,11 @@ std::optional<float> innerEdgeSelectivity(
   const auto& rightKeys = edge.rightKeys();
   float jointNdvLeft{1};
   float jointNdvRight{1};
-  for (size_t i = 0; i < leftKeys.size(); ++i) {
+  for (auto [leftKey, rightKey] : zip(leftKeys, rightKeys)) {
     const std::optional<float> leftNdv =
-        value(constraints, leftKeys[i]).cardinality;
+        value(constraints, leftKey).cardinality;
     const std::optional<float> rightNdv =
-        value(constraints, rightKeys[i]).cardinality;
+        value(constraints, rightKey).cardinality;
     if (!leftNdv.has_value() || !rightNdv.has_value()) {
       return std::nullopt;
     }

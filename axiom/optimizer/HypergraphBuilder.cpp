@@ -15,6 +15,7 @@
  */
 
 #include "axiom/optimizer/HypergraphBuilder.h"
+#include "axiom/common/Zip.h"
 
 #include <map>
 #include <optional>
@@ -380,9 +381,7 @@ void addTransitiveInnerEdges(
     if (!edge.isPlainInner()) {
       continue;
     }
-    for (size_t keyIndex = 0; keyIndex < edge.leftKeys().size(); ++keyIndex) {
-      const ExprCP leftKey = edge.leftKeys()[keyIndex];
-      const ExprCP rightKey = edge.rightKeys()[keyIndex];
+    for (auto [leftKey, rightKey] : zip(edge.leftKeys(), edge.rightKeys())) {
       if (leftKey == nullptr || rightKey == nullptr || !leftKey->isColumn() ||
           !rightKey->isColumn()) {
         continue;

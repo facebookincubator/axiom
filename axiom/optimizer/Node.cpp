@@ -15,6 +15,7 @@
  */
 
 #include "axiom/optimizer/Node.h"
+#include "axiom/common/Zip.h"
 
 #include <algorithm>
 #include <optional>
@@ -709,10 +710,10 @@ ExprCP pairedOutputKey(
     const ExprVector& leftKeys,
     const ExprVector& rightKeys,
     const PlanObjectSet& outputColumns) {
-  for (size_t i = 0; i < leftKeys.size(); ++i) {
-    ExprCP paired = leftKeys[i] == key ? rightKeys[i]
-        : rightKeys[i] == key          ? leftKeys[i]
-                                       : nullptr;
+  for (auto [leftKey, rightKey] : zip(leftKeys, rightKeys)) {
+    ExprCP paired = leftKey == key ? rightKey
+        : rightKey == key          ? leftKey
+                                   : nullptr;
     if (paired != nullptr && outputColumns.containsColumns(paired)) {
       return paired;
     }
@@ -2998,11 +2999,10 @@ VectorSearch::VectorSearch(Key key, Builder& builder)
         joinType_);
   }
 
-  for (size_t i = 0; i < sourceColumns_.size(); ++i) {
-    ColumnCP source = sourceColumns_[i];
+  for (auto [source, outputColumn] : zip(sourceColumns_, outputColumns())) {
     if (source == id_ || source == score_) {
       VELOX_CHECK(
-          outputColumns()[i] == source,
+          outputColumn == source,
           "Vector search id and score must supply themselves: {}",
           source->toString());
       continue;
@@ -3017,9 +3017,9 @@ VectorSearch::VectorSearch(Key key, Builder& builder)
         source->toString());
     VELOX_CHECK(
         joinType_ == velox::core::JoinType::kInner ||
-            queryColumns.contains(source) || outputColumns()[i] != source,
+            queryColumns.contains(source) || outputColumn != source,
         "A null-extended vector search output must have a fresh identity: {}",
-        outputColumns()[i]->toString());
+        outputColumn->toString());
   }
 }
 
