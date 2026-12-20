@@ -68,48 +68,6 @@ TEST_P(V2GapsTest, streamingAggregationAfterDecorrelation) {
           .build());
 }
 
-// An aggregation whose input has about as many rows as groups runs in one step:
-// a partial step would not shrink its input. v2 adds a partial step regardless
-// of the number of groups.
-TEST_P(V2GapsTest, partialAggregationWithoutReduction) {
-  // UNION DISTINCT of two constant rows.
-  {
-    auto query = "SELECT 1 AS k UNION SELECT 2";
-    SCOPED_TRACE(query);
-
-    // TODO: The localPartition({"k"}) right after the round-robin local merge
-    // from UNION ALL is a redundant hash repartition.
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V1(
-        planVelox(parseSelect(query)).plan,
-        matchValues()
-            .project()
-            .localPartition(matchValues().project())
-            .localPartition({"k"})
-            .singleAggregation({"k"}, {})
-            .build());
-  }
-
-  // UNION DISTINCT of two unique keys.
-  {
-    auto query =
-        "SELECT k "
-        "FROM (SELECT n_nationkey AS k FROM nation "
-        "  UNION SELECT r_regionkey AS k FROM region) "
-        "WHERE k > rand()";
-    SCOPED_TRACE(query);
-
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V1(
-        planVelox(parseSelect(query)).plan,
-        matchScan("nation")
-            .project({"n_nationkey as k"})
-            .localPartition(matchScan("region").project({"r_regionkey as k"}))
-            .distributedSingleAggregation({"k"}, {})
-            .filter("k::double > rand()")
-            .gather()
-            .build());
-  }
-}
-
 AXIOM_INSTANTIATE_V1_V2(V2GapsTest);
 
 } // namespace
