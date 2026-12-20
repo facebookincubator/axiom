@@ -17,7 +17,7 @@
 #include "axiom/optimizer/JoinPredicatePlacement.h"
 
 #include "axiom/optimizer/AppendAll.h"
-#include "axiom/optimizer/FunctionRegistry.h"
+#include "axiom/optimizer/EquivalenceClasses.h"
 #include "axiom/optimizer/ImpliedFilters.h"
 #include "axiom/optimizer/JoinCondition.h"
 
@@ -149,59 +149,52 @@ std::pair<ColumnVector, ColumnVector> JoinPredicatePlacement::equiColumnPairs(
     JoinCP join,
     const PlanObjectSet& leftColumns,
     const PlanObjectSet& rightColumns,
-    const ExprVector& extraConjuncts) {
-  ColumnVector leftKeys;
-  ColumnVector rightKeys;
-  const auto addPair = [&](ColumnCP left, ColumnCP right) {
-    for (size_t i = 0; i < leftKeys.size(); ++i) {
-      if (leftKeys[i] == left && rightKeys[i] == right) {
-        return;
-      }
-    }
-    leftKeys.push_back(left);
-    rightKeys.push_back(right);
-  };
-
-  for (size_t i = 0; i < join->leftKeys().size(); ++i) {
-    ExprCP leftKey = join->leftKeys()[i];
-    ExprCP rightKey = join->rightKeys()[i];
-    if (leftKey->is(PlanType::kColumnExpr) &&
-        rightKey->is(PlanType::kColumnExpr)) {
-      addPair(leftKey->as<Column>(), rightKey->as<Column>());
-    }
-  }
-
-  const Name equalityName = toName(queryCtx()->functionRegistry().equality());
-  const auto addEqualityPair = [&](ExprCP conjunct) {
-    if (!conjunct->isCall()) {
-      return;
-    }
-    const Call* call = conjunct->as<Call>();
-    if (call->name() != equalityName) {
-      return;
-    }
-    ExprCP first = call->args()[0];
-    ExprCP second = call->args()[1];
+    std::initializer_list<const ExprVector*> extraConjuncts) {
+  // Classes of equal columns, and their members in first-seen order.
+  EquivalenceClasses<ColumnCP> classes;
+  ColumnVector columns;
+  PlanObjectSet seen;
+  const auto addEquality = [&](ExprCP first, ExprCP second) {
     if (!first->is(PlanType::kColumnExpr) ||
         !second->is(PlanType::kColumnExpr)) {
       return;
     }
-    ColumnCP firstColumn = first->as<Column>();
-    ColumnCP secondColumn = second->as<Column>();
-    if (leftColumns.contains(firstColumn) &&
-        rightColumns.contains(secondColumn)) {
-      addPair(firstColumn, secondColumn);
-    } else if (
-        leftColumns.contains(secondColumn) &&
-        rightColumns.contains(firstColumn)) {
-      addPair(secondColumn, firstColumn);
+    classes.merge(first->as<Column>(), second->as<Column>());
+    for (ExprCP column : {first, second}) {
+      if (!seen.contains(column)) {
+        seen.add(column);
+        columns.push_back(column->as<Column>());
+      }
     }
   };
-  for (ExprCP conjunct : join->filter()) {
-    addEqualityPair(conjunct);
+
+  for (size_t i = 0; i < join->leftKeys().size(); ++i) {
+    addEquality(join->leftKeys()[i], join->rightKeys()[i]);
   }
-  for (ExprCP conjunct : extraConjuncts) {
-    addEqualityPair(conjunct);
+  const auto addEqualities = [&](const ExprVector& conjuncts) {
+    for (ExprCP conjunct : conjuncts) {
+      if (const auto sides = ExprFactory::equality(conjunct)) {
+        addEquality(sides->first, sides->second);
+      }
+    }
+  };
+  addEqualities(join->filter());
+  for (const ExprVector* conjuncts : extraConjuncts) {
+    addEqualities(*conjuncts);
+  }
+
+  ColumnVector leftKeys;
+  ColumnVector rightKeys;
+  for (ColumnCP left : columns) {
+    if (!leftColumns.contains(left)) {
+      continue;
+    }
+    for (ColumnCP right : columns) {
+      if (rightColumns.contains(right) && classes.areEqual(left, right)) {
+        leftKeys.push_back(left);
+        rightKeys.push_back(right);
+      }
+    }
   }
   return {std::move(leftKeys), std::move(rightKeys)};
 }

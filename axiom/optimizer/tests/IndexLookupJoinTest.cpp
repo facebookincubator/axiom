@@ -49,7 +49,7 @@ TEST_F(IndexLookupJoinTest, indexLookup) {
       matchScan("t")
           .indexLookupJoin(
               matchScan("lookup"), core::JoinType::kInner, {"a = k1"})
-          .project({"a", "b", "a as k1", "k2", "v"})
+          .project({"a", "b", "a", "k2", "v"})
           .build());
 }
 
@@ -60,7 +60,7 @@ TEST_F(IndexLookupJoinTest, lookupOnLeft) {
       matchScan("t")
           .indexLookupJoin(
               matchScan("lookup"), core::JoinType::kInner, {"a = k1"})
-          .project({"k1", "k2", "v", "k1 as a", "b"})
+          .project({"k1", "k2", "v", "k1", "b"})
           .build());
 }
 
@@ -82,7 +82,7 @@ TEST_F(IndexLookupJoinTest, multiKey) {
       matchScan("t")
           .indexLookupJoin(
               matchScan("lookup"), core::JoinType::kInner, {"b = k1", "a = k2"})
-          .project({"a", "b", "b as k1", "a as k2", "v"})
+          .project({"a", "b", "b", "a", "v"})
           .build());
 }
 
@@ -99,7 +99,7 @@ TEST_F(IndexLookupJoinTest, residualFilter) {
                 core::JoinType::kInner,
                 {"a = k1"},
                 "b < v")
-            .project({"a", "b", "a as k1", "k2", "v"})
+            .project({"a", "b", "a", "k2", "v"})
             .build());
   }
 
@@ -137,7 +137,7 @@ TEST_F(IndexLookupJoinTest, duplicateLookupKey) {
             .filter("a = b")
             .indexLookupJoin(
                 matchScan("lookup"), core::JoinType::kInner, {"a = k1"})
-            .project({"a", "b", "a as k1", "k2", "v"})
+            .project({"a", "b", "a", "k2", "v"})
             .build());
   }
 
@@ -151,6 +151,23 @@ TEST_F(IndexLookupJoinTest, duplicateLookupKey) {
         matchScan("t")
             .indexLookupJoin(
                 matchScan("lookup"), core::JoinType::kLeft, {"a = k1"}, "a = b")
+            .build());
+  }
+
+  {
+    const auto sql =
+        "SELECT * FROM t JOIN lookup ON t.a = lookup.k1 "
+        "WHERE lookup.k1 = lookup.k2";
+    SCOPED_TRACE(sql);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(sql)),
+        matchScan("t")
+            .indexLookupJoin(
+                matchScan("lookup"),
+                core::JoinType::kInner,
+                {"a = k1"},
+                "k1 = k2")
+            .project({"a", "b", "a", "k2", "v"})
             .build());
   }
 }
@@ -179,7 +196,7 @@ TEST_F(IndexLookupJoinTest, connectorRejectedFilter) {
                 core::JoinType::kInner,
                 {"a = k1"},
                 "v > 0")
-            .project({"a", "b", "a as k1", "k2", "v"})
+            .project({"a", "b", "a", "k2", "v"})
             .build());
   }
 
@@ -226,7 +243,7 @@ TEST_F(IndexLookupJoinTest, probeFilters) {
             .filter("a = 5")
             .indexLookupJoin(
                 matchScan("lookup"), core::JoinType::kInner, {"a = k1"}, "")
-            .project({"5 as a", "b", "5 as k1", "k2", "v"})
+            .project({"5", "b", "5", "k2", "v"})
             .build());
   }
 
@@ -242,7 +259,7 @@ TEST_F(IndexLookupJoinTest, probeFilters) {
             .filter("a > 5")
             .indexLookupJoin(
                 matchScan("lookup"), core::JoinType::kInner, {"a = k1"}, "")
-            .project({"k1", "k2", "v", "k1 as a", "b"})
+            .project({"k1", "k2", "v", "k1", "b"})
             .build());
   }
 
@@ -275,7 +292,7 @@ TEST_F(IndexLookupJoinTest, probeFilters) {
             .filter("a > 5")
             .indexLookupJoin(
                 matchScan("lookup"), core::JoinType::kInner, {"a = k1"}, "")
-            .project({"k1", "k2", "v", "k1 as a", "b"})
+            .project({"k1", "k2", "v", "k1", "b"})
             .build());
   }
 }
@@ -289,7 +306,7 @@ TEST_F(IndexLookupJoinTest, downstreamJoin) {
           .indexLookupJoin(
               matchScan("lookup"), core::JoinType::kInner, {"a = k1"})
           .hashJoinInner(matchScan("u"), {.keys = {{"b = x"}}})
-          .project({"a", "b", "a as k1", "k2", "v", "b as x"})
+          .project({"a", "b", "a", "k2", "v", "b"})
           .build());
 }
 

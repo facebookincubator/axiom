@@ -89,13 +89,16 @@ class JoinPredicatePlacement {
       velox::core::JoinType joinType,
       bool nullAware);
 
-  /// Returns distinct cross-side column equality pairs from the join's keys,
-  /// filter and `extraConjuncts`.
+  /// Returns the distinct pairs of a left and a right column that a chain of
+  /// column equalities among the join's keys, filter and `extraConjuncts`
+  /// makes equal. E.g. with the key pair (u.x, v.k) and `t.a = u.x` among the
+  /// conjuncts, returns (u.x, v.k) and (t.a, v.k). Each of `extraConjuncts`
+  /// must be enforced on the join's output or hold on one of its inputs.
   static std::pair<ColumnVector, ColumnVector> equiColumnPairs(
       JoinCP join,
       const PlanObjectSet& leftColumns,
       const PlanObjectSet& rightColumns,
-      const ExprVector& extraConjuncts);
+      std::initializer_list<const ExprVector*> extraConjuncts);
 };
 
 } // namespace facebook::axiom::optimizer

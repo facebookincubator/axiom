@@ -39,27 +39,6 @@ class V2GapsTest : public test::QueryTestBase,
   }
 };
 
-// A filter on one column of an equivalence class reaches the columns of every
-// table in it. v2 filters u.x but not v.k.
-TEST_P(V2GapsTest, impliedFilterThroughChain) {
-  testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()))
-      ->setStats(10'000, {{"a", {.numDistinct = 10'000}}});
-  testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()))
-      ->setStats(1'000, {{"x", {.numDistinct = 100}}});
-  testConnector_->addTable("v", ROW({"k", "m"}, BIGINT()))
-      ->setStats(100, {{"k", {.numDistinct = 100}}});
-
-  AXIOM_ASSERT_PLAN_V1(
-      toSingleNodePlan(parseSelect(
-          "SELECT * FROM t, u, v "
-          "WHERE t.a = u.x AND u.x = v.k AND t.a = 5")),
-      matchScan("u")
-          .filter("x = 5")
-          .hashJoin(matchScan("t").filter("a = 5"), core::JoinType::kInner)
-          .hashJoin(matchScan("v").filter("k = 5"), core::JoinType::kInner)
-          .build());
-}
-
 // Decorrelating a scalar subquery correlated by an equality and a non-equality
 // condition probes with the outer rows, which keep the order of their unique
 // ids, so the aggregation by id streams. v2 builds on the outer rows and
