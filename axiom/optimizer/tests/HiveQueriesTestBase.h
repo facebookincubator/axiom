@@ -63,21 +63,11 @@ class HiveQueriesTestBase : public QueryTestBase {
   /// Returns a schema of a table.
   velox::RowTypePtr getSchema(std::string_view tableName);
 
-  /// Adds to 'builder' a scan of the columns of 'outputType' of Hive table
-  /// 'tableName', built from the table's read handle. Returns 'builder'.
-  static runner::test::DistributedPlanBuilder& hiveScan(
+  /// Adds to 'builder' a scan of all columns of Hive table 'tableName', built
+  /// from the table's read handle. Returns 'builder'.
+  runner::test::DistributedPlanBuilder& hiveScan(
       runner::test::DistributedPlanBuilder& builder,
-      std::string_view tableName,
-      velox::RowTypePtr outputType);
-
-  /// Same as above for a temporary 'builder', such as one leaf() returns. The
-  /// returned reference is valid until the end of the full expression: use it
-  /// within one chain, e.g. hiveScan(builder.leaf(), "t", type).planNode(), and
-  /// don't store it.
-  static runner::test::DistributedPlanBuilder& hiveScan(
-      runner::test::DistributedPlanBuilder&& builder,
-      std::string_view tableName,
-      velox::RowTypePtr outputType);
+      std::string_view tableName);
 
   logical_plan::LogicalPlanNodePtr parseInsert(std::string_view sql);
 
@@ -86,10 +76,6 @@ class HiveQueriesTestBase : public QueryTestBase {
   velox::core::PlanNodePtr toSingleNodePlan(
       std::string_view sql,
       int32_t numDrivers = 1);
-
-  void checkResults(
-      std::string_view sql,
-      const MultiFragmentPlan& referencePlan);
 
   ::axiom::sql::presto::PrestoParser& prestoParser() {
     return *prestoParser_;
@@ -130,7 +116,8 @@ class HiveQueriesTestBase : public QueryTestBase {
       const std::vector<velox::RowVectorPtr>& expectedData);
 
   /// Creates a table from external files by copying them into the table
-  /// directory.
+  /// directory. If a table with the same name already exists, it is dropped
+  /// first.
   void createTableFromFiles(
       const std::string& tableName,
       const velox::RowTypePtr& tableType,
