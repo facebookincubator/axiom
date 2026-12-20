@@ -65,6 +65,10 @@ class ExistencePushdownTest : public test::QueryTestBase,
              {"b", {.min = 1LL, .max = 100LL, .numDistinct = 100}}});
   }
 
+  void configureTestConnector() override {
+    testConnector_->addTpchTables(/*scaleFactor=*/1.0);
+  }
+
   using QueryTestBase::toSingleNodePlan;
 
   velox::core::PlanNodePtr toSingleNodePlan(const std::string& sql) {
@@ -988,6 +992,71 @@ TEST_P(ExistencePushdownTest, functionOfAggregate) {
                      .project()
                      .build();
   AXIOM_ASSERT_PLAN_V1(plan, matcher);
+}
+
+// A subquery's input is reduced to the rows whose keys the outer query reads
+// before the subquery is joined.
+TEST_P(ExistencePushdownTest, subquery) {
+  // A correlated IN with a non-equality condition in the SELECT list is a
+  // null-aware semi-project join with an extra filter. t is small and u large,
+  // which favors building on t, but the join stays a left join: Velox does not
+  // support a null-aware right semi-project join with an extra filter.
+  {
+    auto query = "SELECT t.a IN (SELECT u.x FROM u WHERE u.y < t.b) FROM t";
+    SCOPED_TRACE(query);
+
+    auto plan = toSingleNodePlan(query);
+    AXIOM_ASSERT_PLAN_V1(
+        plan,
+        matchScan("t")
+            .hashJoin(
+                matchScan("u").hashJoin(
+                    matchScan("t"), core::JoinType::kLeftSemiFilter),
+                core::JoinType::kLeftSemiProject,
+                {.nullAware = true})
+            .project()
+            .build());
+    AXIOM_ASSERT_PLAN_V2(
+        plan,
+        matchScan("t")
+            .hashJoin(
+                matchScan("u"),
+                core::JoinType::kLeftSemiProject,
+                {.nullAware = true})
+            .project()
+            .build());
+  }
+
+  // A correlated scalar subquery in a LEFT JOIN's ON clause, reading the
+  // null-supplying side.
+  {
+    auto query =
+        "SELECT * "
+        "FROM nation n "
+        "LEFT JOIN region r ON r.r_regionkey = n.n_regionkey "
+        "  AND r.r_regionkey > "
+        "    (SELECT count(*) FROM supplier s "
+        "     WHERE s.s_nationkey = r.r_regionkey)";
+    SCOPED_TRACE(query);
+
+    AXIOM_ASSERT_PLAN_V1(
+        toSingleNodePlan(query),
+        matchScan("nation")
+            .hashJoin(
+                matchScan("region")
+                    .hashJoin(
+                        matchScan("supplier")
+                            .hashJoin(
+                                matchScan("region"),
+                                core::JoinType::kLeftSemiFilter)
+                            .singleAggregation({"s_nationkey"}, {"count(*)"})
+                            .project(),
+                        core::JoinType::kLeft)
+                    .filter()
+                    .project(),
+                core::JoinType::kLeft)
+            .build());
+  }
 }
 
 AXIOM_INSTANTIATE_V1_V2(ExistencePushdownTest);

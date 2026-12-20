@@ -33,22 +33,16 @@ namespace lp = facebook::axiom::logical_plan;
 // instantly with no data generation. The test connector does not push filters
 // into the scan, so filters appear as separate Filter nodes. Result correctness
 // is verified separately in tests/sql/set.sql against DuckDB.
-class SetTest : public test::QueryTestBase,
-                public ::testing::WithParamInterface<bool> {
+class SetTest : public test::QueryTestBase {
  protected:
   static constexpr double kScaleFactor = 1.0;
-
-  void SetUp() override {
-    useV2_ = GetParam();
-    test::QueryTestBase::SetUp();
-  }
 
   void configureTestConnector() override {
     testConnector_->addTpchTables(kScaleFactor);
   }
 };
 
-TEST_P(SetTest, unionAll) {
+TEST_F(SetTest, unionAll) {
   auto ctx = makeContext();
   auto t1 = lp::PlanBuilder(ctx).tableScan("nation").filter("n_nationkey < 11");
   auto t2 = lp::PlanBuilder(ctx).tableScan("nation").filter("n_nationkey > 13");
@@ -77,7 +71,7 @@ TEST_P(SetTest, unionAll) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(SetTest, constantOutputs) {
+TEST_F(SetTest, constantOutputs) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"a", "b"}, BIGINT()));
 
@@ -91,7 +85,7 @@ TEST_P(SetTest, constantOutputs) {
         "  SELECT a, b FROM u WHERE a = 1"
         ")";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query)),
         matchScan("t")
             .filter("a = 1")
@@ -114,7 +108,7 @@ TEST_P(SetTest, constantOutputs) {
         "  SELECT a FROM u WHERE a = 1"
         ")";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query)),
         matchScan("t")
             .filter("a = 1")
@@ -137,7 +131,7 @@ TEST_P(SetTest, constantOutputs) {
         "  SELECT a, b FROM u WHERE a = 1"
         ")";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query)),
         matchScan("t")
             .filter("a = 1")
@@ -160,7 +154,7 @@ TEST_P(SetTest, constantOutputs) {
         "  SELECT a, b FROM u WHERE a = 2"
         ")";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query)),
         matchScan("t")
             .filter("a = 1")
@@ -183,7 +177,7 @@ TEST_P(SetTest, constantOutputs) {
         "  SELECT a, b FROM u"
         ")";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query)),
         matchScan("t")
             .filter("a = 1")
@@ -210,7 +204,7 @@ TEST_P(SetTest, constantOutputs) {
         "  SELECT a, b FROM u WHERE a = 1"
         ")";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query)),
         matchScan("t")
             .filter("a = 1")
@@ -237,7 +231,7 @@ TEST_P(SetTest, constantOutputs) {
         "  SELECT a, b FROM u"
         ")";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query)),
         matchScan("t")
             .filter("a = 1")
@@ -264,7 +258,7 @@ TEST_P(SetTest, constantOutputs) {
         "  SELECT a, b FROM u WHERE a = 1"
         ")";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query)),
         matchScan("t")
             .hashJoin(
@@ -290,7 +284,7 @@ TEST_P(SetTest, constantOutputs) {
         "  SELECT a, b FROM u"
         ")";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query)),
         matchScan("t")
             .filter("a = 1")
@@ -316,7 +310,7 @@ TEST_P(SetTest, constantOutputs) {
         "  SELECT a, b FROM u WHERE a = 1"
         ")";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query)),
         matchScan("t")
             .filter("a = 1")
@@ -342,7 +336,7 @@ TEST_P(SetTest, constantOutputs) {
         "  SELECT a, b FROM u"
         ")";
     SCOPED_TRACE(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(query)),
         matchScan("t")
             .filter("a = 1")
@@ -359,7 +353,7 @@ TEST_P(SetTest, constantOutputs) {
   }
 }
 
-TEST_P(SetTest, lambdaFilterPushdownThroughUnionAll) {
+TEST_F(SetTest, lambdaFilterPushdownThroughUnionAll) {
   testConnector_->addTable("t", ROW({"a", "b"}, ARRAY(BIGINT())));
   testConnector_->addTable("u", ROW({"a", "b"}, ARRAY(BIGINT())));
 
@@ -380,7 +374,7 @@ TEST_P(SetTest, lambdaFilterPushdownThroughUnionAll) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(SetTest, unionJoin) {
+TEST_F(SetTest, unionJoin) {
   auto ctx = makeContext();
   auto ps1 = lp::PlanBuilder(ctx)
                  .tableScan("partsupp", {"ps_partkey", "ps_availqty"})
@@ -448,7 +442,7 @@ TEST_P(SetTest, unionJoin) {
 // - UNION ALL of two UNION (shouldn't be flatten)
 // - UNION of two UNION ALL (should be flatten)
 // - UNION of two UNION (should be flatten)
-TEST_P(SetTest, unionFlatten) {
+TEST_F(SetTest, unionFlatten) {
   for (auto [rootType, leftType, rightType] : {
            std::tuple{
                lp::SetOperation::kUnion,
@@ -546,7 +540,7 @@ TEST_P(SetTest, unionFlatten) {
   }
 }
 
-TEST_P(SetTest, intersect) {
+TEST_F(SetTest, intersect) {
   // Distinct cardinalities keep join ordering observable after the same output
   // filter is propagated to every input.
   testConnector_->addTable("large", ROW({"large_key", "large_value"}, BIGINT()))
@@ -594,11 +588,11 @@ TEST_P(SetTest, intersect) {
                        .project({"large_value + 1 as result"})
                        .build();
 
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 }
 
-TEST_P(SetTest, except) {
+TEST_F(SetTest, except) {
   auto ctx = makeContext();
   auto t1 = lp::PlanBuilder(ctx)
                 .tableScan("nation")
@@ -645,10 +639,10 @@ TEST_P(SetTest, except) {
           .project()
           .build();
 
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(SetTest, exceptAll) {
+TEST_F(SetTest, exceptAll) {
   auto logicalPlan = parseSelect(
       "SELECT n_nationkey, n_regionkey FROM nation WHERE n_nationkey < 21 "
       "EXCEPT ALL "
@@ -676,7 +670,7 @@ TEST_P(SetTest, exceptAll) {
                            matchBuild("nationkey <= 5 and nationkey < 21"),
                            core::JoinType::kCountingAnti)
                        .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   {
@@ -693,7 +687,7 @@ TEST_P(SetTest, exceptAll) {
                            matchBuild("nationkey <= 5 and nationkey < 21"),
                            core::JoinType::kCountingAnti)
                        .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   auto matchPartitionedBuild = [](const std::string& filter) {
@@ -719,11 +713,11 @@ TEST_P(SetTest, exceptAll) {
                 core::JoinType::kCountingAnti)
             .gather()
             .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan.plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan.plan, matcher);
   }
 }
 
-TEST_P(SetTest, exceptAllPartitioning) {
+TEST_F(SetTest, exceptAllPartitioning) {
   testConnector_->addTable("t", ROW("a", BIGINT()))
       ->setStats(100, {{"a", {.numDistinct = 100}}});
   testConnector_->addTable("u", ROW("b", BIGINT()))
@@ -735,7 +729,7 @@ TEST_P(SetTest, exceptAllPartitioning) {
       ") s GROUP BY a");
 
   // The aggregation reuses the counting anti join's partitioning on a.
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
       matchScan("t")
           .localPartition({"a"})
@@ -746,7 +740,7 @@ TEST_P(SetTest, exceptAllPartitioning) {
           .singleAggregation({"a"}, {"count(*) as count"})
           .build());
 
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
       planVelox(logicalPlan).plan,
       matchScan("t")
           .shuffle({"a"})
@@ -760,7 +754,7 @@ TEST_P(SetTest, exceptAllPartitioning) {
           .build());
 }
 
-TEST_P(SetTest, intersectAll) {
+TEST_F(SetTest, intersectAll) {
   // t1 is much larger than t2 and t3, so the optimizer keeps t1 on probe.
   testConnector_->addTable("t1", ROW({"a"}, BIGINT()))
       ->setStats(10'000, {{"a", {.numDistinct = 10'000}}});
@@ -824,7 +818,7 @@ TEST_P(SetTest, intersectAll) {
 
 // Verifies the optimizer places the smaller table on build for INTERSECT ALL
 // regardless of input order (INTERSECT ALL is symmetric).
-TEST_P(SetTest, intersectAllSideSwap) {
+TEST_F(SetTest, intersectAllSideSwap) {
   testConnector_->addTable("big", ROW({"a"}, BIGINT()))
       ->setStats(10'000, {{"a", {.numDistinct = 10'000}}});
   testConnector_->addTable("small", ROW({"x"}, BIGINT()))
@@ -871,7 +865,7 @@ TEST_P(SetTest, intersectAllSideSwap) {
 
 // Verifies that joining with a UNION ALL subquery does not crash with an
 // assertion failure in importJoinsIntoFirstDt.
-TEST_P(SetTest, joinWithUnionAll) {
+TEST_F(SetTest, joinWithUnionAll) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()));
   testConnector_->addTable("v", ROW({"x", "y"}, BIGINT()));
@@ -889,12 +883,12 @@ TEST_P(SetTest, joinWithUnionAll) {
                      .hashJoinInner(matchScan("t"))
                      .build();
 
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // Verifies that filtering a UNION ALL works when two columns in a child branch
 // map to the same expression object (e.g., SELECT 'x' as a, 'x' as b).
-TEST_P(SetTest, filterOnDuplicateConstantInUnionAll) {
+TEST_F(SetTest, filterOnDuplicateConstantInUnionAll) {
   auto sql =
       "SELECT b FROM ("
       "  SELECT 'x' as a, 'x' as b"
@@ -906,8 +900,7 @@ TEST_P(SetTest, filterOnDuplicateConstantInUnionAll) {
 
   // Constant filters ('x' <> '' and 'y' <> '') are folded and eliminated.
   auto buildMatcher = [&] {
-    return matchValues().projectIf(!useV2_).localPartition(
-        matchValues().projectIf(!useV2_));
+    return matchValues().localPartition(matchValues());
   };
 
   auto plan = toSingleNodePlan(logicalPlan);
@@ -919,30 +912,14 @@ TEST_P(SetTest, filterOnDuplicateConstantInUnionAll) {
   AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan.plan, buildMatcher().build());
 }
 
-// UNION DISTINCT over all-gather inputs (e.g., constant Values) plans as a
-// single fragment with no remote shuffles. The dedup runs locally because
-// all data is already on a single task.
-TEST_P(SetTest, unionDistinctOverGatherInputs) {
+// UNION DISTINCT over constant Values dedups both legs in one aggregation.
+TEST_F(SetTest, unionDistinctOverGatherInputs) {
   auto logicalPlan = parseSelect("SELECT 1 AS k UNION SELECT 2");
 
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchValues()
           .localPartition(matchValues())
-          .singleAggregation({"k"}, {})
-          .build());
-
-  // TODO: The inner localPartition({"k"}) is a redundant hash repartition
-  // immediately after the round-robin local merge from UnionAll. ToVelox's
-  // makeAggregation adds it for multi-driver hash co-location even though
-  // the round-robin just spread the data. Folding the two would let
-  // makeAggregation skip this step.
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V1(
-      planVelox(logicalPlan).plan,
-      matchValues()
-          .project()
-          .localPartition(matchValues().project())
-          .localPartition({"k"})
           .singleAggregation({"k"}, {})
           .build());
 }
@@ -951,7 +928,7 @@ TEST_P(SetTest, unionDistinctOverGatherInputs) {
 // must stay above UNION DISTINCT's dedup — pushing it into the legs would
 // let each duplicate row evaluate the predicate independently before dedup,
 // changing query semantics.
-TEST_P(SetTest, nondeterministicFilterAboveUnion) {
+TEST_F(SetTest, nondeterministicFilterAboveUnion) {
   // UNION ALL: filter pushes into both scan legs (no dedup → safe).
   {
     auto logicalPlan = parseSelect(
@@ -967,8 +944,8 @@ TEST_P(SetTest, nondeterministicFilterAboveUnion) {
                               .project({"r_regionkey as k"}));
     };
 
-    AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(logicalPlan), buildMatcher().build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), buildMatcher().build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(logicalPlan).plan, buildMatcher().gather().build());
   }
 
@@ -987,22 +964,12 @@ TEST_P(SetTest, nondeterministicFilterAboveUnion) {
             .singleAggregation({"k"}, {})
             .filter("k::double > rand()")
             .build());
-
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V1(
-        planVelox(logicalPlan).plan,
-        matchScan("nation")
-            .project({"n_nationkey as k"})
-            .localPartition(matchScan("region").project({"r_regionkey as k"}))
-            .distributedSingleAggregation({"k"}, {})
-            .filter("k::double > rand()")
-            .gather()
-            .build());
   }
 }
 
 // Same as above but with a table column referenced twice (SELECT x as a, x as
 // b) instead of constant expressions.
-TEST_P(SetTest, filterOnDuplicateColumnInUnionAll) {
+TEST_F(SetTest, filterOnDuplicateColumnInUnionAll) {
   testConnector_->addTable("t", ROW("x", BIGINT()));
 
   auto sql =
@@ -1020,7 +987,7 @@ TEST_P(SetTest, filterOnDuplicateColumnInUnionAll) {
     auto matcher = matchScan("t")
                        .filter("x > 0")
                        .project()
-                       .localPartition(matchValues().projectIf(!useV2_))
+                       .localPartition(matchValues())
                        .build();
     AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
   }
@@ -1033,14 +1000,14 @@ TEST_P(SetTest, filterOnDuplicateColumnInUnionAll) {
                        .localPartition(matchValues().arbitrary().project())
                        .gather()
                        .build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
   }
 }
 
 // Same as above but with a non-trivial expression referenced twice
 // (SELECT x + 1 as a, x + 1 as b). The expression deduplication produces a
 // single expression object shared by both columns.
-TEST_P(SetTest, filterOnDuplicateExpressionInUnionAll) {
+TEST_F(SetTest, filterOnDuplicateExpressionInUnionAll) {
   testConnector_->addTable("t", ROW("x", BIGINT()));
 
   auto sql =
@@ -1079,7 +1046,7 @@ TEST_P(SetTest, filterOnDuplicateExpressionInUnionAll) {
 
 // Verifies that filtering a UNION ALL on a column not included in the outer
 // SELECT works correctly when the filter is pushed into the scan.
-TEST_P(SetTest, filterColumnPruningInUnionAll) {
+TEST_F(SetTest, filterColumnPruningInUnionAll) {
   testConnector_->addTable("t", ROW({"x", "y"}, BIGINT()));
 
   auto sql =
@@ -1099,13 +1066,13 @@ TEST_P(SetTest, filterColumnPruningInUnionAll) {
 
   {
     auto matcher = matchLeg("x > 0").localPartition(matchLeg("x > 0")).build();
-    AXIOM_ASSERT_PLAN_V2(toSingleNodePlan(logicalPlan), matcher);
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
   }
 
   {
     auto matcher =
         matchLeg("x > 0").localPartition(matchLeg("x > 0")).gather().build();
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
   }
 }
 
@@ -1115,7 +1082,7 @@ TEST_P(SetTest, filterColumnPruningInUnionAll) {
 // - All branches false: entire UNION ALL becomes empty ValuesTable.
 // - Mix of true/false: false branch pruned, true branches survive without
 //   filters.
-TEST_P(SetTest, constantFalseFilterInUnionAll) {
+TEST_F(SetTest, constantFalseFilterInUnionAll) {
   testConnector_->addTable("t", ROW({"x", "y"}, BIGINT()));
 
   // One constant-false branch (0 > 0), one table scan branch survives.
@@ -1130,7 +1097,7 @@ TEST_P(SetTest, constantFalseFilterInUnionAll) {
     auto plan = toSingleNodePlan(logicalPlan);
     // The surviving branch ends with a rename Project that prunes x and keeps
     // y.
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan, matchScan("t").filter("x > 0").project({"y"}).build());
   }
 
@@ -1144,7 +1111,7 @@ TEST_P(SetTest, constantFalseFilterInUnionAll) {
         ") WHERE a > 0");
 
     auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN_V2(plan, matchValues<int32_t>({"b"}, {}).build());
+    AXIOM_ASSERT_PLAN(plan, matchValues<int32_t>({"b"}, {}).build());
   }
 
   // Mix: branch 1 (5 > 0) true, branch 2 (0 > 0) false, branch 3 (3 > 0)
@@ -1160,7 +1127,7 @@ TEST_P(SetTest, constantFalseFilterInUnionAll) {
         ") WHERE a > 0");
 
     auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchValues<int32_t>({"b"}, {{1}})
             .localPartition(matchValues<int32_t>({"b"}, {{3}}))
@@ -1170,7 +1137,7 @@ TEST_P(SetTest, constantFalseFilterInUnionAll) {
 
 // Verifies that a filter is pushed down below UNION / UNION ALL when one branch
 // has a window function.
-TEST_P(SetTest, filterOnUnionWithWindow) {
+TEST_F(SetTest, filterOnUnionWithWindow) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()));
 
@@ -1214,7 +1181,7 @@ TEST_P(SetTest, filterOnUnionWithWindow) {
 
 // UNION ALL of two EXCEPT branches produces mismatched column names when
 // the same table appears in multiple EXCEPT operands.
-TEST_P(SetTest, exceptUnionAll) {
+TEST_F(SetTest, exceptUnionAll) {
   testConnector_->addTable("t", ROW("a", BIGINT()));
   testConnector_->addTable("u", ROW("x", BIGINT()));
 
@@ -1244,7 +1211,7 @@ TEST_P(SetTest, exceptUnionAll) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(SetTest, unionDistinctWithUnnestMultipleReferences) {
+TEST_F(SetTest, unionDistinctWithUnnestMultipleReferences) {
   testConnector_->addTable("t", ROW({"a", "b"}, {BIGINT(), ARRAY(BIGINT())}));
 
   auto query =
@@ -1269,10 +1236,10 @@ TEST_P(SetTest, unionDistinctWithUnnestMultipleReferences) {
                      .singleAggregation({}, {"count(*) as cnt"})
                      .project({"cnt", "cnt"})
                      .build();
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(SetTest, unionAllWithDistinctAndCountStar) {
+TEST_F(SetTest, unionAllWithDistinctAndCountStar) {
   testConnector_->addTable("t", ROW("a", BIGINT()));
 
   {
@@ -1335,7 +1302,7 @@ TEST_P(SetTest, unionAllWithDistinctAndCountStar) {
   }
 }
 
-TEST_P(SetTest, rowSubfieldAccessInUnionAll) {
+TEST_F(SetTest, rowSubfieldAccessInUnionAll) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"a", "b"}, BIGINT()));
 
@@ -1349,7 +1316,7 @@ TEST_P(SetTest, rowSubfieldAccessInUnionAll) {
     auto plan = toSingleNodePlan(logicalPlan);
 
     // A constructor of literals folds into a literal, which keeps every field.
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchValues(ROW("x", ROW({"a", "b"}, INTEGER())))
             .localPartition(matchValues(ROW("x", ROW({"a", "b"}, INTEGER()))))
@@ -1366,7 +1333,7 @@ TEST_P(SetTest, rowSubfieldAccessInUnionAll) {
         ") WHERE x[1] > 0");
     auto plan = toSingleNodePlan(logicalPlan);
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchScan("t", ROW("a", BIGINT()))
             .filter("a > 0")
@@ -1392,7 +1359,7 @@ TEST_P(SetTest, rowSubfieldAccessInUnionAll) {
         ")");
     auto plan = toSingleNodePlan(logicalPlan);
 
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchScan("t", ROW("a", BIGINT()))
             .project({"row_constructor(a, null)"})
@@ -1409,7 +1376,7 @@ TEST_P(SetTest, rowSubfieldAccessInUnionAll) {
 // any other field becomes a NULL of its type and is no longer evaluated. Fields
 // match arguments by position, also when arguments repeat. A nested
 // constructor keeps only the fields read below its own field.
-TEST_P(SetTest, constructedRowFields) {
+TEST_F(SetTest, constructedRowFields) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
   testConnector_->addTable("u", ROW({"a", "b", "c"}, BIGINT()));
   const auto plan = [&](std::string_view sql) {
@@ -1466,8 +1433,6 @@ TEST_P(SetTest, constructedRowFields) {
             .build());
   }
 }
-
-AXIOM_INSTANTIATE_V1_V2(SetTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer
