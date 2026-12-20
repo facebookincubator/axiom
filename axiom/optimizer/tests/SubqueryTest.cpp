@@ -27,14 +27,8 @@ namespace {
 using namespace velox;
 namespace lp = facebook::axiom::logical_plan;
 
-class SubqueryTest : public test::HiveQueriesTestBase,
-                     public ::testing::WithParamInterface<bool> {
+class SubqueryTest : public test::HiveQueriesTestBase {
  protected:
-  void SetUp() override {
-    useV2_ = GetParam();
-    test::HiveQueriesTestBase::SetUp();
-  }
-
   static void SetUpTestCase() {
     test::HiveQueriesTestBase::SetUpTestCase();
     createTpchTables(
@@ -46,7 +40,7 @@ class SubqueryTest : public test::HiveQueriesTestBase,
   }
 };
 
-TEST_P(SubqueryTest, uncorrelatedScalar) {
+TEST_F(SubqueryTest, uncorrelatedScalar) {
   // = <subquery>
   {
     auto query =
@@ -122,10 +116,10 @@ TEST_P(SubqueryTest, uncorrelatedScalar) {
 }
 
 // IN list mixing subqueries with non-subquery expressions.
-TEST_P(SubqueryTest, inListWithMixedSubqueries) {
+TEST_F(SubqueryTest, inListWithMixedSubqueries) {
   // IN list with a scalar subquery and a literal. The scalar subquery is
-  // extracted and cross-joined, and the IN reads its result as a column: v2
-  // evaluates it as the cross join's condition, v1 as a filter above it.
+  // extracted and cross-joined, and the IN reads its result as a column in the
+  // cross join's condition.
   {
     auto query =
         "SELECT * FROM nation WHERE n_regionkey IN "
@@ -138,9 +132,7 @@ TEST_P(SubqueryTest, inListWithMixedSubqueries) {
                        .nestedLoopJoinInner(
                            matchHiveScan("region").singleAggregation(
                                {}, {"max(r_regionkey) as max_key"}),
-                           useV2_ ? inPredicate : "")
-                       .filterIf(!useV2_, inPredicate)
-                       .projectIf(!useV2_)
+                           inPredicate)
                        .build();
 
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -157,7 +149,7 @@ TEST_P(SubqueryTest, inListWithMixedSubqueries) {
     SCOPED_TRACE(query);
 
     auto plan = toSingleNodePlan(query);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchHiveScan("nation")
             .nestedLoopJoinInner(
@@ -173,7 +165,7 @@ TEST_P(SubqueryTest, inListWithMixedSubqueries) {
   }
 }
 
-TEST_P(SubqueryTest, uncorrelatedInConstantLeftSide) {
+TEST_F(SubqueryTest, uncorrelatedInConstantLeftSide) {
   auto query = "SELECT 1 IN (SELECT r_regionkey FROM region)";
   SCOPED_TRACE(query);
 
@@ -187,7 +179,7 @@ TEST_P(SubqueryTest, uncorrelatedInConstantLeftSide) {
                      .build();
 
   auto plan = toSingleNodePlan(query);
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 
   // The constant already sits on one task, so the region rows that can match
   // it are gathered there and the join runs on that task.
@@ -204,10 +196,10 @@ TEST_P(SubqueryTest, uncorrelatedInConstantLeftSide) {
           .build();
 
   auto distributedPlan = planVelox(parseSelect(query));
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan.plan, distributedMatcher);
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan.plan, distributedMatcher);
 }
 
-TEST_P(SubqueryTest, correlatedExists) {
+TEST_F(SubqueryTest, correlatedExists) {
   {
     auto query =
         "SELECT * FROM nation WHERE "
@@ -303,7 +295,7 @@ TEST_P(SubqueryTest, correlatedExists) {
     }
   }
 }
-TEST_P(SubqueryTest, uncorrelatedProject) {
+TEST_F(SubqueryTest, uncorrelatedProject) {
   // Uncorrelated scalar subquery in projection.
   {
     auto query =
@@ -420,18 +412,15 @@ TEST_P(SubqueryTest, uncorrelatedProject) {
         "   EXISTS (SELECT 1 FROM nation) AS has_nations "
         "FROM region";
 
-    // One subquery row settles existence, so both optimizers cap the subquery
-    // at one row. The projection reading that answer is spelled with a
-    // generated name under either, so it stays unasserted.
-    auto matcher =
-        matchHiveScan("region")
-            .nestedLoopJoin(
-                matchHiveScan("nation").finalLimit(0, 1).singleAggregationIf(
-                    !useV2_),
-                useV2_ ? velox::core::JoinType::kLeftSemiProject
-                       : velox::core::JoinType::kInner)
-            .project()
-            .build();
+    // One subquery row settles existence, so the subquery is capped at one
+    // row. The projection reading that answer has a generated name, so it
+    // stays unasserted.
+    auto matcher = matchHiveScan("region")
+                       .nestedLoopJoin(
+                           matchHiveScan("nation").finalLimit(0, 1),
+                           velox::core::JoinType::kLeftSemiProject)
+                       .project()
+                       .build();
 
     SCOPED_TRACE(query);
     auto plan = toSingleNodePlan(query);
@@ -445,17 +434,14 @@ TEST_P(SubqueryTest, uncorrelatedProject) {
         "   NOT EXISTS (SELECT 1 FROM nation) AS no_nations "
         "FROM region";
 
-    // One row of the subquery settles existence, which the limit reads. v1
-    // then counts that row; v2 marks each outer row against it.
-    auto matcher =
-        matchHiveScan("region")
-            .nestedLoopJoin(
-                matchHiveScan("nation").finalLimit(0, 1).singleAggregationIf(
-                    !useV2_),
-                useV2_ ? velox::core::JoinType::kLeftSemiProject
-                       : velox::core::JoinType::kInner)
-            .project()
-            .build();
+    // One row of the subquery settles existence, which the limit reads. Each
+    // outer row is marked against it.
+    auto matcher = matchHiveScan("region")
+                       .nestedLoopJoin(
+                           matchHiveScan("nation").finalLimit(0, 1),
+                           velox::core::JoinType::kLeftSemiProject)
+                       .project()
+                       .build();
 
     SCOPED_TRACE(query);
     auto plan = toSingleNodePlan(query);
@@ -463,7 +449,7 @@ TEST_P(SubqueryTest, uncorrelatedProject) {
   }
 }
 
-TEST_P(SubqueryTest, repeatedUncorrelatedScalar) {
+TEST_F(SubqueryTest, repeatedUncorrelatedScalar) {
   // References to one uncorrelated scalar subquery from the same scope share a
   // single evaluation. A reference inside another subquery's body evaluates it
   // again: reading the outer's copy would correlate the body.
@@ -478,7 +464,7 @@ TEST_P(SubqueryTest, repeatedUncorrelatedScalar) {
   SCOPED_TRACE(query);
 
   auto plan = toSingleNodePlan(query);
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan,
       matchHiveScan("nation")
           .nestedLoopJoin(
@@ -500,7 +486,7 @@ TEST_P(SubqueryTest, repeatedUncorrelatedScalar) {
           .build());
 }
 
-TEST_P(SubqueryTest, repeatedUncorrelatedScalarInSemiBody) {
+TEST_F(SubqueryTest, repeatedUncorrelatedScalarInSemiBody) {
   // An IN body and the query around it read the same uncorrelated scalar. A
   // semi Apply passes out only the outer's columns and a mark, so the body
   // cannot read the outer's copy without correlating; each evaluates its own.
@@ -513,7 +499,7 @@ TEST_P(SubqueryTest, repeatedUncorrelatedScalarInSemiBody) {
   SCOPED_TRACE(query);
 
   auto plan = toSingleNodePlan(query);
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan,
       matchHiveScan("region")
           .aliases({"outer_region_name"})
@@ -536,7 +522,7 @@ TEST_P(SubqueryTest, repeatedUncorrelatedScalarInSemiBody) {
           .build());
 }
 
-TEST_P(SubqueryTest, repeatedUncorrelatedScalarInUnion) {
+TEST_F(SubqueryTest, repeatedUncorrelatedScalarInUnion) {
   // A repeated uncorrelated scalar is reused within a UNION leg, but evaluated
   // independently from the enclosing query.
   auto query =
@@ -550,7 +536,7 @@ TEST_P(SubqueryTest, repeatedUncorrelatedScalarInUnion) {
   SCOPED_TRACE(query);
 
   auto plan = toSingleNodePlan(query);
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan,
       matchHiveScan("nation", {}, "n_name >= n_comment")
           .aliases({"inner_name"})
@@ -577,7 +563,7 @@ TEST_P(SubqueryTest, repeatedUncorrelatedScalarInUnion) {
           .build());
 }
 
-TEST_P(SubqueryTest, uncorrelatedScalarPerUnionBranch) {
+TEST_F(SubqueryTest, uncorrelatedScalarPerUnionBranch) {
   // Two UNION branches read the same uncorrelated scalar subquery, one of
   // them from inside another subquery's body. A branch can only read a value
   // its own input produces, so each branch evaluates the subquery itself.
@@ -596,7 +582,7 @@ TEST_P(SubqueryTest, uncorrelatedScalarPerUnionBranch) {
   };
 
   auto plan = toSingleNodePlan(query);
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan,
       matchHiveScan("nation")
           .nestedLoopJoin(matchMax())
@@ -609,7 +595,7 @@ TEST_P(SubqueryTest, uncorrelatedScalarPerUnionBranch) {
           .build());
 }
 
-TEST_P(SubqueryTest, correlatedIn) {
+TEST_F(SubqueryTest, correlatedIn) {
   // Find customers with at least one order.
   {
     auto query =
@@ -654,46 +640,9 @@ TEST_P(SubqueryTest, correlatedIn) {
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
   }
-
-  // Correlated IN subquery with non-equality filter in the SELECT list produces
-  // a null-aware semi-project join (mark column) with extra filter. The
-  // optimizer must not flip this to a right semi-project join because Velox
-  // does not support null-aware right semi project join with extra filter.
-  {
-    // Make t small and u large so the optimizer prefers the right-hash variant.
-    testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()))
-        ->setStats(
-            100, {{"a", {.numDistinct = 100}}, {"b", {.numDistinct = 100}}});
-    testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()))
-        ->setStats(
-            10'000,
-            {{"x", {.numDistinct = 10'000}}, {"y", {.numDistinct = 10'000}}});
-
-    auto query =
-        "SELECT t.a IN ("
-        "  SELECT u.x FROM u "
-        "  WHERE u.y < t.b"
-        ") FROM t";
-    auto matcher = matchScan("t")
-                       .hashJoin(
-                           matchScan("u").hashJoin(
-                               matchScan("t"), core::JoinType::kLeftSemiFilter),
-                           core::JoinType::kLeftSemiProject,
-                           {.nullAware = true})
-                       .project()
-                       .build();
-
-    auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-    AXIOM_ASSERT_PLAN_V1(plan, matcher);
-  }
 }
 
-TEST_P(SubqueryTest, correlatedTopNPerOuter) {
-  // v1 declines a LIMIT in a correlated scalar subquery.
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(SubqueryTest, correlatedTopNPerOuter) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y", "z"}, BIGINT()));
 
@@ -707,7 +656,7 @@ TEST_P(SubqueryTest, correlatedTopNPerOuter) {
     SCOPED_TRACE(query);
 
     auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchScan("u")
             .topNRowNumber({"y"}, {"z"}, 1, /*rankColumn=*/false)
@@ -723,7 +672,7 @@ TEST_P(SubqueryTest, correlatedTopNPerOuter) {
     SCOPED_TRACE(query);
 
     auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchScan("u")
             .project({"abs(y) as pk"})
@@ -745,7 +694,7 @@ TEST_P(SubqueryTest, correlatedTopNPerOuter) {
     SCOPED_TRACE(query);
 
     auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchScan("t")
             .hashJoinInner(
@@ -764,7 +713,7 @@ TEST_P(SubqueryTest, correlatedTopNPerOuter) {
     SCOPED_TRACE(query);
 
     auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchScan("t")
             .assignUniqueId("rn")
@@ -776,12 +725,7 @@ TEST_P(SubqueryTest, correlatedTopNPerOuter) {
   }
 }
 
-TEST_P(SubqueryTest, correlatedExistsOverSemiJoin) {
-  // v1 plans this shape differently; the point here is the v2 plan.
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(SubqueryTest, correlatedExistsOverSemiJoin) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()));
   testConnector_->addTable("w", ROW({"p"}, BIGINT()));
@@ -794,7 +738,7 @@ TEST_P(SubqueryTest, correlatedExistsOverSemiJoin) {
   SCOPED_TRACE(query);
 
   auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan,
       matchScan("t")
           .hashJoin(
@@ -804,11 +748,7 @@ TEST_P(SubqueryTest, correlatedExistsOverSemiJoin) {
           .build());
 }
 
-TEST_P(SubqueryTest, correlatedExistsOverLeftJoin) {
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(SubqueryTest, correlatedExistsOverLeftJoin) {
   testConnector_->addTable("t", ROW("a", BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()));
   testConnector_->addTable("w", ROW("p", BIGINT()));
@@ -822,7 +762,7 @@ TEST_P(SubqueryTest, correlatedExistsOverLeftJoin) {
   SCOPED_TRACE(query);
 
   auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       plan,
       matchScan("t")
           .assignUniqueId("row_id")
@@ -837,12 +777,7 @@ TEST_P(SubqueryTest, correlatedExistsOverLeftJoin) {
           .build());
 }
 
-TEST_P(SubqueryTest, correlatedScalarGroupedWithHaving) {
-  // v1 declines a correlation predicate over a column outside the GROUP BY.
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(SubqueryTest, correlatedScalarGroupedWithHaving) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y", "z"}, BIGINT()));
 
@@ -854,7 +789,7 @@ TEST_P(SubqueryTest, correlatedScalarGroupedWithHaving) {
     SCOPED_TRACE(query);
 
     auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchScan("t")
             .assignUniqueId("rn")
@@ -878,7 +813,7 @@ TEST_P(SubqueryTest, correlatedScalarGroupedWithHaving) {
     SCOPED_TRACE(query);
 
     auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchScan("u")
             .project()
@@ -918,7 +853,7 @@ TEST_P(SubqueryTest, correlatedScalarGroupedWithHaving) {
     SCOPED_TRACE(query);
 
     auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchScan("u")
             .project()
@@ -958,7 +893,7 @@ TEST_P(SubqueryTest, correlatedScalarGroupedWithHaving) {
     SCOPED_TRACE(query);
 
     auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchScan("u")
             .project()
@@ -997,7 +932,7 @@ TEST_P(SubqueryTest, correlatedScalarGroupedWithHaving) {
     SCOPED_TRACE(query);
 
     auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchScan("u")
             .project()
@@ -1019,7 +954,7 @@ TEST_P(SubqueryTest, correlatedScalarGroupedWithHaving) {
     SCOPED_TRACE(query);
 
     auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchScan("t")
             .hashJoinLeft(
@@ -1029,11 +964,7 @@ TEST_P(SubqueryTest, correlatedScalarGroupedWithHaving) {
   }
 }
 
-TEST_P(SubqueryTest, correlatedExistsOverGroupedAggregate) {
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(SubqueryTest, correlatedExistsOverGroupedAggregate) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y", "z"}, BIGINT()));
 
@@ -1045,7 +976,7 @@ TEST_P(SubqueryTest, correlatedExistsOverGroupedAggregate) {
         "HAVING u.z > 0) FROM t";
     SCOPED_TRACE(query);
     auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchScan("t")
             .hashJoin(
@@ -1064,7 +995,7 @@ TEST_P(SubqueryTest, correlatedExistsOverGroupedAggregate) {
         "HAVING rand() < 0.5) FROM t";
     SCOPED_TRACE(query);
     auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchScan("u")
             .project({"y", "z", "true as matched"})
@@ -1083,7 +1014,7 @@ TEST_P(SubqueryTest, correlatedExistsOverGroupedAggregate) {
 
 // Correlated IN subquery where the correlation predicate is an equality
 // on different columns than the IN equality.
-TEST_P(SubqueryTest, correlatedInWithCorrelationFilter) {
+TEST_F(SubqueryTest, correlatedInWithCorrelationFilter) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y", "z"}, BIGINT()));
 
@@ -1131,7 +1062,7 @@ TEST_P(SubqueryTest, correlatedInWithCorrelationFilter) {
 
 // Correlated IN subquery with both equality and non-equality correlation
 // predicates.
-TEST_P(SubqueryTest, correlatedInWithMixedCorrelationFilter) {
+TEST_F(SubqueryTest, correlatedInWithMixedCorrelationFilter) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y", "z"}, BIGINT()));
 
@@ -1154,7 +1085,7 @@ TEST_P(SubqueryTest, correlatedInWithMixedCorrelationFilter) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(SubqueryTest, correlatedInWithCorrelationOnInKey) {
+TEST_F(SubqueryTest, correlatedInWithCorrelationOnInKey) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()));
 
@@ -1182,7 +1113,7 @@ TEST_P(SubqueryTest, correlatedInWithCorrelationOnInKey) {
 // An IN whose subquery key reads an outer column compares the left side with
 // the key in the join condition. In WHERE, where a NULL and a FALSE result both
 // drop the row, that is the whole plan.
-TEST_P(SubqueryTest, inKeyReadingOuterColumn) {
+TEST_F(SubqueryTest, inKeyReadingOuterColumn) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW("x", BIGINT()));
 
@@ -1197,7 +1128,7 @@ TEST_P(SubqueryTest, inKeyReadingOuterColumn) {
             .filter("m")
             .project({"a"})
             .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   // A key with rand() is drawn once for each subquery row, even when it reads
@@ -1229,16 +1160,12 @@ TEST_P(SubqueryTest, inKeyReadingOuterColumn) {
                 "CASE WHEN any_m THEN true WHEN any_n THEN null ELSE false END",
             })
             .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 }
 
 // An IN left side with rand() is computed once per outer row.
-TEST_P(SubqueryTest, inNondeterministicLeftSide) {
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(SubqueryTest, inNondeterministicLeftSide) {
   testConnector_->addTable("t", ROW("a", BIGINT()));
   testConnector_->addTable("u", ROW("b", BOOLEAN()));
 
@@ -1257,7 +1184,7 @@ TEST_P(SubqueryTest, inNondeterministicLeftSide) {
 
 // IN subquery whose correlation predicate references a sibling of the IN's
 // outer table: t and u join into a single source feeding the SEMI on v.
-TEST_P(SubqueryTest, correlatedInOnSibling) {
+TEST_F(SubqueryTest, correlatedInOnSibling) {
   testConnector_->addTable("t", ROW("a", BIGINT()));
   testConnector_->addTable("u", ROW("k", BIGINT()));
   testConnector_->addTable("v", ROW({"k", "b"}, BIGINT()));
@@ -1271,11 +1198,11 @@ TEST_P(SubqueryTest, correlatedInOnSibling) {
                      .hashJoinLeftSemiFilter(matchScan("v"))
                      .build();
   auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // IN subquery where the left-side expression references multiple tables.
-TEST_P(SubqueryTest, multiTableInSubquery) {
+TEST_F(SubqueryTest, multiTableInSubquery) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"c", "d"}, BIGINT()));
   testConnector_->addTable("v", ROW({"e", "f"}, BIGINT()));
@@ -1298,10 +1225,10 @@ TEST_P(SubqueryTest, multiTableInSubquery) {
           .build();
 
   auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(SubqueryTest, correlatedScalar) {
+TEST_F(SubqueryTest, correlatedScalar) {
   // Correlated scalar subquery with aggregation in filter.
   {
     auto query =
@@ -1320,7 +1247,7 @@ TEST_P(SubqueryTest, correlatedScalar) {
 
     SCOPED_TRACE(query);
     auto plan = toSingleNodePlan(query);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   {
@@ -1332,16 +1259,14 @@ TEST_P(SubqueryTest, correlatedScalar) {
     // aggregation grouped by the correlation key. The count result is wrapped
     // with COALESCE to return 0 for unmatched rows (instead of NULL from
     // LEFT JOIN).
-    auto matcher =
-        matchHiveScan("region")
-            .hashJoin(
-                matchHiveScan("nation")
-                    .singleAggregation({"n_regionkey"}, {"count(*) as cnt"})
-                    .projectIf(!useV2_),
-                velox::core::JoinType::kLeft)
-            .filter("r_regionkey = coalesce(cnt, 0)")
-            .project()
-            .build();
+    auto matcher = matchHiveScan("region")
+                       .hashJoin(
+                           matchHiveScan("nation").singleAggregation(
+                               {"n_regionkey"}, {"count(*) as cnt"}),
+                           velox::core::JoinType::kLeft)
+                       .filter("r_regionkey = coalesce(cnt, 0)")
+                       .project()
+                       .build();
 
     SCOPED_TRACE(query);
     auto plan = toSingleNodePlan(query);
@@ -1353,18 +1278,15 @@ TEST_P(SubqueryTest, correlatedScalar) {
         "SELECT * FROM region "
         "WHERE r_regionkey = (SELECT approx_distinct(n_name) FROM nation WHERE n_regionkey = r_regionkey)";
 
-    auto matcher =
-        matchHiveScan("region")
-            .hashJoin(
-                matchHiveScan("nation")
-                    .singleAggregation(
-                        {"n_regionkey"},
-                        {"approx_distinct(n_name) as distinct_names"})
-                    .projectIf(!useV2_),
-                velox::core::JoinType::kLeft)
-            .filter("r_regionkey = coalesce(distinct_names, 0)")
-            .project()
-            .build();
+    auto matcher = matchHiveScan("region")
+                       .hashJoin(
+                           matchHiveScan("nation").singleAggregation(
+                               {"n_regionkey"},
+                               {"approx_distinct(n_name) as distinct_names"}),
+                           velox::core::JoinType::kLeft)
+                       .filter("r_regionkey = coalesce(distinct_names, 0)")
+                       .project()
+                       .build();
 
     SCOPED_TRACE(query);
     auto plan = toSingleNodePlan(query);
@@ -1372,9 +1294,9 @@ TEST_P(SubqueryTest, correlatedScalar) {
   }
 }
 
-TEST_P(SubqueryTest, correlatedProject) {
+TEST_F(SubqueryTest, correlatedProject) {
   auto matchAggNation = [&]() {
-    return matchHiveScan("nation").singleAggregation().projectIf(!useV2_);
+    return matchHiveScan("nation").singleAggregation();
   };
 
   // Correlated scalar subquery in projection with COUNT aggregation.
@@ -1432,7 +1354,7 @@ TEST_P(SubqueryTest, correlatedProject) {
 
     SCOPED_TRACE(query);
     auto plan = toSingleNodePlan(query);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   // EXISTS <subquery> in projection.
@@ -1502,27 +1424,20 @@ TEST_P(SubqueryTest, correlatedProject) {
   }
 }
 
-TEST_P(SubqueryTest, uncorrelatedExists) {
+TEST_F(SubqueryTest, uncorrelatedExists) {
   // Uncorrelated EXISTS: returns all rows if subquery has rows.
   {
     auto query = "SELECT * FROM region WHERE EXISTS (SELECT 1 FROM nation)";
 
     // One subquery row settles existence, so the subquery is capped at one
-    // row. v1 then counts that row and tests the count below the join; v2
-    // marks the outer row and filters on the mark above it, under a name it
-    // generates.
-    auto matcher =
-        matchHiveScan("region")
-            .nestedLoopJoin(
-                matchHiveScan("nation")
-                    .finalLimit(0, 1)
-                    .singleAggregationIf(!useV2_, {}, {"count(*) as c"})
-                    .filterIf(!useV2_, "not(eq(c, 0))"),
-                useV2_ ? velox::core::JoinType::kLeftSemiProject
-                       : velox::core::JoinType::kInner)
-            .filterIf(useV2_)
-            .projectIf(useV2_)
-            .build();
+    // row. The outer row is marked, and the mark is filtered above the join.
+    auto matcher = matchHiveScan("region")
+                       .nestedLoopJoin(
+                           matchHiveScan("nation").finalLimit(0, 1),
+                           velox::core::JoinType::kLeftSemiProject)
+                       .filter()
+                       .project()
+                       .build();
 
     SCOPED_TRACE(query);
     auto plan = toSingleNodePlan(query);
@@ -1533,18 +1448,13 @@ TEST_P(SubqueryTest, uncorrelatedExists) {
   {
     auto query = "SELECT * FROM region WHERE NOT EXISTS (SELECT 1 FROM nation)";
 
-    auto matcher =
-        matchHiveScan("region")
-            .nestedLoopJoin(
-                matchHiveScan("nation")
-                    .finalLimit(0, 1)
-                    .singleAggregationIf(!useV2_, {}, {"count(*) as c"})
-                    .filterIf(!useV2_, "not(not(eq(c, 0)))"),
-                useV2_ ? velox::core::JoinType::kLeftSemiProject
-                       : velox::core::JoinType::kInner)
-            .filterIf(useV2_)
-            .projectIf(useV2_)
-            .build();
+    auto matcher = matchHiveScan("region")
+                       .nestedLoopJoin(
+                           matchHiveScan("nation").finalLimit(0, 1),
+                           velox::core::JoinType::kLeftSemiProject)
+                       .filter()
+                       .project()
+                       .build();
 
     SCOPED_TRACE(query);
     auto plan = toSingleNodePlan(query);
@@ -1552,7 +1462,7 @@ TEST_P(SubqueryTest, uncorrelatedExists) {
   }
 }
 
-TEST_P(SubqueryTest, correlatedNotExists) {
+TEST_F(SubqueryTest, correlatedNotExists) {
   // NOT EXISTS with equality correlation in filter.
   {
     auto query =
@@ -1617,7 +1527,7 @@ TEST_P(SubqueryTest, correlatedNotExists) {
 // outer rows below a filtering semi join, as does an equality its keys imply.
 // NOT EXISTS and a projected EXISTS keep it on the join, where it decides the
 // result.
-TEST_P(SubqueryTest, outerOnlyConjunct) {
+TEST_F(SubqueryTest, outerOnlyConjunct) {
   {
     SCOPED_TRACE("EXISTS");
     auto plan = toSingleNodePlan(
@@ -1631,7 +1541,7 @@ TEST_P(SubqueryTest, outerOnlyConjunct) {
                 matchHiveScan("region"),
                 {.keys = {{"n_regionkey = r_regionkey"}}, .filter = ""})
             .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   {
@@ -1647,7 +1557,7 @@ TEST_P(SubqueryTest, outerOnlyConjunct) {
                 matchHiveScan("nation", {}, "n_nationkey = n_regionkey"),
                 {.keys = {{"r_regionkey = n_regionkey"}}, .filter = ""})
             .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   {
@@ -1666,7 +1576,7 @@ TEST_P(SubqueryTest, outerOnlyConjunct) {
                                .filter = "n_nationkey < 10",
                            })
                        .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   {
@@ -1687,11 +1597,11 @@ TEST_P(SubqueryTest, outerOnlyConjunct) {
                        .aliases({std::nullopt, "m"})
                        .project({"n_name", "m"})
                        .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 }
 
-TEST_P(SubqueryTest, unnest) {
+TEST_F(SubqueryTest, unnest) {
   testConnector_->addTable("t", ROW({"a"}, ARRAY(BIGINT())));
   testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()));
   testConnector_->addTable("v", ROW({"n", "m"}, BIGINT()));
@@ -1723,19 +1633,18 @@ TEST_P(SubqueryTest, unnest) {
         "select (SELECT sum(y) FROM u WHERE x = n) from t, unnest(a) as v(n)";
 
     auto logicalPlan = parseSelect(query, kTestConnectorId);
-    auto matcher = matchScan("t")
-                       .unnest()
-                       .hashJoin(
-                           matchScan("u").aggregation().projectIf(!useV2_),
-                           core::JoinType::kLeft)
-                       .build();
+    auto matcher =
+        matchScan("t")
+            .unnest()
+            .hashJoin(matchScan("u").aggregation(), core::JoinType::kLeft)
+            .build();
 
     auto plan = toSingleNodePlan(logicalPlan);
     AXIOM_ASSERT_PLAN(plan, matcher);
   }
 }
 
-TEST_P(SubqueryTest, enforceSingleRow) {
+TEST_F(SubqueryTest, enforceSingleRow) {
   auto query =
       "SELECT * FROM region "
       "WHERE r_regionkey > (SELECT n_regionkey FROM nation)";
@@ -1749,7 +1658,7 @@ TEST_P(SubqueryTest, enforceSingleRow) {
                        .build();
 
     auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
 
     auto planned =
         planVelox(logicalPlan, MultiFragmentPlan::Options::singleNode());
@@ -1770,11 +1679,11 @@ TEST_P(SubqueryTest, enforceSingleRow) {
                        .build();
 
     auto distributedPlan = planVelox(logicalPlan);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan.plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan.plan, matcher);
   }
 }
 
-TEST_P(SubqueryTest, enforceSingleRowInProjection) {
+TEST_F(SubqueryTest, enforceSingleRowInProjection) {
   auto query =
       "SELECT (SELECT r_regionkey FROM region WHERE r_name = 'AFRICA') "
       "FROM nation";
@@ -1788,7 +1697,7 @@ TEST_P(SubqueryTest, enforceSingleRowInProjection) {
                        .build();
 
     auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   {
@@ -1807,11 +1716,11 @@ TEST_P(SubqueryTest, enforceSingleRowInProjection) {
                        .build();
 
     auto distributedPlan = planVelox(logicalPlan);
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(distributedPlan.plan, matcher);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(distributedPlan.plan, matcher);
   }
 }
 
-TEST_P(SubqueryTest, uncorrelatedGroupingKey) {
+TEST_F(SubqueryTest, uncorrelatedGroupingKey) {
   auto query =
       "SELECT r_name, (SELECT count(*) FROM nation) FROM region GROUP BY 1, 2";
   SCOPED_TRACE(query);
@@ -1825,7 +1734,7 @@ TEST_P(SubqueryTest, uncorrelatedGroupingKey) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(SubqueryTest, correlatedGroupingKey) {
+TEST_F(SubqueryTest, correlatedGroupingKey) {
   auto query =
       "SELECT r_name, (SELECT count(*) FROM nation WHERE n_regionkey = r_regionkey) + 1 "
       "FROM region GROUP BY 1, 2";
@@ -1834,8 +1743,7 @@ TEST_P(SubqueryTest, correlatedGroupingKey) {
   auto matcher =
       matchHiveScan("region")
           .hashJoin(
-              matchHiveScan("nation").aggregation().projectIf(!useV2_),
-              core::JoinType::kLeft)
+              matchHiveScan("nation").aggregation(), core::JoinType::kLeft)
           .project()
           .aggregation()
           .build();
@@ -1844,7 +1752,7 @@ TEST_P(SubqueryTest, correlatedGroupingKey) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(SubqueryTest, nonEquiCorrelatedScalar) {
+TEST_F(SubqueryTest, nonEquiCorrelatedScalar) {
   // Correlated scalar subquery with non-equi correlation condition.
   {
     auto query =
@@ -1874,7 +1782,7 @@ TEST_P(SubqueryTest, nonEquiCorrelatedScalar) {
                          .build();
 
       auto plan = toSingleNodePlan(logicalPlan);
-      AXIOM_ASSERT_PLAN_V2(plan, matcher);
+      AXIOM_ASSERT_PLAN(plan, matcher);
     }
 
     {
@@ -1897,41 +1805,7 @@ TEST_P(SubqueryTest, nonEquiCorrelatedScalar) {
                          .project({"r_regionkey", "r_name", "r_comment"})
                          .gather()
                          .build();
-      AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
-    }
-  }
-
-  // Equi AND non-equi correlation clauses.
-  {
-    auto query =
-        "SELECT r_name FROM region "
-        "WHERE (SELECT count(*) FROM nation "
-        "         WHERE n_regionkey = r_regionkey "
-        "               AND length(n_name) < length(r_name)) > 3";
-    SCOPED_TRACE(query);
-
-    auto logicalPlan = parseSelect(query);
-
-    {
-      auto matcher = matchHiveScan("region")
-                         .assignUniqueId("unique_id")
-                         .hashJoin(
-                             matchHiveScan("nation").project(
-                                 {"true as marker", "n_name", "n_regionkey"}),
-                             velox::core::JoinType::kLeft)
-                         .streamingAggregation(
-                             {"unique_id"},
-                             {
-                                 "count(*) filter (where marker) as cnt",
-                                 "arbitrary(r_regionkey)",
-                                 "arbitrary(r_name)",
-                             })
-                         .filter("cnt > 3")
-                         .project()
-                         .build();
-
-      auto plan = toSingleNodePlan(logicalPlan);
-      AXIOM_ASSERT_PLAN_V1(plan, matcher);
+      AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
     }
   }
 }
@@ -1940,7 +1814,7 @@ TEST_P(SubqueryTest, nonEquiCorrelatedScalar) {
 // CTE with GROUP BY). The subquery's own aggregation (COUNT(*)) is stacked on
 // top of the inner aggregation, producing two AggregateNode levels. The
 // correlation predicates include a non-equi condition (BETWEEN).
-TEST_P(SubqueryTest, nonEquiCorrelatedScalarWithNestedAggregation) {
+TEST_F(SubqueryTest, nonEquiCorrelatedScalarWithNestedAggregation) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"c", "d"}, BIGINT()));
 
@@ -1974,10 +1848,10 @@ TEST_P(SubqueryTest, nonEquiCorrelatedScalarWithNestedAggregation) {
           .build();
 
   auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-TEST_P(SubqueryTest, nonEquiCorrelatedProject) {
+TEST_F(SubqueryTest, nonEquiCorrelatedProject) {
   // Correlated scalar subquery with non-equi correlation condition.
   {
     auto query =
@@ -2003,7 +1877,7 @@ TEST_P(SubqueryTest, nonEquiCorrelatedProject) {
               .build();
 
       auto plan = toSingleNodePlan(logicalPlan);
-      AXIOM_ASSERT_PLAN_V2(plan, matcher);
+      AXIOM_ASSERT_PLAN(plan, matcher);
     }
 
     {
@@ -2023,7 +1897,7 @@ TEST_P(SubqueryTest, nonEquiCorrelatedProject) {
                          .project({"length(r_name)", "cnt"})
                          .gather()
                          .build();
-      AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(planVelox(logicalPlan).plan, matcher);
+      AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
     }
   }
 }
@@ -2033,11 +1907,7 @@ TEST_P(SubqueryTest, nonEquiCorrelatedProject) {
 // the driver placement does not prove the rows of an ID are on one driver. Its
 // final step is unique on the ID across tasks, so a later aggregation by the
 // same ID needs no shuffle either.
-TEST_P(SubqueryTest, unnestRowIdColocation) {
-  // v1 fails to plan this query.
-  if (!useV2_) {
-    return;
-  }
+TEST_F(SubqueryTest, unnestRowIdColocation) {
   testConnector_->addTable("t", ROW({"k", "a"}, {BIGINT(), ARRAY(BIGINT())}));
   testConnector_->addTable("u", ROW({"c", "d"}, BIGINT()));
   const auto logicalPlan = parseSelect(
@@ -2053,7 +1923,7 @@ TEST_P(SubqueryTest, unnestRowIdColocation) {
         .aliases({std::nullopt, std::nullopt, "e", "present"})
         .project({"k", "row_id", "coalesce(present AND e > 15, false) AS m"});
   };
-  AXIOM_ASSERT_PLAN_V2(
+  AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan),
       matchMarked()
           .streamingAggregation(
@@ -2070,7 +1940,7 @@ TEST_P(SubqueryTest, unnestRowIdColocation) {
           .project({"k", "matched", "cnt"})
           .build());
   // The count over 'u' groups by the same ID.
-  AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
       planVelox(logicalPlan).plan,
       matchMarked()
           .localAggregation(
@@ -2093,7 +1963,7 @@ TEST_P(SubqueryTest, unnestRowIdColocation) {
 // Stacked correlated subqueries with non-equi predicates share one row ID: an
 // aggregating subquery groups by the ID a subquery below it assigned, and
 // carries the earlier results through arbitrary().
-TEST_P(SubqueryTest, rowIdReuse) {
+TEST_F(SubqueryTest, rowIdReuse) {
   // The first scalar's plan: region tagged with 'unique_id' and the count of
   // nations below each region, grouped by it.
   const auto matchFirstCount = [&]() {
@@ -2117,7 +1987,7 @@ TEST_P(SubqueryTest, rowIdReuse) {
         "  (SELECT count(*) FROM nation WHERE n_regionkey < r_regionkey) AS x, "
         "  (SELECT count(*) FROM supplier WHERE s_suppkey < r_regionkey) AS y "
         "FROM region";
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(query),
         matchHiveScan("supplier")
             .project({"s_suppkey", "true as marker2"})
@@ -2133,7 +2003,7 @@ TEST_P(SubqueryTest, rowIdReuse) {
 
     // Distributed, the region rows stay on their tasks, so neither aggregation
     // by the ID shuffles.
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVelox(parseSelect(query)).plan,
         matchHiveScan("region")
             .assignUniqueId("unique_id")
@@ -2171,7 +2041,7 @@ TEST_P(SubqueryTest, rowIdReuse) {
         "  (SELECT count(*) FROM supplier WHERE s_suppkey < r_regionkey) AS y "
         "FROM region "
         "WHERE (SELECT count(*) FROM nation WHERE n_regionkey < r_regionkey) > 0";
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(query),
         matchHiveScan("supplier")
             .project({"s_suppkey", "true as marker2"})
@@ -2189,11 +2059,6 @@ TEST_P(SubqueryTest, rowIdReuse) {
             .build());
   }
 
-  // v1 fails to plan the shapes below.
-  if (!useV2_) {
-    return;
-  }
-
   {
     SCOPED_TRACE("Scalar, then IN over an aggregate");
     auto query =
@@ -2205,7 +2070,7 @@ TEST_P(SubqueryTest, rowIdReuse) {
         "    WHERE s_suppkey < r_regionkey"
         "  ) AS y "
         "FROM region";
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(query),
         matchHiveScan("supplier")
             .project({"s_suppkey", "s_nationkey", "true as marker2"})
@@ -2236,7 +2101,7 @@ TEST_P(SubqueryTest, rowIdReuse) {
         "    HAVING count(*) > 2"
         "  ) AS y "
         "FROM region";
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(query),
         matchHiveScan("supplier")
             .project({"s_suppkey", "true as marker2"})
@@ -2266,7 +2131,7 @@ TEST_P(SubqueryTest, rowIdReuse) {
         "  WHERE s_suppkey < q.r_regionkey "
         "  GROUP BY s_nationkey"
         ") l ON true";
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(query),
         matchHiveScan("supplier")
             .project({"s_suppkey", "s_nationkey", "true as marker2"})
@@ -2296,7 +2161,7 @@ TEST_P(SubqueryTest, rowIdReuse) {
         "    GROUP BY s_nationkey"
         "  ) AS y "
         "FROM region";
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(query),
         matchHiveScan("supplier")
             .project({"s_suppkey", "s_nationkey", "true as marker2"})
@@ -2320,7 +2185,7 @@ TEST_P(SubqueryTest, rowIdReuse) {
 
 // Uncorrelated scalar (max) followed by a non-equi correlated scalar
 // (count(*)) in the same SELECT.
-TEST_P(SubqueryTest, uncorrelatedThenNonEquiCorrelatedScalar) {
+TEST_F(SubqueryTest, uncorrelatedThenNonEquiCorrelatedScalar) {
   auto query =
       "SELECT "
       "  (SELECT max(s_suppkey) FROM supplier) AS x, "
@@ -2348,12 +2213,12 @@ TEST_P(SubqueryTest, uncorrelatedThenNonEquiCorrelatedScalar) {
           .build();
 
   auto plan = toSingleNodePlan(query);
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // Non-equi correlated scalar (count(*)) followed by a correlated EXISTS
 // in the same SELECT.
-TEST_P(SubqueryTest, nonEquiCorrelatedScalarThenCorrelatedExists) {
+TEST_F(SubqueryTest, nonEquiCorrelatedScalarThenCorrelatedExists) {
   auto query =
       "SELECT "
       "  (SELECT count(*) FROM nation WHERE n_regionkey > r_regionkey) AS x, "
@@ -2377,12 +2242,12 @@ TEST_P(SubqueryTest, nonEquiCorrelatedScalarThenCorrelatedExists) {
                      .build();
 
   auto plan = toSingleNodePlan(query);
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // Non-equi correlated scalar (count(*)) followed by an uncorrelated
 // scalar (max) in the same SELECT.
-TEST_P(SubqueryTest, nonEquiCorrelatedThenUncorrelatedScalar) {
+TEST_F(SubqueryTest, nonEquiCorrelatedThenUncorrelatedScalar) {
   auto query =
       "SELECT "
       "  (SELECT count(*) FROM nation WHERE n_regionkey > r_regionkey) AS x, "
@@ -2406,11 +2271,11 @@ TEST_P(SubqueryTest, nonEquiCorrelatedThenUncorrelatedScalar) {
           .build();
 
   auto plan = toSingleNodePlan(query);
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // Correlated EXISTS combined with an uncorrelated IN in the same SELECT.
-TEST_P(SubqueryTest, correlatedExistsThenUncorrelatedIn) {
+TEST_F(SubqueryTest, correlatedExistsThenUncorrelatedIn) {
   auto query =
       "SELECT "
       "  EXISTS (SELECT 1 FROM nation WHERE n_regionkey > r_regionkey) AS x, "
@@ -2428,12 +2293,12 @@ TEST_P(SubqueryTest, correlatedExistsThenUncorrelatedIn) {
           .build();
 
   auto plan = toSingleNodePlan(query);
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // Correlated scalar subqueries without aggregation.
 // These require EnforceDistinct to validate single-row semantics.
-TEST_P(SubqueryTest, correlatedScalarWithoutAggregation) {
+TEST_F(SubqueryTest, correlatedScalarWithoutAggregation) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"c", "d"}, BIGINT()));
 
@@ -2483,7 +2348,7 @@ TEST_P(SubqueryTest, correlatedScalarWithoutAggregation) {
                        .build();
 
     auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   {
@@ -2498,11 +2363,11 @@ TEST_P(SubqueryTest, correlatedScalarWithoutAggregation) {
                        .build();
 
     auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 }
 
-TEST_P(SubqueryTest, innerJoinOnSubquery) {
+TEST_F(SubqueryTest, innerJoinOnSubquery) {
   // Subqueries in inner join ON clauses are processed as cross join + filter,
   // reusing the WHERE clause subquery infrastructure.
   const std::string baseJoin =
@@ -2522,7 +2387,7 @@ TEST_P(SubqueryTest, innerJoinOnSubquery) {
                        .build();
 
     auto plan = toSingleNodePlan(query);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   // IN subquery in ON clause.
@@ -2538,7 +2403,7 @@ TEST_P(SubqueryTest, innerJoinOnSubquery) {
                        .build();
 
     auto plan = toSingleNodePlan(query);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   // NOT IN subquery in ON clause.
@@ -2558,7 +2423,7 @@ TEST_P(SubqueryTest, innerJoinOnSubquery) {
             .build();
 
     auto plan = toSingleNodePlan(query);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   // EXISTS subquery in ON clause.
@@ -2575,7 +2440,7 @@ TEST_P(SubqueryTest, innerJoinOnSubquery) {
                        .build();
 
     auto plan = toSingleNodePlan(query);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   // NOT EXISTS subquery in ON clause.
@@ -2596,7 +2461,7 @@ TEST_P(SubqueryTest, innerJoinOnSubquery) {
                        .build();
 
     auto plan = toSingleNodePlan(query);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   // Correlated scalar
@@ -2608,17 +2473,25 @@ TEST_P(SubqueryTest, innerJoinOnSubquery) {
 
     auto matcher =
         matchHiveScan("nation")
+            .hashJoin(matchHiveScan("region"), velox::core::JoinType::kInner)
             .hashJoin(
                 matchHiveScan("supplier")
-                    .singleAggregation({"s_nationkey"}, {"count(*) as cnt"})
-                    .projectIf(!useV2_),
+                    .singleAggregation({"s_nationkey"}, {"count(*) as cnt"}),
                 velox::core::JoinType::kLeft)
             .filter("n_nationkey > coalesce(cnt, 0)")
-            .hashJoin(matchHiveScan("region"), velox::core::JoinType::kInner)
+            // TODO: Eliminate the output-key reconstruction Project.
+            .project({
+                "n_nationkey",
+                "n_name",
+                "n_regionkey",
+                "n_comment",
+                "n_regionkey as r_regionkey",
+                "r_name",
+                "r_comment",
+            })
             .build();
 
-    auto plan = toSingleNodePlan(query);
-    AXIOM_ASSERT_PLAN_V1(plan, matcher);
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
   }
 
   // Uncorrelated scalar subquery referencing both sides of the join.
@@ -2645,14 +2518,14 @@ TEST_P(SubqueryTest, innerJoinOnSubquery) {
                        .build();
 
     auto plan = toSingleNodePlan(query);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 }
 
 // A filter above a join tree runs once the joins it reads are done. Each row of
 // 't' matches 5,000 rows of 'r', so the joins order the LEFT join with the
 // count first, and the comparison runs before the join with 'r'.
-TEST_P(SubqueryTest, filterAboveJoins) {
+TEST_F(SubqueryTest, filterAboveJoins) {
   testConnector_->addTable("t", ROW({"k", "rk"}, BIGINT()))
       ->setStats(
           1'000, {{"k", {.numDistinct = 1'000}}, {"rk", {.numDistinct = 10}}});
@@ -2679,7 +2552,7 @@ TEST_P(SubqueryTest, filterAboveJoins) {
 
   {
     SCOPED_TRACE("ON");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(
             "SELECT t.k, r.name "
             "FROM t "
@@ -2691,7 +2564,7 @@ TEST_P(SubqueryTest, filterAboveJoins) {
 
   {
     SCOPED_TRACE("WHERE");
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         toSingleNodePlan(parseSelect(
             "SELECT t.k, r.name "
             "FROM t "
@@ -2702,7 +2575,7 @@ TEST_P(SubqueryTest, filterAboveJoins) {
   }
 }
 
-TEST_P(SubqueryTest, leftJoinOnSubquery) {
+TEST_F(SubqueryTest, leftJoinOnSubquery) {
   // Subqueries in LEFT JOIN ON clauses are supported when they reference only
   // the right (null-supplying) side. See Subqueries.md.
   const std::string baseJoin =
@@ -2740,7 +2613,7 @@ TEST_P(SubqueryTest, leftJoinOnSubquery) {
             .build();
 
     auto plan = toSingleNodePlan(query);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   // NOT IN subquery in LEFT JOIN ON clause.
@@ -2824,41 +2697,11 @@ TEST_P(SubqueryTest, leftJoinOnSubquery) {
 
     AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
   }
-
-  // Correlated scalar subquery referencing the right (null-supplying) side.
-  {
-    auto query = baseJoin +
-        " AND r.r_regionkey > "
-        "(SELECT count(*) FROM supplier s WHERE s.s_nationkey = r.r_regionkey)";
-    SCOPED_TRACE(query);
-
-    // The correlated subquery is decorrelated: supplier is semi-joined with
-    // a fresh region scan, then aggregated and LEFT JOINed with the outer
-    // region scan.
-    auto matcher =
-        matchHiveScan("nation")
-            .hashJoin(
-                matchHiveScan("region")
-                    .hashJoin(
-                        matchHiveScan("supplier")
-                            .hashJoin(
-                                matchHiveScan("region"),
-                                core::JoinType::kLeftSemiFilter)
-                            .singleAggregation({"s_nationkey"}, {"count(*)"})
-                            .projectIf(!useV2_),
-                        core::JoinType::kLeft)
-                    .filter()
-                    .project(),
-                core::JoinType::kLeft)
-            .build();
-
-    AXIOM_ASSERT_PLAN_V1(toSingleNodePlan(query), matcher);
-  }
 }
 
 // Non-equi LEFT JOIN where the left side contains a scalar subquery. The
 // scalar subquery cross-join adds an extra table to the left side's DT.
-TEST_P(SubqueryTest, nonEquiLeftJoinWithScalarSubquery) {
+TEST_F(SubqueryTest, nonEquiLeftJoinWithScalarSubquery) {
   testConnector_->addTable("t", ROW({"a", "b"}, {BIGINT(), BIGINT()}));
   testConnector_->addTable("u", ROW({"c", "d"}, {BIGINT(), BIGINT()}));
   testConnector_->addTable("v", ROW({"e"}, {BIGINT()}));
@@ -2881,12 +2724,12 @@ TEST_P(SubqueryTest, nonEquiLeftJoinWithScalarSubquery) {
                      .project()
                      .build();
 
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // LEFT JOIN with a post-join WHERE equality referencing both sides, where one
 // operand is not default-null propagating.
-TEST_P(SubqueryTest, leftJoinFilterWithNonDefaultNullEquality) {
+TEST_F(SubqueryTest, leftJoinFilterWithNonDefaultNullEquality) {
   auto query =
       "SELECT a.x FROM (VALUES 1) a(x) "
       "LEFT JOIN (VALUES 1) b(y) ON a.x = b.y "
@@ -2895,10 +2738,10 @@ TEST_P(SubqueryTest, leftJoinFilterWithNonDefaultNullEquality) {
 
   // The constant inputs fold the join and its post-join filter.
   auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-  AXIOM_ASSERT_PLAN_V2(plan, matchValues<int32_t>({"x"}, {{1}}).build());
+  AXIOM_ASSERT_PLAN(plan, matchValues<int32_t>({"x"}, {{1}}).build());
 }
 
-TEST_P(SubqueryTest, rightJoinOnSubquery) {
+TEST_F(SubqueryTest, rightJoinOnSubquery) {
   // RIGHT JOIN is normalized to LEFT JOIN. Subqueries referencing the
   // null-supplying side (left in SQL, right after normalization) are supported.
   // A final Project reorders columns to match the original SQL column order.
@@ -2917,7 +2760,7 @@ TEST_P(SubqueryTest, rightJoinOnSubquery) {
             .build();
 
     auto plan = toSingleNodePlan(query);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   // Correlated EXISTS referencing the null-supplying side.
@@ -2934,15 +2777,11 @@ TEST_P(SubqueryTest, rightJoinOnSubquery) {
             .build();
 
     auto plan = toSingleNodePlan(query);
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 }
 
-TEST_P(SubqueryTest, subqueryInOuterJoinOn) {
-  if (!useV2_) {
-    return;
-  }
-
+TEST_F(SubqueryTest, subqueryInOuterJoinOn) {
   // Left-side subquery in LEFT JOIN ON clause.
   {
     auto query =
@@ -3006,7 +2845,7 @@ TEST_P(SubqueryTest, subqueryInOuterJoinOn) {
   }
 }
 
-TEST_P(SubqueryTest, inSubqueryInsideAggregate) {
+TEST_F(SubqueryTest, inSubqueryInsideAggregate) {
   auto matchJoin = [&]() {
     return matchHiveScan("nation").hashJoin(
         matchHiveScan("region"),
@@ -3041,7 +2880,7 @@ TEST_P(SubqueryTest, inSubqueryInsideAggregate) {
   }
 }
 
-TEST_P(SubqueryTest, nestedInSubqueries) {
+TEST_F(SubqueryTest, nestedInSubqueries) {
   // IN subquery on a column derived from another IN subquery. The inner IN
   // produces a mark column used to compute 'flag'. The outer IN uses 'flag'
   // as its left key. The optimizer wraps the inner semi-join in a child DT
@@ -3067,7 +2906,7 @@ TEST_P(SubqueryTest, nestedInSubqueries) {
 
   SCOPED_TRACE(query);
   auto plan = toSingleNodePlan(query);
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // An EXISTS whose body is one row without columns is its condition. In WHERE it
@@ -3076,7 +2915,7 @@ TEST_P(SubqueryTest, nestedInSubqueries) {
 // NULL as false; the mark is a column, so a nondeterministic condition is
 // evaluated once per row for all its readers. A projected IN whose subquery
 // selects an expression of the outer row keeps its join.
-TEST_P(SubqueryTest, existsWithNoFromClause) {
+TEST_F(SubqueryTest, existsWithNoFromClause) {
   testConnector_->addTable("t", ROW("a", BIGINT()));
   testConnector_->addTable("u", ROW("x", BIGINT()));
 
@@ -3100,7 +2939,7 @@ TEST_P(SubqueryTest, existsWithNoFromClause) {
                                .singleAggregation({}, {"count(*) as c"}),
                            "")
                        .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   {
@@ -3113,7 +2952,7 @@ TEST_P(SubqueryTest, existsWithNoFromClause) {
                        .filter("NOT coalesce(a = x, false)")
                        .project({"a"})
                        .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   {
@@ -3125,7 +2964,7 @@ TEST_P(SubqueryTest, existsWithNoFromClause) {
                        .nestedLoopJoinInner(matchScan("u"), "")
                        .project({"a", "coalesce(a = x, false)"})
                        .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   {
@@ -3143,7 +2982,7 @@ TEST_P(SubqueryTest, existsWithNoFromClause) {
             .filter("e OR a = 0")
             .project({"a", "e", "NOT e"})
             .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
   {
@@ -3154,13 +2993,13 @@ TEST_P(SubqueryTest, existsWithNoFromClause) {
                        .nestedLoopJoinInner(matchScan("u"), "")
                        .project({"a", "x = nullif(a, 1)"})
                        .build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 }
 
 // EXISTS and NOT EXISTS with LIMIT 0 should fold to Boolean Values because the
 // subquery produces zero rows.
-TEST_P(SubqueryTest, existsWithLimitZero) {
+TEST_F(SubqueryTest, existsWithLimitZero) {
   const std::vector<std::pair<std::string, bool>> queries = {
       {"SELECT EXISTS (SELECT 1 LIMIT 0)", false},
       {"SELECT NOT EXISTS (SELECT 1 LIMIT 0)", true},
@@ -3169,7 +3008,7 @@ TEST_P(SubqueryTest, existsWithLimitZero) {
     SCOPED_TRACE(query);
     auto plan = toSingleNodePlan(query);
     auto matcher = matchValues<bool>({{expected}}).build();
-    AXIOM_ASSERT_PLAN_V2(plan, matcher);
+    AXIOM_ASSERT_PLAN(plan, matcher);
   }
 }
 
@@ -3177,7 +3016,7 @@ TEST_P(SubqueryTest, existsWithLimitZero) {
 // WHERE clause. The IN subquery creates a semi-join inside the join input,
 // which triggers DT wrapping (excludeOuterJoins). The NOT EXISTS subquery
 // must still be processed correctly.
-TEST_P(SubqueryTest, inSubqueryWithCorrelatedNotExists) {
+TEST_F(SubqueryTest, inSubqueryWithCorrelatedNotExists) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW("x", BIGINT()));
   testConnector_->addTable("v", ROW("y", BIGINT()));
@@ -3199,7 +3038,7 @@ TEST_P(SubqueryTest, inSubqueryWithCorrelatedNotExists) {
           .build();
 
   auto plan = toSingleNodePlan(parseSelect(query, kTestConnectorId));
-  AXIOM_ASSERT_PLAN_V2(plan, matcher);
+  AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
 // A distributed IN / NOT IN brings to each probe row every build row its
@@ -3208,7 +3047,7 @@ TEST_P(SubqueryTest, inSubqueryWithCorrelatedNotExists) {
 // build's NULL keys and one arbitrary row reach every worker. Otherwise both
 // sides are partitioned on the correlation's equalities, or the build is
 // broadcast when it has none.
-TEST_P(SubqueryTest, nullAwareDistribution) {
+TEST_F(SubqueryTest, nullAwareDistribution) {
   // Cap the broadcast size limit low so a build is broadcast only when no
   // partitioning is correct.
   optimizerOptions_.broadcastSizeLimit = 1024;
@@ -3252,49 +3091,49 @@ TEST_P(SubqueryTest, nullAwareDistribution) {
     bool nondeterministic{false};
   };
 
-  const auto matcher =
-      [&](const Case& testCase, bool distributed, bool syntacticJoinOrder) {
-        const auto& distribution = testCase.distribution;
-        const bool broadcast = distribution.uKeys.empty();
-        // The v2 optimizer drops the existence side's duplicate rows before
-        // its exchange. A right semi join tests t for a match, the others u.
-        const bool partialAggregation =
-            distributed && useV2_ && !testCase.nondeterministic;
-        const bool testsT =
-            testCase.joinType == velox::core::JoinType::kRightSemiProject;
-        auto build = matchScan("u");
-        if (partialAggregation && !testsT) {
-          build.partialAggregation();
-        }
-        build
-            .shuffleIf(
-                distributed && !broadcast,
-                distribution.uKeys,
-                distribution.uReplicatesNulls)
-            .broadcastIf(distributed && broadcast);
-        auto join = testCase.join;
-        auto builder = matchScan("t");
-        // Join planning computes the key below the join. Syntactic join order
-        // computes it for the shuffle only.
-        if (!distribution.tProjection.empty() &&
-            (distributed || !syntacticJoinOrder)) {
-          builder.project(distribution.tProjection);
-          join.filter = distribution.filter;
-        }
-        if (partialAggregation && testsT) {
-          builder.partialAggregation();
-        }
-        builder
-            .shuffleIf(
-                distributed && !broadcast,
-                distribution.tKeys,
-                distribution.tReplicatesNulls)
-            .hashJoin(std::move(build), testCase.joinType, join);
-        if (!testCase.projection.empty()) {
-          builder.aliases({std::nullopt, "m"}).project(testCase.projection);
-        }
-        return builder.gatherIf(distributed).build();
-      };
+  const auto matcher = [&](const Case& testCase,
+                           bool distributed,
+                           bool syntacticJoinOrder) {
+    const auto& distribution = testCase.distribution;
+    const bool broadcast = distribution.uKeys.empty();
+    // The existence side's duplicate rows are dropped before its exchange. A
+    // right semi join tests t for a match, the others u.
+    const bool partialAggregation = distributed && !testCase.nondeterministic;
+    const bool testsT =
+        testCase.joinType == velox::core::JoinType::kRightSemiProject;
+    auto build = matchScan("u");
+    if (partialAggregation && !testsT) {
+      build.partialAggregation();
+    }
+    build
+        .shuffleIf(
+            distributed && !broadcast,
+            distribution.uKeys,
+            distribution.uReplicatesNulls)
+        .broadcastIf(distributed && broadcast);
+    auto join = testCase.join;
+    auto builder = matchScan("t");
+    // Join planning computes the key below the join. Syntactic join order
+    // computes it for the shuffle only.
+    if (!distribution.tProjection.empty() &&
+        (distributed || !syntacticJoinOrder)) {
+      builder.project(distribution.tProjection);
+      join.filter = distribution.filter;
+    }
+    if (partialAggregation && testsT) {
+      builder.partialAggregation();
+    }
+    builder
+        .shuffleIf(
+            distributed && !broadcast,
+            distribution.tKeys,
+            distribution.tReplicatesNulls)
+        .hashJoin(std::move(build), testCase.joinType, join);
+    if (!testCase.projection.empty()) {
+      builder.aliases({std::nullopt, "m"}).project(testCase.projection);
+    }
+    return builder.gatherIf(distributed).build();
+  };
 
   const Distribution onInKey{
       .tKeys = {"a"}, .uKeys = {"c"}, .uReplicatesNulls = true};
@@ -3413,11 +3252,11 @@ TEST_P(SubqueryTest, nullAwareDistribution) {
       optimizerOptions_.syntacticJoinOrder = syntacticJoinOrder;
       auto logicalPlan = parseSelect(testCase.query, kTestConnectorId);
 
-      AXIOM_ASSERT_PLAN_V2(
+      AXIOM_ASSERT_PLAN(
           toSingleNodePlan(logicalPlan),
           matcher(testCase, false, syntacticJoinOrder));
       if (testCase.correlated) {
-        AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+        AXIOM_ASSERT_DISTRIBUTED_PLAN(
             planVelox(logicalPlan).plan,
             matcher(testCase, true, syntacticJoinOrder));
       } else {
@@ -3429,7 +3268,7 @@ TEST_P(SubqueryTest, nullAwareDistribution) {
   }
 }
 
-TEST_P(SubqueryTest, constantFoldingWithoutExecutor) {
+TEST_F(SubqueryTest, constantFoldingWithoutExecutor) {
   executor_.reset();
   auto logicalPlan =
       parseSelect("SELECT * FROM nation WHERE n_regionkey > (SELECT 1)");
@@ -3438,7 +3277,7 @@ TEST_P(SubqueryTest, constantFoldingWithoutExecutor) {
   // filter and planning completes with a null executor.
   {
     auto plan = toSingleNodePlan(logicalPlan);
-    AXIOM_ASSERT_PLAN_V2(
+    AXIOM_ASSERT_PLAN(
         plan,
         matchHiveScan("nation", test::gt("n_regionkey", int64_t{1})).build());
   }
@@ -3446,15 +3285,13 @@ TEST_P(SubqueryTest, constantFoldingWithoutExecutor) {
   {
     auto plan = planVelox(
         logicalPlan, {.maxRemotePartitions = 4, .maxLocalPartitions = 4});
-    AXIOM_ASSERT_DISTRIBUTED_PLAN_V2(
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
         plan.plan,
         matchHiveScan("nation", test::gt("n_regionkey", int64_t{1}))
             .gather()
             .build());
   }
 }
-
-AXIOM_INSTANTIATE_V1_V2(SubqueryTest);
 
 } // namespace
 } // namespace facebook::axiom::optimizer
