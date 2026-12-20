@@ -24,6 +24,10 @@ SELECT
 ----
 CREATE TABLE gate AS SELECT CAST(1 AS BIGINT) AS k
 ----
+CREATE TABLE x AS
+SELECT CAST(ROW(s1, ROW(s2s1)) AS ROW(s1 BIGINT, s2 ROW(s2s1 BIGINT))) AS s
+FROM (VALUES (1, 10), (20, 200)) AS _(s1, s2s1)
+----
 CREATE TABLE person AS
 SELECT CAST(id AS BIGINT) AS id, name
 FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c')) AS _(id, name)
@@ -60,6 +64,9 @@ GRAPH g AS (
 -- Table pair has struct columns a = (1, 10) and b = (2, 20) of the same type,
 -- and table gate has one row with k = 1.
 --
+-- Table x has a struct column s ROW(s1 BIGINT, s2 ROW(s2s1 BIGINT)):
+--   s = (1, (10)), (20, (200))
+--
 -- Graph g has persons 1, 2 and 3, and edges 1 -> 2 and 2 -> 3 of table knows
 -- with a struct property p ROW(f BIGINT, g BIGINT) and an array property tags:
 --   1 -> 2: p = (12, 120), tags = [12, 120]
@@ -69,6 +76,21 @@ GRAPH g AS (
 -- subscript returns a list of the matching values, so map queries compare
 -- against an extra [1].
 
+-- Struct fields read by name.
+SELECT s.s1, s.s2.s2s1 FROM x WHERE s.s1 < 10
+----
+-- Struct fields read by position.
+-- duckdb: SELECT s.s1, s.s2.s2s1 FROM x WHERE s.s1 < 10
+SELECT s[1], s[2][1] FROM x WHERE s[1] < 10
+----
+-- Fields of a row constructor read by position.
+-- duckdb: SELECT k, a[1] FROM t
+SELECT row(k, m, a).field0, row(k, m, a)[3][1] FROM t
+----
+-- Fields of a row constructor read by position in a filter.
+-- duckdb: SELECT a[1] FROM t WHERE k > 0
+SELECT row(k, m, a).field2[1] FROM t WHERE row(k, m, a).field0 > 0
+----
 -- An element of the value at a constant map key.
 -- duckdb: SELECT k, m[1][1][2] FROM t
 SELECT k, m[1][2] FROM t
