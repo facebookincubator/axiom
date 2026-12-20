@@ -197,9 +197,9 @@ class LocalHiveTableLayout : public HiveTableLayout {
   /// Enumerates the partition-key tuples of 'columns' from persisted partition
   /// metadata, keeping partitions that match the filters pushed into
   /// 'readHandle'.
-  std::unique_ptr<DiscretePredicates> discretePredicates(
-      const ConnectorSessionPtr& session,
-      const std::vector<const Column*>& columns,
+  folly::coro::Task<std::unique_ptr<DiscretePredicates>> co_discretePredicates(
+      ConnectorSessionPtr session,
+      std::vector<const Column*> columns,
       ConnectorReadHandlePtr readHandle) const override;
 
  private:

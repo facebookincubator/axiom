@@ -21,6 +21,7 @@
 
 #include <folly/ScopeGuard.h>
 #include <folly/container/F14Map.h>
+#include <folly/coro/BlockingWait.h>
 #include "axiom/connectors/SchemaResolver.h"
 #include "axiom/optimizer/AppendAll.h"
 #include "axiom/optimizer/Builder.h"
@@ -4697,8 +4698,11 @@ Translator::tryEvaluateOverDiscreteValues(const Aggregation::Key& aggregate) {
   auto connectorSession =
       session_.context()->sessionFor(discreteLayout.layout->connectorId());
   const auto listingStart = std::chrono::steady_clock::now();
-  auto discretePredicates = discreteLayout.layout->discretePredicates(
-      connectorSession, discreteLayout.connectorColumns, handle.readHandle);
+  auto discretePredicates =
+      folly::coro::blockingWait(discreteLayout.layout->co_discretePredicates(
+          std::move(connectorSession),
+          discreteLayout.connectorColumns,
+          handle.readHandle));
   session_.statsWriter().addTiming(
       OptimizerMetrics::kDiscretePredicatesWallNanos,
       std::chrono::steady_clock::now() - listingStart);
