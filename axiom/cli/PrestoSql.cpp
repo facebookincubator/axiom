@@ -37,11 +37,7 @@ DEFINE_string(
     "",
     "Default catalog (connector). If empty, uses tpch or hive if --data_path is set.");
 DEFINE_string(schema, "", "Default schema.");
-DEFINE_bool(
-    v1,
-    false,
-    "Use the legacy v1 optimizer. EXPLAIN (type graph) is supported only "
-    "under v1.");
+DEFINE_bool(v1, false, "Deprecated. Ignored.");
 
 int main(int argc, char** argv) {
   folly::Init init(&argc, &argv, false);
@@ -61,8 +57,7 @@ int main(int argc, char** argv) {
       *connectorRegistry,
       *metadataRegistry,
       /*vectorIndexCodecTrainer=*/nullptr,
-      &progressScheduler,
-      !FLAGS_v1};
+      &progressScheduler};
   auto initializeConnectors = [&]() {
     VELOX_USER_CHECK(
         FLAGS_data_path.empty() || FLAGS_etc_dir.empty(),

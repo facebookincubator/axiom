@@ -42,7 +42,6 @@ target_link_libraries(
   axiom_runner_local_runner
   axiom_optimizer_multifragment_plan
   axiom_optimizer_core
-  axiom_optimizer_v1
   axiom_functions_prestosql
   axiom_optimizer
   axiom_graphviz_printers

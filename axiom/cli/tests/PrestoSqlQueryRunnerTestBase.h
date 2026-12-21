@@ -32,8 +32,7 @@ namespace axiom::sql {
 
 // Shared fixture for tests that drive queries through a PrestoSqlQueryRunner.
 // It backs the runner with a TestConnector by default; a derived fixture can
-// pass its own connectors to makeRunner(). makeRunner() selects the optimizer,
-// so a derived fixture can parameterize over v1/v2.
+// pass its own connectors to makeRunner().
 class PrestoSqlQueryRunnerTestBase
     : public ::testing::Test,
       public facebook::velox::test::VectorTestBase {
@@ -41,14 +40,11 @@ class PrestoSqlQueryRunnerTestBase
   // Installs the process-wide Velox MemoryManager the runner allocates from.
   static void SetUpTestCase();
 
-  // Builds runner_ for the optimizer selected by useV2_. A derived fixture
-  // selects v1 by setting useV2_ = false before calling this.
+  // Builds runner_.
   void SetUp() override;
 
   // Builds a PrestoSqlQueryRunner over a freshly created TestConnector
   // registered under 'connectorId', wired as the default connector/schema.
-  // Selects the optimizer per 'useV2_', which a parameterized fixture sets
-  // before calling.
   PrestoSqlQueryRunnerTestHandle<> makeRunner(
       const std::string& connectorId = "test",
       std::function<std::string()> queryIdGenerator = {},
@@ -57,7 +53,6 @@ class PrestoSqlQueryRunnerTestBase
 
   // Builds a PrestoSqlQueryRunner over the catalogs 'initializeConnectors'
   // registers; it returns the connector id and schema to use by default.
-  // makeRunner() selects the optimizer per useV2_.
   PrestoSqlQueryRunnerTestHandle<> makeRunner(
       const std::function<std::pair<std::string, std::string>(
           facebook::axiom::Connectors&)>& initializeConnectors,
@@ -105,10 +100,6 @@ class PrestoSqlQueryRunnerTestBase
 
   PrestoSqlQueryRunnerTestHandle<> runner_;
   std::shared_ptr<facebook::axiom::connector::TestConnector> testConnector_;
-
-  // Selects the optimizer makeRunner() builds; a parameterized fixture sets
-  // this before calling makeRunner() and branches its expectations on v1 vs v2.
-  bool useV2_{true};
 
   // The codec trainer of the runners makeRunner() builds, or null.
   std::shared_ptr<const presto::VectorIndexCodecTrainer>

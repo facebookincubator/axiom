@@ -47,20 +47,11 @@
 #include "axiom/connectors/system/SystemConnector.h"
 #include "axiom/connectors/system/SystemConnectorMetadata.h"
 #include "axiom/functions/prestosql/PrestoFunctions.h"
-#include "axiom/graphviz/DerivedTableDotPrinter.h"
 #include "axiom/graphviz/MultiFragmentPlanDotPrinter.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/ConstantExprEvaluator.h"
 #include "axiom/optimizer/Optimize.h"
 #include "axiom/optimizer/OptimizerOptions.h"
-#include "axiom/optimizer/v1/DerivedTable.h"
-#include "axiom/optimizer/v1/DerivedTablePrinter.h"
-#include "axiom/optimizer/v1/ExplainIo.h"
-#include "axiom/optimizer/v1/Optimization.h"
-#include "axiom/optimizer/v1/Plan.h"
-#include "axiom/optimizer/v1/RelationOp.h"
-#include "axiom/optimizer/v1/RelationOpPrinter.h"
-#include "axiom/optimizer/v1/VeloxHistory.h"
 #include "axiom/runner/ProgressReporter.h"
 #include "axiom/sql/presto/PrestoParser.h"
 #include "axiom/sql/presto/PrestoSqlError.h"
@@ -197,26 +188,6 @@ std::shared_ptr<connector::SchemaResolver> orDefaultSchemaResolver(
       context->metadataRegistry());
 }
 
-// Returns the destination table for an EXPLAIN (TYPE IO) over an INSERT or
-// CTAS, or nullopt for a plain SELECT.
-std::optional<CatalogSchemaTableName> explainIoOutputTable(
-    const axiom::sql::presto::SqlStatement& statement,
-    const logical_plan::LogicalPlanNode& plan) {
-  if (statement.isCreateTableAsSelect()) {
-    const auto* ctas =
-        statement.as<axiom::sql::presto::CreateTableAsSelectStatement>();
-    return CatalogSchemaTableName{ctas->connectorId(), ctas->tableName()};
-  }
-
-  if (statement.isInsert()) {
-    const auto* writeNode = plan.as<logical_plan::TableWriteNode>();
-    return CatalogSchemaTableName{
-        writeNode->connectorId(), writeNode->tableName()};
-  }
-
-  return std::nullopt;
-}
-
 } // namespace
 
 namespace axiom::sql {
@@ -295,12 +266,10 @@ PrestoSqlQueryRunner::PrestoSqlQueryRunner(
     connector::ConnectorMetadataRegistry::Registry& metadataRegistry,
     std::shared_ptr<const presto::VectorIndexCodecTrainer>
         vectorIndexCodecTrainer,
-    folly::FunctionScheduler* progressScheduler,
-    bool useOptimizerV2)
+    folly::FunctionScheduler* progressScheduler)
     : executor_{std::make_shared<folly::CPUThreadPoolExecutor>(
           folly::available_concurrency() * 2)},
       user_{std::move(user)},
-      useOptimizerV2_{useOptimizerV2},
       vectorIndexCodecTrainer_{std::move(vectorIndexCodecTrainer)},
       progressScheduler_{progressScheduler},
       connectorRegistry_{connectorRegistry},
@@ -1131,11 +1100,10 @@ PrestoSqlQueryRunner::co_runExplainStatement(
     QueryTiming& timing) {
   const auto& statement = explain.statement();
 
-  // TYPE GRAPH, which only the v1 optimizer has, is checked where it is
-  // rendered.
-  if (explain.type() != presto::ExplainStatement::Type::kGraph) {
-    application::Explain::check(explain.options());
-  }
+  VELOX_USER_CHECK(
+      explain.type() != presto::ExplainStatement::Type::kGraph,
+      "EXPLAIN TYPE GRAPH is not supported.");
+  application::Explain::check(explain.options());
 
   if (explain.type() == presto::ExplainStatement::Type::kValidate) {
     // An invalid query has already failed: parsing resolved it and the caller
@@ -1334,13 +1302,7 @@ PrestoSqlQueryRunner::co_runExplainStatement(
 
   if (explain.type() == presto::ExplainStatement::Type::kIo) {
     co_yield SqlResultChunk{runExplainIo(
-        *statement,
-        logicalPlan,
-        options,
-        context,
-        queryCtx,
-        timing,
-        schemaResolver)};
+        logicalPlan, options, context, queryCtx, timing, schemaResolver)};
     co_return;
   }
 
@@ -1799,7 +1761,7 @@ std::shared_ptr<velox::core::QueryCtx> PrestoSqlQueryRunner::newQuery(
 }
 
 template <typename Operation>
-auto PrestoSqlQueryRunner::withOptimizerV2(
+auto PrestoSqlQueryRunner::withOptimizer(
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
     const logical_plan::LogicalPlanNode& logicalPlan,
@@ -1824,7 +1786,6 @@ auto PrestoSqlQueryRunner::withOptimizerV2(
 }
 
 std::string PrestoSqlQueryRunner::runExplainIo(
-    const presto::SqlStatement& statement,
     const logical_plan::LogicalPlanNodePtr& logicalPlan,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
@@ -1838,34 +1799,17 @@ std::string PrestoSqlQueryRunner::runExplainIo(
       facebook::axiom::ComponentMetrics::kOptimizeWallNanos,
       facebook::axiom::ComponentMetrics::kOptimizeCpuNanos);
 
-  if (useOptimizerV2_) {
-    return withOptimizerV2(
-        options,
-        context,
-        *logicalPlan,
-        queryCtx,
-        schemaResolver,
-        /*explain=*/true,
-        /*placeholderValues=*/{},
-        [&](auto& optimizer) {
-          return application::Explain::io(optimizer, *logicalPlan);
-        });
-  }
-  std::string text;
-  optimize(
-      logicalPlan,
-      queryCtx,
+  return withOptimizer(
       options,
       context,
-      [&](const auto& dt) {
-        text = optimizer::v1::explainIo(
-            &dt, explainIoOutputTable(statement, *logicalPlan));
-        return false; // Stop optimization.
-      },
-      nullptr,
-      std::move(schemaResolver),
-      /*explain=*/true);
-  return text;
+      *logicalPlan,
+      queryCtx,
+      schemaResolver,
+      /*explain=*/true,
+      /*placeholderValues=*/{},
+      [&](auto& optimizer) {
+        return application::Explain::io(optimizer, *logicalPlan);
+      });
 }
 
 std::string PrestoSqlQueryRunner::runExplain(
@@ -1882,106 +1826,31 @@ std::string PrestoSqlQueryRunner::runExplain(
   const ExplainOptions::Format format = explainOptions.format;
   const ExplainOptions::Settings& settings = explainOptions.settings;
 
-  // TYPE GRAPH shows the v1 optimizer's query graph, as text or Graphviz.
-  if (explainOptions.type == Type::kGraph) {
-    VELOX_USER_CHECK(
-        !useOptimizerV2_,
-        "EXPLAIN TYPE GRAPH is not supported by the v2 optimizer.");
-    VELOX_USER_CHECK(
-        format != ExplainOptions::Format::kJson,
-        "Unsupported EXPLAIN format for TYPE GRAPH: JSON");
-    VELOX_USER_CHECK(
-        settings.empty(), "EXPLAIN settings are not supported for TYPE GRAPH");
-    VELOX_USER_CHECK(
-        !explainOptions.verbose, "EXPLAIN VERBOSE must be used with ANALYZE");
-    std::string text;
-    {
+  switch (explainOptions.type) {
+    case Type::kLogical:
+      return application::Explain::logical(*logicalPlan, format);
+
+    case Type::kOptimized: {
       PhaseTimer phaseTimer(
           timing.optimize,
           options.componentStatWriterProvider(
               facebook::axiom::ComponentMetrics::kCli),
           facebook::axiom::ComponentMetrics::kOptimizeWallNanos,
           facebook::axiom::ComponentMetrics::kOptimizeCpuNanos);
-      optimize(
-          logicalPlan,
-          queryCtx,
+      optimizer::MultiFragmentPlan::Options opts;
+      opts.maxRemotePartitions = options.numWorkers;
+      opts.maxLocalPartitions = options.numDrivers;
+      return withOptimizer(
           options,
           context,
-          [&](const auto& dt) {
-            if (format == ExplainOptions::Format::kGraphviz) {
-              std::ostringstream out;
-              graphviz::DerivedTableDotPrinter::print(dt, out);
-              text = out.str();
-            } else {
-              text = optimizer::v1::DerivedTablePrinter::toText(dt);
-            }
-            return false; // Stop optimization.
-          },
-          nullptr,
+          *logicalPlan,
+          queryCtx,
           schemaResolver,
           explain,
-          placeholderValues);
-    }
-    return text;
-  }
-
-  switch (explainOptions.type) {
-    case Type::kLogical:
-      return application::Explain::logical(*logicalPlan, format);
-
-    case Type::kOptimized: {
-      if (useOptimizerV2_) {
-        PhaseTimer phaseTimer(
-            timing.optimize,
-            options.componentStatWriterProvider(
-                facebook::axiom::ComponentMetrics::kCli),
-            facebook::axiom::ComponentMetrics::kOptimizeWallNanos,
-            facebook::axiom::ComponentMetrics::kOptimizeCpuNanos);
-        optimizer::MultiFragmentPlan::Options opts;
-        opts.maxRemotePartitions = options.numWorkers;
-        opts.maxLocalPartitions = options.numDrivers;
-        return withOptimizerV2(
-            options,
-            context,
-            *logicalPlan,
-            queryCtx,
-            schemaResolver,
-            explain,
-            placeholderValues,
-            [&](auto& optimizer) {
-              return application::Explain::optimized(optimizer, opts, settings);
-            });
-      }
-      VELOX_USER_CHECK(
-          settings.empty(), "EXPLAIN settings are not supported with v1");
-      std::string text;
-      {
-        PhaseTimer phaseTimer(
-            timing.optimize,
-            options.componentStatWriterProvider(
-                facebook::axiom::ComponentMetrics::kCli),
-            facebook::axiom::ComponentMetrics::kOptimizeWallNanos,
-            facebook::axiom::ComponentMetrics::kOptimizeCpuNanos);
-        optimize(
-            logicalPlan,
-            queryCtx,
-            options,
-            context,
-            nullptr,
-            [&](const auto& plan) {
-              text = optimizer::v1::RelationOpPrinter::toText(
-                  plan,
-                  {
-                      .includeCost = true,
-                      .includeConstraints = options.debugMode,
-                  });
-              return false; // Stop optimization.
-            },
-            schemaResolver,
-            explain,
-            placeholderValues);
-      }
-      return text;
+          placeholderValues,
+          [&](auto& optimizer) {
+            return application::Explain::optimized(optimizer, opts, settings);
+          });
     }
 
     case Type::kExecutable: {
@@ -1998,8 +1867,6 @@ std::string PrestoSqlQueryRunner::runExplain(
             queryCtx,
             options,
             context,
-            nullptr,
-            nullptr,
             schemaResolver,
             explain,
             placeholderValues);
@@ -2008,7 +1875,6 @@ std::string PrestoSqlQueryRunner::runExplain(
     }
 
     case Type::kGraph:
-      // Answered above.
       [[fallthrough]];
     case Type::kIo:
       [[fallthrough]];
@@ -2243,8 +2109,6 @@ folly::coro::Task<std::string> PrestoSqlQueryRunner::co_runExplainAnalyze(
         queryCtx,
         options,
         context,
-        nullptr,
-        nullptr,
         schemaResolver,
         /*explain=*/false,
         placeholderValues);
@@ -2313,9 +2177,6 @@ optimizer::PlanAndStats PrestoSqlQueryRunner::optimize(
     const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
     const RunOptions& options,
     const connector::ConnectorContextPtr& context,
-    const std::function<bool(const optimizer::v1::DerivedTable&)>&
-        checkDerivedTable,
-    const std::function<bool(const optimizer::v1::RelationOp&)>& checkBestPlan,
     std::shared_ptr<facebook::axiom::connector::SchemaResolver> schemaResolver,
     bool explain,
     const std::vector<velox::Variant>& placeholderValues) {
@@ -2334,51 +2195,14 @@ optimizer::PlanAndStats PrestoSqlQueryRunner::optimize(
       queryCtx.get(), optimizerPool_.get());
 
   schemaResolver = orDefaultSchemaResolver(std::move(schemaResolver), context);
-  auto runnerSession = std::make_shared<runner::RunnerSession>(
-      context,
-      options.componentStatWriterProvider(
-          facebook::axiom::ComponentMetrics::kRunner),
-      sessionConfig_->effectiveValues(kRunnerPrefix));
-
-  if (useOptimizerV2_) {
-    VELOX_USER_CHECK(
-        checkDerivedTable == nullptr && checkBestPlan == nullptr,
-        "DerivedTable / RelationOp inspection hooks are not supported by the v2 optimizer");
-    return optimizer::Optimizer(
-               *logicalPlan,
-               placeholderValues,
-               *schemaResolver,
-               *optimizerSession,
-               evaluator,
-               queryCtx)
-        .optimize(opts);
-  }
-
-  VELOX_USER_CHECK(
-      placeholderValues.empty(),
-      "The v1 optimizer does not support placeholders");
-
-  auto history = std::make_unique<optimizer::v1::VeloxHistory>();
-  optimizer::v1::Optimization optimization(
-      std::move(optimizerSession),
-      std::move(runnerSession),
-      *logicalPlan,
-      *schemaResolver,
-      *history,
-      queryCtx,
-      evaluator,
-      opts);
-
-  if (checkDerivedTable && !checkDerivedTable(*optimization.rootDt())) {
-    return {};
-  }
-
-  auto best = optimization.deprecatedBestPlan();
-  if (checkBestPlan && !checkBestPlan(*best->op)) {
-    return {};
-  }
-
-  return optimization.toVeloxPlan(best->op);
+  return optimizer::Optimizer(
+             *logicalPlan,
+             placeholderValues,
+             *schemaResolver,
+             *optimizerSession,
+             evaluator,
+             queryCtx)
+      .optimize(opts);
 }
 
 std::shared_ptr<runner::LocalRunner> PrestoSqlQueryRunner::makeLocalRunner(
@@ -2461,8 +2285,6 @@ PrestoSqlQueryRunner::co_runLogicalPlan(
         queryCtx,
         options,
         context,
-        nullptr,
-        nullptr,
         std::move(schemaResolver),
         /*explain=*/false,
         placeholderValues);
@@ -2520,61 +2342,33 @@ std::vector<velox::RowVectorPtr> PrestoSqlQueryRunner::runShowStatsForQuery(
 
   std::vector<velox::Variant> data;
 
-  if (useOptimizerV2_) {
-    // The stats reference optimizer-owned memory, so they are turned into rows
-    // inside the call.
-    data = withOptimizerV2(
-        options,
-        context,
-        *logicalPlan,
-        queryCtx,
-        /*schemaResolver=*/nullptr,
-        /*explain=*/false,
-        /*placeholderValues=*/{},
-        [](auto& optimizer) {
-          const auto stats = optimizer.estimateQueryStats();
+  // The stats reference optimizer-owned memory, so they are turned into rows
+  // inside the call.
+  data = withOptimizer(
+      options,
+      context,
+      *logicalPlan,
+      queryCtx,
+      /*schemaResolver=*/nullptr,
+      /*explain=*/false,
+      /*placeholderValues=*/{},
+      [](auto& optimizer) {
+        const auto stats = optimizer.estimateQueryStats();
 
-          presto::ShowStatsBuilder builder(roundEstimate(stats.cardinality));
-          for (const auto& column : stats.columns) {
-            builder.addColumn(
-                column.name,
-                *column.type,
-                castOpt<double>(column.nullFraction),
-                roundEstimate(column.distinctCount),
-                /*avgLength=*/std::nullopt,
-                roundEstimate(column.avgSizeInBytes),
-                column.min,
-                column.max);
-          }
-          return builder.rows();
-        });
-  } else {
-    optimize(
-        logicalPlan,
-        queryCtx,
-        options,
-        context,
-        [&](const optimizer::v1::DerivedTable& rootDt) {
-          presto::ShowStatsBuilder builder(roundEstimate(rootDt.cardinality()));
-
-          for (const auto* column : rootDt.columns) {
-            const auto& value = column->value();
-
-            builder.addColumn(
-                column->outputName(),
-                *value.type,
-                castOpt<double>(value.nullFraction),
-                roundEstimate(value.cardinality),
-                /*avgLength=*/std::nullopt,
-                roundEstimate(value.avgSizeInBytes),
-                value.min,
-                value.max);
-          }
-
-          data = builder.rows();
-          return false; // Stop optimization.
-        });
-  }
+        presto::ShowStatsBuilder builder(roundEstimate(stats.cardinality));
+        for (const auto& column : stats.columns) {
+          builder.addColumn(
+              column.name,
+              *column.type,
+              castOpt<double>(column.nullFraction),
+              roundEstimate(column.distinctCount),
+              /*avgLength=*/std::nullopt,
+              roundEstimate(column.avgSizeInBytes),
+              column.min,
+              column.max);
+        }
+        return builder.rows();
+      });
 
   auto result = velox::BaseVector::createFromVariants<velox::RowVector>(
       presto::ShowStatsBuilder::outputType(), data, optimizerPool_.get());
