@@ -493,9 +493,7 @@ void PrestoFunctions::registerVeloxFunctions(std::string_view prefix) {
   velox::functions::prestosql::registerAllScalarFunctions(
       prefixString, /*defaultOwner=*/"", /*ignoreTimeZoneLabel=*/true);
   velox::aggregate::prestosql::registerAllAggregateFunctions(
-      prefixString,
-      /*withCompanionFunctions=*/true,
-      /*onlyPrestoSignatures=*/true);
+      prefixString, /*withCompanionFunctions=*/true);
   velox::window::prestosql::registerAllWindowFunctions(prefixString);
 }
 
