@@ -19,6 +19,7 @@
 #include <tuple>
 
 #include "axiom/optimizer/CostModel.h"
+#include "axiom/optimizer/EstimateMath.h"
 #include "axiom/optimizer/JoinHypergraph.h"
 
 namespace facebook::axiom::optimizer {
@@ -83,11 +84,13 @@ std::optional<float> costAsPartitioning(
 
 // Selects from 'plans' the plan that is cheapest once its partitioning
 // satisfies 'satisfied', adding the cost of a shuffle to each plan whose
-// partitioning does not.
-template <typename Satisfied>
+// partitioning does not, and 'consumerCost(plan, shuffled)', the cost of what
+// runs over it.
+template <typename Satisfied, typename ConsumerCost>
 PlanSet::Selection bestSatisfying(
     const std::vector<std::unique_ptr<MemoOp>>& plans,
     Satisfied satisfied,
+    ConsumerCost consumerCost,
     const JoinHypergraph& graph,
     const CostModel& costModel) {
   PlanSet::Selection result;
@@ -95,7 +98,8 @@ PlanSet::Selection bestSatisfying(
   TieKey bestKey;
   for (const auto& plan : plans) {
     std::optional<float> effective;
-    if (satisfied(plan->outputPartitioning())) {
+    const bool shuffled = !satisfied(plan->outputPartitioning());
+    if (!shuffled) {
       effective = plan->cost.cost;
     } else if (plan->cost.cost.has_value()) {
       const std::optional<float> shuffle =
@@ -104,6 +108,7 @@ PlanSet::Selection bestSatisfying(
         effective = *plan->cost.cost + *shuffle;
       }
     }
+    effective = add(effective, consumerCost(plan.get(), shuffled));
     if (!effective.has_value()) {
       continue;
     }
@@ -120,12 +125,54 @@ PlanSet::Selection bestSatisfying(
   return result;
 }
 
+// A consumer that adds no cost.
+std::optional<float> noConsumer(MemoOpCP /*plan*/, bool /*shuffled*/) {
+  return 0.0f;
+}
+
+// True when 'plan' reaches the partitioning of 'other', grouped on every entry
+// of 'groupingKeys' that 'other' is grouped on, at no greater cost: cheaper, or
+// equal with a tiebreak no greater.
+bool dominates(
+    MemoOpCP plan,
+    MemoOpCP other,
+    const ExprVector& groupingKeys,
+    const JoinHypergraph& graph,
+    const CostModel& costModel) {
+  const Partitioning& target = other->outputPartitioning();
+  const ExprVector otherGrouped =
+      DriverOrder::groupedKeys(other->outputDriverOrder(), groupingKeys);
+  if (!otherGrouped.empty() &&
+      (!plan->outputPartitioning().sameClassAs(target) ||
+       !PlanObjectSet::fromObjects(
+            DriverOrder::groupedKeys(plan->outputDriverOrder(), groupingKeys))
+            .containsAll(otherGrouped))) {
+    return false;
+  }
+  const std::optional<float> cost =
+      costAsPartitioning(plan, target, graph, costModel);
+  if (!cost.has_value()) {
+    return false;
+  }
+  const float otherCost = *other->cost.cost;
+  return *cost < otherCost ||
+      (*cost == otherCost && tieKey(plan) <= tieKey(other));
+}
+
+// True when 'partitioning' keeps rows with equal 'keys' on one task: all rows
+// on one task, or hash-partitioned on a subset of 'keys'.
+bool coLocatesOn(const Partitioning& partitioning, const ExprVector& keys) {
+  return partitioning.is(PartitionKind::kGather) ||
+      partitioning.coLocates(keys);
+}
+
 } // namespace
 
 void PlanSet::addPlan(
     std::unique_ptr<MemoOp> candidate,
     const JoinHypergraph& graph,
-    const CostModel& costModel) {
+    const CostModel& costModel,
+    const ExprVector& groupingKeys) {
   // An uncostable plan cannot be ranked. Only a leaf with unknown cardinality
   // reaches here (uncostable joins are dropped before insertion), and a
   // relation has exactly one leaf, so keep it as the lone incomparable entry;
@@ -135,35 +182,17 @@ void PlanSet::addPlan(
     return;
   }
 
-  const Partitioning& candidatePartition = candidate->outputPartitioning();
-  const float candidateCost = *candidate->cost.cost;
-  const TieKey candidateKey = tieKey(candidate.get());
-
-  // Drop the candidate if an existing plan reaches the candidate's partitioning
-  // at no greater cost (cheaper, or equal with a smaller tiebreak).
+  // Drop the candidate if an existing plan dominates it; otherwise drop every
+  // existing plan the candidate dominates.
   for (const auto& existing : plans_) {
-    const std::optional<float> asCandidate = costAsPartitioning(
-        existing.get(), candidatePartition, graph, costModel);
-    if (!asCandidate.has_value()) {
-      continue;
-    }
-    if (*asCandidate < candidateCost ||
-        (*asCandidate == candidateCost &&
-         tieKey(existing.get()) <= candidateKey)) {
+    if (dominates(
+            existing.get(), candidate.get(), groupingKeys, graph, costModel)) {
       return;
     }
   }
-
-  // The candidate survives; drop every existing plan it now dominates.
   std::erase_if(plans_, [&](const std::unique_ptr<MemoOp>& existing) {
-    const std::optional<float> asExisting = costAsPartitioning(
-        candidate.get(), existing->outputPartitioning(), graph, costModel);
-    if (!asExisting.has_value()) {
-      return false;
-    }
-    const float existingCost = *existing->cost.cost;
-    return *asExisting < existingCost ||
-        (*asExisting == existingCost && candidateKey < tieKey(existing.get()));
+    return dominates(
+        candidate.get(), existing.get(), groupingKeys, graph, costModel);
   });
 
   plans_.push_back(std::move(candidate));
@@ -178,6 +207,7 @@ PlanSet::Selection PlanSet::bestPartitionedAs(
       [&](const Partitioning& planPartitioning) {
         return planPartitioning.sameClassAs(partitioning);
       },
+      noConsumer,
       graph,
       costModel);
 }
@@ -189,8 +219,31 @@ PlanSet::Selection PlanSet::bestCoLocatedOn(
   return bestSatisfying(
       plans_,
       [&](const Partitioning& partitioning) {
-        return partitioning.is(PartitionKind::kGather) ||
-            partitioning.coLocates(keys);
+        return coLocatesOn(partitioning, keys);
+      },
+      noConsumer,
+      graph,
+      costModel);
+}
+
+PlanSet::Selection PlanSet::bestForGrouping(
+    const ExprVector& partitionKeys,
+    const ExprVector& groupingKeys,
+    const JoinHypergraph& graph,
+    const CostModel& costModel) const {
+  return bestSatisfying(
+      plans_,
+      [&](const Partitioning& partitioning) {
+        return partitionKeys.empty() ||
+            coLocatesOn(partitioning, partitionKeys);
+      },
+      [&](MemoOpCP plan, bool shuffled) {
+        return costModel.groupingCost(
+            plan,
+            groupingKeys,
+            shuffled ? ExprVector{}
+                     : DriverOrder::groupedKeys(
+                           plan->outputDriverOrder(), groupingKeys));
       },
       graph,
       costModel);

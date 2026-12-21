@@ -72,6 +72,17 @@ class CostModel {
       MemoOpCP op,
       const JoinHypergraph& graph,
       int32_t numWorkers) const = 0;
+
+  /// Cost of grouping `op`'s output on `groupingKeys`, as an aggregation or
+  /// EnforceDistinct does. `preGroupedKeys` are the subset of `groupingKeys`
+  /// whose equal values arrive contiguously within each driver. With all of
+  /// them the grouping streams; with some, its hash table holds the groups of
+  /// one run of equal `preGroupedKeys` values at a time.
+  /// Returns nullopt when the output cardinality is unknown.
+  virtual std::optional<float> groupingCost(
+      MemoOpCP op,
+      const ExprVector& groupingKeys,
+      const ExprVector& preGroupedKeys) const = 0;
 };
 
 /// Default cost model used when callers don't supply one. Costs leaves at their
@@ -110,6 +121,17 @@ class DefaultCostModel : public CostModel {
       MemoOpCP op,
       const JoinHypergraph& graph,
       int32_t numWorkers) const override;
+
+  /// Prices each row at one key comparison per key when the grouping
+  /// streams. Otherwise prices each row at hashing and comparing the keys,
+  /// probing a hash table sized to the groups of one run and reading the
+  /// group's row, plus building that table, one insert per group. Counts
+  /// groups and runs with `Estimate::numGroups`. An unknown NDV prices the
+  /// table at one group per run, the least hashing can cost.
+  std::optional<float> groupingCost(
+      MemoOpCP op,
+      const ExprVector& groupingKeys,
+      const ExprVector& preGroupedKeys) const override;
 
  private:
   EstimateProvider& estimateProvider_;

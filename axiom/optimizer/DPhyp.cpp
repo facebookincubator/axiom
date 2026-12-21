@@ -180,7 +180,8 @@ class Enumerator {
       const folly::CancellationToken& cancellationToken,
       std::vector<std::unique_ptr<MemoOp>>& enforcementOps,
       bool uncosted,
-      ExprVector preferredKeys)
+      ExprVector preferredKeys,
+      ExprVector groupingKeys)
       : graph_{graph},
         costModel_{costModel},
         builder_{builder},
@@ -192,7 +193,8 @@ class Enumerator {
         cancellationToken_{cancellationToken},
         enforcementOps_{enforcementOps},
         uncosted_{uncosted},
-        preferredKeys_{std::move(preferredKeys)} {
+        preferredKeys_{std::move(preferredKeys)},
+        groupingKeys_{std::move(groupingKeys)} {
     VELOX_CHECK(!uncosted_ || numWorkers_ == 1);
   }
 
@@ -524,13 +526,24 @@ class Enumerator {
       auto leaf = std::make_unique<LeafOp>(
           Cost{},
           static_cast<int8_t>(id),
-          graph_.relation(id).node()->physicalProperties().globalPartition);
+          graph_.relation(id).node()->physicalProperties().globalPartition,
+          leafDriverOrder(id));
       leaf->cost = costModel_.cost(leaf.get(), graph_);
-      memo_[singleton].addPlan(std::move(leaf), graph_, costModel_);
+      memo_[singleton].addPlan(
+          std::move(leaf), graph_, costModel_, groupingKeys_);
       if (numWorkers_ > 1 && !preferredKeys_.empty()) {
         addGroupedLeaf(id, keysInCoverSchema(preferredKeys_, singleton));
       }
     });
+  }
+
+  // Driver order of a leaf that reads relation 'relationId'. Each unique key
+  // makes each row its own group, as it does for a join's probe side.
+  DriverOrderVector leafDriverOrder(int32_t relationId) const {
+    return graph_.relation(relationId)
+        .node()
+        ->physicalProperties()
+        .probeDriverOrder();
   }
 
   // Adds a leaf that reads relation 'relationId' grouped when its bucketed
@@ -541,10 +554,13 @@ class Enumerator {
       return false;
     }
     auto grouped = std::make_unique<LeafOp>(
-        Cost{}, static_cast<int8_t>(relationId), groupedPartition);
+        Cost{},
+        static_cast<int8_t>(relationId),
+        groupedPartition,
+        leafDriverOrder(relationId));
     grouped->cost = costModel_.cost(grouped.get(), graph_);
     memo_[RelationSet::singleton(relationId)].addPlan(
-        std::move(grouped), graph_, costModel_);
+        std::move(grouped), graph_, costModel_, groupingKeys_);
     return true;
   }
 
@@ -856,13 +872,15 @@ class Enumerator {
   void addCandidate(std::unique_ptr<MemoOp> candidate, RelationSet combined) {
     if (uncosted_) {
       if (!memo_.contains(combined)) {
-        memo_[combined].addPlan(std::move(candidate), graph_, costModel_);
+        memo_[combined].addPlan(
+            std::move(candidate), graph_, costModel_, groupingKeys_);
       }
       return;
     }
     candidate->cost = costModel_.cost(candidate.get(), graph_);
     if (candidate->cost.cost.has_value()) {
-      memo_[combined].addPlan(std::move(candidate), graph_, costModel_);
+      memo_[combined].addPlan(
+          std::move(candidate), graph_, costModel_, groupingKeys_);
     }
   }
 
@@ -939,9 +957,9 @@ class Enumerator {
   }
 
   // Records an enforcement exchange and returns a stable pointer to it.
-  MemoOpCP makeExchange(MemoOpCP child, Partitioning partitioning, Cost cost) {
-    auto op =
-        std::make_unique<ExchangeOp>(cost, child, std::move(partitioning));
+  MemoOpCP
+  makeExchange(MemoOpCP child, const Partitioning& partitioning, Cost cost) {
+    auto op = std::make_unique<ExchangeOp>(cost, child, partitioning);
     MemoOpCP ptr = op.get();
     enforcementOps_.push_back(std::move(op));
     return ptr;
@@ -953,7 +971,7 @@ class Enumerator {
   // the caller drops the strategy rather than building on an unrankable child.
   // Null too when that plan is replicated on every worker: repartitioning or
   // gathering it would copy each row once per worker.
-  MemoOpCP bestOnPartitioning(RelationSet cover, Partitioning required) {
+  MemoOpCP bestOnPartitioning(RelationSet cover, const Partitioning& required) {
     const auto it = memo_.find(cover);
     if (it == memo_.end()) {
       return nullptr;
@@ -969,7 +987,7 @@ class Enumerator {
     if (selection.plan->outputPartitioning().is(PartitionKind::kBroadcast)) {
       return nullptr;
     }
-    return makeExchange(selection.plan, std::move(required), selection.cost);
+    return makeExchange(selection.plan, required, selection.cost);
   }
 
   // Cheapest plan for the cover of 'input' gathered to one task, or null when
@@ -1949,6 +1967,9 @@ class Enumerator {
 
   // Columns the consumer of the root prefers it co-located on, empty for none.
   const ExprVector preferredKeys_;
+  // Keys an aggregation or EnforceDistinct above the cluster groups rows on;
+  // the memo keeps plans grouped on them (see `PlanSet::addPlan`).
+  const ExprVector groupingKeys_;
 
   // The edges whose author chose to ship keys that were considered with the
   // shipping leaf and the leaf at the other end alone.
@@ -1997,7 +2018,9 @@ void checkEdgesEnforced(const JoinHypergraph& graph, MemoOpCP plan) {
 
 } // namespace
 
-const MemoOp* DPhyp::enumerate(const ExprVector& preferredKeys) {
+const MemoOp* DPhyp::enumerate(
+    const ExprVector& preferredKeys,
+    const ExprVector& groupingKeys) {
 #ifndef NDEBUG
   // The single-component caller requires a connected graph; the disconnected
   // case goes through enumerate(components).
@@ -2016,7 +2039,8 @@ const MemoOp* DPhyp::enumerate(const ExprVector& preferredKeys) {
       cancellationToken_,
       enforcementOps_,
       /*uncosted=*/false,
-      preferredKeys};
+      preferredKeys,
+      groupingKeys};
   const bool budgetExceeded = enumerator.solve();
 
   RelationSet allRelations;
@@ -2043,9 +2067,23 @@ const MemoOp* DPhyp::enumerate(const ExprVector& preferredKeys) {
     // query's syntactic join order.
     return nullptr;
   }
-  MemoOpCP root = preferredKeys.empty()
-      ? nullptr
-      : rootIt->second.bestCoLocatedOn(preferredKeys, graph_, costModel_).plan;
+  // Each choice falls back to the next when it cannot price any plan.
+  MemoOpCP root = nullptr;
+  if (!groupingKeys.empty()) {
+    // At one worker plans carry no partitioning, and every plan already
+    // co-locates its rows.
+    root = rootIt->second
+               .bestForGrouping(
+                   numWorkers_ > 1 ? preferredKeys : ExprVector{},
+                   groupingKeys,
+                   graph_,
+                   costModel_)
+               .plan;
+  }
+  if (root == nullptr && !preferredKeys.empty()) {
+    root =
+        rootIt->second.bestCoLocatedOn(preferredKeys, graph_, costModel_).plan;
+  }
   if (root == nullptr) {
     root = rootIt->second.cheapest();
   }
@@ -2079,7 +2117,8 @@ std::vector<MemoOpCP> DPhyp::planComponents(
       cancellationToken_,
       enforcementOps_,
       uncosted,
-      /*preferredKeys=*/{}};
+      /*preferredKeys=*/{},
+      /*groupingKeys=*/{}};
 
   std::vector<MemoOpCP> roots;
   roots.reserve(components.size());

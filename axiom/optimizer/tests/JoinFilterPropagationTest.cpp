@@ -48,12 +48,11 @@ TEST_F(JoinFilterPropagationTest, leftOuter) {
   SCOPED_TRACE(query);
 
   auto matcher =
-      matchScan("u")
-          .filter("x > 100")
-          .hashJoinRight(
-              matchScan("t").filter("a > 100").singleAggregation({"a"}, {}),
-              {.keys = {{"x = a"}}})
-          .singleAggregation({"a"}, {"count(y)"})
+      matchScan("t")
+          .filter("a > 100")
+          .singleAggregation({"a"}, {})
+          .hashJoinLeft(matchScan("u").filter("x > 100"), {.keys = {{"a = x"}}})
+          .streamingAggregation({"a"}, {"count(y)"})
           .build();
 
   AXIOM_ASSERT_PLAN(plan(query), matcher);

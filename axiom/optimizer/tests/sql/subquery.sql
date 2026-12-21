@@ -649,6 +649,18 @@ FROM (
     ) AS c
   FROM t)
 ----
+-- A subquery correlated by an equality and a non-equality: count(*) in WHERE and
+-- in the SELECT list, and a column of the one matching row.
+SELECT a, b
+FROM t
+WHERE (SELECT count(*) FROM x WHERE x.c = t.a AND x.d < t.b) > 0
+----
+SELECT a, b, (SELECT count(*) FROM x WHERE x.c = t.a AND x.d < t.b) AS n
+FROM t
+----
+SELECT a, b, (SELECT x.d FROM x WHERE x.c = t.a AND x.d < t.b) AS d
+FROM t
+----
 -- Multiple correlated scalar count(*) subqueries with non-equi predicates
 -- in the same SELECT list, each correlating on a different outer column.
 SELECT

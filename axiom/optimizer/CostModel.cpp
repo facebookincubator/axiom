@@ -521,6 +521,37 @@ std::optional<float> DefaultCostModel::broadcastCost(
   return mul(shuffleCost(op, graph), static_cast<float>(numWorkers));
 }
 
+std::optional<float> DefaultCostModel::groupingCost(
+    MemoOpCP op,
+    const ExprVector& groupingKeys,
+    const ExprVector& preGroupedKeys) const {
+  const Estimate& estimate = coverEstimate(op->cover(), bySet_);
+  if (!estimate.cardinality.has_value()) {
+    return std::nullopt;
+  }
+
+  const float rows = *estimate.cardinality;
+  const auto numKeys = static_cast<float>(groupingKeys.size());
+  if (preGroupedKeys.size() == groupingKeys.size()) {
+    return rows * numKeys * Costs::kKeyCompareCost;
+  }
+
+  const std::optional<float> runs = estimate.numGroups(preGroupedKeys);
+  const float numGroups =
+      estimate.numGroups(groupingKeys).value_or(runs.value_or(1.0f));
+  const float numRuns = runs.value_or(numGroups);
+  const float groupsPerRun =
+      std::max(1.0f, numGroups / std::max(1.0f, numRuns));
+  const auto rowBytes =
+      static_cast<int32_t>(Costs::kHashRowBytes + byteSize(groupingKeys));
+  const float perRowCost =
+      numKeys * (Costs::kHashColumnCost + Costs::kKeyCompareCost) +
+      Costs::hashTableCost(groupsPerRun) +
+      Costs::hashRowCost(groupsPerRun, rowBytes);
+  return rows * perRowCost +
+      numGroups * Costs::hashBuildCost(groupsPerRun, rowBytes);
+}
+
 std::optional<float> CostModel::broadcastSizeIfFits(
     std::optional<float> cardinality,
     float rowBytes,

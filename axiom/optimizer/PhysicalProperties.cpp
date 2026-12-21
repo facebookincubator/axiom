@@ -242,7 +242,14 @@ ExprVector PhysicalProperties::preGroupedKeys(const ExprVector& keys) const {
       std::ranges::any_of(driverUnique, inKeys)) {
     return keys;
   }
+  return DriverOrder::groupedKeys(driverOrder, keys);
+}
 
+// static
+ExprVector DriverOrder::groupedKeys(
+    const DriverOrderVector& driverOrder,
+    const ExprVector& keys) {
+  const auto keySet = PlanObjectSet::fromObjects(keys);
   const auto isKey = [&](ColumnCP column) { return keySet.contains(column); };
 
   ExprVector best;
@@ -264,6 +271,50 @@ ExprVector PhysicalProperties::preGroupedKeys(const ExprVector& keys) const {
     }
   }
   return best;
+}
+
+// static
+DriverOrderVector DriverOrder::sorted(
+    const ExprVector& keys,
+    const OrderTypeVector& orderTypes) {
+  ColumnVector columns;
+  OrderTypeVector orders;
+  for (size_t i = 0; i < keys.size(); ++i) {
+    if (!keys[i]->isColumn()) {
+      break;
+    }
+    columns.push_back(keys[i]->as<Column>());
+    orders.push_back(orderTypes[i]);
+  }
+  if (columns.empty()) {
+    return {};
+  }
+  DriverOrderVector result;
+  result.push_back(
+      {.kind = DriverOrderKind::kSorted,
+       .columns = std::move(columns),
+       .orders = std::move(orders)});
+  return result;
+}
+
+// static
+DriverOrderVector DriverOrder::afterExchange(const Partitioning& partitioning) {
+  if (partitioning.orderKeys.empty()) {
+    return {};
+  }
+  return sorted(partitioning.orderKeys, partitioning.orderTypes);
+}
+
+DriverOrderVector PhysicalProperties::probeDriverOrder() const {
+  DriverOrderVector result = driverOrder;
+  for (const auto* uniqueKeys : {&globalUnique, &driverUnique}) {
+    for (const PlanObjectSet& key : *uniqueKeys) {
+      result.push_back(
+          {.kind = DriverOrderKind::kGrouped,
+           .columns = key.toObjects<Column>()});
+    }
+  }
+  return result;
 }
 
 void PhysicalProperties::checkReferencesColumns(

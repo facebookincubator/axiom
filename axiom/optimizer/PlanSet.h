@@ -29,27 +29,32 @@ class CostModel;
 class JoinHypergraph;
 
 /// The value the property-aware memo keeps per relation set: a set of physical
-/// plans (each a `MemoOp`) that are *non-dominated* on global partitioning. A
-/// plan that is pricier on cost survives if it is already partitioned a way a
-/// downstream consumer needs, so converting another plan to that partitioning
-/// (a remote shuffle) would cost more than the difference.
+/// plans (each a `MemoOp`) that are *non-dominated* on global partitioning and
+/// on grouping. A plan that is pricier on cost survives if it is already
+/// partitioned a way a downstream consumer needs, so converting another plan to
+/// that partitioning (a remote shuffle) would cost more than the difference. It
+/// also survives if its output is grouped on keys of an aggregation or
+/// EnforceDistinct above the cluster that the cheaper plans are not grouped on
+/// (see `MemoOp::outputDriverOrder`).
 ///
-/// At a single worker, candidates carry no partitioning, so the set holds one
-/// plan and behaves as the single-best memo. At `numWorkers > 1`, exchange
-/// candidate generation creates plans of differing partitioning, which is what
-/// exercises the cross-partitioning paths (`addPlan` dominance across classes,
-/// and selection by `bestPartitionedAs` and `bestCoLocatedOn`).
+/// At a single worker, candidates carry no partitioning, so without grouping
+/// keys the set holds one plan and behaves as the single-best memo. At
+/// `numWorkers > 1`, exchange candidate generation creates plans of differing
+/// partitioning, which is what exercises the cross-partitioning paths
+/// (`addPlan` dominance across classes, and selection by `bestPartitionedAs`,
+/// `bestCoLocatedOn` and `bestForGrouping`).
 ///
 /// Usage:
 ///   PlanSet& set = memo[relationSet];
-///   set.addPlan(std::move(candidate), graph, costModel);   // shuffle-aware
+///   set.addPlan(std::move(candidate), graph, costModel, groupingKeys);
 ///   auto [plan, cost] =
 ///       set.bestPartitionedAs(partitioning, graph, costModel);   // select
 class PlanSet {
  public:
   /// A selected plan together with its cost, including the shuffle the
-  /// selection charges a plan that lacks the requested property. `plan` is
-  /// null when the set is empty.
+  /// selection charges a plan that lacks the requested property and, for
+  /// `bestForGrouping`, the cost of the grouping over it. `plan` is null when
+  /// the set is empty.
   struct Selection {
     MemoOpCP plan{nullptr};
     Cost cost;
@@ -65,13 +70,20 @@ class PlanSet {
   };
 
   /// Inserts `candidate`, keeping the set non-dominated: drops `candidate` if
-  /// an existing plan dominates it (cheaper even after a shuffle to convert
-  /// into `candidate`'s partitioning), and drops any existing plan `candidate`
-  /// dominates. Takes ownership; a dropped `candidate` is freed on return.
+  /// an existing plan dominates it, and drops any existing plan `candidate`
+  /// dominates. A plan dominates another when it is cheaper even after a
+  /// shuffle to convert into the other's partitioning, and it is still grouped
+  /// on each of `groupingKeys` the other is grouped on (see
+  /// `MemoOp::outputDriverOrder`). A shuffle interleaves rows (see
+  /// `DriverOrder::afterExchange`), so a plan that needs one is grouped on
+  /// none. Every insert into one set passes the same `groupingKeys`: those of
+  /// the aggregation or EnforceDistinct above the whole enumeration. Takes
+  /// ownership; a dropped `candidate` is freed on return.
   void addPlan(
       std::unique_ptr<MemoOp> candidate,
       const JoinHypergraph& graph,
-      const CostModel& costModel);
+      const CostModel& costModel,
+      const ExprVector& groupingKeys);
 
   /// Selects the plan that is cheapest once partitioned as `partitioning` (see
   /// `Partitioning::sameClassAs`). The selected plan might be partitioned
@@ -90,6 +102,17 @@ class PlanSet {
   /// empty.
   Selection bestCoLocatedOn(
       const ExprVector& keys,
+      const JoinHypergraph& graph,
+      const CostModel& costModel) const;
+
+  /// Selects the plan that is cheapest once it co-locates rows on
+  /// `partitionKeys` (as `bestCoLocatedOn`; any plan when empty) and a
+  /// grouping on `groupingKeys` runs over it, priced by
+  /// `CostModel::groupingCost`. A plan that needs a shuffle feeds the
+  /// grouping ungrouped rows. Returns a null `plan` when no plan can be priced.
+  Selection bestForGrouping(
+      const ExprVector& partitionKeys,
+      const ExprVector& groupingKeys,
       const JoinHypergraph& graph,
       const CostModel& costModel) const;
 

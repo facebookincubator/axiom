@@ -164,7 +164,6 @@ if(AXIOM_BUILD_TESTING)
     UnionAllTest.cpp
     UnnestTest.cpp
     UnknownStatsJoinTest.cpp
-    V2GapsTest.cpp
     ValuesTest.cpp
     VectorSearchTest.cpp
     WindowTest.cpp

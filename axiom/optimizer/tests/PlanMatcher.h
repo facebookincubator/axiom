@@ -152,6 +152,14 @@ class PlanMatcher {
     return parse::DuckSqlExpressionsParser(options_).parseExpr(expr);
   }
 
+  // Expects 'actual' to have as many entries as 'expected', each equal to the
+  // matching entry of 'expected' parsed by `parseExpr` and with its columns
+  // renamed by 'symbols'.
+  void matchKeys(
+      const std::vector<velox::core::FieldAccessTypedExprPtr>& actual,
+      const std::vector<std::string>& expected,
+      const std::unordered_map<std::string, std::string>& symbols) const;
+
   // Aliases bound to the matched node's output columns by position.
   // Applied on successful match by PlanMatcherImpl::match().
   std::vector<std::optional<std::string>> aliases_;
@@ -554,6 +562,20 @@ class PlanMatcherBuilder {
   /// Supports alias capture for symbol rewriting in parent matchers.
   PlanMatcherBuilder& singleAggregation(
       const std::vector<std::string>& groupingKeys,
+      const std::vector<std::string>& aggregates);
+
+  /// Matches a single Aggregation node that hashes its input, which arrives
+  /// with equal values of 'preGroupedKeys', some but not all of
+  /// 'groupingKeys', contiguous within each driver. Velox then flushes the hash
+  /// table whenever those values change. The all-keys case is
+  /// `streamingAggregation`.
+  /// @param groupingKeys Columns to group by.
+  /// @param preGroupedKeys Grouping keys the input is pre-grouped on, in the
+  /// node's order.
+  /// @param aggregates Aggregate expressions.
+  PlanMatcherBuilder& preGroupedAggregation(
+      const std::vector<std::string>& groupingKeys,
+      const std::vector<std::string>& preGroupedKeys,
       const std::vector<std::string>& aggregates);
 
   /// Adds a single Aggregation matcher (see singleAggregation()) only when
@@ -1019,6 +1041,16 @@ class PlanMatcherBuilder {
   /// syntax). Supports symbol rewriting from child matchers.
   PlanMatcherBuilder& enforceDistinct(
       const std::vector<std::string>& distinctKeys);
+
+  /// Matches an EnforceDistinct node and verifies its distinct keys and the
+  /// subset of them its input is pre-grouped on. With all of them the check
+  /// streams.
+  /// @param distinctKeys Expected distinct key expressions.
+  /// @param preGroupedKeys Distinct keys the input is pre-grouped on, in the
+  /// node's order.
+  PlanMatcherBuilder& enforceDistinct(
+      const std::vector<std::string>& distinctKeys,
+      const std::vector<std::string>& preGroupedKeys);
 
   /// Matches an inference node evaluating 'call', e.g.
   /// "text_embedding(comment) as embedding". An alias names the result

@@ -273,10 +273,34 @@ AXIOM_DECLARE_ENUM_NAME(DriverOrderKind);
 /// about which driver a row is on; co-location comes from partitioning,
 /// global uniqueness and colocated sets (see `PhysicalProperties::coLocates`).
 /// Equality is grouping equality: NULL equals NULL.
+///
+/// The static methods build and read a relation's whole driver order, a vector
+/// of entries.
 struct DriverOrder {
   DriverOrderKind kind{DriverOrderKind::kGrouped};
   ColumnVector columns;
   OrderTypeVector orders;
+
+  /// Returns the entries of `keys` whose equal values `driverOrder` keeps
+  /// contiguous within each driver: the most found in any one entry, which is
+  /// the leading columns of a `Sorted` entry that are in `keys`, or all of a
+  /// `Grouped` entry whose columns are all in `keys`. Empty when none are.
+  static ExprVector groupedKeys(
+      const QGVector<DriverOrder>& driverOrder,
+      const ExprVector& keys);
+
+  /// Returns a single `Sorted` entry over the leading run of `keys` that are
+  /// columns, paired with their `orderTypes`. A computed sort key is not an
+  /// output column, so it and every key after it are dropped. Empty when the
+  /// first key is not a column.
+  static QGVector<DriverOrder> sorted(
+      const ExprVector& keys,
+      const OrderTypeVector& orderTypes);
+
+  /// Returns the driver order of an exchange's output: an order-preserving
+  /// gather keeps the merged sort order of `partitioning`; every other
+  /// exchange interleaves rows and keeps none.
+  static QGVector<DriverOrder> afterExchange(const Partitioning& partitioning);
 };
 
 /// A relation's driver order: every entry that holds for it.
@@ -329,10 +353,15 @@ struct PhysicalProperties {
   /// Returns the entries of `keys` whose equal values are contiguous within
   /// each driver. All of `keys` when every column of some unique key is in
   /// `keys`, since each driver then has at most one row per key. Otherwise the
-  /// most found in any one `driverOrder` entry: the leading columns of a
-  /// `Sorted` entry that are in `keys`, or all of a `Grouped` entry whose
-  /// columns are all in `keys`. Empty when none are.
+  /// most of `keys` that any one `driverOrder` entry keeps contiguous (see
+  /// `DriverOrder::groupedKeys`).
   ExprVector preGroupedKeys(const ExprVector& keys) const;
+
+  /// Returns `driverOrder` plus a `Grouped` entry for each unique key. Holds
+  /// for these rows, where each unique key value is one row, and for a join's
+  /// output when these rows are its probe side and the join keeps them, since
+  /// the join emits each probe row's matches contiguously.
+  DriverOrderVector probeDriverOrder() const;
 
   /// Checks the invariant that these properties are expressed over the node's
   /// own `outputColumns`. A partitioning's keys and merge order may be computed

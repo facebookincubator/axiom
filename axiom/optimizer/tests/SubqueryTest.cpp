@@ -777,6 +777,56 @@ TEST_F(SubqueryTest, correlatedExistsOverLeftJoin) {
           .build());
 }
 
+// A scalar subquery correlated by an equality and a non-equality, whether it
+// aggregates or returns at most one row per outer row, groups its matches by
+// the outer row in a single streaming pass, even when the outer input is the
+// smaller one.
+TEST_F(SubqueryTest, decorrelatedGrouping) {
+  testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()))
+      ->setStats(
+          100'000,
+          {{"a", {.numDistinct = 100'000}},
+           {"b", {.numDistinct = 100'000}},
+           {"c", {.numDistinct = 100'000}}});
+  testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()))
+      ->setStats(
+          150'000,
+          {{"x", {.numDistinct = 100'000}}, {"y", {.numDistinct = 150'000}}});
+
+  const auto matchJoin = [&](core::PlanMatcherBuilder buildSide) {
+    return matchScan("t").assignUniqueId("row_id").hashJoinLeft(
+        std::move(buildSide), {.keys = {{"b = x"}}, .filter = "c > y"});
+  };
+
+  {
+    auto query =
+        "SELECT t.a FROM t "
+        "WHERE (SELECT count(*) FROM u WHERE u.x = t.b AND u.y < t.c) > 1";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(query, kTestConnectorId)),
+        matchJoin(matchScan("u").project({"x", "y", "true as marker"}))
+            .streamingAggregation(
+                {"row_id"},
+                {"count(*) filter (where marker) as cnt", "arbitrary(a)"})
+            .filter("cnt > 1")
+            .project({"a"})
+            .build());
+  }
+
+  {
+    auto query =
+        "SELECT t.a, (SELECT u.y FROM u WHERE u.x = t.b AND u.y < t.c) FROM t";
+    SCOPED_TRACE(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(query, kTestConnectorId)),
+        matchJoin(matchScan("u"))
+            .enforceDistinct({"row_id"}, {"row_id"})
+            .project({"a", "y"})
+            .build());
+  }
+}
+
 TEST_F(SubqueryTest, correlatedScalarGroupedWithHaving) {
   testConnector_->addTable("t", ROW({"a", "b", "c"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y", "z"}, BIGINT()));
