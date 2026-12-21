@@ -647,6 +647,16 @@ class TableLayout {
     return sortOrder_;
   }
 
+  /// Whether each driver reading a scan of this layout receives all of its
+  /// rows in orderColumns() order, not only those of one split: true, for
+  /// example, for a layout read as a single split. The optimizer then treats
+  /// the scan's output as sorted, so the order must be that of Velox's value
+  /// comparison (no collation or custom comparator), with sortOrder() giving
+  /// NULL placement truthfully.
+  virtual bool scanOutputOrdered() const {
+    return false;
+  }
+
   /// Set of columns that have discrete values that can be enumerated using
   /// 'co_discretePredicates' API.
   /// For example, Hive connector returns a list of partition keys.

@@ -713,19 +713,28 @@ Partitioning aggregatePartition(
 
 // The columns of a scan's 'outputColumns' that are the table columns 'names'
 // whole, in order. Nullopt when one of them is not among 'outputColumns'.
+ColumnCP findScanColumn(
+    const ColumnVector& outputColumns,
+    std::string_view name,
+    BaseTableCP baseTable = nullptr) {
+  const auto it = std::ranges::find_if(outputColumns, [&](ColumnCP column) {
+    return !column->isSubfield() && column->schemaName() == name &&
+        (baseTable == nullptr || column->relation() == baseTable);
+  });
+  return it == outputColumns.end() ? nullptr : *it;
+}
+
 template <typename Names>
 std::optional<ColumnVector> findScanColumns(
     const ColumnVector& outputColumns,
     Names&& names) {
   ColumnVector columns;
   for (const auto& name : names) {
-    auto it = std::ranges::find_if(outputColumns, [&](ColumnCP column) {
-      return !column->isSubfield() && column->schemaName() == name;
-    });
-    if (it == outputColumns.end()) {
+    const auto* column = findScanColumn(outputColumns, name);
+    if (column == nullptr) {
       return std::nullopt;
     }
-    columns.push_back(*it);
+    columns.push_back(column);
   }
   return columns;
 }
@@ -816,6 +825,36 @@ QGVector<PlanObjectSet> scanUnique(
   return {PlanObjectSet::fromObjects(*key)};
 }
 
+// Re-expresses the layout's whole-driver order on the scan's output prefix.
+DriverOrderVector scanDriverOrder(const Scan::Key& key) {
+  if (!key.baseTable->layout()->scanOutputOrdered()) {
+    return {};
+  }
+  const auto* layout = key.baseTable->layout();
+  const auto groupIt = std::ranges::find_if(
+      key.baseTable->schemaTable->columnGroups,
+      [&](ColumnGroupCP group) { return group->layout == layout; });
+  if (groupIt == key.baseTable->schemaTable->columnGroups.end()) {
+    return {};
+  }
+  const auto& distribution = (*groupIt)->distribution;
+  DriverOrder order{.kind = DriverOrderKind::kSorted};
+  for (size_t i = 0; i < distribution.orderKeys().size(); ++i) {
+    const auto* schemaColumn = distribution.orderKeys()[i]->as<Column>();
+    const auto* found =
+        findScanColumn(key.outputColumns, schemaColumn->name(), key.baseTable);
+    if (found == nullptr) {
+      break;
+    }
+    order.columns.push_back(found);
+    order.orders.push_back(distribution.orderTypes()[i]);
+  }
+  if (order.columns.empty()) {
+    return {};
+  }
+  return {std::move(order)};
+}
+
 } // namespace
 
 Partitioning Scan::globalPartition(
@@ -835,7 +874,8 @@ Scan::Scan(Key key)
                     .globalPartition = scanGlobalPartition(
                         key.baseTable,
                         key.outputColumns,
-                        key.groupedPartitionType)};
+                        key.groupedPartitionType),
+                    .driverOrder = scanDriverOrder(key)};
               },
               {.unique = scanUnique(
                    key.baseTable,

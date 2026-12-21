@@ -132,6 +132,7 @@ if(AXIOM_BUILD_TESTING)
     JoinFilterProjectionTest.cpp
     JoinTest.cpp
     LimitTest.cpp
+    LocalOrderTest.cpp
     MetadataCountsTest.cpp
     MultiFragmentPlanTest.cpp
     OptimizerOptionsTest.cpp

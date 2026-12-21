@@ -3704,6 +3704,13 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     const bool needsDriverMerge = numDrivers_ > 1 &&
         !input->physicalProperties().coLocates(
             PropertyScope::kDriver, /*keys=*/{});
+    if (!needsDriverMerge &&
+        hasOrder(input, node->orderKeys(), node->orderTypes())) {
+      if (numWorkers_ == 1 || holdsAllRows(input)) {
+        return input;
+      }
+      return gatherMerge(input, node->orderKeys(), node->orderTypes());
+    }
     NodeCP sorted = !needsDriverMerge && input == node->input()
         ? node
         : builder().make<Sort>(
@@ -3920,10 +3927,14 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     const int64_t taskOffset = needsGlobalGather ? 0 : node->offset();
     const int64_t taskCount =
         needsGlobalGather ? node->offsetPlusCount() : node->count();
-    NodeCP localTopN;
-    if (numDrivers_ > 1 &&
+    const bool needsDriverMerge = numDrivers_ > 1 &&
         !newInput->physicalProperties().coLocates(
-            PropertyScope::kDriver, /*keys=*/{})) {
+            PropertyScope::kDriver, /*keys=*/{});
+    NodeCP localTopN;
+    if (!needsDriverMerge &&
+        hasOrder(newInput, node->orderKeys(), node->orderTypes())) {
+      localTopN = builder().make<Limit>({newInput, taskOffset, taskCount});
+    } else if (needsDriverMerge) {
       NodeCP partial = builder().make<TopN>(
           {newInput,
            node->orderKeys(),
