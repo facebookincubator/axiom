@@ -258,9 +258,11 @@ enum class DriverOrderKind : uint8_t {
 AXIOM_DECLARE_ENUM_NAME(DriverOrderKind);
 
 /// One entry of a relation's driver order: how each driver's stream is grouped
-/// or sorted. The list order captures nesting: `[Grouped(P), Sorted(o1, o2)]`
-/// means grouped by the set `P`, and within each group ordered by `o1` then
-/// `o2`.
+/// or sorted. Each entry holds on its own across the whole stream. For example,
+/// a join whose probe side is `[Sorted(x)]` with unique key `u` outputs
+/// `[Sorted(x), Grouped(u)]`: ordered by `x`, and each probe row's matches
+/// contiguous. A relation sorted within each group of another key, such as a
+/// window's output, has no representation here.
 ///
 /// A `kGrouped` entry uses `columns` alone (the grouped set; order among its
 /// members is irrelevant) and leaves `orders` empty. A `kSorted` entry uses
@@ -277,7 +279,7 @@ struct DriverOrder {
   OrderTypeVector orders;
 };
 
-/// A relation's driver order, outermost first.
+/// A relation's driver order: every entry that holds for it.
 using DriverOrderVector = QGVector<DriverOrder>;
 
 /// The physical properties of one relation — the output of per-operator
@@ -297,7 +299,7 @@ struct PhysicalProperties {
   /// How each task's rows are spread across its drivers.
   Partitioning driverPartition{.scope = PropertyScope::kDriver};
 
-  /// Per-driver ordering and grouping, outermost first.
+  /// Per-driver orderings and groupings; each entry holds on its own.
   DriverOrderVector driverOrder;
 
   /// Unique keys across the relation. A broadcast relation keeps them: each

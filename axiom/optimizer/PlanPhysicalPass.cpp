@@ -2981,19 +2981,21 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     if (keys.empty()) {
       return true;
     }
-    const auto& driverOrder = input->physicalProperties().driverOrder;
-    if (driverOrder.empty() ||
-        driverOrder.front().kind != DriverOrderKind::kSorted ||
-        driverOrder.front().columns.size() < keys.size()) {
-      return false;
-    }
-    for (size_t i = 0; i < keys.size(); ++i) {
-      if (keys[i] != driverOrder.front().columns[i] ||
-          orders[i] != driverOrder.front().orders[i]) {
-        return false;
-      }
-    }
-    return true;
+    return std::ranges::any_of(
+        input->physicalProperties().driverOrder,
+        [&](const DriverOrder& property) {
+          if (property.kind != DriverOrderKind::kSorted ||
+              property.columns.size() < keys.size()) {
+            return false;
+          }
+          for (size_t i = 0; i < keys.size(); ++i) {
+            if (keys[i] != property.columns[i] ||
+                orders[i] != property.orders[i]) {
+              return false;
+            }
+          }
+          return true;
+        });
   }
 
   // Returns 'node's output columns with the leading input-column prefix
