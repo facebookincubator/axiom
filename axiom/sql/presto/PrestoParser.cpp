@@ -2597,9 +2597,6 @@ SqlStatementPtr parseExplain(
       case ExplainType::Type::kLogical:
         type = ExplainStatement::Type::kLogical;
         break;
-      case ExplainType::Type::kGraph:
-        type = ExplainStatement::Type::kGraph;
-        break;
       case ExplainType::Type::kOptimized:
         type = ExplainStatement::Type::kOptimized;
         break;

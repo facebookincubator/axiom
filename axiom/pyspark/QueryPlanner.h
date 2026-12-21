@@ -64,8 +64,7 @@ class QueryPlanner {
   ::facebook::axiom::optimizer::PlanAndStats toPlan(bool explain) const;
 
   /// Returns what EXPLAIN prints for the query with 'options', which must pass
-  /// Explain::check, must not analyze, and must not be TYPE GRAPH, which
-  /// Collagen does not support. Planning it has no side effects.
+  /// Explain::check and must not analyze. Planning it has no side effects.
   std::string explain(const ::facebook::axiom::ExplainOptions& options) const;
 
  private:

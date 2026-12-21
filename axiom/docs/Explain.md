@@ -23,7 +23,6 @@ Both options are optional; the default is TYPE EXECUTABLE in FORMAT TEXT.
 | `EXECUTABLE`, or `DISTRIBUTED` | The Velox plan of each fragment | `TEXT`; `JSON` with `detail = 'summary'` | `detail = 'summary'`: the fragments and how they connect; `estimates = 'false'`: the summary without the optimizer's estimates |
 | `IO` | The tables the query reads and writes, as JSON | Ignored | |
 | `VALIDATE` | One row with `result = true` for a query that parses and resolves; any other query fails with its error | Ignored | |
-| `GRAPH` | The v1 optimizer's query graph; only with the CLI's `--v1` | `TEXT`, `GRAPHVIZ` | |
 
 ## TYPE EXECUTABLE
 

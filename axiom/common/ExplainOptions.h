@@ -32,9 +32,6 @@ struct ExplainOptions {
     /// Logical plan. Input to the optimizer.
     kLogical,
 
-    /// The v1 optimizer's query graph.
-    kGraph,
-
     /// Optimized physical plan.
     kOptimized,
 

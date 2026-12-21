@@ -5125,7 +5125,6 @@ class PrestoSqlParser : public antlr4::Parser {
     antlr4::Token* value = nullptr;
     antlr4::tree::TerminalNode* TYPE();
     antlr4::tree::TerminalNode* LOGICAL();
-    antlr4::tree::TerminalNode* GRAPH();
     antlr4::tree::TerminalNode* OPTIMIZED();
     antlr4::tree::TerminalNode* EXECUTABLE();
     antlr4::tree::TerminalNode* DISTRIBUTED();
