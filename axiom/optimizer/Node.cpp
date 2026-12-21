@@ -346,18 +346,16 @@ namespace {
 
 // Keeps the driver order expressible over `columns`: a `kGrouped` entry
 // survives only if all its columns do; a `kSorted` entry is truncated to its
-// leading run of columns in `columns`. A dropped or truncated entry ends the
-// list — nothing nested under a broken outer property still holds.
+// leading run of columns in `columns`.
 DriverOrderVector projectDriverOrder(
     const DriverOrderVector& driverOrder,
     const PlanObjectSet& columns) {
   DriverOrderVector result;
   for (const DriverOrder& property : driverOrder) {
     if (property.kind == DriverOrderKind::kGrouped) {
-      if (!columns.containsAll(property.columns)) {
-        break;
+      if (columns.containsAll(property.columns)) {
+        result.push_back(property);
       }
-      result.push_back(property);
       continue;
     }
     DriverOrder truncated{.kind = DriverOrderKind::kSorted};
@@ -368,13 +366,8 @@ DriverOrderVector projectDriverOrder(
       truncated.columns.push_back(property.columns[i]);
       truncated.orders.push_back(property.orders[i]);
     }
-    if (truncated.columns.empty()) {
-      break;
-    }
-    const bool full = truncated.columns.size() == property.columns.size();
-    result.push_back(std::move(truncated));
-    if (!full) {
-      break;
+    if (!truncated.columns.empty()) {
+      result.push_back(std::move(truncated));
     }
   }
   return result;
