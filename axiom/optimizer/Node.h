@@ -959,6 +959,14 @@ class Aggregation : public Node {
     return globalGroupingSets_;
   }
 
+  /// Grouping keys whose equal values arrive contiguously within each driver,
+  /// derived at construction from `input()`'s physical properties (see
+  /// `PhysicalProperties::preGroupedKeys`). Empty before placement and for a
+  /// partial or final step.
+  const ExprVector& preGroupedKeys() const {
+    return preGroupedKeys_;
+  }
+
   /// Returns the output columns of the grouping keys: the first
   /// `groupingKeys().size()` output columns.
   ColumnVector groupingKeyOutputs() const;
@@ -992,6 +1000,7 @@ class Aggregation : public Node {
   const AggregateStep step_;
   const ColumnCP groupId_;
   const QGVector<int32_t> globalGroupingSets_;
+  const ExprVector preGroupedKeys_;
 };
 
 using AggregationCP = const Aggregation*;
@@ -2998,6 +3007,13 @@ class EnforceDistinct : public Node {
     return errorMessage_;
   }
 
+  /// Distinct keys whose equal values arrive contiguously within each driver,
+  /// derived at construction from `input()`'s physical properties (see
+  /// `PhysicalProperties::preGroupedKeys`). Empty before placement.
+  const ExprVector& preGroupedKeys() const {
+    return preGroupedKeys_;
+  }
+
   std::span<const NodeCP> inputs() const override {
     return {&input_, 1};
   }
@@ -3013,6 +3029,7 @@ class EnforceDistinct : public Node {
   const NodeCP input_;
   const ExprVector distinctKeys_;
   const Name errorMessage_;
+  const ExprVector preGroupedKeys_;
 };
 
 using EnforceDistinctCP = const EnforceDistinct*;
