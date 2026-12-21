@@ -41,11 +41,6 @@
 #include "velox/common/vectorindex/LocalVectorIndex.h"
 #include "velox/connectors/ConnectorRegistry.h"
 
-namespace facebook::axiom::optimizer::v1 {
-struct DerivedTable;
-class RelationOp;
-} // namespace facebook::axiom::optimizer::v1
-
 namespace axiom::sql {
 
 /// Credentials the caller supplies with one query, such as a token. The
@@ -230,8 +225,6 @@ class PrestoSqlQueryRunner {
   /// @param progressScheduler Optional, non-owned scheduler for queries that
   /// set `RunOptions::onProgress`. It must outlive this runner. Such queries
   /// fail if the scheduler is null.
-  /// @param useOptimizerV2 Routes all queries through the v2 optimizer by
-  /// default. `EXPLAIN (TYPE GRAPH)` is supported only under v1.
   PrestoSqlQueryRunner(
       std::string user,
       facebook::velox::connector::ConnectorRegistry::Registry&
@@ -240,8 +233,7 @@ class PrestoSqlQueryRunner {
           metadataRegistry,
       std::shared_ptr<const presto::VectorIndexCodecTrainer>
           vectorIndexCodecTrainer = nullptr,
-      folly::FunctionScheduler* progressScheduler = nullptr,
-      bool useOptimizerV2 = true);
+      folly::FunctionScheduler* progressScheduler = nullptr);
 
   virtual ~PrestoSqlQueryRunner() = default;
 
@@ -659,12 +651,12 @@ class PrestoSqlQueryRunner {
       bool explain,
       std::shared_ptr<facebook::velox::BaseRuntimeStatWriter> statsWriter);
 
-  // Runs 'operation' on a v2 Optimizer over 'logicalPlan' with
+  // Runs 'operation' on an Optimizer over 'logicalPlan' with
   // 'placeholderValues', the values of its placeholders. The optimizer's
   // arena, session and evaluator live for the duration of the call, so
   // 'operation' must not let the optimizer's output escape it.
   template <typename Operation>
-  auto withOptimizerV2(
+  auto withOptimizer(
       const RunOptions& options,
       const facebook::axiom::connector::ConnectorContextPtr& context,
       const facebook::axiom::logical_plan::LogicalPlanNode& logicalPlan,
@@ -689,7 +681,6 @@ class PrestoSqlQueryRunner {
   // Optimizes 'logicalPlan' and renders EXPLAIN (TYPE IO) output. Synchronous
   // (no execution), so it is kept out of the co_run() coroutine chain.
   std::string runExplainIo(
-      const presto::SqlStatement& statement,
       const facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
       const RunOptions& options,
       const facebook::axiom::connector::ConnectorContextPtr& context,
@@ -729,25 +720,13 @@ class PrestoSqlQueryRunner {
       const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx);
 
   // Optimizes provided logical plan.
-  // @param checkDerivedTable Optional lambda to call after to-graph stage of
-  // optimization. If returns 'false', the optimization stops and returns an
-  // empty result.
-  // @param checkBestPlan Optional lambda to call towards the end of
-  // optimization after best plan is found. If returns 'false', the optimization
-  // stops and returns an empty result.
   // @param placeholderValues The values of the plan's placeholders in order of
-  // position. Only the v2 optimizer binds placeholders.
+  // position.
   facebook::axiom::optimizer::PlanAndStats optimize(
       const facebook::axiom::logical_plan::LogicalPlanNodePtr& logicalPlan,
       const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx,
       const RunOptions& options,
       const facebook::axiom::connector::ConnectorContextPtr& context,
-      const std::function<
-          bool(const facebook::axiom::optimizer::v1::DerivedTable&)>&
-          checkDerivedTable = nullptr,
-      const std::function<bool(
-          const facebook::axiom::optimizer::v1::RelationOp&)>& checkBestPlan =
-          nullptr,
       std::shared_ptr<facebook::axiom::connector::SchemaResolver>
           schemaResolver = nullptr,
       bool explain = false,
@@ -888,7 +867,6 @@ class PrestoSqlQueryRunner {
   std::string defaultSchema_;
   const std::string user_;
   std::atomic<int32_t> queryCounter_{0};
-  const bool useOptimizerV2_{true};
 
   // Given to every query's ParserSession (see constructor).
   const std::shared_ptr<const presto::VectorIndexCodecTrainer>

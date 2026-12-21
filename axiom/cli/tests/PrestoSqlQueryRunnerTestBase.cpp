@@ -59,7 +59,7 @@ PrestoSqlQueryRunnerTestHandle<> PrestoSqlQueryRunnerTestBase::makeRunner(
     PermissionCheck permissionCheck,
     LogicalPlanCheck logicalPlanCheck) {
   PrestoSqlQueryRunnerTestHandle runner{
-      "test_user", vectorIndexCodecTrainer_, &progressScheduler_, useV2_};
+      "test_user", vectorIndexCodecTrainer_, &progressScheduler_};
   auto& connectors = runner.connectors();
 
   runner->initialize(

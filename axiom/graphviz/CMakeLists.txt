@@ -12,18 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-add_library(
-  axiom_graphviz_printers
-  DerivedTableDotPrinter.cpp
-  LogicalPlanDotPrinter.cpp
-  MultiFragmentPlanDotPrinter.cpp
-)
+add_library(axiom_graphviz_printers LogicalPlanDotPrinter.cpp MultiFragmentPlanDotPrinter.cpp)
 
 target_link_libraries(
   axiom_graphviz_printers
   axiom_logical_plan
   axiom_optimizer_core
-  axiom_optimizer_v1
   axiom_optimizer_multifragment_plan
   velox_core
 )

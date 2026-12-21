@@ -51,13 +51,11 @@ class PrestoSqlQueryRunnerTestHandle {
       std::string user,
       std::shared_ptr<const presto::VectorIndexCodecTrainer>
           vectorIndexCodecTrainer = nullptr,
-      folly::FunctionScheduler* progressScheduler = nullptr,
-      bool useOptimizerV2 = true)
+      folly::FunctionScheduler* progressScheduler = nullptr)
       : state_{std::make_unique<State>(
             std::move(user),
             std::move(vectorIndexCodecTrainer),
-            progressScheduler,
-            useOptimizerV2)} {}
+            progressScheduler)} {}
 
   PrestoSqlQueryRunnerTestHandle(const PrestoSqlQueryRunnerTestHandle&) =
       delete;
@@ -90,8 +88,7 @@ class PrestoSqlQueryRunnerTestHandle {
         std::string user,
         std::shared_ptr<const presto::VectorIndexCodecTrainer>
             vectorIndexCodecTrainer,
-        folly::FunctionScheduler* progressScheduler,
-        bool useOptimizerV2)
+        folly::FunctionScheduler* progressScheduler)
         : connectorRegistry{facebook::velox::connector::ConnectorRegistry::
                                 create()},
           metadataRegistry{
@@ -102,8 +99,7 @@ class PrestoSqlQueryRunnerTestHandle {
               *connectorRegistry,
               *metadataRegistry,
               std::move(vectorIndexCodecTrainer),
-              progressScheduler,
-              useOptimizerV2)} {}
+              progressScheduler)} {}
 
     // Supplies execution connectors to the runner.
     std::shared_ptr<facebook::velox::connector::ConnectorRegistry::Registry>
