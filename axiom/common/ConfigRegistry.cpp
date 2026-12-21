@@ -143,7 +143,7 @@ ConfigRegistry::Resolution ConfigRegistry::resolve(
   VELOX_USER_CHECK(
       dot != std::string_view::npos,
       "Session property must be prefix-qualified (e.g., "
-      "'optimizer.sample_joins'): {}",
+      "'optimizer.syntactic_join_order'): {}",
       qualifiedName);
   const auto prefix = qualifiedName.substr(0, dot);
   VELOX_USER_CHECK(

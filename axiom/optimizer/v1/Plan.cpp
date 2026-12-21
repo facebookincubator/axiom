@@ -23,6 +23,9 @@ namespace facebook::axiom::optimizer::v1 {
 
 namespace {
 
+// A query block with at least this many tables orders its joins greedily.
+constexpr int32_t kGreedyJoinThreshold = 5;
+
 // True if single worker, i.e. do not plan remote exchanges
 bool isSingleWorker() {
   return queryCtx()->optimization()->runnerOptions().maxRemotePartitions == 1;
@@ -32,7 +35,7 @@ bool computeGreedyJoinOrder(
     const OptimizerOptions& options,
     DerivedTableCP dt) {
   return !options.syntacticJoinOrder &&
-      static_cast<int32_t>(dt->tables.size()) >= options.greedyJoinThreshold;
+      static_cast<int32_t>(dt->tables.size()) >= kGreedyJoinThreshold;
 }
 
 } // namespace
@@ -249,8 +252,6 @@ void PlanState::addNextJoin(
         placed_,
         columns_,
         currentGroupedScans_);
-  } else {
-    optimization.trace(OptimizerOptions::kExceededBest, dt->id(), cost, *plan);
   }
 }
 
@@ -478,11 +479,6 @@ PlanP PlanSet::addPlan(RelationOpPtr plan, PlanState& state) {
           old->op->distribution().orderKeys().empty()) {
         // Old plan has no order and is worse than new plus shuffle. Can't win.
         // Erase.
-        queryCtx()->optimization()->trace(
-            OptimizerOptions::kExceededBest,
-            state.dt->id(),
-            old->cost,
-            *old->op);
         plans.erase(plans.begin() + i);
         --i;
         continue;

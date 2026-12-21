@@ -51,8 +51,6 @@ class SyntacticJoinOrderTest : public test::HiveQueriesTestBase {
 TEST_F(SyntacticJoinOrderTest, innerJoins) {
   auto context = makeContext(exec::test::kHiveConnectorId);
 
-  optimizerOptions_.sampleJoins = false;
-
   // Cardinalities after filters:
   //  - lineitem - 32.3K
   //  - orders - 7.2K
@@ -191,8 +189,6 @@ TEST_F(SyntacticJoinOrderTest, innerJoins) {
 }
 
 TEST_F(SyntacticJoinOrderTest, outerJoins) {
-  optimizerOptions_.sampleJoins = false;
-
   // Optimized join order: lineitem x orders.
   auto optimizedMatcher =
       matchHiveScan("lineitem")
@@ -272,7 +268,6 @@ TEST_F(SyntacticJoinOrderTest, outerJoins) {
 // In the written join order, the single-row input of an inner join without keys
 // goes on the build side. Every other join keeps its written sides.
 TEST_F(SyntacticJoinOrderTest, singleRowBuild) {
-  optimizerOptions_.sampleJoins = false;
   optimizerOptions_.syntacticJoinOrder = true;
   using core::JoinType;
 
@@ -545,7 +540,6 @@ TEST_F(SyntacticJoinOrderTest, manyJoinsBoundedByOrder) {
   auto logicalPlan = builder.aggregate({}, {"count(1)"}).build();
 
   optimizerOptions_.syntacticJoinOrder = true;
-  optimizerOptions_.sampleJoins = false;
 
   std::packaged_task<void()> task([&]() {
     auto plan = toSingleNodePlan(logicalPlan);

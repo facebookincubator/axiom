@@ -52,53 +52,16 @@ std::vector<ConfigProperty> buildProperties(
     const std::unordered_map<std::string, std::string>& configOverrides) {
   std::vector<ConfigProperty> props = {
       {
-          std::string(OptimizerOptions::kSampleJoins),
-          ConfigPropertyType::kBoolean,
-          fmt::to_string(OptimizerOptions::kSampleJoinsDefault),
-          "Sample joins to determine optimal join order.",
-      },
-      {
-          std::string(OptimizerOptions::kSampleFilters),
-          ConfigPropertyType::kBoolean,
-          fmt::to_string(OptimizerOptions::kSampleFiltersDefault),
-          "Sample filters to estimate scan selectivity.",
-      },
-      {
           std::string(OptimizerOptions::kUseFilteredTableStats),
           ConfigPropertyType::kBoolean,
           fmt::to_string(OptimizerOptions::kUseFilteredTableStatsDefault),
           "Use connector-provided table statistics for cardinality estimation.",
       },
       {
-          std::string(OptimizerOptions::kPushdownSubfields),
-          ConfigPropertyType::kBoolean,
-          fmt::to_string(OptimizerOptions::kPushdownSubfieldsDefault),
-          "Extract accessed subfields of complex columns in table scan.",
-      },
-      {
-          std::string(OptimizerOptions::kAllMapsAsStruct),
-          ConfigPropertyType::kBoolean,
-          fmt::to_string(OptimizerOptions::kAllMapsAsStructDefault),
-          "Project maps with known key subsets as structs.",
-      },
-      {
           std::string(OptimizerOptions::kSyntacticJoinOrder),
           ConfigPropertyType::kBoolean,
           fmt::to_string(OptimizerOptions::kSyntacticJoinOrderDefault),
           "Disable cost-based join ordering; use query order.",
-      },
-      {
-          std::string(OptimizerOptions::kAlwaysPlanPartialAggregation),
-          ConfigPropertyType::kBoolean,
-          fmt::to_string(
-              OptimizerOptions::kAlwaysPlanPartialAggregationDefault),
-          "Always split aggregation into partial + final.",
-      },
-      {
-          std::string(OptimizerOptions::kEnableReducingExistences),
-          ConfigPropertyType::kBoolean,
-          fmt::to_string(OptimizerOptions::kEnableReducingExistencesDefault),
-          "Enable reducing semi joins.",
       },
       {
           std::string(OptimizerOptions::kSmallQueryMaxScanRows),
@@ -160,20 +123,6 @@ std::vector<ConfigProperty> buildProperties(
           "Specify as a capacity string.",
       },
       {
-          std::string(OptimizerOptions::kParallelProjectWidth),
-          ConfigPropertyType::kInteger,
-          std::to_string(OptimizerOptions::kParallelProjectWidthDefault),
-          "Number of threads for parallel projection. 1 disables.",
-      },
-      {
-          std::string(OptimizerOptions::kGreedyJoinThreshold),
-          ConfigPropertyType::kInteger,
-          std::to_string(OptimizerOptions::kGreedyJoinThresholdDefault),
-          "Use a greedy join-order search instead of exhaustive enumeration "
-          "when a single query block contains at least this many joined "
-          "tables. Greedy is approximate but bounded in planning time.",
-      },
-      {
           std::string(OptimizerOptions::kBroadcastSizeLimit),
           ConfigPropertyType::kString,
           std::string(OptimizerOptions::kBroadcastSizeLimitDefault),
@@ -206,12 +155,6 @@ std::vector<ConfigProperty> buildProperties(
           "Bounds planning memory, which grows with the square of this count. "
           "A query that exceeds it is expanding rather than merely large, "
           "typically a CTE re-planned at each reference. Must be >= 1.",
-      },
-      {
-          std::string(OptimizerOptions::kTraceFlags),
-          ConfigPropertyType::kInteger,
-          std::to_string(OptimizerOptions::kTraceFlagsDefault),
-          "Bit mask for optimizer trace output: 1=retained, 2=exceeded best, 4=sample, 8=preprocess.",
       },
   };
 
@@ -263,14 +206,6 @@ std::string OptimizerOptions::normalize(
     auto count = std::stoi(std::string(value));
     VELOX_USER_CHECK_GE(
         count, 0, "hash_partition_count must be >= 0: {}", value);
-  } else if (name == kParallelProjectWidth) {
-    auto width = std::stoi(std::string(value));
-    VELOX_USER_CHECK_GE(
-        width, 1, "parallel_project_width must be >= 1: {}", value);
-  } else if (name == kGreedyJoinThreshold) {
-    auto threshold = std::stoi(std::string(value));
-    VELOX_USER_CHECK_GE(
-        threshold, 1, "greedy_join_threshold must be >= 1: {}", value);
   } else if (
       name == kBroadcastSizeLimit || name == kMaxDuplicatedLiteralBytes ||
       name == kSmallQueryMaxScanBytes) {
@@ -321,14 +256,8 @@ OptimizerOptions OptimizerOptions::from(
   };
 
   OptimizerOptions options;
-  setBool(kSampleJoins, options.sampleJoins);
-  setBool(kSampleFilters, options.sampleFilters);
   setBool(kUseFilteredTableStats, options.useFilteredTableStats);
-  setBool(kPushdownSubfields, options.pushdownSubfields);
-  setBool(kAllMapsAsStruct, options.allMapsAsStruct);
   setBool(kSyntacticJoinOrder, options.syntacticJoinOrder);
-  setBool(kAlwaysPlanPartialAggregation, options.alwaysPlanPartialAggregation);
-  setBool(kEnableReducingExistences, options.enableReducingExistences);
   setLong(kSmallQueryMaxScanRows, options.smallQueryMaxScanRows);
   setInt(kSmallQueryNumWorkers, options.smallQueryNumWorkers);
   setLong(kSmallQueryMaxSplits, options.smallQueryMaxSplits);
@@ -338,20 +267,10 @@ OptimizerOptions OptimizerOptions::from(
       kMinColumnarChannelsForCompactRow,
       options.minColumnarChannelsForCompactRow);
   setCapacity(kMaxDuplicatedLiteralBytes, options.maxDuplicatedLiteralBytes);
-  setInt(kParallelProjectWidth, options.parallelProjectWidth);
   setPositiveInt(kMaxPlanObjects, options.maxPlanObjects);
-  setInt(kGreedyJoinThreshold, options.greedyJoinThreshold);
   setCapacity(kBroadcastSizeLimit, options.broadcastSizeLimit);
   setInt(kDphypEnumerationBudget, options.dphypEnumerationBudget);
   setPositiveInt(kRecursionLimit, options.recursionLimit);
-
-  auto setUint = [&](std::string_view key, uint32_t& field) {
-    auto it = properties.find(key);
-    if (it != properties.end()) {
-      field = static_cast<uint32_t>(std::stoul(it->second));
-    }
-  };
-  setUint(kTraceFlags, options.traceFlags);
   return options;
 }
 

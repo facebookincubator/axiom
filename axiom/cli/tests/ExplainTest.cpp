@@ -155,19 +155,22 @@ TEST_F(ExplainTest, explainSessionStatements) {
 
   // A statement that only changes the session has no plan; EXPLAIN reports the
   // statement itself, as written, and leaves the session alone.
-  auto result = run("EXPLAIN SET SESSION optimizer.sample_joins = true");
-  EXPECT_EQ(result.message, "SET SESSION optimizer.sample_joins = true");
+  auto result =
+      run("EXPLAIN SET SESSION optimizer.syntactic_join_order = true");
+  EXPECT_EQ(
+      result.message, "SET SESSION optimizer.syntactic_join_order = true");
 
   // The value reads back as a SQL literal: a string keeps its quotes,
   // doubling any it contains, and a number takes its shortest spelling.
-  result = run("EXPLAIN SET SESSION optimizer.sample_joins = 'a''b'");
-  EXPECT_EQ(result.message, "SET SESSION optimizer.sample_joins = 'a''b'");
+  result = run("EXPLAIN SET SESSION optimizer.syntactic_join_order = 'a''b'");
+  EXPECT_EQ(
+      result.message, "SET SESSION optimizer.syntactic_join_order = 'a''b'");
 
-  result = run("EXPLAIN SET SESSION optimizer.sample_joins = 1.5");
-  EXPECT_EQ(result.message, "SET SESSION optimizer.sample_joins = 1.5");
+  result = run("EXPLAIN SET SESSION optimizer.syntactic_join_order = 1.5");
+  EXPECT_EQ(result.message, "SET SESSION optimizer.syntactic_join_order = 1.5");
 
-  result = run("EXPLAIN RESET SESSION optimizer.sample_joins");
-  EXPECT_EQ(result.message, "RESET SESSION optimizer.sample_joins");
+  result = run("EXPLAIN RESET SESSION optimizer.syntactic_join_order");
+  EXPECT_EQ(result.message, "RESET SESSION optimizer.syntactic_join_order");
 
   // Neither the property nor the catalog is resolved, as in Presto.
   result = run("EXPLAIN SET SESSION no.such_property = 1");
@@ -176,7 +179,7 @@ TEST_F(ExplainTest, explainSessionStatements) {
   // None of the EXPLAINs above took effect: the property the SET statements
   // name still holds its default, and the USE statements moved nothing.
   EXPECT_EQ(
-      runner_->sessionConfig().effectiveValue("optimizer.sample_joins"),
+      runner_->sessionConfig().effectiveValue("optimizer.syntactic_join_order"),
       "false");
   EXPECT_EQ(runner_->defaultSchema(), "default");
   EXPECT_EQ(runner_->defaultConnectorId(), "test");

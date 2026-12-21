@@ -585,25 +585,6 @@ TEST_F(BucketedExecutionTest, unionall) {
   }
 }
 
-TEST_F(BucketedExecutionTest, alwaysPlanPartialAggregation) {
-  addBucketedTable("g_orders", {"customer_id"}, 128);
-
-  auto plan = lp::PlanBuilder(makeContext())
-                  .tableScan("g_orders")
-                  .aggregate({"customer_id"}, {"sum(amount)"})
-                  .build();
-
-  optimizerOptions_.alwaysPlanPartialAggregation = true;
-  const auto logicalPlan = plan;
-  auto matcher =
-      matchScan("g_orders").localAggregation({"customer_id"}, {"sum(amount)"});
-  AXIOM_ASSERT_PLAN(
-      toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      toDistributedPlan(logicalPlan),
-      matcher.bucketed().fragmentWidth(4).gather().build());
-}
-
 TEST_F(BucketedExecutionTest, mixedJoinOneBucketed) {
   addBucketedTable("m_orders", {"customer_id"}, 8);
   addUnbucketedTable("m_extras");
@@ -1071,25 +1052,6 @@ TEST_F(BucketedExecutionTest, groupByOverUnnestJoin) {
           .fragment({.width = 4, .bucketedScans = 1})
           .gather()
           .build());
-}
-
-TEST_F(BucketedExecutionTest, greedyBucketed) {
-  addBucketedTable("g_orders", {"customer_id"}, 128);
-  addBucketedTable(
-      "g_customers", {"id"}, 128, ROW({{"id", BIGINT()}, {"name", VARCHAR()}}));
-
-  optimizerOptions_.greedyJoinThreshold = 2;
-
-  const auto logicalPlan = parseSelect(
-      "SELECT * FROM g_orders JOIN g_customers "
-      "ON g_orders.customer_id = g_customers.id");
-  auto matcher =
-      matchScan("g_customers").hashJoinInner(matchScan("g_orders")).project();
-  AXIOM_ASSERT_PLAN(
-      toSingleNodePlan(logicalPlan, /*numDrivers=*/4), matcher.build());
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(
-      toDistributedPlan(logicalPlan),
-      matcher.fragment({.width = 4, .bucketedScans = 2}).gather().build());
 }
 
 TEST_F(BucketedExecutionTest, greedyBucketedWithDimensions) {

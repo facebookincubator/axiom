@@ -16,39 +16,19 @@
 #pragma once
 
 #include <folly/container/F14Map.h>
-#include <algorithm>
 #include <cstdint>
 #include <unordered_map>
 
-#include "axiom/common/SchemaTableName.h"
 #include "velox/common/config/ConfigProvider.h"
 
 namespace facebook::axiom::optimizer {
 
 struct OptimizerOptions : public velox::config::ConfigProvider {
-  /// Bit masks for use in 'traceFlags'.
-  static constexpr uint32_t kRetained = 1;
-  static constexpr uint32_t kExceededBest = 2;
-  static constexpr uint32_t kSample = 4;
-  static constexpr uint32_t kPreprocess = 8;
-
   // Property name constants.
-  static constexpr std::string_view kSampleJoins = "sample_joins";
-  static constexpr std::string_view kSampleFilters = "sample_filters";
   static constexpr std::string_view kUseFilteredTableStats =
       "use_filtered_table_stats";
-  static constexpr std::string_view kPushdownSubfields = "pushdown_subfields";
-  static constexpr std::string_view kAllMapsAsStruct = "all_maps_as_struct";
   static constexpr std::string_view kSyntacticJoinOrder =
       "syntactic_join_order";
-  static constexpr std::string_view kAlwaysPlanPartialAggregation =
-      "always_plan_partial_aggregation";
-  static constexpr std::string_view kEnableReducingExistences =
-      "enable_reducing_existences";
-  static constexpr std::string_view kParallelProjectWidth =
-      "parallel_project_width";
-  static constexpr std::string_view kGreedyJoinThreshold =
-      "greedy_join_threshold";
   static constexpr std::string_view kBroadcastSizeLimit =
       "broadcast_size_limit";
   static constexpr std::string_view kDphypEnumerationBudget =
@@ -69,7 +49,6 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
       "max_duplicated_literal_bytes";
   static constexpr std::string_view kRecursionLimit = "recursion_limit";
   static constexpr std::string_view kMaxPlanObjects = "max_plan_objects";
-  static constexpr std::string_view kTraceFlags = "trace_flags";
 
   // Default values — single source of truth for field initializers
   // and properties().
@@ -81,8 +60,6 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
   static constexpr int32_t kMinColumnarChannelsForCompactRowDefault = 1'000;
   static constexpr std::string_view kMaxDuplicatedLiteralBytesDefault = "64KB";
   static constexpr int64_t kMaxDuplicatedLiteralBytesDefaultValue = 64LL << 10;
-  static constexpr int32_t kParallelProjectWidthDefault = 1;
-  static constexpr int32_t kGreedyJoinThresholdDefault = 5;
   // 100 MB. The string form is the user-facing default and accepts capacity
   // units; the bytes form initializes the parsed field.
   static constexpr std::string_view kBroadcastSizeLimitDefault = "100MB";
@@ -93,15 +70,8 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
   // higher limit costs quadratically more. Set well above the plan size of an
   // ordinary query: a plan that reaches it is expanding, not merely large.
   static constexpr int32_t kMaxPlanObjectsDefault = 100'000;
-  static constexpr bool kPushdownSubfieldsDefault = false;
-  static constexpr bool kAllMapsAsStructDefault = false;
-  static constexpr bool kSampleJoinsDefault = false;
-  static constexpr bool kSampleFiltersDefault = false;
   static constexpr bool kUseFilteredTableStatsDefault = true;
-  static constexpr bool kEnableReducingExistencesDefault = true;
-  static constexpr uint32_t kTraceFlagsDefault = 0;
   static constexpr bool kSyntacticJoinOrderDefault = false;
-  static constexpr bool kAlwaysPlanPartialAggregationDefault = false;
 
   /// Constructs with code defaults only.
   OptimizerOptions();
@@ -116,23 +86,6 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
   /// memory grows with the square of this count, so raising it is expensive:
   /// 5x the limit is ~25x the memory.
   int32_t maxPlanObjects{kMaxPlanObjectsDefault};
-
-  /// Parallelizes independent projections over this many threads. 1 means no
-  /// parallel projection.
-  int32_t parallelProjectWidth{kParallelProjectWidthDefault};
-
-  /// Produces skyline subfield sets of complex type columns as top level
-  /// columns in table scan. v1 only: v2 always pushes subfields down.
-  bool pushdownSubfields{kPushdownSubfieldsDefault};
-
-  /// Makes all maps for which a known subset of keys is accessed to
-  /// be projected out as structs. v1 only: v2 reads the subfields where they
-  /// stand and produces no derived columns.
-  bool allMapsAsStruct{kAllMapsAsStructDefault};
-
-  /// Map from table name to list of map columns to be read as structs unless
-  /// the whole map is accessed as a map. v1 only, as for 'allMapsAsStruct'.
-  folly::F14FastMap<std::string, std::vector<std::string>> mapAsStruct;
 
   /// A SELECT query whose scans are estimated to read at most this many rows in
   /// total is small. A query that reads more, or whose scans report no
@@ -178,21 +131,9 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
   /// this limit, v2 extracts the literal into a lower Project for reuse.
   int64_t maxDuplicatedLiteralBytes{kMaxDuplicatedLiteralBytesDefaultValue};
 
-  /// Enable join order sampling during optimization.
-  bool sampleJoins{kSampleJoinsDefault};
-
-  /// Enable filter selectivity sampling during optimization.
-  bool sampleFilters{kSampleFiltersDefault};
-
   /// Enable using connector-provided table statistics for cardinality
   /// estimation.
   bool useFilteredTableStats{kUseFilteredTableStatsDefault};
-
-  /// Enable reducing semi joins.
-  bool enableReducingExistences{kEnableReducingExistencesDefault};
-
-  /// Produce trace of plan candidates.
-  uint32_t traceFlags{kTraceFlagsDefault};
 
   /// Disable cost-based join order selection: join tables in the order they
   /// appear in the query, and keep each join's written sides. One exception in
@@ -202,10 +143,6 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
   /// condition reads to just before the first filter that reads it, or after
   /// all the tables otherwise.
   bool syntacticJoinOrder{kSyntacticJoinOrderDefault};
-
-  /// Use a greedy join-order search instead of exhaustive enumeration when
-  /// a single query block contains at least this many joined tables.
-  int32_t greedyJoinThreshold{kGreedyJoinThresholdDefault};
 
   /// A keyed join's build side is eligible for broadcast only if its estimated
   /// size (rows × row width) is at most this many bytes, so a broadcast copy
@@ -228,16 +165,12 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
   /// Must be at least 1.
   int32_t recursionLimit{kRecursionLimitDefault};
 
-  /// Disable cost-based decision re: whether to split an aggregation into
-  /// partial + final or not.
-  bool alwaysPlanPartialAggregation{kAlwaysPlanPartialAggregationDefault};
-
   /// When true, connectors skip side effects in createTable() and
   /// beginWrite(). Used for EXPLAIN queries.
   bool explain{false};
 
   /// Constructs options from session property name-value pairs.
-  /// Keys are unqualified property names (e.g., "sample_joins").
+  /// Keys are unqualified property names (e.g., "syntactic_join_order").
   /// Missing keys use struct defaults.
   static OptimizerOptions from(
       const folly::F14FastMap<std::string, std::string>& properties);
@@ -249,22 +182,6 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
   }
   std::string normalize(std::string_view name, std::string_view value)
       const override;
-
-  bool isMapAsStruct(const SchemaTableName& tableName, std::string_view column)
-      const {
-    if (allMapsAsStruct) {
-      return true;
-    }
-    // TODO: Handle tables from different schemas properly. Currently, the
-    // mapAsStruct config is keyed by bare table name which is ambiguous across
-    // schemas.
-    auto it = mapAsStruct.find(tableName.table);
-    if (it == mapAsStruct.end()) {
-      return false;
-    }
-    return std::find(it->second.begin(), it->second.end(), column) !=
-        it->second.end();
-  }
 
  private:
   std::vector<velox::config::ConfigProperty> properties_;

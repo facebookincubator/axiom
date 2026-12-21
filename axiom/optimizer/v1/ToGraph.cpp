@@ -877,11 +877,6 @@ ExprCP ToGraph::makeGettersOverSkyline(
   if (column) {
     expr = column;
   } else {
-    trace(OptimizerOptions::kPreprocess, [&]() {
-      std::cout << "Complex function with no skyline: steps="
-                << toPath(steps)->toString() << std::endl;
-      std::cout << "base=" << lp::ExprPrinter::toText(*base) << std::endl;
-    });
     expr = translateExpr(base);
   }
 
@@ -1549,10 +1544,6 @@ ExprCP ToGraph::makeSubfieldCall(
   for (const auto& [path, input] : exploded) {
     translated[path] = translateExpr(input);
   }
-  trace(OptimizerOptions::kPreprocess, [&]() {
-    std::cout << "Explode=" << lp::ExprPrinter::toText(*expr) << std::endl;
-    std::cout << "translated=" << translated.size() << std::endl;
-  });
   if (!translated.empty()) {
     functionSubfields_[expr] =
         SubfieldProjections{.pathToExpr = std::move(translated)};
@@ -2520,58 +2511,6 @@ ColumnCP ToGraph::makeCountStarWrapper(DerivedTableP inputDt) {
 }
 
 namespace {
-const velox::Type* pathType(const velox::Type* type, PathCP path) {
-  for (auto& step : path->steps()) {
-    switch (step.kind) {
-      case StepKind::kField:
-        if (step.field) {
-          type = type->childAt(type->as<velox::TypeKind::ROW>().getChildIdx(
-                                   step.field))
-                     .get();
-          break;
-        }
-        type = type->childAt(step.id).get();
-        break;
-      case StepKind::kSubscript:
-      case StepKind::kElementAt:
-        type =
-            type->childAt(type->kind() == velox::TypeKind::ARRAY ? 0 : 1).get();
-        break;
-      default:
-        VELOX_NYI();
-    }
-  }
-  return type;
-}
-
-SubfieldProjections makeSubfieldColumns(
-    BaseTable& baseTable,
-    ColumnCP column,
-    const PathSet& paths) {
-  const std::optional<float> cardinality = baseTable.filteredCardinality;
-
-  SubfieldProjections projections;
-  paths.forEachPath([&](PathCP path) {
-    auto type = pathType(column->value().type, path);
-    Value value(type, cardinality);
-    auto name = fmt::format("{}.{}", column->name(), path->toString());
-    auto* subcolumn = make<Column>(
-        toName(name),
-        &baseTable,
-        value,
-        /*alias=*/nullptr,
-        /*nameInTable=*/nullptr,
-        column,
-        path);
-    baseTable.columns.push_back(subcolumn);
-    projections.pathToExpr[path] = subcolumn;
-  });
-
-  return projections;
-}
-} // namespace
-
-namespace {
 // Constructs a fresh `BaseTable` for 'schemaTable', records it as the
 // stand-in for 'planNode', and returns it ready for column wiring.
 // Caller fills `baseTable->columns` and registers per-column renames.
@@ -2635,30 +2574,15 @@ void ToGraph::makeBaseTable(const lp::TableScanNode& tableScan) {
     const auto kind = column->value().type->kind();
     if (kind == velox::TypeKind::ARRAY || kind == velox::TypeKind::ROW ||
         kind == velox::TypeKind::MAP) {
-      PathSet allPaths;
       if (controlSubfields_.hasColumn(&tableScan, i)) {
         baseTable->controlSubfields.ids.push_back(column->id());
-        allPaths = controlSubfields_.nodeFields[&tableScan].resultPaths[i];
-        baseTable->controlSubfields.subfields.push_back(allPaths);
+        baseTable->controlSubfields.subfields.push_back(
+            controlSubfields_.nodeFields[&tableScan].resultPaths[i]);
       }
       if (payloadSubfields_.hasColumn(&tableScan, i)) {
         baseTable->payloadSubfields.ids.push_back(column->id());
-        auto payloadPaths =
-            payloadSubfields_.nodeFields[&tableScan].resultPaths[i];
-        baseTable->payloadSubfields.subfields.push_back(payloadPaths);
-        allPaths.unionSet(payloadPaths);
-      }
-      if (options_.pushdownSubfields) {
-        Path::subfieldSkyline(allPaths);
-        if (!allPaths.empty()) {
-          trace(OptimizerOptions::kPreprocess, [&]() {
-            std::cout << "Subfields: " << baseTable->cname << "."
-                      << baseTable->schemaTable->name() << " " << column->name()
-                      << ":" << allPaths.size() << std::endl;
-          });
-          allColumnSubfields_[column] =
-              makeSubfieldColumns(*baseTable, column, allPaths);
-        }
+        baseTable->payloadSubfields.subfields.push_back(
+            payloadSubfields_.nodeFields[&tableScan].resultPaths[i]);
       }
     }
   }
@@ -2755,15 +2679,6 @@ void ToGraph::addProjection(const lp::ProjectNode& project) {
   const auto& names = project.names();
   const auto& exprs = project.expressions();
   auto channels = usedChannels(project);
-  trace(OptimizerOptions::kPreprocess, [&]() {
-    for (auto i = 0; i < exprs.size(); ++i) {
-      if (std::ranges::find(channels, i) == channels.end()) {
-        std::cout << "P=" << project.id()
-                  << " dropped projection name=" << names[i] << " = "
-                  << lp::ExprPrinter::toText(*exprs[i]) << std::endl;
-      }
-    }
-  });
 
   bool mayFinalize = true;
   // Single chain spans all project expressions so that heavy-path

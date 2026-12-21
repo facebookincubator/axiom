@@ -54,19 +54,12 @@ class FilteredTableStatsTest : public test::HiveQueriesTestBase {
     test::HiveQueriesTestBase::TearDown();
   }
 
-  // Plans 'sql' on one node. Sampling is off so estimates come from
-  // co_estimateStats.
+  // Plans 'sql' on one node.
   PlanAndStats plan(const std::string& sql) {
-    auto logicalPlan = parseSelect(sql, velox::exec::test::kHiveConnectorId);
-
-    OptimizerOptions optimizerOptions;
-    optimizerOptions.sampleJoins = false;
-    optimizerOptions.sampleFilters = false;
-
     return planVelox(
-        logicalPlan,
+        parseSelect(sql, velox::exec::test::kHiveConnectorId),
         {.maxRemotePartitions = 1, .maxLocalPartitions = 1},
-        std::move(optimizerOptions));
+        OptimizerOptions{});
   }
 
   // Returns the cardinality the optimizer estimates for 'sql'.

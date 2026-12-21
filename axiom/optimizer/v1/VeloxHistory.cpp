@@ -78,7 +78,6 @@ std::pair<float, float> VeloxHistory::sampleJoin(JoinEdge* edge) {
   auto leftTable = edge->leftTable()->as<BaseTable>()->schemaTable;
 
   std::pair<float, float> pair;
-  uint64_t start = velox::getCurrentTimeMicro();
   if (keyPair.second) {
     pair = v1::sampleJoin(
         rightTable, edge->rightKeys(), leftTable, edge->leftKeys());
@@ -92,14 +91,6 @@ std::pair<float, float> VeloxHistory::sampleJoin(JoinEdge* edge) {
     joinSamples_[keyPair.first] = pair;
   }
 
-  const auto& options = queryCtx()->optimization()->options();
-  const bool trace = (options.traceFlags & OptimizerOptions::kSample) != 0;
-  if (trace) {
-    std::cout << "Sample join " << keyPair.first << ": " << pair.first << " :"
-              << pair.second << " time="
-              << velox::succinctMicros(velox::getCurrentTimeMicro() - start)
-              << std::endl;
-  }
   if (keyPair.second) {
     return std::make_pair(pair.second, pair.first);
   }
@@ -108,9 +99,7 @@ std::pair<float, float> VeloxHistory::sampleJoin(JoinEdge* edge) {
 
 void VeloxHistory::estimateLeafSelectivity(
     BaseTable& table,
-    const connector::ConnectorReadHandlePtr& readHandle) {
-  auto options = queryCtx()->optimization()->options();
-
+    const connector::ConnectorReadHandlePtr& /*readHandle*/) {
   std::optional<float> conjunctsSelectivityValue = 1.0f;
 
   if (!table.columnFilters.empty() || !table.filter.empty()) {
@@ -134,53 +123,8 @@ void VeloxHistory::estimateLeafSelectivity(
     setBaseTableValues(constraints, table);
   }
 
-  auto* runnerTable = table.schemaTable->connectorTable;
-  VELOX_DCHECK_NOT_NULL(runnerTable);
-
-  if (!options.sampleFilters ||
-      !runnerTable->primaryLayout()->supportsSampling()) {
-    table.filteredCardinality =
-        mul(table.schemaTable->cardinality, conjunctsSelectivityValue);
-    return;
-  }
-
-  const auto string = readHandle->toString();
-
-  // Return cached sampled selectivity if available to avoid expensive I/O.
-  if (auto cached = findSampledLeafSelectivity(string)) {
-    table.filteredCardinality =
-        mul(table.schemaTable->cardinality, cached.value());
-    return;
-  }
-
-  // Determine and cache leaf selectivity for the read handle
-  // by sampling the layout for the physical table.
-  const uint64_t start = velox::getCurrentTimeMicro();
-  auto sample = runnerTable->primaryLayout()->sample(readHandle);
-  VELOX_CHECK_GE(sample.numSampled, 0);
-  VELOX_CHECK_GE(sample.numMatched, 0);
-  VELOX_CHECK_GE(sample.numSampled, sample.numMatched);
-
-  float selectivity;
-  if (sample.numSampled == 0) {
-    selectivity = 1;
-  } else {
-    // When finding no hits, do not make a selectivity of 0 because this
-    // makes /0 or *0 and *0 is 0, which makes any subsequent operations 0
-    // regardless of cost. Use Selectivity::kLikelyTrue as a floor for the
-    // matching row count to ensure a small but non-zero selectivity.
-    selectivity = std::max<float>(Selectivity::kLikelyTrue, sample.numMatched) /
-        static_cast<float>(sample.numSampled);
-  }
-  table.filteredCardinality = mul(table.schemaTable->cardinality, selectivity);
-  recordSampledLeafSelectivity(string, selectivity, false);
-
-  bool trace = (options.traceFlags & OptimizerOptions::kSample) != 0;
-  if (trace) {
-    std::cout << "Sampled scan " << string << "= " << selectivity << " time= "
-              << velox::succinctMicros(velox::getCurrentTimeMicro() - start)
-              << std::endl;
-  }
+  table.filteredCardinality =
+      mul(table.schemaTable->cardinality, conjunctsSelectivityValue);
 }
 
 namespace {

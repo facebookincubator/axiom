@@ -74,7 +74,7 @@ Optimization::Optimization(
       aggregationPlanner_{
           isSingleWorker_,
           isSingleDriver_,
-          optimizerSession_->options().alwaysPlanPartialAggregation},
+          /*alwaysPlanPartialAggregation=*/false},
       toGraph_{
           schema,
           evaluator,
@@ -507,19 +507,6 @@ PlanAndStats Optimization::deprecatedToVeloxPlan(
   return opt.toVeloxPlan(best->op);
 }
 
-void Optimization::trace(
-    uint32_t event,
-    int32_t id,
-    const PlanCost& cost,
-    RelationOp& plan) const {
-  if (event & options().traceFlags) {
-    std::cout << (event == OptimizerOptions::kRetained ? "Retained: "
-                                                       : "Abandoned: ")
-              << id << ": " << cost.toString() << ": " << " " << plan.toString()
-              << std::endl;
-  }
-}
-
 PlanP Optimization::deprecatedBestPlan() {
   PlanObjectSet targetColumns;
   targetColumns.unionObjects(root_->columns);
@@ -787,8 +774,7 @@ ReducingJoinsResult findReducingJoins(
   }
 
   // Pass 2: reducing existences (semi-joins from probe side).
-  if (state.optimization.options().enableReducingExistences &&
-      !state.dt->noImportOfExists) {
+  if (!state.dt->noImportOfExists) {
     reducingTables.add(startTable);
     reducingTables.unionSet(excludedTables);
     result.existenceReduction = findReducingExistences(
@@ -3598,8 +3584,6 @@ void Optimization::makeJoins(RelationOpPtr plan, PlanState& state) {
     return;
   }
 
-  auto dt = state.dt;
-
   // An unknown-cost partial plan cannot be ranked, so cost-based enumeration
   // drops it. Syntactic-order enumeration ranks nothing and keeps it.
   if (!state.syntacticJoinOrder() && !state.cost.cost.has_value()) {
@@ -3607,7 +3591,6 @@ void Optimization::makeJoins(RelationOpPtr plan, PlanState& state) {
   }
 
   if (state.isOverBest()) {
-    trace(OptimizerOptions::kExceededBest, dt->id(), state.cost, *plan);
     return;
   }
 
@@ -3622,12 +3605,7 @@ void Optimization::makeJoins(RelationOpPtr plan, PlanState& state) {
       return;
     }
 
-    auto kept = finalizePlanWithSingleRowDts(plan, state);
-    trace(
-        kept ? OptimizerOptions::kRetained : OptimizerOptions::kExceededBest,
-        dt->id(),
-        state.cost,
-        *plan);
+    finalizePlanWithSingleRowDts(plan, state);
     return;
   }
 

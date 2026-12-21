@@ -339,31 +339,25 @@ TEST_F(AggregationTest, orderBy) {
   });
   testConnector_->appendData("t", rowVector);
 
-  // Query with ORDER BY in aggregate should use single aggregation step, even
-  // if the optimizer option requires always planning partial aggregation.
+  // Query with ORDER BY in aggregate should use single aggregation step.
   auto logicalPlan =
       lp::PlanBuilder(makeContext())
           .tableScan("t")
           .aggregate({"k"}, {"array_agg(v1 ORDER BY v2)", "sum(v1)"})
           .build();
-  for (auto i = 0; i < 2; ++i) {
-    optimizerOptions_.alwaysPlanPartialAggregation = (i == 0);
-    AXIOM_ASSERT_PLAN(
-        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
-        matchScan("t")
-            .localPartition({"k"})
-            .singleAggregation({"k"}, {"array_agg(v1 ORDER BY v2)", "sum(v1)"})
-            .build());
-    AXIOM_ASSERT_DISTRIBUTED_PLAN(
-        toDistributedPlan(logicalPlan),
-        matchScan("t")
-            .distributedSingleAggregation(
-                {"k"}, {"array_agg(v1 ORDER BY v2)", "sum(v1)"})
-            .shuffle()
-            .build());
-  }
-  optimizerOptions_.alwaysPlanPartialAggregation =
-      OptimizerOptions::kAlwaysPlanPartialAggregationDefault;
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+      matchScan("t")
+          .localPartition({"k"})
+          .singleAggregation({"k"}, {"array_agg(v1 ORDER BY v2)", "sum(v1)"})
+          .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("t")
+          .distributedSingleAggregation(
+              {"k"}, {"array_agg(v1 ORDER BY v2)", "sum(v1)"})
+          .shuffle()
+          .build());
 
   // Query without ORDER BY - should use partial + final aggregation.
   logicalPlan = lp::PlanBuilder(makeContext())
@@ -511,7 +505,6 @@ TEST_F(AggregationTest, fanoutPrecisionRegression) {
                          .aggregate(keys, {"count(1)"})
                          .build();
 
-  optimizerOptions_.alwaysPlanPartialAggregation = true;
   const auto filter = fmt::format("{} > 99999999990", keys[0]);
   AXIOM_ASSERT_PLAN(
       toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
@@ -1690,11 +1683,6 @@ TEST_F(AggregationTest, uniqueInput) {
   }
 }
 
-// TODO: Add tests for maybeProject() cost tracking once Project::unitCost is
-// implemented (currently 0, see the TODO in Project::Project). The
-// optimizationCost() helper is available for verifying cost differences between
-// plans with and without projections.
-
 TEST_F(AggregationTest, groupingSets) {
   testConnector_->addTable(
       "t", ROW({"a", "b", "c"}, {BIGINT(), BIGINT(), DOUBLE()}));
@@ -2366,11 +2354,9 @@ TEST_F(AggregationTest, dedupDistinctAndOrderedAggregates) {
       toDistributedPlan(logicalPlan), distributedMatcher);
 }
 
-TEST_F(AggregationTest, alwaysPlanPartialAggregation) {
+TEST_F(AggregationTest, multipleDrivers) {
   testConnector_->addTable(
       "numbers", ROW({"a", "b", "c"}, {DOUBLE(), DOUBLE(), VARCHAR()}));
-
-  optimizerOptions_.alwaysPlanPartialAggregation = true;
 
   auto logicalPlan = lp::PlanBuilder(makeContext())
                          .tableScan("numbers", {"a", "b"})

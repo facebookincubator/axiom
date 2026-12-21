@@ -41,10 +41,8 @@ TEST(OptimizerOptionsTest, codeDefaults) {
   OptimizerOptions options;
   auto props = options.properties();
 
-  EXPECT_EQ(getDefault(props, OptimizerOptions::kSampleJoins), "false");
   EXPECT_EQ(getDefault(props, OptimizerOptions::kSyntacticJoinOrder), "false");
-  EXPECT_EQ(getDefault(props, OptimizerOptions::kParallelProjectWidth), "1");
-  EXPECT_EQ(getDefault(props, OptimizerOptions::kTraceFlags), "0");
+  EXPECT_EQ(getDefault(props, OptimizerOptions::kRecursionLimit), "1000");
   EXPECT_EQ(
       getDefault(props, OptimizerOptions::kUseFilteredTableStats), "true");
   EXPECT_EQ(getDefault(props, OptimizerOptions::kBroadcastSizeLimit), "100MB");
@@ -60,19 +58,19 @@ TEST(OptimizerOptionsTest, codeDefaults) {
 TEST(OptimizerOptionsTest, configOverrides) {
   OptimizerOptions options(
       {{std::string(OptimizerOptions::kSyntacticJoinOrder), "true"},
-       {std::string(OptimizerOptions::kParallelProjectWidth), "4"}});
+       {std::string(OptimizerOptions::kRecursionLimit), "4"}});
   auto props = options.properties();
 
   EXPECT_EQ(getDefault(props, OptimizerOptions::kSyntacticJoinOrder), "true");
-  EXPECT_EQ(getDefault(props, OptimizerOptions::kParallelProjectWidth), "4");
-  EXPECT_EQ(getDefault(props, OptimizerOptions::kSampleJoins), "false");
+  EXPECT_EQ(getDefault(props, OptimizerOptions::kRecursionLimit), "4");
+  EXPECT_EQ(
+      getDefault(props, OptimizerOptions::kUseFilteredTableStats), "true");
 }
 
 TEST(OptimizerOptionsTest, from) {
   folly::F14FastMap<std::string, std::string> props = {
-      {std::string(OptimizerOptions::kSampleJoins), "true"},
-      {std::string(OptimizerOptions::kParallelProjectWidth), "8"},
-      {std::string(OptimizerOptions::kTraceFlags), "5"},
+      {std::string(OptimizerOptions::kUseFilteredTableStats), "false"},
+      {std::string(OptimizerOptions::kRecursionLimit), "8"},
       {std::string(OptimizerOptions::kBroadcastSizeLimit), "5GB"},
       // Above int32, since row counts on real tables exceed it.
       {std::string(OptimizerOptions::kSmallQueryMaxScanRows), "5000000000"},
@@ -84,18 +82,19 @@ TEST(OptimizerOptionsTest, from) {
   };
   auto options = OptimizerOptions::from(props);
 
-  EXPECT_TRUE(options.sampleJoins);
-  EXPECT_EQ(options.parallelProjectWidth, 8);
+  EXPECT_FALSE(options.useFilteredTableStats);
+  EXPECT_EQ(options.recursionLimit, 8);
   EXPECT_EQ(options.smallQueryMaxScanRows, 5'000'000'000);
   EXPECT_EQ(options.smallQueryNumWorkers, 2);
   EXPECT_EQ(options.smallQueryMaxSplits, 1'000);
   EXPECT_EQ(options.smallQueryMaxScanBytes, 10LL << 30);
   EXPECT_EQ(options.hashPartitionCount, 64);
   EXPECT_EQ(options.maxDuplicatedLiteralBytes, 1LL << 20);
-  EXPECT_EQ(options.traceFlags, 5);
   EXPECT_EQ(options.broadcastSizeLimit, 5LL << 30);
   EXPECT_FALSE(options.syntacticJoinOrder);
-  EXPECT_FALSE(options.sampleFilters);
+  EXPECT_EQ(
+      options.dphypEnumerationBudget,
+      OptimizerOptions::kDphypEnumerationBudgetDefault);
 }
 
 TEST(OptimizerOptionsTest, broadcastSizeLimitDefaultsAgree) {
@@ -119,9 +118,6 @@ TEST(OptimizerOptionsTest, maxDuplicatedLiteralBytesDefaultsAgree) {
 
 TEST(OptimizerOptionsTest, normalizeRejectsInvalidValues) {
   OptimizerOptions options;
-  VELOX_ASSERT_THROW(
-      options.normalize(OptimizerOptions::kParallelProjectWidth, "0"),
-      "parallel_project_width must be >= 1");
   VELOX_ASSERT_THROW(
       options.normalize(OptimizerOptions::kBroadcastSizeLimit, "100"),
       "Invalid capacity string");

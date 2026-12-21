@@ -39,7 +39,6 @@ target_link_libraries(
   axiom_logical_plan_test_table_functions
   axiom_logical_plan_duck_sql
   axiom_optimizer_core
-  axiom_optimizer_v1
   velox_functions_axiom
   axiom_functions_prestosql
   axiom_optimizer

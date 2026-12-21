@@ -192,13 +192,14 @@ TEST_F(SparkConfTest, sessionProperties) {
   // Each kind of Spark setting that names a session property sets it, without
   // a warning.
   EXPECT_THAT(
-      set("spark.axiom.optimizer.sample_joins", "true"), testing::IsEmpty());
+      set("spark.axiom.optimizer.syntactic_join_order", "true"),
+      testing::IsEmpty());
   EXPECT_THAT(
       set("spark.velox.max_output_batch_rows", "100"), testing::IsEmpty());
   EXPECT_THAT(
       set("spark.sql.catalog.test.sample_seed", "7"), testing::IsEmpty());
   EXPECT_THAT(set("spark.sql.ansi.enabled", "true"), testing::IsEmpty());
-  EXPECT_EQ(sessionValue("optimizer.sample_joins"), "true");
+  EXPECT_EQ(sessionValue("optimizer.syntactic_join_order"), "true");
   EXPECT_EQ(sessionValue("execution.max_output_batch_rows"), "100");
   EXPECT_EQ(sessionValue("test.sample_seed"), "7");
   EXPECT_EQ(sessionValue("spark.ansi_enabled"), "true");
@@ -237,11 +238,11 @@ TEST_F(SparkConfTest, sessionProperties) {
           "Config has no effect in Collagen: "
           "spark.sql.catalog.other.max_split_size"));
   EXPECT_THAT(
-      set("spark.sql.catalog.optimizer.sample_joins", "false"),
+      set("spark.sql.catalog.optimizer.syntactic_join_order", "false"),
       testing::ElementsAre(
           "Config has no effect in Collagen: "
-          "spark.sql.catalog.optimizer.sample_joins"));
-  EXPECT_EQ(sessionValue("optimizer.sample_joins"), "true");
+          "spark.sql.catalog.optimizer.syntactic_join_order"));
+  EXPECT_EQ(sessionValue("optimizer.syntactic_join_order"), "true");
   EXPECT_THAT(
       set("spark.sql.catalog.test", "org.example.Catalog"),
       testing::ElementsAre(
