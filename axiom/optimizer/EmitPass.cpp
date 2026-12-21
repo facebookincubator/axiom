@@ -1196,61 +1196,6 @@ velox::core::AggregationNode::Aggregate toVeloxFinalAggregate(
   return out;
 }
 
-// Subset of `groupingKeys` that 'properties' guarantee are pre-grouped
-// (equal-key rows contiguous within each driver), so an aggregation over them
-// can stream rather than build a full hash table. All of them when a unique key
-// is made of grouping keys, since each group then has one row in each driver.
-// Otherwise the larger of: the leading `Sorted` run that are grouping keys; and
-// a `Grouped(S)` whose columns are all grouping keys (the whole `S`, since rows
-// are contiguous on the set jointly, not on a bare subset). Empty when nothing
-// is pre-grouped.
-ExprVector computePreGroupedKeys(
-    const PhysicalProperties& properties,
-    const ExprVector& groupingKeys) {
-  if (groupingKeys.empty()) {
-    return {};
-  }
-
-  const auto isGroupingKey = [&](ColumnCP column) {
-    return std::ranges::find(groupingKeys, column) != groupingKeys.end();
-  };
-
-  for (const auto* keys :
-       {&properties.globalUnique, &properties.driverUnique}) {
-    for (const PlanObjectSet& key : *keys) {
-      if (std::ranges::all_of(key.toObjects<Column>(), isGroupingKey)) {
-        return groupingKeys;
-      }
-    }
-  }
-
-  ExprVector best;
-  for (const DriverOrder& property : properties.driverOrder) {
-    ExprVector candidate;
-    if (property.kind == DriverOrderKind::kSorted) {
-      // Sorted on c1..cn implies grouped on any leading prefix; take the
-      // leading run of sort keys that are grouping keys.
-      for (ColumnCP column : property.columns) {
-        if (!isGroupingKey(column)) {
-          break;
-        }
-        candidate.push_back(column);
-      }
-    } else if (std::ranges::all_of(property.columns, isGroupingKey)) {
-      // Grouped on the whole set jointly; usable only if every member is a
-      // grouping key.
-      for (ColumnCP column : property.columns) {
-        candidate.push_back(column);
-      }
-    }
-    if (candidate.size() > best.size()) {
-      best = std::move(candidate);
-    }
-  }
-
-  return best;
-}
-
 // Builds the (output name, Velox Aggregate) lists for an AggregationNode. The
 // per-step call construction differs (single/partial output the result vs the
 // intermediate type; final reads its input accumulator column), so the caller
@@ -1339,12 +1284,8 @@ velox::core::PlanNodePtr Emitter::emitSingleAggregation(
   auto groupingKeys =
       toFieldAccessList(aggregate.groupingKeys(), "Grouping key");
 
-  // An aggregation over input already grouped on (a prefix of) the keys streams
-  // instead of building a full hash table.
-  auto preGroupedKeys = toFieldAccessList(
-      computePreGroupedKeys(
-          aggregate.input()->physicalProperties(), aggregate.groupingKeys()),
-      "Pre-grouped key");
+  auto preGroupedKeys =
+      toFieldAccessList(aggregate.preGroupedKeys(), "Pre-grouped key");
 
   auto [names, aggregates] = buildAggregates(aggregate, [&](size_t i) {
     const auto* aggregateExpr = aggregate.aggregates()[i];
@@ -2308,12 +2249,8 @@ velox::core::PlanNodePtr Emitter::emitEnforceDistinct(
   velox::core::PlanNodePtr input = emit(node.input());
   auto distinctKeys =
       toFieldAccessList(node.distinctKeys(), "EnforceDistinct distinct key");
-  // Stream (no hash table) over input already grouped on a prefix of the
-  // distinct keys, mirroring how the aggregation derives its pre-grouped keys.
   auto preGroupedKeys = toFieldAccessList(
-      computePreGroupedKeys(
-          node.input()->physicalProperties(), node.distinctKeys()),
-      "EnforceDistinct pre-grouped key");
+      node.preGroupedKeys(), "EnforceDistinct pre-grouped key");
   return std::make_shared<velox::core::EnforceDistinctNode>(
       nextId(),
       std::move(distinctKeys),

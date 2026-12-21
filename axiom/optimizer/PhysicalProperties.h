@@ -324,6 +324,14 @@ struct PhysicalProperties {
   /// task.
   bool coLocates(PropertyScope scope, const ExprVector& keys) const;
 
+  /// Returns the entries of `keys` whose equal values are contiguous within
+  /// each driver. All of `keys` when every column of some unique key is in
+  /// `keys`, since each driver then has at most one row per key. Otherwise the
+  /// most found in any one `driverOrder` entry: the leading columns of a
+  /// `Sorted` entry that are in `keys`, or all of a `Grouped` entry whose
+  /// columns are all in `keys`. Empty when none are.
+  ExprVector preGroupedKeys(const ExprVector& keys) const;
+
   /// Checks the invariant that these properties are expressed over the node's
   /// own `outputColumns`. A partitioning's keys and merge order may be computed
   /// expressions (the partition function's input), but every column they depend

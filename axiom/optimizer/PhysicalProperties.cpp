@@ -229,6 +229,43 @@ bool PhysicalProperties::coLocates(PropertyScope scope, const ExprVector& keys)
       (global && std::ranges::any_of(globalColocated, inKeys));
 }
 
+ExprVector PhysicalProperties::preGroupedKeys(const ExprVector& keys) const {
+  if (keys.empty()) {
+    return {};
+  }
+
+  const auto keySet = PlanObjectSet::fromObjects(keys);
+  const auto inKeys = [&](const PlanObjectSet& key) {
+    return key.isSubset(keySet);
+  };
+  if (std::ranges::any_of(globalUnique, inKeys) ||
+      std::ranges::any_of(driverUnique, inKeys)) {
+    return keys;
+  }
+
+  const auto isKey = [&](ColumnCP column) { return keySet.contains(column); };
+
+  ExprVector best;
+  for (const DriverOrder& property : driverOrder) {
+    ExprVector candidate;
+    if (property.kind == DriverOrderKind::kSorted) {
+      // Sorted on c1..cn implies grouped on any leading prefix.
+      for (ColumnCP column : property.columns) {
+        if (!isKey(column)) {
+          break;
+        }
+        candidate.push_back(column);
+      }
+    } else if (std::ranges::all_of(property.columns, isKey)) {
+      candidate.assign(property.columns.begin(), property.columns.end());
+    }
+    if (candidate.size() > best.size()) {
+      best = std::move(candidate);
+    }
+  }
+  return best;
+}
+
 void PhysicalProperties::checkReferencesColumns(
     const PlanObjectSet& outputColumns) const {
   VELOX_CHECK_EQ(
