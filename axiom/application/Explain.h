@@ -42,9 +42,9 @@ class Explain {
  public:
   /// Checks that the format and settings of 'options' fit its type, that
   /// EXPLAIN ANALYZE is TYPE EXECUTABLE in FORMAT TEXT with no settings, and
-  /// that VERBOSE comes with ANALYZE. TYPE GRAPH is not covered. The format of
-  /// TYPE IO and TYPE VALIDATE is not checked: IO prints JSON, and VALIDATE
-  /// prints whether the query is valid.
+  /// that VERBOSE comes with ANALYZE. The format of TYPE IO and TYPE VALIDATE
+  /// is not checked: IO prints JSON, and VALIDATE prints whether the query is
+  /// valid.
   ///
   /// @throws VeloxUserError naming the option that does not fit.
   static void check(const ExplainOptions& options);

@@ -1158,7 +1158,6 @@ class ExplainType : public ExplainOption {
  public:
   enum class Type {
     kLogical,
-    kGraph,
     kOptimized,
     kExecutable,
     kDistributed,

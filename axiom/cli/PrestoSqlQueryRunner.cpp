@@ -1100,9 +1100,6 @@ PrestoSqlQueryRunner::co_runExplainStatement(
     QueryTiming& timing) {
   const auto& statement = explain.statement();
 
-  VELOX_USER_CHECK(
-      explain.type() != presto::ExplainStatement::Type::kGraph,
-      "EXPLAIN TYPE GRAPH is not supported.");
   application::Explain::check(explain.options());
 
   if (explain.type() == presto::ExplainStatement::Type::kValidate) {
@@ -1874,8 +1871,6 @@ std::string PrestoSqlQueryRunner::runExplain(
       return application::Explain::executable(planAndStats, format, settings);
     }
 
-    case Type::kGraph:
-      [[fallthrough]];
     case Type::kIo:
       [[fallthrough]];
     case Type::kValidate:
