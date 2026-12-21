@@ -301,3 +301,9 @@ SELECT m, count(*) FROM (SELECT DISTINCT a, b % 30 AS m FROM t) GROUP BY m
 SELECT a, count(*)
 FROM (SELECT a, b % 20 AS m FROM t UNION SELECT a + 1, b % 30 FROM t)
 GROUP BY a
+----
+-- A GROUP BY on a key unique on one join input and a column of the other.
+SELECT x.k, t.c, count(*)
+FROM (SELECT a AS k, max(b) AS m FROM t GROUP BY a) x
+JOIN t ON x.m = t.b
+GROUP BY x.k, t.c

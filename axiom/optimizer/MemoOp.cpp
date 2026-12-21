@@ -18,6 +18,7 @@
 
 #include <folly/container/F14Map.h>
 
+#include "axiom/optimizer/Node.h"
 #include "velox/common/base/Exceptions.h"
 
 namespace facebook::axiom::optimizer {
@@ -39,6 +40,21 @@ RelationSet combinedCover(MemoOpCP left, MemoOpCP right) {
   RelationSet result{left->cover()};
   result.unionSet(right->cover());
   return result;
+}
+
+// A join keeps its probe input's order when it keeps that input's rows. A
+// key-shipping join lowers to several joins and exchanges and keeps none.
+DriverOrderVector joinOutputDriverOrder(
+    MemoOpKind kind,
+    MemoOpCP left,
+    velox::core::JoinType joinType,
+    bool reversedAnti) {
+  if (kind == MemoOpKind::kJoin &&
+      Join::preservedSides(JoinOp::emittedJoinType(joinType, reversedAnti))
+          .left) {
+    return left->outputDriverOrder();
+  }
+  return {};
 }
 
 RelationSet expandedCover(MemoOpCP input, RelationSet unnestRelation) {
@@ -84,7 +100,7 @@ JoinOp::JoinOp(
     std::vector<size_t> keyEdges,
     std::vector<size_t> filterEdges,
     Partitioning outputPartitioning)
-    : MemoOp{cost, kind, std::move(outputPartitioning)},
+    : MemoOp{cost, kind, std::move(outputPartitioning), joinOutputDriverOrder(kind, leftChild, type, reversedAnti)},
       left{leftChild},
       right{rightChild},
       edgeIndex{edge},
@@ -150,8 +166,13 @@ UnnestOp::UnnestOp(
     size_t edge,
     RelationSet unnestRelation,
     std::vector<size_t> filterEdges)
-    // Unnest expands rows within a task, so the input's partitioning survives.
-    : MemoOp{cost, MemoOpKind::kUnnest, inputChild->outputPartitioning()},
+    // Unnest expands each row in place, so the input's partitioning and order
+    // survive.
+    : MemoOp{
+          cost,
+          MemoOpKind::kUnnest,
+          inputChild->outputPartitioning(),
+          inputChild->outputDriverOrder()},
       input{inputChild},
       edgeIndex{edge},
       filterEdges{std::move(filterEdges)},

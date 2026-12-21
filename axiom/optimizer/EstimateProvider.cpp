@@ -153,22 +153,6 @@ std::optional<float> tighterBound(
   return std::min(*lhs, *rhs);
 }
 
-// The number of groups 'keys' form: the product of each key's groups, capped
-// at 'inputCardinality' when it is known. Unknown when any key's NDV is.
-std::optional<float> estimateNumGroups(
-    const ExprVector& keys,
-    const ConstraintMap& constraints,
-    std::optional<float> inputCardinality) {
-  std::optional<float> product{1.0f};
-  for (ExprCP key : keys) {
-    product = mul(product, groupsOf(value(constraints, key)));
-  }
-  if (!product.has_value()) {
-    return std::nullopt;
-  }
-  return tighterBound(inputCardinality, product);
-}
-
 // The statistics of a grouping key's output column, one row per group out of
 // 'numGroups'. The key keeps its values, so its bounds, size and nullability,
 // and its NDV is at most 'numGroups'. Its nulls form one of its own groups.
@@ -315,6 +299,17 @@ void addOutputConstraints(
 }
 
 } // namespace
+
+std::optional<float> Estimate::numGroups(const ExprVector& keys) const {
+  std::optional<float> product{1.0f};
+  for (ExprCP key : keys) {
+    product = mul(product, groupsOf(value(constraints, key)));
+  }
+  if (!product.has_value()) {
+    return std::nullopt;
+  }
+  return tighterBound(cardinality, product);
+}
 
 const Estimate& EstimateProvider::estimate(NodeCP node) {
   if (parent_ != nullptr && node->requiredStates().empty()) {
@@ -463,8 +458,8 @@ Estimate EstimateProvider::compute(NodeCP node) {
       const auto& groupingKeys = aggregate->groupingKeys();
       // Each grouping key takes the estimate of its expression over the
       // input's.
-      ConstraintMap expressions = input.constraints;
-      ExprEstimator estimator{expressions};
+      Estimate withKeys = input;
+      ExprEstimator estimator{withKeys.constraints};
       for (ExprCP key : groupingKeys) {
         estimator.estimate(key);
       }
@@ -478,9 +473,7 @@ Estimate EstimateProvider::compute(NodeCP node) {
       if (groupingKeys.empty()) {
         result.cardinality = 1;
       } else {
-        result.cardinality = maxOf(
-            1.0f,
-            estimateNumGroups(groupingKeys, expressions, input.cardinality));
+        result.cardinality = maxOf(1.0f, withKeys.numGroups(groupingKeys));
         result.maxCardinality = input.maxCardinality;
       }
       // An aggregate emits one row per group, so each output column has at most
@@ -492,7 +485,8 @@ Estimate EstimateProvider::compute(NodeCP node) {
         if (i < groupingKeys.size()) {
           result.constraints.insert_or_assign(
               outputColumns[i],
-              groupingKeyValue(value(expressions, groupingKeys[i]), numGroups));
+              groupingKeyValue(
+                  value(withKeys.constraints, groupingKeys[i]), numGroups));
         } else {
           result.constraints.insert_or_assign(
               outputColumns[i],
@@ -741,8 +735,7 @@ Estimate EstimateProvider::compute(NodeCP node) {
             input.maxCardinality, static_cast<float>(limit.value()));
       }
 
-      const std::optional<float> numPartitions = estimateNumGroups(
-          partitionKeys, input.constraints, input.cardinality);
+      const std::optional<float> numPartitions = input.numGroups(partitionKeys);
       // An unknown partition count leaves the input cardinality unchanged.
       if (numPartitions.has_value()) {
         result.cardinality = maxOf(

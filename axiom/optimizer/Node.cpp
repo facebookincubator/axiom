@@ -465,42 +465,6 @@ Partitioning retainedPartition(
   return partition;
 }
 
-// A single `Sorted` property over the leading run of `keys` that are columns,
-// paired with their orders. A computed sort key is not an output column, so it
-// (and everything after it) is dropped; empty when the first key is not a
-// column.
-DriverOrderVector sortedDriverOrder(
-    const ExprVector& keys,
-    const OrderTypeVector& orderTypes) {
-  ColumnVector columns;
-  OrderTypeVector orders;
-  for (size_t i = 0; i < keys.size(); ++i) {
-    if (!keys[i]->isColumn()) {
-      break;
-    }
-    columns.push_back(keys[i]->as<Column>());
-    orders.push_back(orderTypes[i]);
-  }
-  if (columns.empty()) {
-    return {};
-  }
-  DriverOrderVector result;
-  result.push_back(
-      {.kind = DriverOrderKind::kSorted,
-       .columns = std::move(columns),
-       .orders = std::move(orders)});
-  return result;
-}
-
-// Local ordering an exchange's output carries: an order-preserving gather keeps
-// the merged sort order; every other exchange interleaves rows and keeps none.
-DriverOrderVector exchangeDriverOrder(const Partitioning& partitioning) {
-  if (partitioning.orderKeys.empty()) {
-    return {};
-  }
-  return sortedDriverOrder(partitioning.orderKeys, partitioning.orderTypes);
-}
-
 // A single `Grouped` property over `columns` (empty when there are none).
 DriverOrderVector groupedDriverOrder(const ColumnVector& columns) {
   if (columns.empty()) {
@@ -518,27 +482,6 @@ DriverOrderVector groupedDriverOrder(ColumnCP column) {
   return groupedDriverOrder(columns);
 }
 
-// A hash join emits each probe row's matches contiguously, preserving grouping
-// by every surviving probe unique key, at any scope. A spilling probe may break
-// this.
-void appendProbeUniqueGroupings(
-    NodeCP left,
-    const PlanObjectSet& outputColumns,
-    DriverOrderVector& driverOrder) {
-  const PhysicalProperties& properties = left->physicalProperties();
-  for (const auto* keys :
-       {&properties.globalUnique, &properties.driverUnique}) {
-    for (const PlanObjectSet& key : *keys) {
-      if (key.isSubset(outputColumns)) {
-        driverOrder.push_back(
-            DriverOrder{
-                .kind = DriverOrderKind::kGrouped,
-                .columns = key.template toObjects<Column>()});
-      }
-    }
-  }
-}
-
 // The probe (left) side's driver order survives when the join preserves
 // probe rows. Build-emitting and cross joins drop them.
 // TODO: order through a spillable join is not guaranteed once spilling is
@@ -548,10 +491,9 @@ DriverOrderVector joinDriverOrder(
     NodeCP left,
     const ColumnVector& outputColumns) {
   if (Join::preservedSides(joinType).left) {
-    DriverOrderVector driverOrder = retainedDriverOrder(left, outputColumns);
-    appendProbeUniqueGroupings(
-        left, PlanObjectSet::fromObjects(outputColumns), driverOrder);
-    return driverOrder;
+    return projectDriverOrder(
+        left->physicalProperties().probeDriverOrder(),
+        PlanObjectSet::fromObjects(outputColumns));
   }
   return {};
 }
@@ -661,7 +603,7 @@ PhysicalProperties sortedPhysical(
   return PhysicalProperties{
       .globalPartition = inheritedPartition(props.globalPartition),
       .driverPartition = inheritedPartition(props.driverPartition),
-      .driverOrder = sortedDriverOrder(orderKeys, orderTypes),
+      .driverOrder = DriverOrder::sorted(orderKeys, orderTypes),
       .globalUnique = props.globalUnique,
       .driverUnique = props.driverUnique,
       .globalColocated = props.globalColocated};
@@ -4707,12 +4649,12 @@ Exchange::Exchange(Key key)
                       .driverPartition = onOneDriverPerTask(key.placement)
                           ? Partitioning::gather(PropertyScope::kDriver)
                           : Partitioning{.scope = PropertyScope::kDriver},
-                      .driverOrder = exchangeDriverOrder(key.partitioning),
+                      .driverOrder = DriverOrder::afterExchange(key.partitioning),
                       .globalUnique = input.globalUnique}
                 : PhysicalProperties{
                       .globalPartition = input.globalPartition.dropOrder(),
                       .driverPartition = key.partitioning,
-                      .driverOrder = exchangeDriverOrder(key.partitioning),
+                      .driverOrder = DriverOrder::afterExchange(key.partitioning),
                       .globalUnique = input.globalUnique,
                       .globalColocated = input.globalColocated};
               })),

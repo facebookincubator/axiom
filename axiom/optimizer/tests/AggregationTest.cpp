@@ -1567,6 +1567,86 @@ TEST_F(AggregationTest, bucketedAggregation) {
   }
 }
 
+// An aggregation over a join, grouped on a key unique on one input and on a
+// column of the other, has its input pre-grouped on that key: the join probes
+// with the input unique on it, even when that input is the smaller one.
+TEST_F(AggregationTest, partiallyPreGrouped) {
+  testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()))
+      ->setStats(
+          1'000'000,
+          {{"a", {.numDistinct = 100'000}}, {"b", {.numDistinct = 100'000}}});
+  testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()))
+      ->setStats(
+          150'000,
+          {{"x", {.numDistinct = 100'000}}, {"y", {.numDistinct = 100}}});
+
+  auto logicalPlan = parseSelect(
+      "SELECT v.k, u.y, count(*) "
+      "FROM (SELECT a AS k, max(b) AS m FROM t GROUP BY a) v "
+      "JOIN u ON v.m = u.x "
+      "GROUP BY v.k, u.y");
+  AXIOM_ASSERT_PLAN(
+      toSingleNodePlan(logicalPlan),
+      matchScan("t")
+          .singleAggregation({"a"}, {"max(b) as m"})
+          .hashJoinInner(matchScan("u"), {.keys = {{"m = x"}}})
+          .preGroupedAggregation({"a", "y"}, {"a"}, {"count(*) as count"})
+          .project({"a as k", "y", "count"})
+          .build());
+  AXIOM_ASSERT_DISTRIBUTED_PLAN(
+      toDistributedPlan(logicalPlan),
+      matchScan("t")
+          .distributedAggregation({"a"}, {"max(b) as m"})
+          .hashJoinInner(matchScan("u").broadcast(), {.keys = {{"m = x"}}})
+          .preGroupedAggregation({"a", "y"}, {"a"}, {"count(*) as count"})
+          .project({"a as k", "y", "count"})
+          .gather()
+          .build());
+}
+
+// A join under a GROUP BY that includes the join key shuffles both inputs on
+// that key, so the aggregation runs where the join does, without a shuffle of
+// its own. This holds whether or not the other
+// grouping keys have stats.
+TEST_F(AggregationTest, joinPlannedForGrouping) {
+  auto t = testConnector_->addTable("t", ROW({"t_k", "a"}, BIGINT()));
+  auto u = testConnector_->addTable("u", ROW({"u_k", "b"}, BIGINT()));
+
+  for (const bool withStats : {true, false}) {
+    SCOPED_TRACE(fmt::format("withStats: {}", withStats));
+    std::unordered_map<std::string, connector::ColumnStatistics> tStats{
+        {"t_k", {.numDistinct = 100'000}}};
+    std::unordered_map<std::string, connector::ColumnStatistics> uStats{
+        {"u_k", {.numDistinct = 100'000}}};
+    if (withStats) {
+      tStats["a"] = {.numDistinct = 1'000};
+      uStats["b"] = {.numDistinct = 1'000};
+    }
+    t->setStats(10'000'000, tStats);
+    u->setStats(200'000, uStats);
+
+    auto logicalPlan = parseSelect(
+        "SELECT t_k, a, b, count(*) "
+        "FROM t JOIN u ON t_k = u_k "
+        "GROUP BY t_k, a, b");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("t")
+            .hashJoinInner(matchScan("u"), {.keys = {{"t_k = u_k"}}})
+            .singleAggregation({"t_k", "a", "b"}, {"count(*) as count"})
+            .build());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .shuffle({"t_k"})
+            .hashJoinInner(
+                matchScan("u").shuffle({"u_k"}), {.keys = {{"t_k = u_k"}}})
+            .localAggregation({"t_k", "a", "b"}, {"count(*) as count"})
+            .gather()
+            .build());
+  }
+}
+
 TEST_F(AggregationTest, uniqueInput) {
   // Grouping by a superset of a unique key puts each group in one row, so the
   // aggregation runs where the rows are read, without an exchange. A filter

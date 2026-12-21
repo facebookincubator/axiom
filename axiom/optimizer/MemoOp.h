@@ -66,25 +66,40 @@ class MemoOp {
   /// Set of relations covered by this subplan.
   virtual RelationSet cover() const = 0;
 
-  /// Global (across-tasks) partitioning of this subplan's output — the
-  /// dimension the property-aware memo keeps non-dominated alternatives on.
+  /// Global (across-tasks) partitioning of this subplan's output.
   /// `kUnspecified` unless an `ExchangeOp` establishes a partitioning, or a
   /// `JoinOp` over inputs co-partitioned on its keys inherits one. Set at
-  /// construction; every op leaves it unspecified at `numWorkers=1`, so the
-  /// memo behaves as single-best.
+  /// construction; every op leaves it unspecified at `numWorkers=1`.
   const Partitioning& outputPartitioning() const {
     return outputPartitioning_;
   }
 
+  /// Per-driver ordering and grouping of this subplan's output (see
+  /// `DriverOrder`), by kind:
+  /// - leaf: its relation's `PhysicalProperties::probeDriverOrder()`;
+  /// - join that keeps its left input's rows: the left input's;
+  /// - unnest: its input's;
+  /// - exchange: `DriverOrder::afterExchange()` of its partitioning;
+  /// - any other join, including a key-shipping join: none.
+  const DriverOrderVector& outputDriverOrder() const {
+    return outputDriverOrder_;
+  }
+
  protected:
-  MemoOp(Cost cost, MemoOpKind kind, Partitioning outputPartitioning = {})
+  MemoOp(
+      Cost cost,
+      MemoOpKind kind,
+      Partitioning outputPartitioning,
+      DriverOrderVector outputDriverOrder)
       : cost{cost},
         kind_{kind},
-        outputPartitioning_{std::move(outputPartitioning)} {}
+        outputPartitioning_{std::move(outputPartitioning)},
+        outputDriverOrder_{std::move(outputDriverOrder)} {}
 
  private:
   const MemoOpKind kind_;
   const Partitioning outputPartitioning_;
+  const DriverOrderVector outputDriverOrder_;
 };
 
 using MemoOpCP = const MemoOp*;
@@ -95,8 +110,12 @@ class LeafOp : public MemoOp {
  public:
   const int8_t relationId;
 
-  LeafOp(Cost cost, int8_t id, Partitioning outputPartitioning = {})
-      : MemoOp{cost, MemoOpKind::kLeaf, std::move(outputPartitioning)},
+  LeafOp(
+      Cost cost,
+      int8_t id,
+      Partitioning outputPartitioning,
+      DriverOrderVector outputDriverOrder)
+      : MemoOp{cost, MemoOpKind::kLeaf, std::move(outputPartitioning), std::move(outputDriverOrder)},
         relationId{id} {}
 
   RelationSet cover() const override {
@@ -253,8 +272,8 @@ class ExchangeOp : public MemoOp {
  public:
   MemoOpCP const input;
 
-  ExchangeOp(Cost cost, MemoOpCP inputChild, Partitioning partitioning)
-      : MemoOp{cost, MemoOpKind::kExchange, std::move(partitioning)},
+  ExchangeOp(Cost cost, MemoOpCP inputChild, const Partitioning& partitioning)
+      : MemoOp{cost, MemoOpKind::kExchange, partitioning, DriverOrder::afterExchange(partitioning)},
         input{inputChild} {}
 
   RelationSet cover() const override {

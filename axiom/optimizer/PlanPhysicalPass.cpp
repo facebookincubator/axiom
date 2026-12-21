@@ -1175,6 +1175,17 @@ struct PhysicalContext {
   // - a cluster of joins: picks the plan cheapest once it co-locates rows on
   //   the keys (see 'PlanSet::bestCoLocatedOn').
   ExprVector preferredPartitionKeys;
+
+  // Columns of the node's output on which an aggregation or EnforceDistinct
+  // above groups rows. When rows arrive with equal values of all of them
+  // contiguous within each driver, it streams; with some of them, it flushes
+  // its hash table whenever they change. Empty when nothing above groups. What
+  // a node does with the preference:
+  // - keeps its input's rows in order: passes it to its input; a projection
+  //   maps it through its expressions;
+  // - a cluster of joins: picks the plan cheapest with the grouping
+  //   included (see 'PlanSet::bestForGrouping').
+  ExprVector preferredGroupingKeys;
 };
 
 class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
@@ -1232,6 +1243,9 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     if (receivesPreference(node, context.preferredPartitionKeys)) {
       nodeContext.preferredPartitionKeys = context.preferredPartitionKeys;
     }
+    if (receivesGroupingPreference(node, context.preferredGroupingKeys)) {
+      nodeContext.preferredGroupingKeys = context.preferredGroupingKeys;
+    }
     NodeCP rewritten =
         NodeRewriter<PhysicalContext>::rewrite(node, nodeContext);
     rewrittenNodes_.emplace(node, rewritten);
@@ -1250,6 +1264,8 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
             .rewrite(node->input(), node->exprs(), moved);
     context.preferredPartitionKeys =
         keysBeneath(node, context.preferredPartitionKeys);
+    context.preferredGroupingKeys =
+        keysBeneath(node, context.preferredGroupingKeys);
     NodeCP input = rewrite(logicalInput, context);
     if (input == node->input()) {
       return node;
@@ -1264,7 +1280,8 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
 
  protected:
   // True when planning 'node' never moves its input's rows between tasks or
-  // drivers, so rows placed below it stay in place above it.
+  // drivers, so rows placed below it stay in place above it, in the same order
+  // within each driver.
   static bool keepsRowsInPlace(NodeCP node) {
     switch (node->nodeType()) {
       case NodeType::kFilter:
@@ -1287,6 +1304,13 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     }
     return keepsRowsInPlace(node) || node->is(NodeType::kJoin) ||
         containsAll(coLocationKeys(node).outputs, keys);
+  }
+
+  // True when 'node' can use a preference for grouping on 'keys': it produces
+  // each of them and either keeps its input's rows in order or is a join.
+  static bool receivesGroupingPreference(NodeCP node, const ExprVector& keys) {
+    return !keys.empty() && containsAll(node->outputColumns(), keys) &&
+        (keepsRowsInPlace(node) || node->is(NodeType::kJoin));
   }
 
   // True when each of 'keys' is in 'exprs'.
@@ -1366,13 +1390,28 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       preferredPositions.push_back(
           std::distance(outputs.begin(), std::ranges::find(outputs, key)));
     }
-    context.preferredPartitionKeys.clear();
-    for (ExprCP key : keysAt(keys, preferredPositions)) {
+    context.preferredPartitionKeys =
+        columnKeys(keysAt(keys, preferredPositions));
+    return preferredPositions;
+  }
+
+  // Returns the grouping preference of a node that groups rows on 'keys': all
+  // of them when each is a column, else none. A computed key arrives grouped
+  // from no input.
+  static ExprVector groupingPreference(const ExprVector& keys) {
+    const ExprVector columns = columnKeys(keys);
+    return columns.size() == keys.size() ? columns : ExprVector{};
+  }
+
+  // Returns the entries of 'keys' that are columns.
+  static ExprVector columnKeys(const ExprVector& keys) {
+    ExprVector columns;
+    for (ExprCP key : keys) {
       if (key->is(PlanType::kColumnExpr)) {
-        context.preferredPartitionKeys.push_back(key);
+        columns.push_back(key);
       }
     }
-    return preferredPositions;
+    return columns;
   }
 
   // Rewrites the input of 'node', a node that co-locates rows on keys, with
@@ -2421,13 +2460,14 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   }
 
   // Plans a graph with DPhyp, falling back to written-order planning when
-  // enumeration does not produce a root. A connected graph ends on the plan
-  // that is cheapest once it co-locates rows on 'preferredKeys', when given.
+  // enumeration does not produce a root. A connected graph ends on the root
+  // `DPhyp::enumerate` picks for 'preferredKeys' and 'groupingKeys'.
   NodeCP planJoinGraph(
       const JoinHypergraph& graph,
       const std::vector<RelationSet>& components,
       const ColumnVector& outputColumns,
-      const ExprVector& preferredKeys) {
+      const ExprVector& preferredKeys,
+      const ExprVector& groupingKeys) {
     DefaultCostModel costModel{estimateProvider_};
     DPhyp dphyp{
         graph,
@@ -2440,7 +2480,8 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
         session_.cancellationToken()};
     std::vector<MemoOpCP> roots;
     if (components.size() == 1) {
-      if (MemoOpCP root = dphyp.enumerate(preferredKeys); root != nullptr) {
+      if (MemoOpCP root = dphyp.enumerate(preferredKeys, groupingKeys);
+          root != nullptr) {
         roots.push_back(root);
       }
     } else {
@@ -2483,9 +2524,11 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   // can take them in, and the Filter stays on top otherwise.
   NodeCP
   planJoins(const Join* node, const Filter* filter, PhysicalContext& context) {
-    // The cluster picks its plan by the preference; its relations get none.
+    // The cluster picks its plan by the preferences; its relations get none.
     const ExprVector preferredKeys =
         std::exchange(context.preferredPartitionKeys, {});
+    const ExprVector groupingKeys =
+        std::exchange(context.preferredGroupingKeys, {});
     auto withFilter = [&](NodeCP joins) {
       return filter == nullptr
           ? joins
@@ -2540,7 +2583,11 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     graph.setTargetColumns(
         PlanObjectSet::fromObjects(freePlacement.graphOutputColumns));
     NodeCP joinTree = planJoinGraph(
-        graph, components, freePlacement.graphOutputColumns, preferredKeys);
+        graph,
+        components,
+        freePlacement.graphOutputColumns,
+        preferredKeys,
+        groupingKeys);
     if (joinTree == nullptr) {
       return fallback();
     }
@@ -3039,6 +3086,8 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
               ->as<Aggregation>();
     const std::vector<size_t> preferredPositions =
         preferInput(aggregate, context);
+    context.preferredGroupingKeys =
+        groupingPreference(aggregate->groupingKeys());
     return distributeAggregate(
         aggregate, rewrite(aggregate->input(), context), preferredPositions);
   }
@@ -3753,6 +3802,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   NodeCP rewriteEnforceDistinct(
       const EnforceDistinct* node,
       PhysicalContext& context) override {
+    context.preferredGroupingKeys = groupingPreference(node->distinctKeys());
     auto [input, distinctKeys] = coLocateInput(node, context);
     if (input == node->input()) {
       return node;

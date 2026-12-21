@@ -68,11 +68,17 @@ class DPhyp {
 
   /// Runs the enumeration and returns the root `MemoOp` for the full relation
   /// set, or nullptr when no valid costable plan was produced. A nullptr
-  /// return tells the caller to use its automatic fallback. With non-empty
-  /// 'preferredKeys', the root is the plan that is cheapest once it keeps rows
-  /// with equal keys on one task (see `PlanSet::bestCoLocatedOn`); otherwise
-  /// the cheapest plan.
-  MemoOpCP enumerate(const ExprVector& preferredKeys);
+  /// return tells the caller to use its automatic fallback. The root is the
+  /// first of these that can price a plan:
+  /// - with non-empty 'groupingKeys', the keys an aggregation or
+  ///   EnforceDistinct over the result groups on, the plan that is cheapest
+  ///   with that grouping included (see `PlanSet::bestForGrouping`);
+  /// - with non-empty 'preferredKeys', the plan that is cheapest once it keeps
+  ///   rows with equal keys on one task (see `PlanSet::bestCoLocatedOn`);
+  /// - the cheapest plan.
+  MemoOpCP enumerate(
+      const ExprVector& preferredKeys,
+      const ExprVector& groupingKeys);
 
   /// Runs enumeration once and returns the optimal plan for each
   /// connected component in `components`. Each entry must be a connected

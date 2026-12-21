@@ -25,8 +25,8 @@
 
 namespace facebook::axiom::optimizer {
 
-/// Row count and per-column constraints of an IR subtree whose shape is fixed
-/// (a join-cluster leaf or barrier subtree, not a set reordered by DPhyp).
+/// Row count and per-column constraints of a plan's output, such as a
+/// join-cluster leaf, a barrier subtree or a set of relations DPhyp joins.
 struct Estimate {
   /// Estimated row count; nullopt when unknown, at least 1 when known. A
   /// missing input statistic propagates rather than being replaced by a
@@ -42,6 +42,13 @@ struct Estimate {
   /// Refined per-column `Value` (ndv, min/max, null/true fraction) keyed by
   /// `expr->id()`. Columns absent here fall back to `Column::value()`.
   ConstraintMap constraints;
+
+  /// Returns the number of groups these rows form on `keys`: the product of
+  /// each key's distinct values, plus one for its nulls when it has any,
+  /// capped at `cardinality` when it is known. Unknown when any key's NDV is.
+  /// Reads the keys' statistics from `constraints`, so a computed key must be
+  /// estimated into it first.
+  std::optional<float> numGroups(const ExprVector& keys) const;
 };
 
 /// Bottom-up cardinality + constraint estimator over the tree IR, memoized by

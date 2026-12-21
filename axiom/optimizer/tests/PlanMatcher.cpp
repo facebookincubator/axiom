@@ -1251,6 +1251,18 @@ class AggregationMatcher : public PlanMatcherImpl<AggregationNode> {
     VELOX_CHECK(!groupingKeys_.empty() || !aggregates_.empty());
   }
 
+  AggregationMatcher(
+      const std::shared_ptr<PlanMatcher>& matcher,
+      const std::vector<std::string>& groupingKeys,
+      const std::vector<std::string>& preGroupedKeys,
+      const std::vector<std::string>& aggregates)
+      : PlanMatcherImpl<AggregationNode>({matcher}),
+        step_{AggregationNode::Step::kSingle},
+        expectPreGrouped_{false},
+        groupingKeys_{groupingKeys},
+        aggregates_{aggregates},
+        preGroupedKeys_{preGroupedKeys} {}
+
   MatchResult matchDetails(
       const AggregationNode& plan,
       const std::unordered_map<std::string, std::string>& symbols)
@@ -1270,18 +1282,13 @@ class AggregationMatcher : public PlanMatcherImpl<AggregationNode> {
     std::unordered_map<std::string, std::string> newSymbols = symbols;
     if (!groupingKeys_.empty() || !aggregates_.empty()) {
       // Verify grouping keys.
-      EXPECT_EQ(plan.groupingKeys().size(), groupingKeys_.size());
+      matchKeys(plan.groupingKeys(), groupingKeys_, symbols);
       AXIOM_TEST_RETURN_IF_FAILURE
 
-      for (auto i = 0; i < groupingKeys_.size(); ++i) {
-        auto expected = parseExpr(groupingKeys_[i]);
-        if (!symbols.empty()) {
-          expected = axiom::logical_plan::IExprRewriter::renameColumns(
-              expected, symbols);
-        }
-        EXPECT_EQ(plan.groupingKeys()[i]->toString(), expected->toString());
+      if (preGroupedKeys_.has_value()) {
+        matchKeys(plan.preGroupedKeys(), *preGroupedKeys_, symbols);
+        AXIOM_TEST_RETURN_IF_FAILURE
       }
-      AXIOM_TEST_RETURN_IF_FAILURE
 
       matchAggregates(
           plan.aggregateNames(),
@@ -1321,6 +1328,7 @@ class AggregationMatcher : public PlanMatcherImpl<AggregationNode> {
   const std::optional<bool> expectPreGrouped_;
   const std::vector<std::string> groupingKeys_;
   const std::vector<std::string> aggregates_;
+  const std::optional<std::vector<std::string>> preGroupedKeys_;
 };
 
 // Matches an ObserveNode with the given aggregates. The node passes its input
@@ -2030,9 +2038,11 @@ class EnforceDistinctMatcher : public PlanMatcherImpl<EnforceDistinctNode> {
  public:
   EnforceDistinctMatcher(
       const std::shared_ptr<PlanMatcher>& matcher,
-      const std::vector<std::string>& distinctKeys)
+      const std::vector<std::string>& distinctKeys,
+      std::optional<std::vector<std::string>> preGroupedKeys)
       : PlanMatcherImpl<EnforceDistinctNode>({matcher}),
-        distinctKeys_{distinctKeys} {}
+        distinctKeys_{distinctKeys},
+        preGroupedKeys_{std::move(preGroupedKeys)} {}
 
   MatchResult matchDetails(
       const EnforceDistinctNode& plan,
@@ -2041,17 +2051,12 @@ class EnforceDistinctMatcher : public PlanMatcherImpl<EnforceDistinctNode> {
     SCOPED_TRACE(plan.toString(true, false));
 
     if (!distinctKeys_.empty()) {
-      EXPECT_EQ(plan.distinctKeys().size(), distinctKeys_.size());
+      matchKeys(plan.distinctKeys(), distinctKeys_, symbols);
       AXIOM_TEST_RETURN_IF_FAILURE
+    }
 
-      for (auto i = 0; i < distinctKeys_.size(); ++i) {
-        auto expected = parseExpr(distinctKeys_[i]);
-        if (!symbols.empty()) {
-          expected = axiom::logical_plan::IExprRewriter::renameColumns(
-              expected, symbols);
-        }
-        EXPECT_EQ(plan.distinctKeys()[i]->toString(), expected->toString());
-      }
+    if (preGroupedKeys_.has_value()) {
+      matchKeys(plan.preGroupedKeys(), *preGroupedKeys_, symbols);
       AXIOM_TEST_RETURN_IF_FAILURE
     }
 
@@ -2060,6 +2065,7 @@ class EnforceDistinctMatcher : public PlanMatcherImpl<EnforceDistinctNode> {
 
  private:
   const std::vector<std::string> distinctKeys_;
+  const std::optional<std::vector<std::string>> preGroupedKeys_;
 };
 
 // Maps parser BoundType to WindowNode::BoundType.
@@ -2771,6 +2777,24 @@ class GroupIdMatcher : public PlanMatcherImpl<GroupIdNode> {
 
 } // namespace
 
+void PlanMatcher::matchKeys(
+    const std::vector<FieldAccessTypedExprPtr>& actual,
+    const std::vector<std::string>& expected,
+    const std::unordered_map<std::string, std::string>& symbols) const {
+  EXPECT_EQ(actual.size(), expected.size());
+  if (actual.size() != expected.size()) {
+    return;
+  }
+  for (size_t i = 0; i < expected.size(); ++i) {
+    auto expectedKey = parseExpr(expected[i]);
+    if (!symbols.empty()) {
+      expectedKey = axiom::logical_plan::IExprRewriter::renameColumns(
+          expectedKey, symbols);
+    }
+    EXPECT_EQ(actual[i]->toString(), expectedKey->toString());
+  }
+}
+
 PlanMatcherBuilder& PlanMatcherBuilder::tableScan() {
   VELOX_USER_CHECK_NULL(matcher_);
   matcher_ = std::make_shared<TableScanMatcher>();
@@ -3059,6 +3083,18 @@ PlanMatcherBuilder& PlanMatcherBuilder::singleAggregation(
       groupingKeys,
       aggregates,
       /*expectPreGrouped=*/false);
+  return *this;
+}
+
+PlanMatcherBuilder& PlanMatcherBuilder::preGroupedAggregation(
+    const std::vector<std::string>& groupingKeys,
+    const std::vector<std::string>& preGroupedKeys,
+    const std::vector<std::string>& aggregates) {
+  VELOX_USER_CHECK_NOT_NULL(matcher_);
+  VELOX_USER_CHECK(!preGroupedKeys.empty());
+  VELOX_USER_CHECK_LT(preGroupedKeys.size(), groupingKeys.size());
+  matcher_ = std::make_shared<AggregationMatcher>(
+      matcher_, groupingKeys, preGroupedKeys, aggregates);
   return *this;
 }
 
@@ -3485,7 +3521,17 @@ PlanMatcherBuilder& PlanMatcherBuilder::enforceDistinct() {
 PlanMatcherBuilder& PlanMatcherBuilder::enforceDistinct(
     const std::vector<std::string>& distinctKeys) {
   VELOX_USER_CHECK_NOT_NULL(matcher_);
-  matcher_ = std::make_shared<EnforceDistinctMatcher>(matcher_, distinctKeys);
+  matcher_ = std::make_shared<EnforceDistinctMatcher>(
+      matcher_, distinctKeys, /*preGroupedKeys=*/std::nullopt);
+  return *this;
+}
+
+PlanMatcherBuilder& PlanMatcherBuilder::enforceDistinct(
+    const std::vector<std::string>& distinctKeys,
+    const std::vector<std::string>& preGroupedKeys) {
+  VELOX_USER_CHECK_NOT_NULL(matcher_);
+  matcher_ = std::make_shared<EnforceDistinctMatcher>(
+      matcher_, distinctKeys, preGroupedKeys);
   return *this;
 }
 
