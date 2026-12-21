@@ -24,6 +24,7 @@
 #include "axiom/optimizer/Filters.h"
 #include "axiom/optimizer/JoinConstraints.h"
 #include "axiom/optimizer/JoinFanout.h"
+#include "axiom/optimizer/Node.h"
 #include "axiom/optimizer/PlanUtils.h"
 #include "axiom/optimizer/Schema.h"
 #include "velox/common/base/Exceptions.h"
@@ -219,6 +220,30 @@ const Estimate& leafEstimate(
   return bySet.emplace(cover, estimateProvider.estimate(node)).first->second;
 }
 
+// Reading one stored byte from storage and decompressing it, in optimizer cost
+// units (~2 GB/s per core of storage read and decompression, 0.5 ns per byte
+// where one cost unit is ~50 ns of single-thread wall time).
+constexpr float kStoredByteMissCost = 0.01f;
+
+// Returns the table scan at the end of the single-input chain under 'node'.
+const Scan* scanBelow(NodeCP node) {
+  while (node->inputs().size() == 1 && !node->is(NodeType::kScan)) {
+    node = node->onlyInput();
+  }
+  return node->is(NodeType::kScan) ? node->as<Scan>() : nullptr;
+}
+
+// Costs decoding one row of 'scan''s output columns.
+float scanRowCost(const Scan& scan) {
+  float bytes{0};
+  for (const auto* column : scan.outputColumns()) {
+    bytes += column->value().byteSize();
+  }
+  const auto columns = static_cast<float>(scan.outputColumns().size());
+  return columns * Costs::kColumnRowCost +
+      std::max<float>(0, bytes - 8 * columns) * Costs::kColumnByteCost;
+}
+
 Cost leafCost(
     const LeafOp& leaf,
     const JoinHypergraph& graph,
@@ -227,9 +252,28 @@ Cost leafCost(
   const auto& estimate = leafEstimate(leaf, graph, estimateProvider, bySet);
   Cost out;
   out.cardinality = estimate.cardinality;
-  // A leaf's cost is its cardinality; an unknown cardinality is an unknown
-  // cost.
+  // A leaf costs its output rows plus the table scan read cost when the
+  // connector reports physical read cost, raw input rows, or stored bytes.
+  // An unknown cardinality remains an unknown cost.
   out.cost = estimate.cardinality;
+  if (const auto* scan = scanBelow(graph.relation(leaf.relationId).node())) {
+    const auto* table = scan->baseTable();
+    if (const auto readCost = table->readCost) {
+      out.cost = add(out.cost, *readCost);
+      return out;
+    }
+    if (const auto bytes = table->numRawInputStoredBytes) {
+      if (const auto rawRows = table->numRawInputRows) {
+        out.cost =
+            add(out.cost, static_cast<float>(*rawRows) * scanRowCost(*scan));
+      }
+      out.cost =
+          add(out.cost,
+              static_cast<float>(*bytes) *
+                  table->storedBytesMissFraction.value_or(1.0f) *
+                  kStoredByteMissCost);
+    }
+  }
   return out;
 }
 

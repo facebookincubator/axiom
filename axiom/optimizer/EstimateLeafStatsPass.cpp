@@ -76,6 +76,15 @@ std::optional<uint64_t> sampled(
       std::llround(*count * (*baseTable.sampledPercentage / 100.0)));
 }
 
+std::optional<float> sampledCost(
+    const BaseTable& baseTable,
+    std::optional<float> cost) {
+  if (!cost.has_value() || !baseTable.sampledPercentage.has_value()) {
+    return cost;
+  }
+  return static_cast<float>(*cost * (*baseTable.sampledPercentage / 100.0));
+}
+
 // Applies one base table's connector stats result. Sets filteredCardinality to
 // the connector's post-filter row count. A nullopt result (the connector does
 // not support stats) leaves filteredCardinality at 0 (see
@@ -93,6 +102,10 @@ bool applyFilteredStats(
   baseTable->numRawInputRows = sampled(*baseTable, stats->numRawInputRows);
   baseTable->numRawInputBytesPerRow = stats->numRawInputBytesPerRow;
   baseTable->numSplits = sampled(*baseTable, stats->numSplits);
+  baseTable->numRawInputStoredBytes =
+      sampled(*baseTable, stats->numRawInputStoredBytes);
+  baseTable->storedBytesMissFraction = stats->storedBytesMissFraction;
+  baseTable->readCost = sampledCost(*baseTable, stats->readCost);
 
   if (!stats->columnStats.empty()) {
     VELOX_CHECK_EQ(stats->columnStats.size(), statColumns.size());
