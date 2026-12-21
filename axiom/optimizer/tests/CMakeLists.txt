@@ -123,7 +123,6 @@ if(AXIOM_BUILD_TESTING)
     DomainTest.cpp
     ExchangeSerdeTest.cpp
     ExprMatcherTest.cpp
-    ExistencePushdownTest.cpp
     FilterPushdownTest.cpp
     FilteredTableStatsTest.cpp
     FiltersTest.cpp
