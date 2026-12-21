@@ -1594,7 +1594,11 @@ Aggregation::Aggregation(Key key)
       aggregates_(std::move(key.aggregates)),
       step_(key.step),
       groupId_(key.groupId),
-      globalGroupingSets_(std::move(key.globalGroupingSets)) {
+      globalGroupingSets_(std::move(key.globalGroupingSets)),
+      preGroupedKeys_(
+          step_ == AggregateStep::kSingle && placed()
+              ? input_->physicalProperties().preGroupedKeys(groupingKeys_)
+              : ExprVector{}) {
   VELOX_CHECK_NOT_NULL(input_);
   VELOX_CHECK_EQ(
       this->outputColumns().size(), groupingKeys_.size() + aggregates_.size());
@@ -4534,7 +4538,10 @@ EnforceDistinct::EnforceDistinct(Key key)
               })),
       input_(key.input),
       distinctKeys_(std::move(key.distinctKeys)),
-      errorMessage_(key.errorMessage) {
+      errorMessage_(key.errorMessage),
+      preGroupedKeys_(
+          placed() ? input_->physicalProperties().preGroupedKeys(distinctKeys_)
+                   : ExprVector{}) {
   VELOX_CHECK_NOT_NULL(input_);
   VELOX_CHECK(
       !distinctKeys_.empty(),
