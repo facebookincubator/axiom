@@ -2595,7 +2595,6 @@ TEST_F(JoinTest, crossJoin) {
 // non-deterministic condition pending, the single-row components join last,
 // one at a time.
 TEST_F(JoinTest, singleRowBuild) {
-  optimizerOptions_.sampleJoins = false;
   using core::JoinType;
   addTableWithStats("t", {"a", "b"}, 1'000);
   addTableWithStats("u", {"a"}, 1, {{"a", 1}});

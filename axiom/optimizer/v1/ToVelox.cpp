@@ -89,10 +89,8 @@ std::vector<velox::common::Subfield> columnSubfields(
     BaseTableCP table,
     int32_t id) {
   const auto columnName = queryCtx()->objectAt(id)->as<Column>()->name();
-  const bool mapKeysAsFields =
-      queryCtx()->optimization()->options().isMapAsStruct(
-          table->schemaTable->name(), columnName);
-  return toSubfields(columnName, table->columnSubfields(id), mapKeysAsFields);
+  return toSubfields(
+      columnName, table->columnSubfields(id), /*mapKeysAsFields=*/false);
 }
 
 // On return, *outGather is set to the inserted gather Repartition, or
@@ -1646,13 +1644,6 @@ velox::core::PlanNodePtr ToVelox::makeProject(
     velox::core::Stage& fragment,
     std::vector<velox::core::Stage>& stages) {
   auto input = makeFragment(project.input(), fragment, stages);
-  if (optimizerSession_->options().parallelProjectWidth > 1) {
-    auto result = maybeParallelProject(&project, input);
-    if (result) {
-      return result;
-    }
-  }
-
   if (project.isRedundant()) {
     return input;
   }

@@ -149,13 +149,6 @@ class ToGraph {
     return &evaluator_;
   }
 
-  template <typename Func>
-  void trace(uint32_t event, Func f) {
-    if ((options_.traceFlags & event) != 0) {
-      f();
-    }
-  }
-
  private:
   // State for translating a (possibly correlated) subquery's body.
   // Held as a single 'applyContext_' member on 'ToGraph'. Populated by

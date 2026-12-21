@@ -27,9 +27,6 @@
 #include "axiom/logical_plan/tests/TestTableFunctions.h"
 #include "axiom/optimizer/Optimize.h"
 #include "axiom/optimizer/tests/TestDataPath.h"
-#include "axiom/optimizer/v1/Optimization.h"
-#include "axiom/optimizer/v1/Plan.h"
-#include "axiom/optimizer/v1/VeloxHistory.h"
 #include "axiom/sql/presto/PrestoParser.h"
 #include "axiom/sql/presto/PrestoStandardFunctions.h"
 #include "velox/core/FixedPointPlanNodes.h"
@@ -41,13 +38,6 @@
 #include "velox/functions/axiom/Register.h"
 
 DECLARE_string(data_path);
-
-DEFINE_uint32(optimizer_trace, 0, "Optimizer trace level");
-
-DEFINE_string(
-    history_save_path,
-    "",
-    "Path to save sampling after the test suite");
 
 using namespace facebook::velox;
 
@@ -107,14 +97,7 @@ void QueryTestBase::SetUp() {
 
   optimizerPool_ = rootPool_->addLeafChild("optimizer");
 
-  if (gSuiteHistory) {
-    history_ = std::move(gSuiteHistory);
-  } else {
-    history_ = std::make_unique<optimizer::v1::VeloxHistory>();
-  }
-
   optimizerOptions_ = OptimizerOptions();
-  optimizerOptions_.traceFlags = FLAGS_optimizer_trace;
 }
 
 connector::StatWriterProvider QueryTestBase::connectorStatWriterProvider() {
@@ -144,11 +127,6 @@ void QueryTestBase::configureTestConnector() {
 }
 
 void QueryTestBase::TearDown() {
-  // If we mean to save the history of running the suite, move the local history
-  // to its static location.
-  if (!FLAGS_history_save_path.empty()) {
-    gSuiteHistory = std::move(history_);
-  }
   optimizerPool_.reset();
   connector::ConnectorMetadataRegistry::global().erase(kTestConnectorId);
   velox::connector::unregisterConnector(kTestConnectorId);
@@ -367,8 +345,6 @@ TestResult QueryTestBase::runFragmentedPlan(PlannedQuery& query) {
       namedValues.emplace(observation.valueNames[i], values[i]);
     }
   }
-  history_->recordVeloxExecution(query, result.stats);
-
   return result;
 }
 
@@ -389,67 +365,6 @@ QueryTestBase::ScopedQueryGraphContext::~ScopedQueryGraphContext() {
 
 std::shared_ptr<core::QueryCtx> QueryTestBase::newQueryCtx() {
   return makeQueryCtx(fmt::format("q{}", ++gQueryCounter));
-}
-
-v1::PlanCost QueryTestBase::optimizationCost(
-    const logical_plan::LogicalPlanNodePtr& logicalPlan,
-    const MultiFragmentPlan::Options& options,
-    const std::optional<OptimizerOptions>& optimizerOptions) {
-  auto queryCtx = newQueryCtx();
-  const auto context = scopedQueryGraphContext();
-  exec::SimpleExpressionEvaluator evaluator(
-      queryCtx.get(), optimizerPool_.get());
-  connector::SchemaResolver schemaResolver{
-      connector::ConnectorMetadataRegistry::global()};
-  const auto connectorContext = makeConnectorContext(queryCtx->queryId());
-  v1::Optimization opt(
-      makeOptimizerSession(
-          connectorContext,
-          functionRegistry_,
-          optimizerOptions.value_or(optimizerOptions_),
-          statsWriter_),
-      makeRunnerSession(connectorContext, statsWriter_),
-      *logicalPlan,
-      schemaResolver,
-      *history_,
-      queryCtx,
-      evaluator,
-      options);
-  return opt.deprecatedBestPlan()->cost;
-}
-
-void QueryTestBase::verifyOptimization(
-    const logical_plan::LogicalPlanNode& logicalPlan,
-    const std::function<void(v1::Optimization&)>& callback,
-    const std::optional<OptimizerOptions>& optimizerOptions) {
-  auto veloxQueryCtx = newQueryCtx();
-
-  const auto context = scopedQueryGraphContext();
-
-  exec::SimpleExpressionEvaluator evaluator(
-      veloxQueryCtx.get(), optimizerPool_.get());
-
-  connector::SchemaResolver schemaResolver{
-      connector::ConnectorMetadataRegistry::global()};
-  v1::VeloxHistory history;
-
-  const auto connectorContext = makeConnectorContext(veloxQueryCtx->queryId());
-  v1::Optimization optimization(
-      makeOptimizerSession(
-          connectorContext,
-          functionRegistry_,
-          optimizerOptions.value_or(optimizerOptions_),
-          statsWriter_),
-      makeRunnerSession(connectorContext, statsWriter_),
-      logicalPlan,
-      schemaResolver,
-      history,
-      veloxQueryCtx,
-      evaluator,
-      MultiFragmentPlan::Options{
-          .maxRemotePartitions = 1, .maxLocalPartitions = 1});
-
-  callback(optimization);
 }
 
 void QueryTestBase::verifyOptimization(
@@ -574,43 +489,15 @@ PlannedQuery QueryTestBase::planVelox(
       optimizerOptions.value_or(optimizerOptions_),
       statsWriter_);
 
-  optimizer::PlanAndStats planAndStats;
-  if (useV2_) {
-    planAndStats = Optimizer(
-                       *plan,
-                       placeholderValues,
-                       schemaResolver,
-                       *session,
-                       evaluator,
-                       queryCtx)
-                       .optimize(queryOptions, afterPass_);
-  } else {
-    VELOX_CHECK(
-        placeholderValues.empty(), "Placeholders require the v2 optimizer");
-    optimizer::v1::Optimization opt(
-        session,
-        makeRunnerSession(connectorContext, statsWriter_),
-        *plan,
-        schemaResolver,
-        *history_,
-        queryCtx,
-        evaluator,
-        queryOptions);
-    // The query-graph and optimized-plan sections are v1-only; v2 exposes
-    // neither here.
-    if (planPath != nullptr) {
-      *planPath << "Query Graph:\n\n" << opt.rootDt()->toString() << "\n\n";
-    }
-
-    auto best = opt.deprecatedBestPlan();
-    if (planPath != nullptr) {
-      *planPath << "Optimized plan (oneline):\n\n"
-                << best->op->toOneline() << "\n\n";
-      *planPath << "Optimized plan:\n\n" << best->op->toString() << "\n\n";
-    }
-
-    planAndStats = opt.toVeloxPlan(best->op);
-  }
+  optimizer::PlanAndStats planAndStats =
+      Optimizer(
+          *plan,
+          placeholderValues,
+          schemaResolver,
+          *session,
+          evaluator,
+          queryCtx)
+          .optimize(queryOptions, afterPass_);
 
   if (planPath != nullptr) {
     *planPath << "Executable Velox plan:\n\n" << planAndStats.plan->toString();

@@ -190,10 +190,6 @@ class Optimization {
   /// id and then combined into a left deep reduction on 'func'.
   ExprCP combineLeftDeep(Name func, const ExprVector& exprs);
 
-  /// Produces trace output if event matches 'traceFlags_'.
-  void trace(uint32_t event, int32_t id, const PlanCost& cost, RelationOp& plan)
-      const;
-
   /// Per-Repartition map from grouped scan to its scaled-down
   /// PartitionType, captured at fragment commit. ToVelox reads it at
   /// makeRepartition emission to populate the producer's grouped scan

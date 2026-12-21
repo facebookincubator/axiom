@@ -144,9 +144,9 @@ class ToVelox {
   /// True if a scan should expose 'column' of 'table' as a struct only
   /// containing the accessed keys. 'column' must be a top level map column.
   bool isMapAsStruct(
-      const SchemaTableName& tableName,
-      std::string_view column) {
-    return optimizerSession_->options().isMapAsStruct(tableName, column);
+      const SchemaTableName& /*tableName*/,
+      std::string_view /*column*/) {
+    return false;
   }
 
   // Makes an output type for use in PlanNode et al. If 'columnType' is set,
@@ -335,18 +335,6 @@ class ToVelox {
   void makePredictionAndHistory(
       const velox::core::PlanNodeId& id,
       const RelationOp* op);
-
-  // Returns a stack of parallel project nodes if parallelization makes sense.
-  // nullptr means use regular ProjectNode in output.
-  velox::core::PlanNodePtr maybeParallelProject(
-      const Project* project,
-      velox::core::PlanNodePtr input);
-
-  velox::core::PlanNodePtr makeParallelProject(
-      const velox::core::PlanNodePtr& input,
-      const PlanObjectSet& topExprs,
-      const PlanObjectSet& placed,
-      const PlanObjectSet& extraColumns);
 
   // Makes projections for subfields as top level columns.
   // @param scanNode TableScan or Filter input node.

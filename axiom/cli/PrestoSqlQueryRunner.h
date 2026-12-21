@@ -196,7 +196,8 @@ using QueryCompletionCallback = std::function<void(const QueryCompletionInfo&)>;
 /// Executes Presto SQL queries.
 class PrestoSqlQueryRunner {
  public:
-  /// Prefix for optimizer session properties (e.g., "optimizer.sample_joins").
+  /// Prefix for optimizer session properties (e.g.,
+  /// "optimizer.syntactic_join_order").
   static constexpr const char* kOptimizerPrefix = "optimizer";
 
   /// Prefix for runner session properties.

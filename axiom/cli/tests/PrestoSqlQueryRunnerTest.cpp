@@ -1683,19 +1683,21 @@ TEST_F(PrestoSqlQueryRunnerTest, timingFieldsOnParseError) {
 
 TEST_F(PrestoSqlQueryRunnerTest, sessionProperties) {
   // Default value.
-  assertSessionProperty("optimizer.sample_joins", "false", "false");
+  assertSessionProperty("optimizer.syntactic_join_order", "false", "false");
 
   // SET changes the value.
-  auto result = run("SET SESSION optimizer.sample_joins = true");
+  auto result = run("SET SESSION optimizer.syntactic_join_order = true");
   ASSERT_TRUE(result.message.has_value());
-  EXPECT_EQ(*result.message, "Session 'optimizer.sample_joins' set to 'true'");
-  assertSessionProperty("optimizer.sample_joins", "true", "false");
+  EXPECT_EQ(
+      *result.message,
+      "Session 'optimizer.syntactic_join_order' set to 'true'");
+  assertSessionProperty("optimizer.syntactic_join_order", "true", "false");
 
   // RESET restores the default.
-  result = run("RESET SESSION optimizer.sample_joins");
+  result = run("RESET SESSION optimizer.syntactic_join_order");
   ASSERT_TRUE(result.message.has_value());
-  EXPECT_EQ(*result.message, "Session 'optimizer.sample_joins' reset");
-  assertSessionProperty("optimizer.sample_joins", "false", "false");
+  EXPECT_EQ(*result.message, "Session 'optimizer.syntactic_join_order' reset");
+  assertSessionProperty("optimizer.syntactic_join_order", "false", "false");
 
   // RESET restores the runner's time zone, which later queries use.
   const auto timezone =
@@ -1707,7 +1709,8 @@ TEST_F(PrestoSqlQueryRunnerTest, sessionProperties) {
 
   // Invalid value.
   VELOX_ASSERT_THROW(
-      run("SET SESSION optimizer.sample_joins = 42"), "Expected boolean value");
+      run("SET SESSION optimizer.syntactic_join_order = 42"),
+      "Expected boolean value");
 
   // Unknown property.
   VELOX_ASSERT_THROW(
@@ -1753,7 +1756,7 @@ TEST_F(PrestoSqlQueryRunnerTest, showSession) {
 
   // SHOW SESSION returns all properties.
   auto allNames = fetchNames("SHOW SESSION");
-  EXPECT_THAT(allNames, ::testing::Contains("optimizer.sample_joins"));
+  EXPECT_THAT(allNames, ::testing::Contains("optimizer.syntactic_join_order"));
   EXPECT_THAT(allNames, ::testing::Contains("test.collect_column_statistics"));
   EXPECT_THAT(allNames, ::testing::Contains("test.metadata_property"));
 
@@ -1761,7 +1764,7 @@ TEST_F(PrestoSqlQueryRunnerTest, showSession) {
   {
     auto names = fetchNames("SHOW SESSION LIKE 'optimizer%'");
     EXPECT_THAT(names, ::testing::Each(::testing::StartsWith("optimizer.")));
-    EXPECT_THAT(names, ::testing::Contains("optimizer.sample_joins"));
+    EXPECT_THAT(names, ::testing::Contains("optimizer.syntactic_join_order"));
   }
 
   {

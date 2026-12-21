@@ -62,14 +62,14 @@ class ConfigRegistry {
   };
 
   /// Looks up provider and property for a prefix-qualified name
-  /// (e.g., "optimizer.sample_joins"). Throws if not found.
+  /// (e.g., "optimizer.syntactic_join_order"). Throws if not found.
   Resolution resolve(std::string_view qualifiedName) const;
 
   /// Returns whether a provider is registered under 'prefix'.
   bool hasPrefix(std::string_view prefix) const;
 
-  /// Returns whether 'qualifiedName' (e.g., "optimizer.sample_joins") names a
-  /// registered property.
+  /// Returns whether 'qualifiedName' (e.g., "optimizer.syntactic_join_order")
+  /// names a registered property.
   bool contains(std::string_view qualifiedName) const;
 
   /// A property with its namespace prefix.

@@ -12,10 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-if(AXIOM_BUILD_TESTING)
-  add_subdirectory(tests)
-endif()
-
 add_library(
   axiom_optimizer_v1
   AggregationPlanner.cpp
@@ -28,7 +24,6 @@ add_library(
   MemoKey.cpp
   Model.cpp
   Optimization.cpp
-  ParallelExpr.cpp
   Plan.cpp
   PrecomputeProjection.cpp
   QueryGraph.cpp

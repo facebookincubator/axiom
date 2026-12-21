@@ -25,13 +25,7 @@ namespace {
 using namespace facebook::velox;
 namespace lp = facebook::axiom::logical_plan;
 
-class DistinctAggregationTest : public test::QueryTestBase {
- protected:
-  void SetUp() override {
-    test::QueryTestBase::SetUp();
-    optimizerOptions_.alwaysPlanPartialAggregation = true;
-  }
-};
+class DistinctAggregationTest : public test::QueryTestBase {};
 
 // Verifies that when all aggregates are DISTINCT with the same input columns
 // and no filters, and the groups are too few to occupy the drivers, the

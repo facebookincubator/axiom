@@ -471,9 +471,6 @@ void JoinEdge::guessFanout() {
     return;
   }
 
-  auto* opt = queryCtx()->optimization();
-  const auto& options = opt->options();
-
   auto left = joinFanout(leftTable_, leftKeys_, rightKeys_);
   auto right = joinFanout(rightTable_, rightKeys_, leftKeys_);
   leftUnique_ = left.unique;
@@ -511,19 +508,8 @@ void JoinEdge::guessFanout() {
                 pkFkRatioCardinality(rightTable_)),
             baseSelectivity(leftTable_));
   } else {
-    auto [sampledLeftFanout, sampledRightFanout] = options.sampleJoins
-        ? opt->history().sampleJoin(this)
-        : std::pair<float, float>(0, 0);
-    if (sampledLeftFanout == 0 && sampledRightFanout == 0) {
-      lrFanout_ = mul(right.fanout, baseSelectivity(rightTable_));
-      rlFanout_ = mul(left.fanout, baseSelectivity(leftTable_));
-    } else {
-      lrFanout_ =
-          mul(std::optional<float>(sampledRightFanout),
-              baseSelectivity(rightTable_));
-      rlFanout_ = mul(
-          std::optional<float>(sampledLeftFanout), baseSelectivity(leftTable_));
-    }
+    lrFanout_ = mul(right.fanout, baseSelectivity(rightTable_));
+    rlFanout_ = mul(left.fanout, baseSelectivity(leftTable_));
   }
 }
 

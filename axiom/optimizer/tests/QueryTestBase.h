@@ -26,8 +26,6 @@
 #include "axiom/optimizer/OptimizerSession.h"
 #include "axiom/optimizer/QueryGraphContext.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
-#include "axiom/optimizer/v1/RelationOp.h"
-#include "axiom/optimizer/v1/VeloxHistory.h"
 #include "axiom/runner/LocalRunner.h"
 #include "axiom/sql/presto/SqlStatement.h"
 #include "velox/common/base/ConcurrentRuntimeStatWriter.h"
@@ -36,15 +34,10 @@
 #include "velox/expression/ExprToSubfieldFilter.h"
 #include "velox/type/tests/SubfieldFiltersBuilder.h"
 
-DECLARE_string(history_save_path);
-
 namespace facebook::axiom {
 namespace logical_plan {
 class LogicalPlanNode;
 } // namespace logical_plan
-namespace optimizer::v1 {
-class Optimization;
-} // namespace optimizer::v1
 } // namespace facebook::axiom
 
 namespace facebook::axiom::optimizer::test {
@@ -197,8 +190,8 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
 
   /// @param options If 'options.queryId' is set, it names the query's contexts
   /// and plan; otherwise a unique ID is generated.
-  /// @param planFilePathPrefix If specified, writes the query graph, optimized
-  /// and executable plans to files with specified path prefix.
+  /// @param planFilePathPrefix If specified, writes the executable plan to a
+  /// file with the specified path prefix.
   PlannedQuery planVelox(
       const logical_plan::LogicalPlanNodePtr& plan,
       const MultiFragmentPlan::Options& options =
@@ -379,24 +372,6 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
     return functionRegistry_;
   }
 
-  /// Returns the optimizer's total cost for the best plan. Useful for verifying
-  /// that cost tracking includes specific operators (e.g., projections).
-  optimizer::v1::PlanCost optimizationCost(
-      const logical_plan::LogicalPlanNodePtr& logicalPlan,
-      const MultiFragmentPlan::Options& options =
-          {
-              .maxRemotePartitions = 1,
-              .maxLocalPartitions = 1,
-          },
-      const std::optional<OptimizerOptions>& optimizerOptions = std::nullopt);
-
-  /// Builds Optimization from 'logicalPlan' and invokes 'callback'. The
-  /// Optimization instance stays alive for the duration of the callback.
-  void verifyOptimization(
-      const logical_plan::LogicalPlanNode& logicalPlan,
-      const std::function<void(v1::Optimization&)>& callback,
-      const std::optional<OptimizerOptions>& optimizerOptions = std::nullopt);
-
   /// Runs v2 through 'pass' and invokes 'callback' while the resulting tree IR
   /// and its QueryGraphContext remain alive. Physical planning places the plan
   /// on the workers and drivers of 'options'.
@@ -413,10 +388,6 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
 
   /// Creates a fresh query context using this fixture's configuration.
   std::shared_ptr<velox::core::QueryCtx> newQueryCtx();
-
-  static v1::VeloxHistory& suiteHistory() {
-    return *gSuiteHistory;
-  }
 
   /// Returns the full path to a test data file in test_data/.
   static std::string getTestDataPath(const std::string& filename);
@@ -528,11 +499,6 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
   // entries via setConnectorSession; empty by default.
   connector::ConnectorProperties connectorSessionProperties_;
 
-  // When true, `optimize()` routes through the v2 optimizer pipeline instead of
-  // v1. Lets one fixture run the same tests through either optimizer (e.g. set
-  // from a TEST_P parameter).
-  bool useV2_{true};
-
   std::shared_ptr<connector::TestConnector> testConnector_;
 
   // When set, called after each v2 optimizer pass in every planVelox call of
@@ -596,10 +562,7 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
 
   std::shared_ptr<velox::memory::MemoryPool> optimizerPool_;
 
-  std::unique_ptr<optimizer::v1::VeloxHistory> history_;
-
   inline static int32_t gQueryCounter{0};
-  inline static std::unique_ptr<v1::VeloxHistory> gSuiteHistory;
   inline static std::shared_ptr<optimizer::FunctionRegistry> functionRegistry_;
   // The table functions the suite's plans and SQL can call:
   // logical_plan::test::TestTableFunctions.
