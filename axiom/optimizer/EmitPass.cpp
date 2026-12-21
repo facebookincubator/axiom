@@ -35,6 +35,7 @@
 #include "velox/core/PlanConsistencyChecker.h"
 #include "velox/core/TableWriteTraits.h"
 #include "velox/exec/HashPartitionFunction.h"
+#include "velox/exec/LocalPlanner.h"
 #include "velox/exec/RoundRobinPartitionFunction.h"
 #include "velox/expression/ExprConstants.h"
 #include "velox/serializers/CompactRowSerializer.h"
@@ -207,16 +208,16 @@ std::shared_ptr<velox::exec::HashPartitionFunctionSpec> makeHashPartitionSpec(
       outputType, toChannels(outputType, keys));
 }
 
-// Walks the single-input chain down from 'node' and returns true if any node on
-// it requires single-threaded execution (a Values source, a gather). Returns
-// false at the first multi-input node (a join), which begins a separate
-// pipeline.
+// Returns true if 'node' or a node below it in its pipeline requires a single
+// thread, which makes Velox run that pipeline on one driver. Walks down from
+// 'node' through the sources that Velox plans in the same pipeline.
 bool isSingleThreadedPipeline(const velox::core::PlanNodePtr& node) {
   for (auto current = node;;) {
     if (current->requiresSingleThread()) {
       return true;
     }
-    if (current->sources().size() != 1) {
+    if (current->sources().empty() ||
+        velox::exec::LocalPlanner::mustStartNewPipeline(current, 0)) {
       return false;
     }
     current = current->sources()[0];
