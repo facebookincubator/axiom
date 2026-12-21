@@ -3709,8 +3709,6 @@ ExplainType::Type toExplainType(PrestoSqlParser::ExplainTypeContext* ctx) {
       return ExplainType::Type::kIo;
     case PrestoSqlParser::LOGICAL:
       return ExplainType::Type::kLogical;
-    case PrestoSqlParser::GRAPH:
-      return ExplainType::Type::kGraph;
     case PrestoSqlParser::OPTIMIZED:
       return ExplainType::Type::kOptimized;
     case PrestoSqlParser::EXECUTABLE:

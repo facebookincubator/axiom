@@ -117,7 +117,6 @@ class ExplainTest(CollagenTest):
     def test_axiom_errors(self) -> None:
         """An option Axiom's EXPLAIN does not support fails, naming it."""
         cases: list[tuple[dict[str, Any], str]] = [
-            ({"type": "graph"}, "EXPLAIN type is not supported: GRAPH"),
             ({"format": "yaml"}, "Unknown EXPLAIN format: YAML"),
             ({"verbose": True}, "EXPLAIN VERBOSE must be used with ANALYZE"),
             (
