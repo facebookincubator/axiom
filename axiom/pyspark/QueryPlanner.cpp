@@ -175,8 +175,6 @@ std::string QueryPlanner::explain(
     case ExplainOptions::Type::kValidate:
       // A query that translated to a logical plan is valid.
       return "true";
-    case ExplainOptions::Type::kGraph:
-      VELOX_UNREACHABLE("TYPE GRAPH must be rejected before planning");
   }
   VELOX_UNREACHABLE();
 }

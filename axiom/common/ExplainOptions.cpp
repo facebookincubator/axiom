@@ -23,7 +23,6 @@ const auto& typeNames() {
   static const folly::F14FastMap<ExplainOptions::Type, std::string_view>
       kNames = {
           {ExplainOptions::Type::kLogical, "LOGICAL"},
-          {ExplainOptions::Type::kGraph, "GRAPH"},
           {ExplainOptions::Type::kOptimized, "OPTIMIZED"},
           {ExplainOptions::Type::kExecutable, "EXECUTABLE"},
           {ExplainOptions::Type::kIo, "IO"},

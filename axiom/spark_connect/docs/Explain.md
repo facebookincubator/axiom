@@ -30,7 +30,7 @@ print(explain(df, analyze=True, verbose=True))
 `explain(df, type, format, analyze, settings, verbose)` returns the text as a
 string.
 It takes every type, format and setting of Axiom's
-[EXPLAIN](../../docs/Explain.md) but TYPE GRAPH, which needs the v1 optimizer.
+[EXPLAIN](../../docs/Explain.md).
 `type` takes EXECUTABLE; DISTRIBUTED is SQL syntax only. `type` and `format`
 are matched ignoring case; the default is TYPE EXECUTABLE in FORMAT TEXT. TYPE
 VALIDATE returns the text `true`.

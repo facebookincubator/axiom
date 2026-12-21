@@ -18,7 +18,7 @@
  * Originally copied from Presto's SqlBase.g4.
  *
  * Changes:
- * - Add 'GRAPH', 'OPTIMIZED', 'EXECUTABLE' to explainType.
+ * - Add 'OPTIMIZED', 'EXECUTABLE' to explainType.
  * - Add named ROW constructor: ROW(expr AS name, ...).
  * - Friendly SQL: trailing commas in SELECT, FROM-first syntax,
  *   underscores in numeric literals.
@@ -740,7 +740,7 @@ updateAssignment
 
 explainOption
     : FORMAT value=(TEXT | GRAPHVIZ | JSON)                 #explainFormat
-    | TYPE value=(LOGICAL | GRAPH | OPTIMIZED | EXECUTABLE | DISTRIBUTED | VALIDATE | IO) (WITH properties)?    #explainType
+    | TYPE value=(LOGICAL | OPTIMIZED | EXECUTABLE | DISTRIBUTED | VALIDATE | IO) (WITH properties)?    #explainType
     ;
 
 transactionMode

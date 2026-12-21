@@ -1826,15 +1826,6 @@ TEST_F(PrestoParserTest, explainSelect) {
   }
 
   {
-    auto statement = parseSql("EXPLAIN (TYPE GRAPH) SELECT * FROM nation");
-    ASSERT_TRUE(statement->isExplain());
-
-    auto explainStatement = statement->as<ExplainStatement>();
-    ASSERT_FALSE(explainStatement->isAnalyze());
-    ASSERT_TRUE(explainStatement->type() == ExplainStatement::Type::kGraph);
-  }
-
-  {
     auto statement = parseSql("EXPLAIN (TYPE OPTIMIZED) SELECT * FROM nation");
     ASSERT_TRUE(statement->isExplain());
 

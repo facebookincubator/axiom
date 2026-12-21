@@ -523,10 +523,6 @@ std::string CollagenService::axiomExplainText(
       .analyze = axiomExplain.analyze(),
       .verbose = axiomExplain.verbose(),
   };
-  VELOX_USER_CHECK(
-      options.type != ExplainOptions::Type::kGraph,
-      "EXPLAIN type is not supported: {}",
-      options.type);
   Explain::check(options);
 
   const auto query =
