@@ -316,7 +316,7 @@ class Column : public Expr {
   // Last part of qualified name.
   Name name_;
 
-  // The defining BaseTable or DerivedTable.
+  // The defining BaseTable, or nullptr for a column no table defines.
   PlanObjectCP relation_;
 
   // Optional alias copied from the the logical plan.

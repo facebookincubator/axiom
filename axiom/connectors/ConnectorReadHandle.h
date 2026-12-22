@@ -80,8 +80,7 @@ class ConnectorReadHandle {
   }
 
   /// Returns a human-readable description of this handle. Plan printing
-  /// shows it, and the v1 optimizer keys its sampled selectivity history by
-  /// it. Returns the Velox handle's description. Subclasses carrying
+  /// shows it. Returns the Velox handle's description. Subclasses carrying
   /// coordinator-only information include that information in addition to
   /// the wrapped handle's description.
   virtual std::string toString() const {
