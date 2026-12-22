@@ -176,13 +176,13 @@ TEST_F(SplitStatementsTest, malformedInput) {
 
   AXIOM_EXPECT_PRESTO_SYNTAX_ERROR(
       parser.parseMultiple("select '"),
-      "Syntax error at 0:7 near ''': mismatched input '''");
+      "Syntax error at 1:8 near ''': mismatched input '''");
   AXIOM_EXPECT_PRESTO_SYNTAX_ERROR(
       parser.parseMultiple("/* never closed"),
-      "Syntax error at 0:0 near '/': mismatched input '/'");
+      "Syntax error at 1:1 near '/': mismatched input '/'");
   AXIOM_EXPECT_PRESTO_SYNTAX_ERROR(
       parser.parseMultiple("select 1; /* never closed"),
-      "near '/': mismatched input '/'");
+      "Syntax error at 1:11 near '/': mismatched input '/'");
 }
 
 TEST_F(SplitStatementsTest, unterminated) {

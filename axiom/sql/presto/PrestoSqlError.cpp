@@ -48,17 +48,18 @@ AXIOM_DEFINE_ENUM_NAME(PrestoSqlErrorKind, prestoSqlErrorKindNames);
     size_t column,
     const std::optional<std::string>& token,
     const std::string& message) {
+  // Users count lines and columns from 1, as Presto reports them.
   auto prefix = prefixFor(kind);
   if (token.has_value() && !token->empty()) {
     return fmt::format(
         "{} at {}:{} near '{}': {}",
         prefix,
-        line,
-        column,
+        line + 1,
+        column + 1,
         token.value(),
         message);
   }
-  return fmt::format("{} at {}:{}: {}", prefix, line, column, message);
+  return fmt::format("{} at {}:{}: {}", prefix, line + 1, column + 1, message);
 }
 
 PrestoErrorClassification classify(PrestoSqlErrorKind kind) {
