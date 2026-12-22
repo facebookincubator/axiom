@@ -158,7 +158,7 @@ std::vector<Partitioning> Node::globalPartitions(
 }
 
 Node::Node(NodeType nodeType, ColumnVector outputColumns, Properties properties)
-    : PlanObject(PlanType::kV2Node),
+    : PlanObject(PlanType::kNode),
       nodeType_(nodeType),
       outputColumns_(std::move(outputColumns)),
       properties_(std::move(properties)) {
@@ -6367,45 +6367,45 @@ bool Repeat::KeyEq::operator()(const Repeat* node, const Key& key) const {
   return (*this)(key, node);
 }
 
-#define V2_DEFINE_ACCEPT(NodeT)                                               \
+#define DEFINE_NODE_ACCEPT(NodeT)                                             \
   void NodeT::accept(const NodeVisitor& visitor, NodeVisitorContext& context) \
       const {                                                                 \
     visitor.visit(*this, context);                                            \
   }
 
-V2_DEFINE_ACCEPT(Scan)
-V2_DEFINE_ACCEPT(Filter)
-V2_DEFINE_ACCEPT(Project)
-V2_DEFINE_ACCEPT(Limit)
-V2_DEFINE_ACCEPT(Sort)
-V2_DEFINE_ACCEPT(TopN)
-V2_DEFINE_ACCEPT(Aggregation)
-V2_DEFINE_ACCEPT(GroupId)
-V2_DEFINE_ACCEPT(MarkDistinct)
-V2_DEFINE_ACCEPT(Values)
-V2_DEFINE_ACCEPT(Unnest)
-V2_DEFINE_ACCEPT(UnionAll)
-V2_DEFINE_ACCEPT(Join)
-V2_DEFINE_ACCEPT(IndexLookupJoin)
-V2_DEFINE_ACCEPT(Window)
-V2_DEFINE_ACCEPT(Inference)
-V2_DEFINE_ACCEPT(PythonCall)
-V2_DEFINE_ACCEPT(RowNumber)
-V2_DEFINE_ACCEPT(TopNRowNumber)
-V2_DEFINE_ACCEPT(Apply)
-V2_DEFINE_ACCEPT(EnforceSingleRow)
-V2_DEFINE_ACCEPT(AssignUniqueId)
-V2_DEFINE_ACCEPT(EnforceDistinct)
-V2_DEFINE_ACCEPT(Observe)
-V2_DEFINE_ACCEPT(Exchange)
-V2_DEFINE_ACCEPT(TableWrite)
-V2_DEFINE_ACCEPT(WorkingTable)
-V2_DEFINE_ACCEPT(InvariantTable)
-V2_DEFINE_ACCEPT(InvariantHashJoin)
-V2_DEFINE_ACCEPT(FixedPoint)
-V2_DEFINE_ACCEPT(Repeat)
-V2_DEFINE_ACCEPT(VectorSearch)
+DEFINE_NODE_ACCEPT(Scan)
+DEFINE_NODE_ACCEPT(Filter)
+DEFINE_NODE_ACCEPT(Project)
+DEFINE_NODE_ACCEPT(Limit)
+DEFINE_NODE_ACCEPT(Sort)
+DEFINE_NODE_ACCEPT(TopN)
+DEFINE_NODE_ACCEPT(Aggregation)
+DEFINE_NODE_ACCEPT(GroupId)
+DEFINE_NODE_ACCEPT(MarkDistinct)
+DEFINE_NODE_ACCEPT(Values)
+DEFINE_NODE_ACCEPT(Unnest)
+DEFINE_NODE_ACCEPT(UnionAll)
+DEFINE_NODE_ACCEPT(Join)
+DEFINE_NODE_ACCEPT(IndexLookupJoin)
+DEFINE_NODE_ACCEPT(Window)
+DEFINE_NODE_ACCEPT(Inference)
+DEFINE_NODE_ACCEPT(PythonCall)
+DEFINE_NODE_ACCEPT(RowNumber)
+DEFINE_NODE_ACCEPT(TopNRowNumber)
+DEFINE_NODE_ACCEPT(Apply)
+DEFINE_NODE_ACCEPT(EnforceSingleRow)
+DEFINE_NODE_ACCEPT(AssignUniqueId)
+DEFINE_NODE_ACCEPT(EnforceDistinct)
+DEFINE_NODE_ACCEPT(Observe)
+DEFINE_NODE_ACCEPT(Exchange)
+DEFINE_NODE_ACCEPT(TableWrite)
+DEFINE_NODE_ACCEPT(WorkingTable)
+DEFINE_NODE_ACCEPT(InvariantTable)
+DEFINE_NODE_ACCEPT(InvariantHashJoin)
+DEFINE_NODE_ACCEPT(FixedPoint)
+DEFINE_NODE_ACCEPT(Repeat)
+DEFINE_NODE_ACCEPT(VectorSearch)
 
-#undef V2_DEFINE_ACCEPT
+#undef DEFINE_NODE_ACCEPT
 
 } // namespace facebook::axiom::optimizer

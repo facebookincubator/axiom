@@ -29,12 +29,7 @@ const auto& planTypeNames() {
       {PlanType::kFieldExpr, "FieldExpr"},
       {PlanType::kLambdaExpr, "LambdaExpr"},
       {PlanType::kTableNode, "TableNode"},
-      {PlanType::kValuesTableNode, "ValuesTableNode"},
-      {PlanType::kUnnestTableNode, "UnnestTableNode"},
-      {PlanType::kDerivedTableNode, "DerivedTableNode"},
-      {PlanType::kAggregationNode, "AggregationNode"},
-      {PlanType::kWindowPlanNode, "WindowPlanNode"},
-      {PlanType::kV2Node, "V2Node"},
+      {PlanType::kNode, "Node"},
   };
   return kNames;
 }

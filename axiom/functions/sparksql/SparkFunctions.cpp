@@ -19,8 +19,6 @@
 namespace facebook::axiom::functions::sparksql {
 
 using optimizer::FunctionMetadata;
-using optimizer::LambdaArg;
-using optimizer::LambdaInfo;
 
 namespace {
 
@@ -65,21 +63,10 @@ void registerFunctionMetadata(optimizer::FunctionRegistry& registry) {
   // Functions over arrays.
   add("transform",
       {
-          .lambdas = {LambdaInfo{
-              .ordinal = 1,
-              .lambdaArg = {LambdaArg::kElement},
-              .argOrdinal = {0},
-          }},
-          .subfieldArg = 0,
           .cost = 20,
       });
   add("zip_with",
       {
-          .lambdas = {LambdaInfo{
-              .ordinal = 2,
-              .lambdaArg = {LambdaArg::kElement, LambdaArg::kElement},
-              .argOrdinal = {0, 1},
-          }},
           .cost = 20,
       });
   add("array_min", {.drawnFrom = drawnFromArrayElement()});
@@ -95,12 +82,6 @@ void registerFunctionMetadata(optimizer::FunctionRegistry& registry) {
   // Functions over maps.
   add("transform_values",
       {
-          .lambdas = {LambdaInfo{
-              .ordinal = 1,
-              .lambdaArg = {LambdaArg::kKey, LambdaArg::kValue},
-              .argOrdinal = {0, 0},
-          }},
-          .subfieldArg = 0,
           .cost = 40,
           .mapOperator = MapOperator::project(),
       });

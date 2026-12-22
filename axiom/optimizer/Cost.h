@@ -58,35 +58,17 @@ struct Costs {
   static constexpr float kKeyCompareCost =
       0.5; // ~10 instructions to find, decode and an compare
 
-  static constexpr float kColumnRowCost = 5;
-  static constexpr float kColumnByteCost = 0.1;
-
   /// Cost of hash function on one column.
   static constexpr float kHashColumnCost = 0.3;
-
-  /// Cost of getting a column from a hash table
-  static constexpr float kHashExtractColumnCost = 0.3;
-
-  /// Cost of sum/min/max. A little more than getting a value from the a hash
-  /// table.
-  static constexpr float kSimpleAggregateCost = kHashExtractColumnCost * 1.5;
 
   /// Bytes of overhead for a hash table row: ~12 bytes for the table and ~12
   /// bytes for the row.
   static constexpr float kHashRowBytes = 24;
 
-  /// Minimal cost of calling a filter function, e.g. comparing two numeric
-  /// exprss.
-  static constexpr float kMinimumFilterCost = 2;
-
   // Multiplier to apply to shuffle byte volume to get CPU cost. A
   // complete cost model will need to consider the count of
   // destinations, number of partition keys etc.
   static constexpr float kByteShuffleCost = 0.3;
-
-  /// Minimal per-row cost for operators that do trivial per-row work (e.g.,
-  /// passing rows through, generating a unique ID).
-  static constexpr double kMinimalUnitCost = 0.01;
 };
 
 /// Default per-input-row fanout assumed for an UNNEST when per-array

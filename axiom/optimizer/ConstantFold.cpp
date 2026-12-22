@@ -91,21 +91,6 @@ int64_t nextConstantFoldId() {
 
 } // namespace
 
-std::optional<velox::Variant> ConstantPlanRunner::runScalar(
-    const velox::core::PlanFragment& fragment) const {
-  VELOX_CHECK_EQ(
-      fragment.planNode->outputType()->size(),
-      1,
-      "runScalar needs a fragment of one column");
-  auto rows = run(fragment);
-  if (rows.empty()) {
-    return std::nullopt;
-  }
-  VELOX_CHECK_EQ(
-      rows.size(), 1, "Constant-fold plan produced more than one row");
-  return rows.front().row()[0];
-}
-
 std::vector<velox::Variant> ConstantPlanRunner::run(
     const velox::core::PlanFragment& fragment) const {
   // Serial mode runs in the caller's thread, so the query's own QueryCtx works

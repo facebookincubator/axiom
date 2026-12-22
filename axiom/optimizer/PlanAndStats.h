@@ -18,22 +18,14 @@
 
 #include <string>
 
-#include <folly/container/F14Map.h>
 #include "axiom/optimizer/MultiFragmentPlan.h"
 #include "axiom/optimizer/NodePrediction.h"
 
 namespace facebook::axiom::optimizer {
 
-/// A map from PlanNodeId of an executable plan to a key for
-/// recording the execution for use in cost model. The key is a
-/// canonical summary of the node and its inputs.
-using NodeHistoryMap = folly::F14FastMap<velox::core::PlanNodeId, std::string>;
-
-/// Plan and specification for recording execution history amd planning ttime
-/// predictions.
+/// A plan and the optimizer's predictions for its nodes.
 struct PlanAndStats {
   MultiFragmentPlanPtr plan;
-  NodeHistoryMap history;
   NodePredictionMap prediction;
   FinishWrite finishWrite;
 

@@ -20,84 +20,17 @@
 
 namespace facebook::axiom::optimizer {
 
-/// Predicts the number of distinct values expected after sampling 'numRows'
-/// items from a population with 'numDistinct' distinct values, using the
-/// coupon collector formula. Returns a value in [1, min(numRows,
-/// numDistinct)].
-double expectedNumDistincts(double numRows, double numDistinct);
-
-/// Propagates column constraints across a join into a constraint map. Every
-/// method takes a 'constraints' map keyed by `expr->id()` that must already
-/// hold the join's output columns; the methods refine those entries in place
-/// per join semantics. Typical use mirrors `Join::initConstraints`: seed the
-/// map with output columns, then call `optionality`, `updateKeys`, and the
-/// payload/mark/anti helpers as the join type requires. Estimates that depend
-/// on an unknown NDV or cardinality propagate as `std::nullopt`.
+/// Propagates column constraints across a join into a constraint map keyed by
+/// `expr->id()`.
 struct JoinConstraints {
-  /// Returns {leftOptional, rightOptional}: leftOptional is true for RIGHT and
-  /// FULL joins, rightOptional for LEFT and FULL joins.
-  static std::pair<bool, bool> optionality(velox::core::JoinType joinType);
-
-  /// Refines constraints for the join key columns given each side's
-  /// optionality. Inner keys lose nullability and gain comparison selectivity;
-  /// optional-side keys gain a null fraction derived from the NDV ratio.
-  static void updateKeys(
-      const ExprVector& left,
-      const ExprVector& right,
-      bool leftOptional,
-      bool rightOptional,
-      ConstraintMap& constraints);
-
   /// Refines the keys of an inner join for a 'constraints' map that holds only
-  /// refined columns: seeds each key with its current `Value`, then applies
-  /// `updateKeys`. Other join types leave 'constraints' unchanged.
+  /// refined columns: seeds each key with its current `Value`, then makes both
+  /// keys of each pair non-null and applies the selectivity of their equality.
+  /// Other join types leave 'constraints' unchanged.
   static void refineInnerKeys(
       velox::core::JoinType joinType,
       const ExprVector& left,
       const ExprVector& right,
-      ConstraintMap& constraints);
-
-  /// Marks optional-side payload (non-key) columns nullable with the given
-  /// null fraction.
-  static void updatePayload(
-      const ColumnVector& columns,
-      const ExprVector& keys,
-      std::optional<float> nullFraction,
-      ConstraintMap& constraints);
-
-  /// Returns the fraction of non-optional-side rows with no match: the max
-  /// over key pairs of max(0, 1 - ndv(optional) / ndv(nonOptional)). Returns
-  /// nullopt when either side's NDV is unknown.
-  static std::optional<float> computeNullFraction(
-      const ExprVector& optionalKeys,
-      const ExprVector& nonOptionalKeys,
-      const ConstraintMap& constraints);
-
-  /// Adds the boolean mark column constraint for a left-semi-project (mark)
-  /// join, with trueFraction derived from raw fanout and filter selectivity.
-  /// An unknown fanout or filter selectivity leaves trueFraction unknown.
-  static void addMark(
-      const ColumnVector& columns,
-      std::optional<float> fanout,
-      std::optional<float> filterSelectivity,
-      ConstraintMap& constraints);
-
-  /// Scales non-key payload column NDV by the coupon collector formula when
-  /// the join removes rows (selectivity < 1). Leaves cardinalities unchanged
-  /// when 'numRows' is unknown.
-  static void scalePayloadCardinality(
-      const ColumnVector& columns,
-      const ExprVector& keys,
-      float selectivity,
-      std::optional<float> numRows,
-      ConstraintMap& constraints);
-
-  /// Refines key constraints for an anti join (NOT EXISTS / NOT IN): removes
-  /// the overlapping NDV and recomputes the surviving null fraction.
-  static void updateAntiKeys(
-      const ExprVector& leftKeys,
-      const ExprVector& rightKeys,
-      float antiSelectivity,
       ConstraintMap& constraints);
 };
 
