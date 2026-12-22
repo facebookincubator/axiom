@@ -37,7 +37,6 @@ DEFINE_string(
     "",
     "Default catalog (connector). If empty, uses tpch or hive if --data_path is set.");
 DEFINE_string(schema, "", "Default schema.");
-DEFINE_bool(v1, false, "Deprecated. Ignored.");
 
 int main(int argc, char** argv) {
   folly::Init init(&argc, &argv, false);
