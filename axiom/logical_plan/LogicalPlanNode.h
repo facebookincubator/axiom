@@ -1379,6 +1379,25 @@ using OutputNodePtr = std::shared_ptr<const OutputNode>;
 /// 'convergence' produces exactly one row with one non-NULL BOOLEAN column;
 /// any other result fails the query.
 ///
+/// Loops nest: a loop in another loop's 'step' or 'convergence' runs to
+/// completion in every outer iteration. A RecursiveReferenceNode reads the
+/// state of the innermost loop whose 'step' or 'convergence' contains it, and
+/// must carry that loop's name. So an inner loop's 'anchor', which is outside
+/// the inner loop, reads the outer state, and its 'step' and 'convergence'
+/// read only the inner state. For a kReplace loop with an inner loop in its
+/// step:
+///
+///   outer = outerAnchor;
+///   for (i = 0; i < maxIterations; ++i) {
+///     inner = innerAnchor(outer);      // seeded from this outer iteration
+///     for (j = 0; j < innerMaxIterations; ++j) {
+///       inner = innerStep(inner);      // reads only 'inner'
+///       if (innerStop(inner)) break;
+///     }
+///     outer = outerStep(outer, inner);
+///     if (stop(outer)) return outer;
+///   }
+///
 /// The output schema is the anchor's, which is also the state's schema: the
 /// step and every RecursiveReferenceNode produce the same columns.
 ///
@@ -1427,7 +1446,7 @@ class FixedPointNode : public LogicalPlanNode {
   ///
   /// Requires:
   /// - `name` is non-empty.
-  /// - `anchor` does not reference its enclosing fixed-point state.
+  /// - `anchor` does not read this loop's state.
   /// - `step` contains at least one RecursiveReferenceNode named `name`.
   /// - `anchor` and `step` produce equivalent output schemas.
   /// - `convergence`, when set, contains at least one RecursiveReferenceNode
