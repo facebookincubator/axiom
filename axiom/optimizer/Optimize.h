@@ -151,9 +151,8 @@ class Optimizer {
   /// Estimates the result statistics of the plan (the estimate behind
   /// SHOW STATS FOR (<query>)). Runs the pipeline through EstimateLeafStats —
   /// join ordering and Emit are skipped — then reads the root estimate via
-  /// EstimateProvider, the v2 analogue of v1 reading the root DerivedTable
-  /// after logical optimization. The returned pointers are valid only for the
-  /// enclosing QueryGraphContext's lifetime.
+  /// EstimateProvider. The returned pointers are valid only for the enclosing
+  /// QueryGraphContext's lifetime.
   QueryStats estimateQueryStats();
 
   /// The passes run over the tree IR, in order. `Emit` is absent because it

@@ -142,5 +142,3 @@ target_link_libraries(
   velox_vector
   velox_vector_index
 )
-
-add_subdirectory(v1)

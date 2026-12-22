@@ -101,9 +101,6 @@ const char* SpecialFormCallNames::tryFromVeloxName(std::string_view veloxName) {
 
 // static
 ColumnCP Column::createForSymbol(Name symbol, const Value& value) {
-  VELOX_DCHECK(
-      queryCtx()->isV2(),
-      "Column::createForSymbol synthesizes a relation-less column, a v2-only idiom");
   return make<Column>(
       queryCtx()->newName(symbol),
       /*relation=*/nullptr,
@@ -148,9 +145,6 @@ ColumnCP Column::createBoolean(std::string_view prefix) {
 
 // static
 ColumnCP Column::create(std::string_view prefix, const Value& value) {
-  VELOX_DCHECK(
-      queryCtx()->isV2(),
-      "Column::create synthesizes a relation-less column, a v2-only idiom");
   return make<Column>(queryCtx()->newName(prefix), /*relation=*/nullptr, value);
 }
 
@@ -189,15 +183,7 @@ Name cname(PlanObjectCP relation) {
 }
 
 std::string Column::toString() const {
-  if (queryCtx()->isV2()) {
-    return name_;
-  }
-
-  if (!queryCtx()->cnamesInExpr() || relation_ == nullptr) {
-    return name_;
-  }
-
-  return fmt::format("{}.{}", cname(relation_), name_);
+  return name_;
 }
 
 Call::Call(

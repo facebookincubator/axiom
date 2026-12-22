@@ -136,12 +136,9 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
   bool useFilteredTableStats{kUseFilteredTableStatsDefault};
 
   /// Disable cost-based join order selection: join tables in the order they
-  /// appear in the query, and keep each join's written sides. One exception in
-  /// v2: an inner join without keys takes an input of at most one row as its
-  /// build side when its other input may have more rows, as in cost-based
-  /// order. v1 instead moves an eligible global aggregation that no ON
-  /// condition reads to just before the first filter that reads it, or after
-  /// all the tables otherwise.
+  /// appear in the query, and keep each join's written sides. One exception: an
+  /// inner join without keys takes an input of at most one row as its build
+  /// side when its other input may have more rows, as in cost-based order.
   bool syntacticJoinOrder{kSyntacticJoinOrderDefault};
 
   /// A keyed join's build side is eligible for broadcast only if its estimated
