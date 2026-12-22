@@ -71,12 +71,6 @@ struct TypeComparer {
 /// arena allocated const chars.
 Name toName(std::string_view string);
 
-namespace v1 {
-struct Plan;
-using PlanP = Plan*;
-class Optimization;
-} // namespace v1
-
 /// STL compatible allocator that manages std:: containers allocated in the
 /// QueryGraphContext arena.
 template <class T>
@@ -506,23 +500,6 @@ class QueryGraphContext {
     return objects_[id];
   }
 
-  /// Returns the top level plan being processed when printing operator trees.
-  /// If non-null, allows showing percentages.
-  v1::PlanP& contextPlan() {
-    return contextPlan_;
-  }
-
-  /// The top level Optimization instance.
-  v1::Optimization*& optimization() {
-    return optimization_;
-  }
-
-  /// If false, correlation names are not included in Column::toString(). Used
-  /// for canonicalizing join cache keys.
-  bool& cnamesInExpr() {
-    return cnamesInExpr_;
-  }
-
   /// Returns the function names used for expression analysis.
   const FunctionNames& functionNames() const {
     return functionNames_;
@@ -605,12 +582,6 @@ class QueryGraphContext {
   /// context. Example: `newName("a_")` returns `"a_47"`.
   Name newName(std::string_view prefix);
 
-  /// True when the v2 optimizer is driving this query. v2 runs without an
-  /// `Optimization` (a v1 construct), so a null `optimization()` marks v2.
-  bool isV2() const {
-    return optimization_ == nullptr;
-  }
-
  private:
   void populateFunctionNames();
 
@@ -645,9 +616,6 @@ class QueryGraphContext {
 
   std::vector<PathCP> pathById_;
 
-  v1::PlanP contextPlan_{nullptr};
-  v1::Optimization* optimization_{nullptr};
-  bool cnamesInExpr_{true};
   FunctionNames functionNames_;
   std::optional<InternalFunctionNames> internalFunctionNames_;
 
