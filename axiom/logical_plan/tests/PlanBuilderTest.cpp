@@ -1502,5 +1502,76 @@ TEST_F(PlanBuilderTest, fixedPoint) {
       "FixedPointNode keyColumns require replace mode");
 }
 
+// An inner loop can start from the outer state, and its step and convergence
+// read only its own state.
+TEST_F(PlanBuilderTest, nestedFixedPoint) {
+  // The first case builds this plan. Each other case changes where the inner
+  // loop runs or which state one of its parts reads:
+  //
+  //   outer = VALUES (0, 1) AS t(key, val);
+  //   for (i = 0; i < 2; ++i) {
+  //     inner = outer;
+  //     for (j = 0; j < 5; ++j) {
+  //       inner = SELECT key, val + 1 AS val FROM inner;
+  //       if (SELECT max(val) >= 3 FROM inner) break;
+  //     }
+  //     outer = inner;
+  //   }
+  auto outerAnchor = PlanBuilder(context_).values(
+      ROW({"key", "val"}, BIGINT()),
+      std::vector<Variant>{Variant::row({0LL, 1LL})});
+  // Both loops' states have the outer anchor's columns.
+  auto read = [&](const std::string& state) {
+    return PlanBuilder(context_).fixedPointState(state, outerAnchor);
+  };
+  // The inner loop above, whose anchor, step and convergence read the given
+  // states.
+  auto innerLoop = [&](const std::string& anchorState,
+                       const std::string& stepState,
+                       const std::string& convergenceState) {
+    return read(anchorState)
+        .iterateUntil(
+            "inner",
+            read(stepState).project({"key", "val + 1 AS val"}),
+            read(convergenceState)
+                .aggregate({}, {"max(val) AS m"})
+                .project({"m >= 3"}),
+            /*maxIterations=*/5,
+            /*failAtBound=*/false,
+            /*keyColumns=*/{});
+  };
+  auto outerLoop = [&](const PlanBuilder& inner) {
+    return PlanBuilder(outerAnchor)
+        .iterate("outer", inner, /*numIterations=*/2, /*keyColumns=*/{});
+  };
+
+  EXPECT_NO_THROW(outerLoop(innerLoop("outer", "inner", "inner")));
+
+  // The inner loop can also run in the outer convergence.
+  EXPECT_NO_THROW(PlanBuilder(outerAnchor)
+                      .iterateUntil(
+                          "outer",
+                          read("outer").project({"key", "val + 1 AS val"}),
+                          innerLoop("outer", "inner", "inner")
+                              .aggregate({}, {"max(val) AS m"})
+                              .project({"m >= 3"}),
+                          /*maxIterations=*/2,
+                          /*failAtBound=*/false,
+                          /*keyColumns=*/{}));
+
+  // The inner anchor reads only the outer state.
+  VELOX_ASSERT_USER_THROW(
+      outerLoop(innerLoop("elsewhere", "inner", "inner")),
+      "(elsewhere vs. outer) RecursiveReferenceNode names an unknown fixed-point state");
+
+  // The inner step and convergence read only the inner state.
+  VELOX_ASSERT_USER_THROW(
+      outerLoop(innerLoop("outer", "outer", "inner")),
+      "(outer vs. inner) RecursiveReferenceNode names an unknown fixed-point state");
+  VELOX_ASSERT_USER_THROW(
+      outerLoop(innerLoop("outer", "inner", "outer")),
+      "(outer vs. inner) RecursiveReferenceNode names an unknown fixed-point state");
+}
+
 } // namespace
 } // namespace facebook::axiom::logical_plan
