@@ -1670,7 +1670,7 @@ TEST_F(FixedPointTest, twoRecursiveReferencesRejected) {
 
   VELOX_ASSERT_THROW(
       toSingleNodePlan(logicalPlan),
-      "Optimizer v2 supports exactly one RecursiveReferenceNode per FixedPoint step");
+      "The optimizer supports exactly one RecursiveReferenceNode per FixedPoint step");
 }
 
 TEST_F(FixedPointTest, twoRecursionsInUnionRejected) {

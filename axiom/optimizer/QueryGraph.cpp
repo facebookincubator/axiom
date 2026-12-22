@@ -567,8 +567,8 @@ bool BaseTable::addFilter(ExprCP expr) {
   if (columns.size() == 1) {
     columnFilters.push_back(expr);
   } else {
-    // Pointer equality suffices: equality calls are interned by ToGraph,
-    // so a duplicate insert resolves to the same Call*.
+    // Pointer equality suffices: equality calls are interned, so a duplicate
+    // insert resolves to the same Call*.
     for (auto* existing : filter) {
       if (existing == expr) {
         return false;

@@ -672,7 +672,7 @@ Translated Translator::translateFixedPoint(
   const auto checkOneReference = [&](std::string_view branch) {
     VELOX_USER_CHECK(
         replace || activeFixedPoint_->numReferences == 1,
-        "Optimizer v2 supports exactly one RecursiveReferenceNode per FixedPoint {} in append mode: found {}",
+        "The optimizer supports exactly one RecursiveReferenceNode per FixedPoint {} in append mode: found {}",
         branch,
         activeFixedPoint_->numReferences);
   };

@@ -90,9 +90,6 @@ catalog only about names a query gives it.
 
 #### Other restrictions
 
-- Served for the v2 optimizer. The v1 optimizer offers a connector one
-  filter at a time, so a query never names both the schema and the
-  table, and it fails as unbounded.
 - `DESCRIBE`, `SHOW COLUMNS` and `SHOW TABLES` resolve these relations
   like any other table, so `SHOW TABLES FROM hive.information_schema`
   lists them.

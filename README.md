@@ -297,9 +297,9 @@ flowchart TD
     end
 
     subgraph o[Optimizer]
-        lp --> qg[Query Graph]
-        qg --> plan[Physical Plan]
-        plan --> velox[Velox Multi-Fragment Plan]
+        lp -- Translate --> ir[Node IR]
+        ir -- Passes --> phys[Physical Node IR]
+        phys -- Emit --> velox[Velox Multi-Fragment Plan]
     end
 ```
 

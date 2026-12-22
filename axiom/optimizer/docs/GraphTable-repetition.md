@@ -1,6 +1,6 @@
 # Graph Queries — Repetition
 
-*How optimizer v2 plans a repeated edge pattern such as `-[IS Knows]->{1,3}`,
+*How the optimizer plans a repeated edge pattern such as `-[IS Knows]->{1,3}`,
 or a repeated subpath: the `Repeat` node, each pass's rule for it, and its
 lowering to a `FixedPoint`. Patterns without repetition are in
 [GraphTable-lowering.md](GraphTable-lowering.md); the loop itself is in

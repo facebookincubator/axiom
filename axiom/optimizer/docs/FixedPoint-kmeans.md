@@ -6,7 +6,7 @@ invariants and its placement rules are in [FixedPoint.md](FixedPoint.md);
 PageRank is in [FixedPoint-pagerank.md](FixedPoint-pagerank.md).*
 
 **Status:** the logical plan below is built by `FixedPointTest.kMeans`, and
-optimizer v2 produces the plans below on one worker and on several.
+the optimizer produces the plans below on one worker and on several.
 
 ## One iteration, in SQL
 

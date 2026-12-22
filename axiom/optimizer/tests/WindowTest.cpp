@@ -162,10 +162,8 @@ TEST_F(WindowTest, multipleFunctionsSameSpec) {
 }
 
 TEST_F(WindowTest, stackedWindows) {
-  // Window functions from stacked projects (inner subquery + outer window)
-  // merge into the same DT when the outer window doesn't reference the inner
-  // window's output. The two windows have different specs (ORDER BY vs none),
-  // so they produce separate Window operators.
+  // Two windows with different specs (ORDER BY vs none) in the same subquery
+  // produce separate Window operators.
   auto plan = toSingleNodePlan(
       "SELECT n_name, rn, s FROM ("
       "  SELECT n_name, n_nationkey, "
@@ -536,8 +534,8 @@ TEST_F(WindowTest, windowAfterFilter) {
 }
 
 TEST_F(WindowTest, filterOnWindowOutput) {
-  // Filter on a non-ranking window function output forces a DT boundary.
-  // The filter stays because sum() is not a ranking function.
+  // Filter on a non-ranking window function output stays above the window,
+  // because sum() is not a ranking function.
   auto plan = toSingleNodePlan(
       "SELECT * FROM ("
       "  SELECT n_name, sum(n_regionkey) OVER (ORDER BY n_name) as s "
@@ -554,7 +552,7 @@ TEST_F(WindowTest, filterOnWindowOutput) {
 
 TEST_F(WindowTest, windowOnWindowInArgs) {
   // Window function that references another window function's output in its
-  // args forces a DT boundary.
+  // args runs in a separate Window node.
   auto plan = toSingleNodePlan(
       "SELECT n_name, s FROM ("
       "  SELECT *, "
@@ -566,7 +564,8 @@ TEST_F(WindowTest, windowOnWindowInArgs) {
       "  )"
       ")");
 
-  // Two DTs: first computes row_number, second computes sum over rn.
+  // Two Window nodes: the first computes row_number, the second computes sum
+  // over rn.
   auto matcher = matchScan("nation")
                      .window({"row_number() OVER (ORDER BY n_name)"})
                      .window({"sum(rn) OVER (ORDER BY n_name) as s"})
@@ -577,7 +576,7 @@ TEST_F(WindowTest, windowOnWindowInArgs) {
 
 TEST_F(WindowTest, windowOnWindowInFrameBounds) {
   // Window function that references another window function's output in its
-  // frame bounds forces a DT boundary.
+  // frame bounds runs in a separate Window node.
   auto plan = toSingleNodePlan(
       "SELECT n_name, s FROM ("
       "  SELECT *, "
@@ -592,7 +591,8 @@ TEST_F(WindowTest, windowOnWindowInFrameBounds) {
       "  )"
       ")");
 
-  // Two DTs: first computes row_number, second computes sum with frame bound.
+  // Two Window nodes: the first computes row_number, the second computes sum
+  // with frame bound.
   auto matcher =
       matchScan("nation")
           .window({"row_number() OVER (ORDER BY n_name) as rn"})
@@ -603,9 +603,8 @@ TEST_F(WindowTest, windowOnWindowInFrameBounds) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-// Window subquery as a join input must be wrapped in a nested DT.
-// Without wrapping, the join and window end up in the same DT, and the
-// window computes over the joined result instead of the subquery's rows.
+// A window in a subquery that is a join input computes over the subquery's
+// rows, not over the joined result.
 TEST_F(WindowTest, underJoin) {
   auto plan = toSingleNodePlan(
       "SELECT n_name, dt.s "
@@ -615,7 +614,7 @@ TEST_F(WindowTest, underJoin) {
       "  FROM nation"
       ") dt ON nation.n_regionkey = dt.n_regionkey");
 
-  // The window must be inside a nested DT (below the join), not above it.
+  // The window runs below the join, not above it.
   auto matcher =
       matchScan("nation")
           .hashJoin(
@@ -1090,8 +1089,8 @@ TEST_F(WindowTest, dependentWindowFunctions) {
   {
     // lag(pct) references pct, which is a scalar expression over two window
     // outputs with different specs (one with ORDER BY, one without). The
-    // outer lag shares partition/order keys with the first sum, so without
-    // a DT boundary it would be grouped before the second sum runs.
+    // outer lag shares partition/order keys with the first sum, but it reads
+    // the second sum too, so it must run after both.
     auto query =
         "SELECT lag(pct) OVER (PARTITION BY a ORDER BY b) "
         "FROM ("

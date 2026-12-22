@@ -1,4 +1,4 @@
-# Optimizer v2 Pass Cheat Sheet
+# Optimizer Pass Cheat Sheet
 
 This page maps an optimization to the pass that owns it. The source of truth
 for pass order is `Optimizer::planTo` in `Optimize.cpp`.
@@ -45,7 +45,7 @@ objects in place. `Emit` lowers the finished IR and is therefore not an
 
 ### 1. Translate
 
-`TranslatePass` converts `logical_plan` nodes and expressions into the v2 Node
+`TranslatePass` converts `logical_plan` nodes and expressions into the Node
 IR, recording the user-visible output columns and names and whether any
 referenced connector supports subtree pushdown.
 
@@ -293,7 +293,7 @@ belong to earlier passes.
 
 ## Inspecting pass boundaries
 
-Use `last_pass` with v2 `EXPLAIN (TYPE OPTIMIZED)` to stop after a named IR
+Use `last_pass` with `EXPLAIN (TYPE OPTIMIZED)` to stop after a named IR
 pass:
 
 ```sql

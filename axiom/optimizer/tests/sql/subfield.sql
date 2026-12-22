@@ -25,8 +25,8 @@
 -- duckdb: SELECT 1
 SELECT a.x FROM (SELECT ROW(1 AS x, 2 AS y) AS a)
 ----
--- Nested aggregation across DT boundary: transform wrapping array_agg in
--- a CTE, with the result used inside an aggregate in the outer query.
+-- Nested aggregation: transform wrapping array_agg in a CTE, with the result
+-- used inside an aggregate in the outer query.
 -- duckdb: SELECT a, 5 AS b FROM (VALUES (1), (2), (3)) AS data(a)
 WITH s AS (
     SELECT a, transform(array_agg(b), x -> x + 1) AS b

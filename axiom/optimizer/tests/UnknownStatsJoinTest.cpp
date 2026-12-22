@@ -302,10 +302,10 @@ TEST_F(UnknownStatsJoinTest, broadcastThetaJoin) {
   }
 }
 
-// The fallback is per derived table: an unknown-cost join does not disable
+// The fallback is per join cluster: an unknown-cost join does not disable
 // cost-based ordering of an independent join elsewhere in the query. A
 // non-deterministic filter between (u JOIN t) and the join with 'v' keeps the
-// two joins in separate derived tables.
+// two joins in separate join clusters.
 TEST_F(UnknownStatsJoinTest, twoJoins) {
   const auto query =
       "SELECT count(*) "

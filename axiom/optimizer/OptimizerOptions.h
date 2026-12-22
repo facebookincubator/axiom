@@ -112,7 +112,7 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
 
   /// The number of tasks a hash-partitioned stage runs, capped by the worker
   /// count the caller supplied. 0, the default, uses that worker count.
-  /// Bucketed stages keep the bucket count. v2 only.
+  /// Bucketed stages keep the bucket count.
   int32_t hashPartitionCount{kHashPartitionCountDefault};
 
   /// Tasks a hash-partitioned stage runs given 'numWorkers' available:
@@ -128,7 +128,8 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
       kMinColumnarChannelsForCompactRowDefault};
 
   /// Maximum estimated size of redundant literal copies in a Project. Above
-  /// this limit, v2 extracts the literal into a lower Project for reuse.
+  /// this limit, the optimizer extracts the literal into a lower Project for
+  /// reuse.
   int64_t maxDuplicatedLiteralBytes{kMaxDuplicatedLiteralBytesDefaultValue};
 
   /// Enable using connector-provided table statistics for cardinality

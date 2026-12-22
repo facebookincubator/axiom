@@ -26,7 +26,7 @@ namespace facebook::axiom::optimizer {
 namespace {
 
 // Tests the metadata aggregates (approx_count_star, approx_null_count,
-// approx_non_null_count) in the v2 optimizer. A query whose grouping and
+// approx_non_null_count) in the optimizer. A query whose grouping and
 // filters are answerable from partition metadata folds to a Values node holding
 // the exact counts, so no data is read; anything else falls back to reading the
 // data. Result correctness under execution is covered by

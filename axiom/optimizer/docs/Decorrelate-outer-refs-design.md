@@ -58,7 +58,7 @@ At the leaves, the D-join becomes a regular relational join with L.
 Above the leaves, every operator sees L's columns in its input schema
 and outer-ref expressions resolve naturally.
 
-### v2 instantiation
+### Instantiation
 
 A single per-Apply tagged outer node:
 
@@ -99,17 +99,17 @@ Returns `(body_pushed, correlationFilter, kept, recovered)`.
 - Final `Project` shapes the collapsed output to `apply.outputColumns`
 
 Multi-leaf body (`Join`, `UnionAll`, nested `Apply` in body): NYI —
-sharing `tagged_L` across multiple leaves would create a DAG that v2
+sharing `tagged_L` across multiple leaves would create a DAG that the
 IR doesn't support; cloning would produce distinct ids and break the
 per-outer collapse.
 
-### Substitution map (Column*-identity in v2)
+### Substitution map (Column*-identity)
 
 The paper's substitution map is `outer_column → body_visible_expr`. In
-v2 IR, columns are identified by `ColumnCP` pointers, and Velox emit
+the IR, columns are identified by `ColumnCP` pointers, and Velox emit
 resolves references by NAME against each operator's input schema.
 
-**Key insight:** v2's leaf wrap uses `tagged_L` whose `outputColumns`
+**Key insight:** the leaf wrap uses `tagged_L` whose `outputColumns`
 include L's columns by the SAME `ColumnCP` identities. After the leaf
 wrap, the body's leaf is `Join(tagged_L, …)` whose outputs include
 those exact L columns by name. Expressions higher up in the body that
@@ -142,7 +142,7 @@ Decorrelate. (See "Open issue" below.)
 
 ## Walkthroughs
 
-For each shape: lp form → v2 translate output → Decorrelate steps →
+For each shape: lp form → Translate output → Decorrelate steps →
 Velox-emit-able plan. Verify schema correctness at every step.
 
 Notation:
@@ -151,7 +151,7 @@ Notation:
 - Column identities written as `t.a`, `u.a` (the actual ColumnCP); names
   given when distinct from identity
 - `Apply.outputColumns = input.outputColumns + apply.resultColumn` (per
-  v2 IR contract)
+  IR contract)
 
 ### Shape A — uncorrelated scalar (baseline; no change)
 
@@ -161,7 +161,7 @@ SELECT (SELECT max(u.a) FROM u) FROM t
 
 lp body: `Aggregate(Scan(u), [max(u.a) AS m])`.
 
-v2 translate emits `Join(kInner, t, EnforceSingleRow(Aggregate(...)))`
+Translate emits `Join(kInner, t, EnforceSingleRow(Aggregate(...)))`
 directly — uncorrelated scalars bypass Apply entirely. No decorrelate
 work needed.
 
@@ -175,7 +175,7 @@ SELECT (SELECT u.b FROM u WHERE u.a = t.a) FROM t
 
 lp body: `Project([u.b], Filter(u.a = t.a, Scan(u)))`.
 
-v2 translate: `Apply(kLeft, t, body, correlations=[t.a], resultColumn=u.b)`.
+Translate: `Apply(kLeft, t, body, correlations=[t.a], resultColumn=u.b)`.
 
 **PushDown pass** (mostly current behavior):
 - `runProject([u.b], …)` — recurses into Filter
@@ -232,7 +232,7 @@ lp body: `Project(NoFromValues, [outer_t.a])` — the inner Project's
 single expression resolves to outer's t.a; translate's identity-Project
 elision makes Project's outputColumn the SAME `t.a` Column*.
 
-v2 translate: `Apply(kLeft, t, body=Project(NoFromValues, [t.a], [t.a]), correlations=[t.a], resultColumn=t.a)`.
+Translate: `Apply(kLeft, t, body=Project(NoFromValues, [t.a], [t.a]), correlations=[t.a], resultColumn=t.a)`.
 
 **The original sin** — `resultColumn = t.a` is the SAME column already
 in `applyTarget=t`'s outputColumns. So `apply.outputColumns = [t.a, t.a]`
@@ -292,7 +292,7 @@ SELECT EXISTS (SELECT 1 FROM u WHERE u.a = t.a) FROM t
 lp body: `Project([1], Filter(u.a = t.a, Scan(u)))` (or similar — the
 projected value is irrelevant for EXISTS).
 
-v2 translate: `Apply(kLeftSemiProject, t, body, correlations=[t.a], resultColumn=fresh_mark)`.
+Translate: `Apply(kLeftSemiProject, t, body, correlations=[t.a], resultColumn=fresh_mark)`.
 
 **Decorrelate:**
 
@@ -321,7 +321,7 @@ verify the new design keeps it working:
 
 lp body: `Aggregate([count(*)], Filter(u.a = t.a, Scan(u)))`.
 
-v2 translate: `Apply(kLeft, t, body, correlations=[t.a], resultColumn=count_result)`.
+Translate: `Apply(kLeft, t, body, correlations=[t.a], resultColumn=count_result)`.
 
 **Decorrelate** (uses recovery, sharing tagged_L):
 
@@ -364,7 +364,7 @@ isn't in the body's input scope after recovery.
 
 lp body: `Project([count_star + t.a], Aggregate([count(*)], Filter(u.a = t.a, Scan(u))))`.
 
-v2 translate: `Apply(kLeft, t, body, correlations=[t.a], resultColumn=sum_result)`.
+Translate: `Apply(kLeft, t, body, correlations=[t.a], resultColumn=sum_result)`.
 
 **Decorrelate:**
 
@@ -419,7 +419,7 @@ moving to the next. Total: ~220 lines net, in 6 commits.
 ## What this design does NOT solve
 
 - **Multi-leaf bodies** (Join, UnionAll, nested Apply in body): NYI per
-  substrate gap. Solving requires v2 IR DAG support OR per-leaf cloned
+  substrate gap. Solving requires IR DAG support OR per-leaf cloned
   `tagged_L` (with the cloned ids breaking per-outer aggregation —
   acceptable only if the body shape has no Aggregate above).
 - **Window in correlated body**: own per-operator recovery, paper §4.4.

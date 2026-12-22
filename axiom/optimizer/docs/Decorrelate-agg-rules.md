@@ -481,7 +481,7 @@ Direction: **`bool_or` recovery** (lifted Aggregate emits
 `bool_or(_include)` or `bool_or(combined) FILTER(_include)`; mark IS
 the aggregate output, wrapped in `COALESCE(..., false)` for
 non-null-aware shapes). Rejected alternatives: a new counting join
-kind, and the v1-style `NOT(count == 0)` pattern — both add substrate
+kind, and a `NOT(count == 0)` pattern — both add substrate
 or wrappers for no semantic gain.
 
 Recovery only fires when the body Aggregate's user aggregates are

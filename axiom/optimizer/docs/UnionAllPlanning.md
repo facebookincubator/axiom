@@ -559,29 +559,18 @@ B1.
 
 ## Known gaps
 
-The model above describes the implemented design. The known gaps below
-all share one root cause: planners that sit above UNION ALL don't
-communicate their distribution intent down to UNION ALL planning, and
-UNION ALL planning doesn't recognize the union's output distribution
-upward. Hash joins are an exception — they propagate the desired hash
-distribution to the build via `forBuild`, which UNION ALL planning
-honors. Plans below are correct but include unnecessary shuffles.
+The model above is the target design. Today physical planning distributes
+a UNION ALL from its legs alone: the parent's desired distribution does not
+reach it, and a parent that needs a partitioning or a single task
+establishes it on the union's output. Plans below are correct but include
+an unnecessary exchange.
 
-- **Aggregations and windows above UNION ALL.** Aggregation and window
-  planning don't recognize that a UNION ALL output is already
-  hash-partitioned on the grouping/partition keys, so an aggregation
-  or window above the union adds a redundant local hash partition.
-  Affects the case described by section B.
-- **UNION DISTINCT.** Currently implemented as an inline single-step
-  Aggregation on top of UNION ALL with a force-shuffle on every leg.
-  The semantically equivalent UNION ALL + GROUP BY hits the same
-  aggregation gap above. Once aggregation planning propagates
-  distribution awareness, UNION DISTINCT can be lowered to UNION ALL +
-  GROUP BY and both forms will produce identical plans.
-- **ORDER BY / LIMIT / global aggregation above UNION ALL.** These
-  planners don't propagate the gather preference to UNION ALL
-  planning. UNION ALL falls back to A's rule and wraps kSingle legs in
-  an arbitrary `Exchange` into the parallel sub-union, instead of
-  C's optimal layout (kSingle legs as local sources in the kSingle
-  final fragment). Affects mixed-leg cases C4, C5, C7 — one extra
-  arbitrary exchange per kSingle leg.
+- **ORDER BY / LIMIT / global aggregation above UNION ALL.** The kSingle
+  legs of a mixed union are grouped behind one arbitrary `Exchange` into
+  the parallel union, instead of C's optimal layout (kSingle legs as local
+  sources in the kSingle final fragment). Affects mixed-leg cases C4, C5
+  and C7.
+- **GROUP BY above a union of a kSingle leg and legs already partitioned
+  on the keys.** The kSingle leg is wrapped in an arbitrary `Exchange`
+  rather than `hash(K)`, so the aggregation re-shuffles the union's output:
+  one exchange more than B5's optimal plan.

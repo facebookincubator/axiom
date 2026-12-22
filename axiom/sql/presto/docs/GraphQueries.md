@@ -9,9 +9,8 @@ Graph queries are gated behind the `graphQueries` flag in `ParserOptions`, which
 is off by default. To enable them, set `graphQueries = true`, or use
 `SET SESSION parser.graph_queries = true` at the CLI. With the flag on, the
 parser plans a `GRAPH_TABLE` as a GraphMatch logical plan node, which
-`EXPLAIN (TYPE LOGICAL)` shows. The v2 optimizer runs graph patterns; the v1
-optimizer does not run them. With v2, a query that uses any of these fails
-with an error that names it:
+`EXPLAIN (TYPE LOGICAL)` shows. The optimizer runs graph patterns. A query
+that uses any of these fails with an error that names it:
 
 - a path mode other than `WALK` on a path with repetition or on a subpath;
 - a repeated or optional subpath that starts or ends with an edge pattern;

@@ -73,15 +73,12 @@ Aggregation (GROUP BY a, set_id):
 
 ### Where GroupId Lives
 
-GroupId is a physical-only operator. The logical plan carries grouping sets
-on AggregateNode — no GroupIdNode in the logical plan. This keeps optimizer
-rules simple: they see AggregateNode with a `groupingSets` field and don't
-need to reason about row duplication.
-
-GroupId is introduced during optimization by
-`AggregationPlanner::addGroupingSetsAggregation()`. For a plain GROUP BY
-(no ROLLUP/CUBE/GROUPING SETS), none of this code runs — a regular
-aggregation is planned as before.
+The logical plan carries grouping sets on AggregateNode; it has no GroupId
+node. Translation lowers an aggregation with grouping sets into a GroupId node
+and a plain aggregation keyed on the grouping keys and the group-id column
+(`Translator::lowerGroupingSets()`), so the passes plan that aggregation like
+any other. For a plain GROUP BY (no ROLLUP/CUBE/GROUPING SETS), none of this
+code runs.
 
 ## GROUPING() Function
 
@@ -154,16 +151,3 @@ GroupByPlanner validates GROUPING() usage at plan time:
 - GROUPING() arguments must be column references (not expressions).
 - GROUPING() inside aggregate function arguments, FILTER, or ORDER BY
   is rejected.
-
-## Unsupported Combinations
-
-> **Not yet implemented.** The following query shapes are rejected at plan
-> time with user-facing errors.
-
-- `count(DISTINCT x)` with ROLLUP/CUBE/GROUPING SETS — requires
-  integrating `transformDistinctToGroupBy` with GroupId.
-- `array_agg(x ORDER BY x)` with a global (empty) grouping set
-  ([velox#17312](https://github.com/facebookincubator/velox/issues/17312)).
-- HAVING filter pushdown between GroupId and Aggregation is disabled when
-  grouping sets are present. Queries pass but the aggregation is
-  unoptimized.

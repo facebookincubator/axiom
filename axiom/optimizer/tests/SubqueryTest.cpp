@@ -2748,8 +2748,8 @@ TEST_F(SubqueryTest, leftJoinOnSubquery) {
   }
 }
 
-// Non-equi LEFT JOIN where the left side contains a scalar subquery. The
-// scalar subquery cross-join adds an extra table to the left side's DT.
+// Non-equi LEFT JOIN where the left side contains a scalar subquery, which
+// joins an extra table into the left side.
 TEST_F(SubqueryTest, nonEquiLeftJoinWithScalarSubquery) {
   testConnector_->addTable("t", ROW({"a", "b"}, {BIGINT(), BIGINT()}));
   testConnector_->addTable("u", ROW({"c", "d"}, {BIGINT(), BIGINT()}));
@@ -2932,8 +2932,7 @@ TEST_F(SubqueryTest, inSubqueryInsideAggregate) {
 TEST_F(SubqueryTest, nestedInSubqueries) {
   // IN subquery on a column derived from another IN subquery. The inner IN
   // produces a mark column used to compute 'flag'. The outer IN uses 'flag'
-  // as its left key. The optimizer wraps the inner semi-join in a child DT
-  // so the outer semi-join references the child DT, not the current DT.
+  // as its left key.
   auto query =
       "SELECT IF(flag IN (SELECT r_regionkey FROM region), 'y', 'n') "
       "FROM ("
@@ -3063,8 +3062,7 @@ TEST_F(SubqueryTest, existsWithLimitZero) {
 
 // IN subquery in a projection combined with a correlated NOT EXISTS in the
 // WHERE clause. The IN subquery creates a semi-join inside the join input,
-// which triggers DT wrapping (excludeOuterJoins). The NOT EXISTS subquery
-// must still be processed correctly.
+// and the NOT EXISTS subquery must still be processed correctly.
 TEST_F(SubqueryTest, inSubqueryWithCorrelatedNotExists) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW("x", BIGINT()));

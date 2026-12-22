@@ -117,10 +117,10 @@ std::vector<ConfigProperty> buildProperties(
           ConfigPropertyType::kString,
           std::string(OptimizerOptions::kMaxDuplicatedLiteralBytesDefault),
           "Maximum estimated size of redundant literal copies in a Project. "
-          "When this limit is exceeded, v2 extracts the literal into a lower "
-          "Project and reuses the resulting column. This avoids duplicating "
-          "constants in serialized plans and during expression evaluation. "
-          "Specify as a capacity string.",
+          "When this limit is exceeded, the optimizer extracts the literal "
+          "into a lower Project and reuses the resulting column. This avoids "
+          "duplicating constants in serialized plans and during expression "
+          "evaluation. Specify as a capacity string.",
       },
       {
           std::string(OptimizerOptions::kBroadcastSizeLimit),

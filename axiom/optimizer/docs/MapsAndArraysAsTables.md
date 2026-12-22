@@ -24,8 +24,8 @@ descriptor: a lambda-binding record, a "result subfields come from argument
 like special cases of something more general.
 
 `element_at(transform_values(m, f), k)` reaches one key because a filter on the
-key can move below a projection. Presto encodes that single instance as the
-`subfieldArg` flag. If map and array functions are relational operators, it is
+key can move below a projection. Presto encodes that single instance as a
+per-function flag. If map and array functions are relational operators, it is
 not a flag but an instance of pushing Filter below Project.
 
 ## The model
@@ -169,7 +169,7 @@ inputs, and what each operator does with it is the operator's own rule:
 
 | Operator | Behavior | Example |
 |---|---|---|
-| Project | into the lambda's scope | `element_at(transform_values(m, f), k)` reaches one key, subsuming `subfieldArg` |
+| Project | into the lambda's scope | `element_at(transform_values(m, f), k)` reaches one key, subsuming that flag |
 | Filter | intersect with the filter's own domain | `map_filter(map_filter(m, P), Q)` gives `P AND Q` |
 | Union | to every input | `map_concat(m1, m2)[k]` needs `k` from both |
 | Join | to both sides | `map_zip_with(m1, m2, f)[k]` needs `k` from both |

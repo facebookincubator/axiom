@@ -133,9 +133,7 @@ TEST_F(SyntacticJoinOrderTest, innerJoins) {
 
   // Syntactic join order: a x (b x c).
   {
-    // Until we add support for x-joins, we need to make sure that intital DTs
-    // do not contain x-joins. Hence, we provide a filter to join b x c in the
-    // test orders below.
+    // A filter joins b and c, so no order below needs a cross join.
 
     // Test all possible join orders that do not involve
     // cross joins (i.e. do not join lineitem x customer).

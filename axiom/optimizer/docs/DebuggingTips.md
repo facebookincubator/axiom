@@ -50,7 +50,7 @@ buck run axiom/cli:presto_sql -- \
 optimizer, `EXPLAIN (TYPE OPTIMIZED WITH (last_pass = '<pass>')) <query>`
 shows its Node IR after the named pass.
 
-The v2 passes, in the order `Optimizer::planTo` (`Optimize.cpp`) runs them:
+The passes, in the order `Optimizer::planTo` (`Optimize.cpp`) runs them:
 
 1. `TRANSLATE`
 2. `DECORRELATE`
@@ -63,7 +63,7 @@ The v2 passes, in the order `Optimizer::planTo` (`Optimize.cpp`) runs them:
 9. `PLAN_PHYSICAL`
 
 To find the pass that introduced a node or rewrite, compare the IR after
-adjacent passes. [Optimizer v2 Pass Cheat Sheet](OptimizerPasses.md) describes
+adjacent passes. [Optimizer Pass Cheat Sheet](OptimizerPasses.md) describes
 what each pass does.
 
 ### Plan summary
@@ -217,8 +217,7 @@ For temporary debugging, use `LOG(ERROR)` to print diagnostic
 information:
 
 ```cpp
-LOG(ERROR) << "reducingJoins: fanout=" << fanout
-           << " existences.size()=" << existences.size();
+LOG(ERROR) << "Before join enumeration:\n" << root->toString();
 ```
 
 `LOG(ERROR)` is used instead of `LOG(INFO)` because error-level logs
@@ -235,7 +234,7 @@ buck test axiom/optimizer/tests:tpch_plan -- q05 --print-passing-details
 
 ### Printing the IR after each pass
 
-To see how the v2 optimizer transforms a test query, set `afterPass_` in a
+To see how the optimizer transforms a test query, set `afterPass_` in a
 test built on `QueryTestBase`. Every `planVelox` call in that test, including
 the ones behind `toSingleNodePlan`, then calls it after each pass that runs:
 
@@ -246,9 +245,9 @@ afterPass_ = [](Optimizer::Pass pass, NodeCP root) {
 };
 ```
 
-Run the test with `--print-passing-details` (in a suite that runs under both
-optimizers, its `V2/` instance) to see the output. A pass that is skipped, such
-as `CONNECTOR_PUSHDOWN` when no connector supports pushdown, is not reported.
+Run the test with `--print-passing-details` to see the output. A pass that is
+skipped, such as `CONNECTOR_PUSHDOWN` when no connector supports pushdown, is
+not reported.
 This is the test-side counterpart of
 `EXPLAIN (TYPE OPTIMIZED WITH (last_pass = '<pass>'))`, and it shows every
 stage in one run.
@@ -268,7 +267,7 @@ Two tests cover the 22 TPC-H queries:
 ### Running TPC-H tests
 
 ```bash
-# Plan shapes under v2.
+# Plan shapes.
 buck test axiom/optimizer/tests:tpch_plan
 
 # One query.

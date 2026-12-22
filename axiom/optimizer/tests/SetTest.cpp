@@ -863,8 +863,7 @@ TEST_F(SetTest, intersectAllSideSwap) {
   }
 }
 
-// Verifies that joining with a UNION ALL subquery does not crash with an
-// assertion failure in importJoinsIntoFirstDt.
+// A join whose input is a UNION ALL subquery.
 TEST_F(SetTest, joinWithUnionAll) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()));

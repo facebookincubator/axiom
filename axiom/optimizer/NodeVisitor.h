@@ -24,7 +24,7 @@ class NodeVisitorContext {
   virtual ~NodeVisitorContext() = default;
 };
 
-/// Double-dispatch visitor for v2 `Node` subclasses. Mirrors
+/// Double-dispatch visitor for `Node` subclasses. Mirrors
 /// `logical_plan::PlanNodeVisitor`. Each subclass implements `accept` to
 /// forward to the matching `visit` overload.
 class NodeVisitor {

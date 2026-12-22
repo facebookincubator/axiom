@@ -1321,11 +1321,9 @@ TEST_F(SubfieldTest, overAggregation) {
   AXIOM_ASSERT_PLAN(toSingleNodePlan(logicalPlan), matcher);
 }
 
-// A struct column crosses a DT boundary (the inner aggregation triggers
-// finalizeDt). The outer query accesses only subfield .x but the inner
-// DT outputs the full struct — subfield pruning does not propagate
-// across the boundary.
-TEST_F(SubfieldTest, subfieldAcrossDtBoundary) {
+// An inner aggregation groups on a struct, and the outer query reads only one
+// of its fields.
+TEST_F(SubfieldTest, structGroupingKey) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
 
   auto logicalPlan = parseSelect(

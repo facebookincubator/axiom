@@ -729,10 +729,10 @@ TEST_F(RankingTest, filterOnOutputWithLargerLimit) {
 }
 
 TEST_F(RankingTest, filterOnRowNumberWithMultipleWindowFunctions) {
-  // Ranking predicate with multiple window functions in the same DT.
-  // row_number() and count(*) over () share the same DT. The ranking predicate
-  // must not be pushed below the window operator; it should become a filter
-  // above all window operators.
+  // Ranking predicate with multiple window functions in the same SELECT:
+  // row_number() and count(*) over (). The ranking predicate must not be
+  // pushed below the window operator; it should become a filter above all
+  // window operators.
   constexpr auto sql =
       "SELECT * FROM ("
       "  SELECT n_name, count(*) OVER () as cnt, "

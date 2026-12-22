@@ -1,4 +1,4 @@
-# v2 Decorrelate — Overview
+# Decorrelate — Overview
 
 *Overview of the decorrelate pass, pointing at the doc family below. The
 design rationale, alternatives considered, and rejected paths live in
