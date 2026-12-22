@@ -148,34 +148,6 @@ ColumnCP Column::create(std::string_view prefix, const Value& value) {
   return make<Column>(queryCtx()->newName(prefix), /*relation=*/nullptr, value);
 }
 
-bool Column::doNotUseEquals(ColumnCP other) const {
-  if (!equivalence_ && !other->equivalence_) {
-    auto* equiv = make<Equivalence>();
-    equiv->columns.push_back(this);
-    equiv->columns.push_back(other);
-    equivalence_ = equiv;
-    other->equivalence_ = equiv;
-    return true;
-  }
-  if (!other->equivalence_) {
-    other->equivalence_ = equivalence_;
-    equivalence_->columns.push_back(other);
-    return true;
-  }
-  if (!equivalence_) {
-    return other->doNotUseEquals(this);
-  }
-  // Already in one class: merging would iterate and grow the same vector.
-  if (equivalence_ == other->equivalence_) {
-    return false;
-  }
-  for (auto& column : other->equivalence_->columns) {
-    equivalence_->columns.push_back(column);
-    column->equivalence_ = equivalence_;
-  }
-  return true;
-}
-
 Name cname(PlanObjectCP relation) {
   VELOX_CHECK(
       relation->isTable(), "Unexpected relation: {}", relation->typeName());
@@ -555,50 +527,6 @@ std::string BaseTable::toString() const {
 const FunctionSet& Expr::functions() const {
   static FunctionSet empty;
   return empty;
-}
-
-bool Expr::doNotUseSameOrEqual(const Expr& other) const {
-  if (this == &other) {
-    return true;
-  }
-  if (type() != other.type()) {
-    return false;
-  }
-  switch (type()) {
-    case PlanType::kColumnExpr:
-      return as<Column>()->doNotUseEquivalence() &&
-          as<Column>()->doNotUseEquivalence() ==
-          other.as<Column>()->doNotUseEquivalence();
-    case PlanType::kAggregateExpr: {
-      auto a = as<Aggregate>();
-      auto b = other.as<Aggregate>();
-      if (a->isDistinct() != b->isDistinct() ||
-          (a->condition() != b->condition() &&
-           (!a->condition() || !b->condition() ||
-            !a->condition()->doNotUseSameOrEqual(*b->condition())))) {
-        return false;
-      }
-    }
-      [[fallthrough]];
-    case PlanType::kCallExpr: {
-      if (as<Call>()->name() != other.as<Call>()->name()) {
-        return false;
-      }
-      auto numArgs = as<Call>()->args().size();
-      if (numArgs != other.as<Call>()->args().size()) {
-        return false;
-      }
-      for (auto i = 0; i < numArgs; ++i) {
-        if (!as<Call>()->argAt(i)->doNotUseSameOrEqual(
-                *other.as<Call>()->argAt(i))) {
-          return false;
-        }
-      }
-      return true;
-    }
-    default:
-      return false;
-  }
 }
 
 Column::Column(

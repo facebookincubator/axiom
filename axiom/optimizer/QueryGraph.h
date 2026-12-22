@@ -46,11 +46,6 @@ class Expr : public PlanObject {
   /// True if 'this' is a call to function 'name'.
   bool isCall(Name name) const;
 
-  /// True if '&other == this' or is recursively equal with column
-  /// leaves either same or in same equivalence. For v1 only; v2 must not call
-  /// it. See Column::doNotUseEquals.
-  bool doNotUseSameOrEqual(const Expr& other) const;
-
   const PlanObjectSet& columns() const {
     return columns_;
   }
@@ -116,9 +111,6 @@ class Expr : public PlanObject {
   // Type Constraints on the value of 'this'.
   Value value_;
 };
-
-struct Equivalence;
-using EquivalenceP = Equivalence*;
 
 /// Represents a literal.
 class Literal : public Expr {
@@ -248,35 +240,7 @@ class Column : public Expr {
     return alias_ != nullptr ? alias_ : toString();
   }
 
-  /// Asserts that 'this' and 'other' hold the same value on every row the
-  /// plan produces, so either may stand for the other. The relation is
-  /// transitive, so if a and b are previously asserted equal and c is asserted
-  /// equal to b, a and c are also equal.
-  ///
-  /// Only inner joins assert this. An outer join null-pads its non-preserved
-  /// side, so its key columns are not equal in its output. A join that emits
-  /// one side only proves the equality but cannot supply both columns, so it
-  /// registers its class per cover instead of here.
-  ///
-  /// The relation is recorded on the columns themselves, so it carries no
-  /// notion of where it starts holding: below the join that proves it the
-  /// columns are unrelated. A consumer must therefore never use it to remove
-  /// the join key or filter that enforces it.
-  ///
-  /// Returns true when this call merged two classes that were separate, so a
-  /// caller can act on a newly proved equality exactly once.
-  ///
-  /// For v1 only; v2 must not call it or doNotUseEquivalence. The class is
-  /// shared by the whole query, so code that reads it below the join that
-  /// proves an equality uses an equality that does not hold there.
-  bool doNotUseEquals(ColumnCP other) const;
-
   std::string toString() const override;
-
-  /// For v1 only. See doNotUseEquals.
-  EquivalenceP doNotUseEquivalence() const {
-    return equivalence_;
-  }
 
   /// Set if 'this' is a subfield (a key of a map, an element of an array or a
   /// field of a struct).
@@ -303,9 +267,6 @@ class Column : public Expr {
 
   // Optional alias copied from the the logical plan.
   Name alias_;
-
-  // Equivalence class. See Column::doNotUseEquals.
-  mutable EquivalenceP equivalence_{nullptr};
 
   // If this is a column of a BaseTable, points to the corresponding
   // column in the SchemaTable. Used for matching with
@@ -677,16 +638,9 @@ class Lambda : public Expr {
   FunctionSet functions_;
 };
 
-/// Represens a set of transitively equal columns.
-struct Equivalence {
-  /// Each element has a direct or implied equality edge to every other.
-  ColumnVector columns;
-};
-
-/// Represents a reference to a table from a query. There is one of these
-/// for each occurrence of the schema table. A TableScan references one
-/// BaseTable but the same BaseTable can be referenced from many TableScans, for
-/// example if accessing different indices in a secondary to primary key lookup.
+/// Represents one occurrence of a schema table in a query: `FROM t JOIN t AS u`
+/// has two. The Scan or IndexLookupJoin that reads the occurrence references
+/// it.
 struct BaseTable : public PlanObject {
   BaseTable(Name correlationName, SchemaTableCP schema)
       : PlanObject{PlanType::kTableNode},
