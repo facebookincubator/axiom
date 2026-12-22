@@ -21,9 +21,7 @@
 
 namespace facebook::axiom::optimizer {
 
-/// Enum for types of query graph objects. Used when making a tree into
-/// a query graph and later to differentiate between tables, derived
-/// tables and different expressions.
+/// Kinds of PlanObject: expressions, tables and Node IR nodes.
 enum class PlanType : uint32_t {
   // Expressions.
   kColumnExpr = 0,
@@ -35,14 +33,8 @@ enum class PlanType : uint32_t {
   kLambdaExpr,
   // Plan nodes.
   kTableNode,
-  kValuesTableNode,
-  kUnnestTableNode,
-  kDerivedTableNode,
-  kAggregationNode,
-  kWindowPlanNode,
-  kWriteNode,
-  // Node from the v2 tree IR. See axiom/optimizer/Node.h.
-  kV2Node,
+  // A node of the Node IR. See axiom/optimizer/Node.h.
+  kNode,
 };
 
 AXIOM_DECLARE_ENUM_NAME(PlanType);
@@ -53,15 +45,10 @@ inline bool isExprType(PlanType type) {
       type == PlanType::kLiteralExpr;
 }
 
-/// Common superclass of all vertices of a query graph. This
-/// includes tables, columns, expressions, derived tables etc. These
-/// all have a unique small integer id. Ids are often to track
-/// membership in PlanObjectSets. These stand for e.g. the columns
-/// assigned by an operator or the tables in a partial plan.  Joins
-/// are edges of the graph but do not have ids, rather, they are
-/// identified by the ids of their end points. PlanObjects are created at the
-/// start of planning and are arena allocated to be all dropped when the
-/// planning is complete.
+/// Common superclass of tables, columns, expressions and the nodes of the Node
+/// IR. Each has a unique small integer id, used to track membership in
+/// PlanObjectSets, such as the columns an operator assigns. PlanObjects are
+/// arena allocated and are all dropped when planning is complete.
 class PlanObject {
  public:
   explicit PlanObject(PlanType type)
@@ -131,7 +118,7 @@ class PlanObject {
     return false;
   }
 
-  /// Returns true if this is a table or derived table.
+  /// Returns true if this is a table.
   virtual bool isTable() const {
     return false;
   }
@@ -160,7 +147,6 @@ class PlanObject {
 
 using PlanObjectP = PlanObject*;
 using PlanObjectCP = const PlanObject*;
-using PlanObjectVector = QGVector<PlanObjectCP>;
 
 /// Set of PlanObjects. Uses the objects id() as an index into a bitmap.
 class PlanObjectSet : public BitSet {
@@ -294,14 +280,6 @@ class PlanObjectSet : public BitSet {
     auto ctx = queryCtx();
     velox::bits::forEachSetBit(bits_.data(), 0, bits_.size() * 64, [&](auto i) {
       func(ctx->objectAt(i)->template as<T>());
-    });
-  }
-
-  template <typename Func>
-  void forEachMutable(Func func) const {
-    auto ctx = queryCtx();
-    velox::bits::forEachSetBit(bits_.data(), 0, bits_.size() * 64, [&](auto i) {
-      func(ctx->mutableObjectAt(i));
     });
   }
 

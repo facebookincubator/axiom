@@ -31,8 +31,6 @@
 namespace facebook::axiom::functions::prestosql {
 
 using optimizer::FunctionMetadata;
-using optimizer::LambdaArg;
-using optimizer::LambdaInfo;
 
 namespace {
 
@@ -172,21 +170,10 @@ void registerFunctionMetadata(
   // Functions over arrays.
   add(kTransform,
       {
-          .lambdas = {LambdaInfo{
-              .ordinal = 1,
-              .lambdaArg = {LambdaArg::kElement},
-              .argOrdinal = {0},
-          }},
-          .subfieldArg = 0,
           .cost = 20,
       });
   add(kZip,
       {
-          .lambdas = {LambdaInfo{
-              .ordinal = 2,
-              .lambdaArg = {LambdaArg::kElement, LambdaArg::kElement},
-              .argOrdinal = {0, 1},
-          }},
           .cost = 20,
       });
   add(kArrayMin, {.drawnFrom = drawnFromArrayElement()});
@@ -205,12 +192,6 @@ void registerFunctionMetadata(
   // Functions over maps.
   add(kTransformValues,
       {
-          .lambdas = {LambdaInfo{
-              .ordinal = 1,
-              .lambdaArg = {LambdaArg::kKey, LambdaArg::kValue},
-              .argOrdinal = {0, 0},
-          }},
-          .subfieldArg = 0,
           .cost = 40,
           .mapOperator = MapOperator::project(),
       });

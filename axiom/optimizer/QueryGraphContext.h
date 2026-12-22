@@ -192,9 +192,6 @@ enum class StepKind : uint8_t {
   /// Reads a map value by key or an array element by one-based index. The key
   /// is in 'field' for a VARCHAR key and in 'id' otherwise.
   kSubscript,
-  /// Same as kSubscript, through element_at. Recorded only by the v1
-  /// optimizer.
-  kElementAt,
   /// Reads only whether the value the earlier steps reach is null. Always the
   /// last step of a path.
   kIsNull,
@@ -205,13 +202,12 @@ AXIOM_DECLARE_ENUM_NAME(StepKind);
 struct Step {
   StepKind kind;
 
-  /// VARCHAR map key if kind is kSubscript or kElementAt. Struct field name if
-  /// kind is kField. Unused for kIsNull.
+  /// VARCHAR map key if kind is kSubscript. Struct field name if kind is
+  /// kField. Unused for kIsNull.
   Name field{nullptr};
 
-  /// Integer map key or one-based array index if kind is kSubscript or
-  /// kElementAt. Field position if kind is kField and 'field' is null. Unused
-  /// for kIsNull.
+  /// Integer map key or one-based array index if kind is kSubscript. Field
+  /// position if kind is kField and 'field' is null. Unused for kIsNull.
   int64_t id{0};
 
   /// True if all fields/keys are accessed at this level but there is a subset
@@ -362,7 +358,7 @@ struct PathComparer {
 
 /// Holds function names with well-defined semantics that the optimizer can use
 /// for expression analysis and transformations. These are looked up from the
-/// function registry during query graph construction.
+/// function registry when the context is created.
 struct FunctionNames {
   /// Scalar functions.
   Name equality{nullptr};
@@ -389,12 +385,6 @@ struct FunctionNames {
   Name rowNumber{nullptr};
   Name rank{nullptr};
   Name denseRank{nullptr};
-
-  /// True if 'name' is a ranking window function (row_number, rank,
-  /// dense_rank).
-  bool isRanking(Name name) const {
-    return name == rowNumber || name == rank || name == denseRank;
-  }
 };
 
 /// Names of the internal functions: those the optimizer adds to plans to
@@ -493,10 +483,6 @@ class QueryGraphContext {
 
   /// Returns the object associated to 'id'. See newId()
   PlanObjectCP objectAt(int32_t id) {
-    return objects_[id];
-  }
-
-  PlanObjectP mutableObjectAt(int32_t id) {
     return objects_[id];
   }
 

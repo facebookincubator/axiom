@@ -28,13 +28,8 @@
 #include "axiom/optimizer/Schema.h"
 #include "velox/core/PlanNode.h"
 
-/// Defines subclasses of PlanObject for describing the logical
-/// structure of queries. These are the constraints that guide
-/// generation of plan candidates. These are referenced from
-/// candidates but stay immutable acrosss the candidate
-/// generation. Sometimes new derived tables may be added for
-/// representing constraints on partial plans but otherwise these stay
-/// constant.
+/// Defines the PlanObject subclasses for expressions and tables, which Node IR
+/// nodes reference.
 namespace facebook::axiom::optimizer {
 
 /// Superclass for all expressions.
@@ -50,19 +45,6 @@ class Expr : public PlanObject {
 
   /// True if 'this' is a call to function 'name'.
   bool isCall(Name name) const;
-
-  /// Returns the single base or derived table 'this' depends on, nullptr if
-  /// 'this' depends on none or multiple tables.
-  PlanObjectCP singleTable() const;
-
-  /// Returns all tables 'this' depends on.
-  PlanObjectSet allTables() const;
-
-  /// True if 'this' depends on any table whose id is in 'tables'.
-  /// Equivalent to 'allTables().hasIntersection(tables)' but avoids
-  /// materializing the intermediate set and short-circuits at the first
-  /// match.
-  bool hasAnyTableIn(const PlanObjectSet& tables) const;
 
   /// True if '&other == this' or is recursively equal with column
   /// leaves either same or in same equivalence. For v1 only; v2 must not call
@@ -387,17 +369,6 @@ class Field : public Expr {
   int32_t index_;
   ExprCP base_;
   const FunctionSet functions_;
-};
-
-struct SubfieldSet {
-  /// Id of an accessed column of complex type.
-  QGVector<int32_t> ids;
-
-  /// Set of subfield paths that are accessed for the corresponding 'column'.
-  /// empty means that all subfields are accessed.
-  QGVector<PathSet> subfields;
-
-  std::optional<PathSet> findSubfields(int32_t id) const;
 };
 
 struct FunctionMetadata;
@@ -777,10 +748,6 @@ struct BaseTable : public PlanObject {
                                               : static_cast<uint64_t>(bytes);
   }
 
-  SubfieldSet controlSubfields;
-
-  SubfieldSet payloadSubfields;
-
   /// TABLESAMPLE SYSTEM percentage in the open interval (0, 100). When set,
   /// split generation for this scan emits each split with this probability.
   /// nullopt = no sampling.
@@ -802,21 +769,6 @@ struct BaseTable : public PlanObject {
   /// 'nameInTable', named 'name', with 'alias' if set. Fails if the table has
   /// no such schema column.
   ColumnCP addColumn(Name nameInTable, Name name, Name alias);
-
-  std::optional<int32_t> columnId(Name column) const;
-
-  PathSet columnSubfields(int32_t id) const;
-
-  /// Returns possible indices for driving table scan of 'table'. Empty when
-  /// the primary layout is lookup-only, which leaves index lookup as the sole
-  /// way to reach the table.
-  std::vector<ColumnGroupCP> chooseLeafIndex() const {
-    auto* group = schemaTable->primaryColumnGroup();
-    if (!group->layout->supportsScan()) {
-      return {};
-    }
-    return {group};
-  }
 
   /// The connector table layout backing this scan: the table's primary
   /// layout.
@@ -905,10 +857,6 @@ class Aggregate : public Call {
     return intermediateType_;
   }
 
-  const TypeVector& rawInputType() const {
-    return rawInputType_;
-  }
-
   const ExprVector& orderKeys() const {
     return orderKeys_;
   }
@@ -976,8 +924,6 @@ class Aggregate : public Call {
   const std::optional<logical_plan::SpecialAggregateKind> specialKind_;
   const bool allowFallback_;
 };
-
-using AggregateVector = QGVector<AggregateCP>;
 
 /// Describes the sliding window of rows processed by a window function.
 /// Mirrors logical_plan::WindowExpr::Frame but uses QueryGraph expression
@@ -1101,9 +1047,6 @@ class WindowFunction : public Call {
   Frame frame_;
   bool ignoreNulls_;
 };
-
-using WindowFunctionCP = const WindowFunction*;
-using WindowFunctionVector = QGVector<WindowFunctionCP>;
 
 /// @return cname of 'relation', which must be a table.
 Name cname(PlanObjectCP relation);

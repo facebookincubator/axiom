@@ -211,9 +211,9 @@ TEST_F(QueryGraphContextTest, stepOrdering) {
   {
     Step a{.kind = StepKind::kField, .field = toName("a")};
     Step b{.kind = StepKind::kSubscript, .field = toName("b")};
-    Step c{.kind = StepKind::kElementAt, .field = toName("c")};
+    Step c{.kind = StepKind::kIsNull};
 
-    // kField < kSubscript < kElementAt (enum order).
+    // kField < kSubscript < kIsNull (enum order).
     // Verify ordering and asymmetry: if A < B then B > A.
     EXPECT_LT(a, b);
     EXPECT_GT(b, a);

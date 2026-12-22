@@ -470,14 +470,11 @@ TEST_F(AggregationTest, singleStepShuffleColumns) {
   }
 }
 
-// Verifies plan construction succeeds when partial-aggregation
-// `maxCardinality` greatly exceeds `inputBeforePartial`. Guards the
-// `expectedNumDistincts` invariant `result <= min(numRows, numDistinct)`.
+// Verifies planning succeeds when the grouping keys' distinct counts multiply
+// to far more than the rows that reach the aggregation.
 TEST_F(AggregationTest, fanoutPrecisionRegression) {
-  // Stats sized to push `maxCardinality` far above `inputBeforePartial`:
-  // the selective filter narrows `inputBeforePartial` to ~10 and scales each
-  // post-filter per-key NDV to ~10, so with 11 keys the saturating-product
-  // `maxGroups` reaches ~5e10.
+  // The filter keeps about 10 of 1e11 rows. Each of the 11 keys has up to 1e11
+  // distinct values.
   constexpr int64_t kHugeStat = 100'000'000'000LL;
   constexpr int kNumKeys = 11;
 

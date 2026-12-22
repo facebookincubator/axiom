@@ -22,10 +22,6 @@
 
 namespace facebook::axiom::optimizer {
 
-/// Prints a number with precision' digits followed by a scale letter (n, u, m,
-/// k, M, G T, P).
-std::string succinctNumber(double value, int32_t precision = 2);
-
 /// Returns the sum of the sizes of 'exprs'.
 template <typename V>
 float byteSize(const V& exprs) {
@@ -49,22 +45,10 @@ Target transform(const V& set, Func func) {
 /// hold an integer type. Throws otherwise.
 int64_t integerValue(const velox::Variant* variant);
 
-/// Returns the integer value of 'expr' if the type is an integer,
-/// std::nullopt otherwise.
-std::optional<int64_t> maybeIntegerLiteral(
-    const logical_plan::ConstantExpr* expr);
-
 /// Returns true if 'expr' points to an instance of 'form'.
 bool isSpecialForm(
     const logical_plan::ExprPtr& expr,
     logical_plan::SpecialForm form);
-
-/// Extracts field access information from a DEREFERENCE expression. Throws if
-/// 'expr' is not a DEREFERENCE.
-/// @param expr The DEREFERENCE expression.
-/// @return A Step with kField kind, field name, and field index. For anonymous
-/// structs, the field name will be an empty string.
-Step extractDereferenceStep(const logical_plan::ExprPtr& expr);
 
 /// Returns true if 'expr' is a boolean literal with the given value.
 inline bool isConstantBool(ExprCP expr, bool expected) {
@@ -91,14 +75,8 @@ inline bool isConstantNull(ExprCP expr) {
   return expr->isLiteral() && expr->as<Literal>()->literal().isNull();
 }
 
-std::string conjunctsToString(const ExprVector& conjuncts);
-
 std::string orderByToString(
     const ExprVector& orderKeys,
     const OrderTypeVector& orderTypes);
-
-std::string columnsToString(const ColumnVector& columns);
-
-std::string exprsToString(const ExprVector& exprs);
 
 } // namespace facebook::axiom::optimizer
