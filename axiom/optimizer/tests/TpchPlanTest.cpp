@@ -24,13 +24,11 @@ namespace {
 
 using namespace facebook::velox;
 
-// Asserts the single-node plan shape of each TPC-H query as produced by the v2
-// optimizer. Statistics are injected via `TestConnector::addTpchTables`, so no
-// data is generated and the optimizer plans at any scale instantly. Queries
-// whose v2 plan already matches v1's optimal shape carry a full matcher; the
-// rest assert only that planning succeeds, with the remaining gaps tracked in
-// `axiom/optimizer/docs/TpchV1V2PlanComparison.md`. Result correctness is
-// checked separately in `TpchResultTest`.
+// Asserts the single-node plan shape of each TPC-H query. Statistics are
+// injected via `TestConnector::addTpchTables`, so no data is generated and the
+// optimizer plans at any scale instantly. Queries with a known plan gap assert
+// only that planning succeeds. Result correctness is checked separately in
+// `TpchResultTest`.
 class TpchPlanTest : public optimizer::test::QueryTestBase {
  protected:
   static constexpr double kScaleFactor = 1.0;
@@ -112,7 +110,9 @@ TEST_F(TpchPlanTest, q02) {
   // The correlated min-cost subquery is decorrelated by aggregating partsupp
   // once per ps_partkey and joining the result back to the outer, so
   // min(ps_supplycost) is computed once per part rather than once per outer
-  // row, with no AssignUniqueId.
+  // row, with no AssignUniqueId. A semijoin with the filtered parts would also
+  // reduce the subquery's partsupp scan, but the optimizer does not insert
+  // reducing semijoins.
   //
   // region appears on both the outer and subquery sides, so bind its r_name to
   // a stable alias rather than the per-side disambiguated name.
@@ -508,8 +508,7 @@ TEST_F(TpchPlanTest, q13) {
   //
   // TODO: The inner count keeps its natural name `count` through the plan, so
   // a trailing Project renames count -> c_count at the very end. The rename
-  // should fold into the inner aggregation's output. See Gap 2 in
-  // TpchV1V2PlanComparison.md.
+  // should fold into the inner aggregation's output.
   auto matcher =
       matchScan("orders")
           .filter("o_comment not like '%special%requests%'")
@@ -654,7 +653,7 @@ TEST_F(TpchPlanTest, q17) {
   // The correlated avg(l_quantity)-per-part subquery is decorrelated by
   // aggregating lineitem once per l_partkey and joining the result back to the
   // outer, so each part's average is computed once rather than once per outer
-  // row (Gap 1 in TpchV1V2PlanComparison.md), with no AssignUniqueId.
+  // row, with no AssignUniqueId.
   // The join filter's 0.2 * avg is computed once per part, below the join,
   // and the join outputs only what the aggregation above reads.
   auto matcher =
@@ -780,8 +779,8 @@ TEST_F(TpchPlanTest, q20) {
   // (l_partkey, l_suppkey) RIGHT-joined back to the forest partsupps; the outer
   // s_suppkey IN is a top RIGHT SEMI against supplier ⋈ nation[CANADA]. A
   // magic-set reduction (pushing the outer supplier keys into the partsupp
-  // subquery) would be cheaper, but v2 does not insert reducing semijoins; see
-  // Gap 1 in TpchV1V2PlanComparison.md.
+  // subquery) would be cheaper, but the optimizer does not insert reducing
+  // semijoins.
   auto matcher =
       matchScan("lineitem")
           .filter(
