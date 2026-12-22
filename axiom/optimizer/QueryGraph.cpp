@@ -524,15 +524,6 @@ std::string Field::toString() const {
   return out.str();
 }
 
-std::optional<PathSet> SubfieldSet::findSubfields(int32_t id) const {
-  for (auto i = 0; i < ids.size(); ++i) {
-    if (ids[i] == id) {
-      return subfields[i];
-    }
-  }
-  return std::nullopt;
-}
-
 ColumnCP BaseTable::addColumn(Name nameInTable, Name name, Name alias) {
   ColumnCP schemaColumn = schemaTable->findColumn(nameInTable);
   VELOX_CHECK_NOT_NULL(
@@ -544,28 +535,6 @@ ColumnCP BaseTable::addColumn(Name nameInTable, Name name, Name alias) {
       name, this, schemaColumn->value(), alias, schemaColumn->name());
   columns.push_back(column);
   return column;
-}
-
-std::optional<int32_t> BaseTable::columnId(Name column) const {
-  for (auto i = 0; i < columns.size(); ++i) {
-    if (columns[i]->name() == column) {
-      return columns[i]->id();
-    }
-  }
-  return std::nullopt;
-}
-
-PathSet BaseTable::columnSubfields(int32_t id) const {
-  PathSet subfields;
-  if (auto maybe = payloadSubfields.findSubfields(id)) {
-    subfields = maybe.value();
-  }
-  if (auto maybe = controlSubfields.findSubfields(id)) {
-    subfields.unionSet(maybe.value());
-  }
-
-  Path::subfieldSkyline(subfields);
-  return subfields;
 }
 
 const connector::TableLayout* BaseTable::layout() const {
@@ -630,35 +599,6 @@ bool Expr::doNotUseSameOrEqual(const Expr& other) const {
     default:
       return false;
   }
-}
-
-PlanObjectCP Expr::singleTable() const {
-  if (is(PlanType::kColumnExpr)) {
-    return as<Column>()->relation();
-  }
-
-  PlanObjectCP table = nullptr;
-  bool multiple = false;
-  columns_.forEach<Column>([&](auto column) {
-    if (!table) {
-      table = column->relation();
-    } else if (table != column->relation()) {
-      multiple = true;
-    }
-  });
-
-  return multiple ? nullptr : table;
-}
-
-PlanObjectSet Expr::allTables() const {
-  PlanObjectSet set;
-  columns_.forEach<Column>([&](auto column) { set.add(column->relation()); });
-  return set;
-}
-
-bool Expr::hasAnyTableIn(const PlanObjectSet& tables) const {
-  return columns_.anyOf<Column>(
-      [&](auto column) { return tables.contains(column->relation()); });
 }
 
 Column::Column(

@@ -1248,12 +1248,6 @@ class PlanMatcherBuilder {
   /// scheduling).
   PlanMatcherBuilder& notBucketed();
 
-  /// Asserts the current fragment is bucketed when 'expected', and is not when
-  /// it is false. For a suite where the two optimizers differ.
-  PlanMatcherBuilder& bucketed(bool expected) {
-    return expected ? bucketed() : notBucketed();
-  }
-
   /// What the fragment holding the current node must look like. An unset field
   /// is not checked.
   struct FragmentDetails {

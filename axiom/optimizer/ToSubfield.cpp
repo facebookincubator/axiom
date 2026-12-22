@@ -59,7 +59,6 @@ std::vector<velox::common::Subfield> toSubfields(
                   step.field));
           break;
         case StepKind::kSubscript:
-        case StepKind::kElementAt:
           elements.push_back(toSubscript(step, mapKeysAsFields && first));
           break;
         case StepKind::kIsNull:

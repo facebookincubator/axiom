@@ -62,12 +62,6 @@ class ConstantPlanRunner {
   std::vector<velox::Variant> run(
       const velox::core::PlanFragment& fragment) const;
 
-  /// Runs a 'fragment' that produces at most one row of one column, returning
-  /// that column's value, or nullopt when it produced no row. Fails if
-  /// 'fragment' has another shape.
-  std::optional<velox::Variant> runScalar(
-      const velox::core::PlanFragment& fragment) const;
-
  private:
   const std::shared_ptr<velox::core::QueryCtx> queryCtx_;
 };

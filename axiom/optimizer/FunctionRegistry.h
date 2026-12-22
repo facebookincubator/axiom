@@ -77,57 +77,6 @@ class FunctionSet {
   uint64_t set_;
 };
 
-/// Describes where the args given to a lambda come from.
-enum class LambdaArg : int8_t { kKey, kValue, kElement };
-
-// Lambda function process arrays or maps using lambda expressions.
-// Example:
-//
-//    filter(array, x -> x > 0)
-//
-//    LambdaInfo{.ordinal = 1, .lambdaArg = {kElement}, .argOrdinal = {0}}
-//
-// , where .ordinal = 1 says that lambda expression is the second argument of
-// the function; .lambdaArg = {kElement} together with .argOrdinal = {0} say
-// that the lambda expression takes one argument, which is the element of the
-// array, which is to be found in the first argument of the function.
-//
-// clang-format off
-//    transform_values(map, (k, v) -> v + 1)
-//
-//    LambdaInfo{.ordinal = 1, .lambdaArg = {kKey, kValue}, .argOrdinal = {0, 0}}
-// clang-format on
-//
-// , where ordinal = 1 says that lambda expression is the second argument of the
-// function; .lambdaArg = {kKey, kValue} together with .argOrdinal = {0, 0} say
-// that lambda expression takes two arguments, which are the key and the value
-// of the same map, which is to be found in the first argument of the function.
-//
-// clang-format off
-//    zip(a, b, (x, y) -> x + y)
-//
-//    LambdaInfo{.ordinal = 2, .lambdaArg = {kElement, kElement}, .argOrdinal = {0, 1}}
-// clang-format on
-//
-// , where ordinal = 2 says that lambda expression is the third argument of the
-// function; .lambdaArg = {kElement, kElement} together with .argOrdinal = {0,
-// 1} say that lambda expression takes two arguments: first is an element of the
-// array in the first argument of the function; second is an element of the
-// array in the second argument of the function.
-//
-struct LambdaInfo {
-  /// The ordinal of the lambda in the function's args.
-  int32_t ordinal;
-
-  /// Getter applied to the collection given in corresponding 'argOrdinal' to
-  /// get each argument of the lambda.
-  std::vector<LambdaArg> lambdaArg;
-
-  /// The ordinal of the array or map that provides the lambda argument in the
-  /// function's args. 1:1 with lambdaArg.
-  std::vector<int32_t> argOrdinal;
-};
-
 class Call;
 class ExprFactory;
 
@@ -135,55 +84,9 @@ class ExprFactory;
 /// call has no metadata and when its metadata leaves the cost at the default.
 constexpr float kDefaultCallCost = 5;
 
-/// Describes functions accepting lambdas, functions with special treatment of
-/// subfields, and where a function's result values come from.
+/// Describes what the optimizer knows about a function: its cost, where its
+/// result values come from, and how it acts on maps.
 struct FunctionMetadata {
-  bool processSubfields() const {
-    return subfieldArg.has_value() || !fieldIndexForArg.empty() ||
-        isArrayConstructor || isMapConstructor || valuePathToArgPath;
-  }
-
-  const LambdaInfo* lambdaInfo(int32_t index) const {
-    for (const auto& lambda : lambdas) {
-      if (lambda.ordinal == index) {
-        return &lambda;
-      }
-    }
-    return nullptr;
-  }
-
-  std::vector<LambdaInfo> lambdas;
-
-  /// If accessing a subfield on the result means that the same subfield is
-  /// required in an argument, this is the ordinal of the argument. This is 1
-  /// for transform_values, which means that transform_values(map, <lambda>)[1]
-  /// implies that key 1 is accessed in 'map'.
-  std::optional<int32_t> subfieldArg;
-
-  /// If true, then access of subscript 'i' in result means that argument 'i' is
-  /// accessed.
-  bool isArrayConstructor{false};
-
-  /// If key 'k' in result is accessed, then the argument that corresponds to
-  /// this key is accessed.
-  bool isMapConstructor{false};
-
-  /// If ordinal fieldIndexForArg_[i] is accessed, then argument argOrdinal_[i]
-  /// is accessed.
-  std::vector<int32_t> fieldIndexForArg;
-
-  /// Ordinal of argument that produces the result subfield in the corresponding
-  /// element of 'fieldIndexForArg_'.
-  std::vector<int32_t> argOrdinal;
-
-  using ValuePathToArgPath =
-      std::function<std::pair<std::vector<Step>, int32_t>(
-          std::span<const Step>,
-          const logical_plan::CallExpr& call)>;
-
-  /// Translates a path over the function result to a path over an argument.
-  ValuePathToArgPath valuePathToArgPath;
-
   /// Static fixed cost for processing one row.
   float cost{kDefaultCallCost};
 
@@ -192,16 +95,6 @@ struct FunctionMetadata {
   /// as array_agg's does, keeping every input row. A partial aggregation of
   /// such an aggregate shrinks nothing however few groups there are.
   bool partialAggregationReduces{true};
-
-  /// Translates a set of paths into path, expression pairs if the complex type
-  /// returning function is decomposable into per-path subexpressions. Suppose
-  /// the function applies array sort to all arrays in a map. suppose it is used
-  /// in [k1][0] and [k2][1]. This could return [k1] = array_sort(arg[k1]) and
-  /// k2 = array_sort(arg[k2]. 'arg'  comes from 'call'.
-  std::function<folly::F14FastMap<PathCP, logical_plan::ExprPtr>(
-      const logical_plan::CallExpr* call,
-      std::vector<PathCP>& paths)>
-      explode;
 
   /// Relates a subfield of the result to a subfield of an argument: each
   /// non-null value of the result's subfield is one of the values of the
