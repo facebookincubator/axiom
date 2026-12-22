@@ -294,8 +294,8 @@ orientation, because a dynamic filter only reaches the **probe** side:
   the body aggregate, the DF on the correlation key (the aggregate's
   grouping key) propagates through the `HashAggregation` to the body's
   `TableScan`, restricting it to the outer's keys — q2/q17, whose outers
-  are selective (see the dynamic-filter note in
-  `TpchV1V2PlanComparison.md`).
+  are selective (see
+  [DistributedDynamicFilters.md](DistributedDynamicFilters.md)).
 - When the **outer** is the larger side, the cost model builds the body
   aggregate, which must scan and aggregate the whole body first; the DF
   then restricts the outer, not the body. To restrict the body here —

@@ -258,10 +258,10 @@ stage in one run.
 Two tests cover the 22 TPC-H queries:
 
 - **`axiom/optimizer/tests:tpch_plan`** asserts the single-node plan shape
-  the v2 optimizer produces. It injects statistics through
+  the optimizer produces. It injects statistics through
   `TestConnector::addTpchTables`, so it generates no data and plans at any
-  scale instantly. Queries whose v2 plan does not yet match v1's assert only
-  that planning succeeds; `TpchV1V2PlanComparison.md` tracks the gaps.
+  scale instantly. Queries with a known plan gap assert only that planning
+  succeeds.
 - **`axiom/optimizer/tests:tpch_result`** runs each query on generated data
   and compares the results with a reference plan.
 

@@ -2,25 +2,22 @@
 
 *Design for optimizer-assisted dynamic filters that cross exchange boundaries.
 Companion to the runtime contract in
-[DistributedExecution.md](DistributedExecution.md).
-The plan of record forward-referenced by
-[TpchV1V2PlanComparison.md](TpchV1V2PlanComparison.md)'s "Dynamic-filter
-dependence" section.*
+[DistributedExecution.md](DistributedExecution.md).*
 
 Provenance tags: **[verified: file:line]**,
 **[inferred]**, **[unverified]**. Anything unmarked is verified-grade.
 
 ## 1. Motivation and scope
 
-v2 emits multi-fragment plans, and several v2 plans match v1's reductions by
-relying on Velox's runtime dynamic filter — a hash-join build pushes a filter
-into the probe-side `TableScan`. That filter does **not** cross an exchange, so
-once the probe is partitioned (shuffle join) the reduction is lost. Measured at
-4 workers **[verified: TpchV1V2PlanComparison.md §Multi-node]**:
+The optimizer emits multi-fragment plans, and several of its plans get their
+reductions from Velox's runtime dynamic filter — a hash-join build pushes a
+filter into the probe-side `TableScan`. That filter does **not** cross an
+exchange, so once the probe is partitioned (shuffle join) the reduction is lost.
+Measured at 4 workers:
 
-- **q17** — subquery `lineitem` scan runs the full 60M rows vs. the single-node
-  60M→61k reduction (sf10 **+286%**, sf1 +31%).
-- **q9_alt** — sf10 **+22%**.
+- **q17** — the subquery's `lineitem` scan reads all 60M rows at sf10.
+  Single-node, the dynamic filter cuts it to 61k.
+- **q9_alt** — loses its single-node reduction the same way at sf10.
 
 These are the acceptance targets: distributed DF must restore those reductions.
 
@@ -185,7 +182,7 @@ of the marking decision.
 At any hash join whose placement walk (§4.2) crosses an exchange — broadcast or
 partitioned — and that clears the cost gate above, record a candidate DF **per join
 key** from the physical plan (`Join` carries `leftKeys`/`rightKeys` **[verified:
-v1/RelationOp.h:536-609]**); v1 builds no composite-tuple DF (§7):
+Node.h:1825-1831]**); this design builds no composite-tuple DF (§7):
 - per key `i`: the build key (`rightKeys[i]`), the probe key (`leftKeys[i]`), a DF id;
 - the **build distribution** (broadcast vs partitioned), which sets the
   aggregator's completeness condition (§5.2);
@@ -206,8 +203,8 @@ following the same rules any filter on the key columns would follow:
 - **Aggregation** — pass through when every key column is a grouping key
   (identity-projected); stop otherwise. This is the existing "DF crosses an
   aggregation on its grouping key" behavior, now decided at plan time rather than
-  emergent **[verified: TpchV1V2PlanComparison.md note; HashAggregation.cpp
-  grouping-key identity projections]**.
+  emergent **[verified: HashAggregation.cpp grouping-key identity
+  projections]**.
 - **Exchange** — any exchange on the path (the join's own probe shuffle, or an
   upstream one such as an aggregation's, per §1) — cross into the upstream
   fragment. Crossing ≥1 exchange is what makes the DF cross-fragment.
@@ -354,14 +351,14 @@ value sets union up to a cap, degrading to range/bloom past it.
   query failure (no partial-fragment recovery), so the aggregator never emits a
   partial DF. The signal is two-valued: apply or drop.
 - **No composite (key-tuple) DF — per-key only, for all workloads.** A multi-key
-  join emits one per-column DF per key, applied conjunctively at the scan; v1 builds
-  no single filter over the tuple `(k1, k2, …)`. This mirrors Velox's intra-fragment
+  join emits one per-column DF per key, applied conjunctively at the scan; this design
+  builds no single filter over the tuple `(k1, k2, …)`. This mirrors Velox's intra-fragment
   DF (per-column filters, no tuple filter) and reuses the existing
   `DataSource::addDynamicFilter` per-column path — no new filter type, no new
   connector contract. The tuple filter is strictly more precise — per-key
   conjunction admits false pairs (`k1 ∈ build-k1` and `k2 ∈ build-k2` with
   `(k1,k2) ∉ build` passes) — so it is a deferred *precision* improvement, not a
-  correctness gap. Multi-key joins are fully supported in v1 via the per-key form.
+  correctness gap. Multi-key joins are fully supported via the per-key form.
 - **No Axel / distributed transport now.** LocalRunner-first. The seam stays
   serialization-ready (`Filter` is `ISerializable`) so Axel can implement it
   later without redesign.
@@ -380,8 +377,8 @@ learns its `dfId` and role from its own node — no separate lookup:
 - **`HashJoinNode`** (producer) gains a **list** of the DFs it produces — **one DF
   per join key** (each with `dfId`, its build key channel, and the shared filter
   kind/size, §5.2), so an N-key join yields N per-key DFs applied conjunctively at
-  the scan. v1 does **not** build a single *composite* filter over the key tuple
-  (deferred — §7).
+  the scan. This design does **not** build a single *composite* filter over the
+  key tuple (deferred — §7).
 - **`TableScanNode`** (consumer) gains a **list** of the DF(s) it consumes, each
   with `dfId` and the output channel it applies to. The list is genuinely
   multi-valued — **one scan can receive filters from several joins**, on the same
@@ -470,8 +467,7 @@ unit-testable with a stub Runner ahead of the Axiom wiring.
    → aggregate (union / first), opt-out → disable, `addDynamicFilter` on consumer
    scans (§5.2).
 4. **Validation**: q17 and q9_alt at 4 workers, sf1/sf10 — confirm the reduction
-   returns (q17 `lineitem` 60M→~61k), results unchanged, total-CPU regression
-   closed.
+   returns (q17 `lineitem` 60M→~61k), results unchanged, total CPU reduced.
 
 ## 10. Test plan
 
@@ -549,14 +545,14 @@ never drops matching rows.
 
 ### 10.4 Perf (acceptance / regression gate)
 
-The §9 step-4 validation measurement, by the
-[TpchV1V2PlanComparison.md](TpchV1V2PlanComparison.md) method (`measure_baseline.py`,
-median total CPU, noise band), at **4 workers, sf1 + sf10**:
-- **Reductions restored** — q17 subquery `lineitem` returns to ~61k (from the full
-  60M) and its +286% sf10 gap closes; q9_alt's +22% closes.
+The §9 step-4 validation measurement, as the median total CPU of repeated TPC-H
+runs with a noise band, at **4 workers, sf1 + sf10**:
+- **Reductions restored** — q17's subquery `lineitem` scan returns to ~61k rows
+  (from the full 60M), and q9_alt gets back its single-node reduction; both use
+  less total CPU than without the filter.
 - **No new regression** — queries with no cross-fragment DF are unchanged; no query
   that gains a DF regresses (the selectivity gate + opt-out must hold in practice,
-  not just in theory). Re-baseline `baseline_4w.md` for the queries that move.
+  not just in theory).
 
 ## 11. Durable (Spark-like) shuffle — limitation and extension
 

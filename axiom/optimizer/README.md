@@ -40,7 +40,6 @@ Testing and debugging:
 - [Testing](docs/Testing.md) - PlanMatcher for plan shape, SqlTest for correctness, test coverage guidelines
 - [Debugging Tips](docs/DebuggingTips.md) - Using the CLI, generating TPC-H data, speeding up test runs, adding debug logging
 - [Visualization CLI](docs/QueryGraphviz.md) - Diagrams of logical and distributed plans from SQL
-- [TPC-H Plan Comparison](docs/TpchV1V2PlanComparison.md) - How v2's TPC-H plans compare with v1's best plans, and how to measure a plan change
 
 ## Terminology
 
