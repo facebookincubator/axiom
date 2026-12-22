@@ -206,11 +206,10 @@ row and a matching index. A left search keeps every query row.
 6. **NDVs shrink only by the cap**: a filter, join or limit that keeps a
    fraction of the rows leaves the NDV of a column it does not test unchanged,
    except for the cap at the new row count. Under the uniform and independence
-   assumptions, the expected NDV is given by the coupon collector formula (see
-   [v1/PayloadNdvScaling.md](v1/PayloadNdvScaling.md)), and the cap is within
-   a factor of `1 / (1 − 1/e) ≈ 1.58` of it. The two differ most when the kept
-   rows are close to the column's NDV, and agree when the kept rows are far
-   fewer or far more.
+   assumptions, the expected NDV is given by the coupon collector formula, and
+   the cap is within a factor of `1 / (1 − 1/e) ≈ 1.58` of it. The two differ
+   most when the kept rows are close to the column's NDV, and agree when the
+   kept rows are far fewer or far more.
 
 ## Related documentation
 
@@ -222,7 +221,3 @@ row and a matching index. A left search keeps every query row.
   logical operators, IN and IS NULL.
 - [FilteredTableStats.md](FilteredTableStats.md): connector statistics after
   the filters it accepts.
-- [v1/CardinalityEstimationGaps.md](v1/CardinalityEstimationGaps.md),
-  [v1/HistoryBasedOptimization.md](v1/HistoryBasedOptimization.md) and
-  [v1/PayloadNdvScaling.md](v1/PayloadNdvScaling.md): the legacy optimizer's
-  estimation gaps, sampling, history and payload NDV scaling.
