@@ -18,49 +18,6 @@
 #include "axiom/optimizer/QueryGraph.h"
 
 namespace facebook::axiom::optimizer {
-namespace {
-
-/// Match the input 'value' to the most appropriate unit and return
-/// a string value. The units are specified in the 'units' array.
-/// unitOffset is used to skip the starting units.
-/// unitScale is used to determine the unit.
-/// precision is used to set the decimal digits in the final output.
-std::string succinctPrint(
-    double decimalValue,
-    const std::string_view* units,
-    int unitsSize,
-    int unitOffset,
-    double unitScale,
-    int precision) {
-  std::stringstream out;
-  int offset = unitOffset;
-  while ((decimalValue / unitScale) >= 1 && offset < (unitsSize - 1)) {
-    decimalValue = decimalValue / unitScale;
-    offset++;
-  }
-  if (offset == unitOffset) {
-    // Print the default value.
-    precision = 0;
-  }
-  out << std::fixed << std::setprecision(precision) << decimalValue
-      << units[offset];
-  return out.str();
-}
-
-} // namespace
-
-std::string succinctNumber(double value, int32_t precision) {
-  static constexpr std::string_view kUnit[] = {
-      "n", "u", "m", "", "k", "M", "G", "T", "P"};
-
-  return succinctPrint(
-      value * 1e9,
-      kUnit,
-      sizeof(kUnit) / sizeof(std::string_view),
-      0,
-      1000,
-      precision);
-}
 
 namespace {
 template <typename T>
@@ -85,62 +42,11 @@ int64_t integerValue(const velox::Variant* variant) {
   }
 }
 
-std::optional<int64_t> maybeIntegerLiteral(
-    const logical_plan::ConstantExpr* expr) {
-  if (expr->value()->isNull()) {
-    return std::nullopt;
-  }
-  switch (expr->typeKind()) {
-    case velox::TypeKind::TINYINT:
-    case velox::TypeKind::SMALLINT:
-    case velox::TypeKind::INTEGER:
-    case velox::TypeKind::BIGINT:
-      return integerValue(expr->value().get());
-    default:
-      return std::nullopt;
-  }
-}
-
 bool isSpecialForm(
     const logical_plan::ExprPtr& expr,
     logical_plan::SpecialForm form) {
   return expr->isSpecialForm() &&
       expr->as<logical_plan::SpecialFormExpr>()->form() == form;
-}
-
-Step extractDereferenceStep(const logical_plan::ExprPtr& expr) {
-  VELOX_CHECK(isSpecialForm(expr, logical_plan::SpecialForm::kDereference));
-
-  const auto* field = expr->inputAt(1)->as<logical_plan::ConstantExpr>();
-  const auto& rowType = expr->inputAt(0)->type()->asRow();
-
-  auto index = maybeIntegerLiteral(field);
-  Name name = nullptr;
-
-  if (index.has_value()) {
-    VELOX_CHECK(
-        *index >= 0 && *index <= std::numeric_limits<uint32_t>::max(),
-        "Dereference index out of range.");
-    auto fieldName = rowType.nameOf(static_cast<uint32_t>(*index));
-    if (!fieldName.empty()) {
-      name = toName(fieldName);
-    }
-  } else {
-    const auto& fieldName = field->value()->value<velox::TypeKind::VARCHAR>();
-    name = toName(fieldName);
-    index = rowType.getChildIdx(name);
-  }
-
-  return Step{.kind = StepKind::kField, .field = name, .id = *index};
-}
-
-std::string conjunctsToString(const ExprVector& conjuncts) {
-  std::stringstream out;
-  for (auto i = 0; i < conjuncts.size(); ++i) {
-    out << conjuncts[i]->toString()
-        << (i == conjuncts.size() - 1 ? "" : " and ");
-  }
-  return out.str();
 }
 
 std::string orderByToString(
@@ -153,28 +59,6 @@ std::string orderByToString(
     }
     out << orderKeys[i]->toString() << " "
         << OrderTypeName::toName(orderTypes[i]);
-  }
-  return out.str();
-}
-
-std::string columnsToString(const ColumnVector& columns) {
-  std::stringstream out;
-  for (auto i = 0; i < columns.size(); ++i) {
-    if (i > 0) {
-      out << ", ";
-    }
-    out << columns[i]->toString();
-  }
-  return out.str();
-}
-
-std::string exprsToString(const ExprVector& exprs) {
-  std::stringstream out;
-  for (auto i = 0; i < exprs.size(); ++i) {
-    if (i > 0) {
-      out << ", ";
-    }
-    out << exprs[i]->toString();
   }
   return out.str();
 }
