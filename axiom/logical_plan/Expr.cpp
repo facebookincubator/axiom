@@ -26,18 +26,14 @@
 namespace facebook::axiom::logical_plan {
 
 namespace {
-class SubqueryVisitor : public ExprVisitor {
+// Visits an expression and every expression nested in it, except the
+// expressions of a subquery's plan. Subclasses override the visits of the
+// kinds they act on.
+class RecursiveExprVisitor : public ExprVisitor {
  public:
-  struct Context : public ExprVisitorContext {
-    explicit Context(folly::FunctionRef<void(const SubqueryExpr&)> visit)
-        : visit{visit} {}
-
-    folly::FunctionRef<void(const SubqueryExpr&)> visit;
-  };
-
   void visit(const SubqueryExpr& expr, ExprVisitorContext& context)
       const override {
-    static_cast<Context&>(context).visit(expr);
+    visitInputs(expr, context);
   }
 
   void visit(const InputReferenceExpr& expr, ExprVisitorContext& context)
@@ -124,6 +120,50 @@ class SubqueryVisitor : public ExprVisitor {
   }
 };
 
+// Invokes a function for each subquery nested in an expression.
+class SubqueryVisitor : public RecursiveExprVisitor {
+ public:
+  struct Context : public ExprVisitorContext {
+    explicit Context(folly::FunctionRef<void(const SubqueryExpr&)> visit)
+        : visit{visit} {}
+
+    folly::FunctionRef<void(const SubqueryExpr&)> visit;
+  };
+
+  void visit(const SubqueryExpr& expr, ExprVisitorContext& context)
+      const override {
+    static_cast<Context&>(context).visit(expr);
+  }
+};
+
+// Invokes a function for each reference to a column in an expression.
+class InputReferenceVisitor : public RecursiveExprVisitor {
+ public:
+  struct Context : public ExprVisitorContext {
+    explicit Context(folly::FunctionRef<void(const InputReferenceExpr&)> visit)
+        : visit{visit} {}
+
+    folly::FunctionRef<void(const InputReferenceExpr&)> visit;
+  };
+
+  void visit(const InputReferenceExpr& expr, ExprVisitorContext& context)
+      const override {
+    static_cast<Context&>(context).visit(expr);
+  }
+
+  // A reference to an argument of the lambda names no column.
+  void visit(const LambdaExpr& expr, ExprVisitorContext& context)
+      const override {
+    auto& myContext = static_cast<Context&>(context);
+    expr.body()->forEachInputReference(
+        [&](const InputReferenceExpr& reference) {
+          if (!expr.signature()->containsChild(reference.name())) {
+            myContext.visit(reference);
+          }
+        });
+  }
+};
+
 const auto& exprKindNames() {
   static const folly::F14FastMap<ExprKind, std::string_view> kNames = {
       {ExprKind::kInputReference, "InputReference"},
@@ -153,12 +193,9 @@ void Expr::forEachSubquery(
 
 void Expr::forEachInputReference(
     folly::FunctionRef<void(const InputReferenceExpr&)> visit) const {
-  if (isInputReference()) {
-    visit(*as<InputReferenceExpr>());
-  }
-  for (const auto& input : inputs_) {
-    input->forEachInputReference(visit);
-  }
+  const InputReferenceVisitor visitor;
+  InputReferenceVisitor::Context context{visit};
+  accept(visitor, context);
 }
 
 bool Expr::equalNullableExprs(const ExprPtr& lhs, const ExprPtr& rhs) {
