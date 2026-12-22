@@ -7,7 +7,7 @@ node, its invariants and its placement rules are in
 [FixedPoint-pagerank.md](FixedPoint-pagerank.md).*
 
 **Status:** the logical plan below is built by
-`FixedPointTest.connectedComponents`, and optimizer v2 produces the plans
+`FixedPointTest.connectedComponents`, and the optimizer produces the plans
 below on one worker and on several.
 
 ## One iteration, in SQL

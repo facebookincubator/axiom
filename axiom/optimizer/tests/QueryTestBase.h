@@ -226,7 +226,7 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
       const std::string& queryId = "");
 
   /// Plans 'plan' with 'placeholderValues', the values of its placeholders in
-  /// order of position. Only the v2 optimizer binds placeholders.
+  /// order of position.
   PlannedQuery planVelox(
       const logical_plan::LogicalPlanNodePtr& plan,
       const std::vector<velox::Variant>& placeholderValues,
@@ -372,9 +372,9 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
     return functionRegistry_;
   }
 
-  /// Runs v2 through 'pass' and invokes 'callback' while the resulting tree IR
-  /// and its QueryGraphContext remain alive. Physical planning places the plan
-  /// on the workers and drivers of 'options'.
+  /// Runs the optimizer through 'pass' and invokes 'callback' while the
+  /// resulting tree IR and its QueryGraphContext remain alive. Physical
+  /// planning places the plan on the workers and drivers of 'options'.
   void verifyOptimization(
       const logical_plan::LogicalPlanNode& logicalPlan,
       Optimizer::Pass pass,
@@ -501,7 +501,7 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
 
   std::shared_ptr<connector::TestConnector> testConnector_;
 
-  // When set, called after each v2 optimizer pass in every planVelox call of
+  // When set, called after each optimizer pass in every planVelox call of
   // the test. Set it while debugging to inspect the IR between passes.
   Optimizer::PassCallback afterPass_;
 

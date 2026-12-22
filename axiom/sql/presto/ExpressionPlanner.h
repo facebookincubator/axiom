@@ -447,10 +447,9 @@ class ExpressionPlanner {
   // occurrences (e.g. same subquery in SELECT and GROUP BY of the same
   // query). Keyed by AST structural equality on the inner Query, so two
   // distinct AST nodes with equal Query bodies share one ExprApi (and
-  // therefore one inner LogicalPlanNode). Downstream ToGraph dedups
-  // subqueries by inner-plan pointer, so sharing the plan collapses them
-  // to a single result column. Holding StatementPtr (not a raw pointer)
-  // keeps the cached AST alive for the cache's lifetime.
+  // therefore one inner LogicalPlanNode). The optimizer keys subquery results
+  // by inner plan, so the occurrences share one result. Holding StatementPtr
+  // (not a raw pointer) keeps the cached AST alive for the cache's lifetime.
   struct SubqueryAstHash {
     size_t operator()(const StatementPtr& query) const {
       return query->hash();

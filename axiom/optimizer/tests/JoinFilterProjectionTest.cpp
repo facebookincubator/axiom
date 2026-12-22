@@ -22,9 +22,9 @@ namespace {
 
 using namespace velox;
 
-// A join evaluates its filter once per candidate pair, so v2 moves the parts
-// that read a single side into that input, as far below the join as their
-// dependencies and semantics allow.
+// A join evaluates its filter once per candidate pair, so the optimizer moves
+// the parts that read a single side into that input, as far below the join as
+// their dependencies and semantics allow.
 class JoinFilterProjectionTest : public test::QueryTestBase {
  protected:
   void SetUp() override {

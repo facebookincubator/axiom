@@ -156,13 +156,13 @@ Pros: works with existing kinds; minimal change.
 Cons: introduces a count where a boolean would suffice — slightly
 wasteful; doesn't generalize as cleanly to mixed semi/anti shapes.
 
-### Direction 3 — `bool_or` pattern (matches current v2 substrate)
+### Direction 3 — `bool_or` pattern (matches the current substrate)
 
 Lifted Aggregate emits per-outer `bool_or(_include)`. The aggregate
 output IS the mark — no separate derivation. Uses
-`AggregateRecovery::makeBoolOr` already present in v2.
+`AggregateRecovery::makeBoolOr`, which already exists.
 
-Pros: matches existing v2 substrate exactly; no new aggregate
+Pros: matches the existing substrate exactly; no new aggregate
 needed; mark is the aggregate's natural output.
 
 Cons: `bool_or` semantics with `_include` (where NULL means "kLeft
@@ -171,11 +171,8 @@ which must be coerced to `false` in the outer Project.
 
 ### Worked-out shapes for Cases 5 / 6 (filter null), assuming Direction 3
 
-The lifted shape splits along the gby axis. v1 raises `NYI` on this
-entire pattern ("Outer-column reference in the aggregate body of an IN
-subquery is not supported yet"), so v2 is genuinely new territory
-here — no v1 baseline to
-match, just SQL correctness.
+The lifted shape splits along the gby axis. There is no earlier plan to
+match here, just SQL correctness.
 
 **Case 5 — gby empty.** Lifted Agg always produces exactly one row
 per outer; predicate runs once per outer; mark is the predicate

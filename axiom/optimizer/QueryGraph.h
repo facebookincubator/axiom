@@ -413,9 +413,9 @@ class Call : public Expr {
 
   /// Returns the values of an IN over a constant list in the form
   /// '__in(value, <literal of type ARRAY(T)>)', where 'value' has type T.
-  /// Returns nullptr if this call is not one. In v2, translation and the
-  /// simplifier build every IN over constants in this form, so code that runs
-  /// after translation sees no other form of an IN whose list is all literals.
+  /// Returns nullptr if this call is not one. Translation and the simplifier
+  /// build every IN over constants in this form, so code that runs after
+  /// translation sees no other form of an IN whose list is all literals.
   const std::vector<velox::Variant>* constantInList() const;
 
   /// Non-owning identity view for interning a `Call` by content. Holds only

@@ -6,7 +6,7 @@ plan. The loop node, its invariants and its placement rules are in
 [FixedPoint.md](FixedPoint.md).*
 
 **Status:** the logical plan below is built by `FixedPointTest.pageRank`.
-Optimizer v2 plans it and runs it on one worker. With several workers it
+The optimizer plans it and runs it on one worker. With several workers it
 replicates the state on every worker when the ranks fit
 `broadcast_size_limit` ([A state that fits a broadcast](#a-state-that-fits-a-broadcast)),
 and otherwise runs on one task until PlanPhysical produces the partitioned

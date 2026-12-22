@@ -1,7 +1,7 @@
 # Graph Queries — Overview
 
 *How Axiom represents a SQL/PGQ graph match in the logical plan and how
-optimizer v2 plans it. The lowering of patterns without repetition is in
+the optimizer plans it. The lowering of patterns without repetition is in
 [GraphTable-lowering.md](GraphTable-lowering.md); repetition is in
 [GraphTable-repetition.md](GraphTable-repetition.md).*
 

@@ -132,7 +132,7 @@ class FiltersTest : public test::QueryTestBase {
     callback();
   }
 
-  // Parses SQL, translates it to the v2 tree IR and invokes 'callback'.
+  // Parses SQL, translates it to the Node IR and invokes 'callback'.
   void verifyTranslation(
       std::string_view sql,
       const std::function<void(NodeCP)>& callback,

@@ -56,7 +56,7 @@ struct QueryColumnStats {
   const velox::Variant* max;
 };
 
-/// Estimated result statistics of a query under the v2 optimizer.
+/// Estimated result statistics of a query.
 /// `cardinality` is the estimated output row count (nullopt when unknown);
 /// `columns` is aligned 1:1 with the query's output columns.
 struct QueryStats {
@@ -64,7 +64,7 @@ struct QueryStats {
   std::vector<QueryColumnStats> columns;
 };
 
-/// Runs the v2 optimizer over a single logical plan. Construct with the plan
+/// Runs the optimizer over a single logical plan. Construct with the plan
 /// and its resolution context, then call one entry point. Must be constructed,
 /// used and destroyed with an active QueryGraphContext.
 ///

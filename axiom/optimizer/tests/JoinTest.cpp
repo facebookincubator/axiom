@@ -3928,9 +3928,8 @@ TEST_F(JoinTest, leftThenFilter) {
   }
 
   // Two LEFT JOINs where coalesce(left_col, outer_col) appears in both the
-  // second JOIN condition and the WHERE clause. When the conjunct is pushed
-  // between DerivedTables, replaceInputs must preserve non-default null
-  // behavior flags.
+  // second JOIN condition and the WHERE clause. Pushing the conjunct must
+  // preserve its non-default null behavior flags.
   {
     auto query =
         "SELECT t.a, coalesce(t.b, u.y) "
@@ -4097,7 +4096,7 @@ TEST_F(JoinTest, leftJoinOnClausePushdown) {
     AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
-  // Right-side-only ON conjunct pushed through a subquery DT.
+  // Right-side-only ON conjunct pushed through a subquery.
   {
     auto query =
         "SELECT * FROM t LEFT JOIN (SELECT x, y + 1 as z FROM u) "
@@ -4115,7 +4114,8 @@ TEST_F(JoinTest, leftJoinOnClausePushdown) {
     AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
-  // Right-side-only ON conjunct pushed into HAVING of a DT with aggregation.
+  // Right-side-only ON conjunct pushed into HAVING of a subquery with
+  // aggregation.
   {
     auto query =
         "SELECT * FROM t LEFT JOIN (SELECT x, sum(y) as s FROM u GROUP BY x) "
@@ -4383,8 +4383,8 @@ TEST_F(JoinTest, impliedSemiJoinPropagation) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-// Implied join edges from an equivalence class must not reference tables
-// outside a subset DT's tableSet.
+// A chain of joins whose equal keys imply join edges between every pair of
+// tables.
 TEST_F(JoinTest, impliedJoinChain) {
   testConnector_->addTable("t1", ROW({"id1", "data1"}, BIGINT()))
       ->setStats(1'000'000, {{"id1", {.numDistinct = 1'000'000}}});
@@ -4835,8 +4835,8 @@ TEST_F(JoinTest, impliedSameTableEqualityBlockedByLimit) {
   AXIOM_ASSERT_PLAN(plan, matcher);
 }
 
-// Explicit WHERE and synthesized equality converge on the same LIMIT DT
-// target. The filter appears exactly once above the Limit.
+// An explicit WHERE and an implied equality produce the same filter on a LIMIT
+// subquery. The filter appears exactly once above the Limit.
 TEST_F(JoinTest, impliedSameTableEqualityBlockedByLimitDedup) {
   testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
   testConnector_->addTable("u", ROW({"x"}, BIGINT()));
