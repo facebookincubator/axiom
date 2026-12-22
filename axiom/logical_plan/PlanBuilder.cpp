@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "axiom/logical_plan/PlanBuilder.h"
+#include <fmt/ranges.h>
 #include <velox/common/base/Exceptions.h>
 #include <numeric>
 #include <vector>
@@ -1415,7 +1416,10 @@ ExprPtr resolveColumnId(
       return expr;
     }
   }
-  VELOX_USER_FAIL("Cannot resolve column: {}", id);
+  VELOX_USER_FAIL(
+      "Cannot resolve column: {}. Input columns: {}",
+      id,
+      fmt::join(rowType.names(), ", "));
 }
 
 ExprPtr resolveJoinInputName(
@@ -1452,9 +1456,9 @@ ExprPtr resolveJoinInputName(
   }
 
   VELOX_USER_FAIL(
-      "Cannot resolve column in join input: {} not found in [{}]",
+      "Cannot resolve column in join input: {}. Input columns: {}",
       NameMappings::QualifiedName{alias, name}.toString(),
-      mapping.toString());
+      NameMappings::join(mapping.names(inputRowType->names())));
 }
 } // namespace
 
@@ -1574,18 +1578,19 @@ PlanBuilder& PlanBuilder::vectorSearch(
     if (context_.columnsById) {
       VELOX_USER_CHECK(
           inputType.containsChild(name),
-          "Cannot resolve column in vector search {} input: {}",
+          "Cannot resolve column in vector search {} input: {}. Input columns: {}",
           side,
-          name);
+          name,
+          fmt::join(inputType.names(), ", "));
       return name;
     }
     auto resolved = mapping.lookup(name);
     VELOX_USER_CHECK(
         resolved.has_value(),
-        "Cannot resolve column in vector search {} input: {} not found in [{}]",
+        "Cannot resolve column in vector search {} input: {}. Input columns: {}",
         side,
         name,
-        mapping.toString());
+        NameMappings::join(mapping.names(inputType.names())));
     return std::move(resolved.value());
   };
 
@@ -1941,10 +1946,7 @@ void PlanBuilder::coerceSetInputs(std::vector<LogicalPlanNodePtr>& nodes) {
   for (size_t i = 1; i < nodes.size(); ++i) {
     const auto& rowType = nodes[i]->outputType();
 
-    VELOX_USER_CHECK_EQ(
-        firstRowType->size(),
-        rowType->size(),
-        "Output schemas of all inputs to a Set operation must have same number of columns");
+    SetNode::checkNumColumns(*firstRowType, *rowType);
 
     for (uint32_t j = 0; j < firstRowType->size(); ++j) {
       const auto& currentType = targetTypes[j];
@@ -1956,13 +1958,10 @@ void PlanBuilder::coerceSetInputs(std::vector<LogicalPlanNodePtr>& nodes) {
 
       auto commonType =
           context_.coercer->leastCommonSuperType(currentType, nextType);
-      VELOX_USER_CHECK_NOT_NULL(
-          commonType,
-          "Set operation inputs have incompatible column types: {} (column {}): {}, {}",
-          firstRowType->nameOf(j),
-          j + 1,
-          currentType->toString(),
-          nextType->toString());
+      if (commonType == nullptr) {
+        SetNode::failIncompatibleTypes(
+            firstRowType->nameOf(j), j, *currentType, *nextType);
+      }
 
       targetTypes[j] = commonType;
     }
@@ -2368,9 +2367,9 @@ ExprPtr PlanBuilder::resolveInputName(
   }
 
   VELOX_USER_FAIL(
-      "Cannot resolve column: {} not in [{}]",
+      "Cannot resolve column: {}. Input columns: {}",
       NameMappings::QualifiedName{alias, name}.toString(),
-      outputMapping_->toString());
+      NameMappings::join(outputMapping_->names(node_->outputType()->names())));
 }
 
 ExprPtr PlanBuilder::resolveScalarTypes(
