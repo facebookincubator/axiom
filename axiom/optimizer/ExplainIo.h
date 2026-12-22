@@ -30,8 +30,7 @@ namespace facebook::axiom::optimizer {
 /// For each (BaseTable, filters) pair, extracts column constraints from
 /// 'filters' for columns marked with includeInExplainIo (e.g., partition
 /// columns), grouping and merging by connector table. If 'outputTable' is
-/// provided (INSERT/CTAS), includes it in the JSON output. This is the shared
-/// core used by both the v1 (DerivedTable) and v2 (Scan tree) optimizers.
+/// provided (INSERT/CTAS), includes it in the JSON output.
 std::string explainIo(
     const std::vector<std::pair<BaseTableCP, ExprVector>>& tableFilters,
     std::optional<CatalogSchemaTableName> outputTable = std::nullopt);

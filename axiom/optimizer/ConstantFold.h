@@ -28,10 +28,8 @@
 
 namespace facebook::axiom::optimizer {
 
-// Shared building blocks for constant-folding a global aggregation over a base
-// table's discrete-predicate (e.g. partition) columns. Used by both the v1
-// (DerivedTable) and v2 (tree-IR) folds, which differ only in the enclosing IR;
-// the connector-facing types (Column, BaseTable, TableLayout) are shared.
+// Building blocks for constant-folding a global aggregation over a base
+// table's discrete-predicate (e.g. partition) columns.
 
 /// A table layout whose discrete-predicate columns cover a set of columns,
 /// paired with the matching connector columns. 'layout' is nullptr if no layout
