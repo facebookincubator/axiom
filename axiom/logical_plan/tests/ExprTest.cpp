@@ -15,6 +15,7 @@
  */
 
 #include "axiom/logical_plan/Expr.h"
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include "axiom/functions/prestosql/PrestoFunctions.h"
 #include "axiom/logical_plan/DuckSql.h"
@@ -88,6 +89,15 @@ class ExprTest : public testing::Test {
             false);
   }
 
+  WindowExprPtr resolveWindow(const ExprApi& expr) {
+    return resolveWindow(expr, schema_);
+  }
+
+  WindowExprPtr resolveWindow(const ExprApi& expr, const RowTypePtr& schema) {
+    return makeResolver(nullptr).resolveWindowTypes(
+        *expr.expr()->as<velox::core::WindowCallExpr>(), inputResolver(schema));
+  }
+
   RowTypePtr schema_ =
       ROW({"a", "x", "y", "z"}, {BIGINT(), BIGINT(), BIGINT(), BIGINT()});
 };
@@ -105,6 +115,74 @@ TEST_F(ExprTest, looksConstant) {
   // A placeholder has no value until the plan is optimized.
   testLooksConstant(Placeholder(BIGINT(), 1), false);
   testLooksConstant(Call("plus", Placeholder(BIGINT(), 1), Lit(1LL)), false);
+}
+
+// An expression reads the columns it references in any position. A reference to
+// a lambda's argument reads no column.
+TEST_F(ExprTest, forEachInputReference) {
+  using BoundType = velox::core::WindowCallExpr::BoundType;
+
+  const auto arraySchema =
+      ROW({{"a", BIGINT()}, {"x", BIGINT()}, {"arr", ARRAY(BIGINT())}});
+
+  struct Case {
+    std::string position;
+    ExprPtr expr;
+    std::vector<std::string> columns;
+  };
+  const std::vector<Case> cases{
+      {"inputs", resolveScalar("a + x * 2"), {"a", "x"}},
+      {"aggregate filter",
+       makeResolver(nullptr).resolveAggregateTypes(
+           Call("count", Col("a")).expr(),
+           inputResolver(schema_),
+           Call("gt", Col("x"), Lit(0LL)).expr(),
+           /*ordering=*/{},
+           /*distinct=*/false),
+       {"a", "x"}},
+      {"aggregate ordering",
+       makeResolver(nullptr).resolveAggregateTypes(
+           Call("array_agg", Col("a")).expr(),
+           inputResolver(schema_),
+           /*filter=*/nullptr,
+           {SortKey(Col("y"))},
+           /*distinct=*/false),
+       {"a", "y"}},
+      {"window partition keys",
+       resolveWindow(
+           Call("row_number").over(WindowSpec().partitionBy({Col("x")}))),
+       {"x"}},
+      {"window ordering",
+       resolveWindow(
+           Call("row_number").over(WindowSpec().orderBy({SortKey(Col("y"))}))),
+       {"y"}},
+      {"window frame bounds",
+       resolveWindow(Call("sum", Col("a"))
+                         .over(
+                             WindowSpec()
+                                 .orderBy({SortKey(Col("a"))})
+                                 .rows(
+                                     BoundType::kPreceding,
+                                     Col("x"),
+                                     BoundType::kFollowing,
+                                     Col("z")))),
+       {"a", "a", "x", "z"}},
+      {"lambda argument named after a column",
+       resolveScalar("transform(arr, x -> x + a)", arraySchema),
+       {"arr", "a"}},
+      {"nested lambda",
+       resolveScalar(
+           "transform(arr, v -> transform(arr, w -> w + v + x))", arraySchema),
+       {"arr", "arr", "x"}},
+  };
+  for (const auto& [position, expr, columns] : cases) {
+    SCOPED_TRACE(position);
+    std::vector<std::string> read;
+    expr->forEachInputReference([&](const InputReferenceExpr& column) {
+      read.push_back(column.name());
+    });
+    EXPECT_THAT(read, testing::UnorderedElementsAreArray(columns));
+  }
 }
 
 TEST_F(ExprTest, pythonCall) {
@@ -459,11 +537,6 @@ TEST_F(ExprTest, nestedLambdaOverEmptyMap) {
 
 TEST_F(ExprTest, windowFrameValidation) {
   using BoundType = velox::core::WindowCallExpr::BoundType;
-
-  auto resolveWindow = [this](const ExprApi& expr, const RowTypePtr& schema) {
-    return makeResolver(nullptr).resolveWindowTypes(
-        *expr.expr()->as<velox::core::WindowCallExpr>(), inputResolver(schema));
-  };
 
   // Non-offset bound (CURRENT ROW) must have a null bound value.
   VELOX_ASSERT_THROW(
