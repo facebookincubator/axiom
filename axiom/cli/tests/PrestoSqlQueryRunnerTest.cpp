@@ -1719,7 +1719,7 @@ TEST_F(PrestoSqlQueryRunnerTest, sessionProperties) {
 
   // Fixed property.
   VELOX_ASSERT_THROW(
-      run("SET SESSION execution.ignore_time_zone_label = false"),
+      run("SET SESSION presto.ignore_time_zone_label = false"),
       "Fixed session property cannot be changed");
 }
 

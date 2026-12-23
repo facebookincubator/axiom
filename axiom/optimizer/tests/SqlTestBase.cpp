@@ -16,7 +16,6 @@
 
 #include "axiom/optimizer/tests/SqlTestBase.h"
 #include <folly/coro/BlockingWait.h>
-#include <unordered_set>
 #include "axiom/application/SessionProperties.h"
 #include "axiom/common/ConfigRegistry.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
@@ -30,7 +29,6 @@
 #include "axiom/sql/presto/PrestoParser.h"
 #include "axiom/sql/presto/SqlStatement.h"
 #include "velox/common/base/tests/GTestUtils.h"
-#include "velox/common/config/OverridingConfigProvider.h"
 #include "velox/connectors/ConnectorRegistry.h"
 #include "velox/core/QueryConfig.h"
 #include "velox/core/QueryConfigProvider.h"
@@ -38,7 +36,6 @@
 #include "velox/exec/tests/utils/LocalExchangeSource.h"
 #include "velox/expression/Expr.h"
 #include "velox/functions/axiom/Register.h"
-#include "velox/functions/prestosql/PrestoConfigProvider.h"
 #include "velox/functions/prestosql/PrestoQueryConfig.h"
 #include "velox/vector/tests/utils/VectorAssertions.h"
 
@@ -66,22 +63,13 @@ std::shared_ptr<const ConfigRegistry> makeConfigRegistry() {
   registry->add(
       SqlTestBase::kParserPrefix,
       std::make_shared<::axiom::sql::presto::ParserOptions>());
-  const auto& prestoQueryConfig =
-      functions::prestosql::PrestoFunctions::veloxQueryConfig();
-  std::unordered_set<std::string> fixedProperties;
-  for (const auto& [name, _] : prestoQueryConfig) {
-    fixedProperties.insert(name);
-  }
   registry->add(
       SqlTestBase::kExecutionPrefix,
-      std::make_shared<velox::config::OverridingConfigProvider>(
-          std::make_shared<velox::core::QueryConfigProvider>(),
-          prestoQueryConfig,
-          /*source=*/"execution config",
-          fixedProperties));
+      std::make_shared<velox::core::QueryConfigProvider>());
   registry->add(
       velox::functions::prestosql::PrestoQueryConfig::kPrefix,
-      std::make_shared<velox::functions::prestosql::PrestoConfigProvider>());
+      functions::prestosql::PrestoFunctions::makeConfigProvider(
+          /*defaults=*/{}));
   application::SessionProperties::addConnectorProviders(
       *registry,
       velox::connector::ConnectorRegistry::global(),
