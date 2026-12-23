@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include "axiom/optimizer/ExprRewriter.h"
 #include "axiom/optimizer/PlanSubstitutions.h"
 #include "axiom/optimizer/PrecomputeProjections.h"
 
@@ -68,7 +69,7 @@ namespace facebook::axiom::optimizer {
 /// the branches of `if`, `switch` and `coalesce` and at anything inside a `try`
 /// -- though each of these still moves as a unit when one input supplies all
 /// of its columns.
-class JoinInputRewriter {
+class JoinInputRewriter : public ExprRewriter<> {
  public:
   /// An input that computes the parts of the expressions that read only its
   /// columns.
@@ -91,15 +92,15 @@ class JoinInputRewriter {
       std::vector<Input> inputs,
       Builder& builder,
       bool onlyNarrowing)
-      : inputs_{std::move(inputs)},
-        builder_{builder},
+      : ExprRewriter{builder},
+        inputs_{std::move(inputs)},
         onlyNarrowing_{onlyNarrowing} {}
 
-  /// Returns 'exprs' with each maximal single-input subexpression replaced by
-  /// the column it was moved to. Every input column the result still reads is
-  /// added to its input's projection, so the caller need not keep those columns
-  /// alive separately.
-  ExprVector rewrite(const ExprVector& exprs);
+  /// rewrite() returns each expression with each maximal single-input
+  /// subexpression replaced by the column it was moved to. Every input column
+  /// the result still reads is added to its input's projection, so the caller
+  /// need not keep those columns alive separately.
+  using ExprRewriter::rewrite;
 
   /// Maps each subexpression 'rewrite' moved to the column it became.
   const PlanSubstitutions& moved() const {
@@ -115,11 +116,13 @@ class JoinInputRewriter {
     expr->columns().forEach<Column>([&](ColumnCP column) { keep(column); });
   }
 
- private:
-  ExprCP rewrite(ExprCP expr);
-  ExprCP rewriteCall(const Call* call);
-  ExprCP rewriteField(const Field* field);
+ protected:
+  ExprCP rewriteColumn(ColumnCP column, NoContext& context) override;
+  ExprCP rewriteCall(CallCP call, NoContext& context) override;
+  ExprCP rewriteField(const Field* field, NoContext& context) override;
+  ExprCP rewriteLambda(const Lambda* lambda, NoContext& context) override;
 
+ private:
   // Computes 'expr' in the input that supplies all of its columns and returns
   // the column it became there. Returns nullptr, leaving 'expr' in place, when
   // no single input supplies its columns, 'expr' is non-deterministic, or
@@ -128,7 +131,6 @@ class JoinInputRewriter {
 
   // The inputs a part of the expressions may move into.
   const std::vector<Input> inputs_;
-  Builder& builder_;
   const bool onlyNarrowing_;
   // Maps each part moved so far to the column it became.
   PlanSubstitutions moved_;

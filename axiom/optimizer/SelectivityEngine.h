@@ -18,8 +18,11 @@
 
 #include <array>
 #include <concepts>
+#include <memory>
 #include <span>
 #include <vector>
+
+#include <folly/container/F14Map.h>
 
 #include "axiom/optimizer/Filters.h"
 
@@ -138,9 +141,22 @@ class SelectivityEngine {
 
   std::optional<Selectivity> callSelectivity(Expr expr, bool updateConstraints);
 
+  // Computes the selectivity of 'expr' without consulting the cache.
+  std::optional<Selectivity> computeExprSelectivity(
+      Expr expr,
+      bool updateConstraints);
+
   // When 'expr' is `x IS NULL`, records 'x' of the rows a filter keeps: all
   // NULL if the filter is 'expr', and with no NULLs if it is NOT 'expr'.
   void refineNullTest(Expr expr, bool negated);
+
+  // Records 'value' as the refined constraint of 'expr'. Drops the cached
+  // selectivities computed without updating constraints, as they read the
+  // constraints this changes.
+  void refine(Expr expr, const Value& value) {
+    policy_.refine(expr, value);
+    pureSelectivities_.clear();
+  }
 
   // True when evaluating 'expr' always fails the query: a call to `fail`, or a
   // call that always evaluates an argument that always fails.
@@ -245,6 +261,10 @@ class SelectivityEngine {
       bool updateConstraints);
 
   const Policy& policy_;
+
+  // Selectivities exprSelectivity() computed without updating constraints, by
+  // expression identity. refine() clears it.
+  folly::F14FastMap<const void*, std::optional<Selectivity>> pureSelectivities_;
 };
 
 namespace detail {
@@ -888,6 +908,23 @@ template <SelectivityPolicy Policy>
 std::optional<Selectivity> SelectivityEngine<Policy>::exprSelectivity(
     Expr expr,
     bool updateConstraints) {
+  if (updateConstraints) {
+    return computeExprSelectivity(expr, /*updateConstraints=*/true);
+  }
+  const void* key = std::to_address(expr);
+  if (const auto it = pureSelectivities_.find(key);
+      it != pureSelectivities_.end()) {
+    return it->second;
+  }
+  auto selectivity = computeExprSelectivity(expr, /*updateConstraints=*/false);
+  pureSelectivities_.emplace(key, selectivity);
+  return selectivity;
+}
+
+template <SelectivityPolicy Policy>
+std::optional<Selectivity> SelectivityEngine<Policy>::computeExprSelectivity(
+    Expr expr,
+    bool updateConstraints) {
   if (policy_.isCall(expr)) {
     return callSelectivity(expr, updateConstraints);
   }
@@ -975,7 +1012,7 @@ void SelectivityEngine<Policy>::refineNullTest(Expr expr, bool negated) {
   if constexpr (Policy::kUpdatesConstraints) {
     VELOX_DCHECK(policy_.name(expr) == queryCtx()->functionNames().isNull);
     const Expr& arg = policy_.args(expr)[0];
-    policy_.refine(
+    refine(
         arg, detail::refineNullTest(policy_.valueOf(arg), /*isNull=*/!negated));
   }
 }
@@ -1061,8 +1098,7 @@ std::optional<Selectivity> SelectivityEngine<Policy>::callSelectivity(
       numDistinct = value.cardinality;
       if constexpr (Policy::kUpdatesConstraints) {
         if (updateConstraints && innerSel->falseFraction() <= 0) {
-          policy_.refine(
-              *column, detail::refineExcluded(value, nullptr, nullptr));
+          refine(*column, detail::refineExcluded(value, nullptr, nullptr));
         }
       }
     }
@@ -1349,7 +1385,7 @@ SelectivityEngine<Policy>::computeEqualitySelectivity(
     bool updateConstraints) {
   if constexpr (Policy::kUpdatesConstraints) {
     if (updateConstraints) {
-      policy_.refine(
+      refine(
           leftSide,
           makeConstraint(
               leftSide,
@@ -1380,8 +1416,7 @@ std::optional<Selectivity> SelectivityEngine<Policy>::computeInListSelectivity(
   if constexpr (Policy::kUpdatesConstraints) {
     if (updateConstraints) {
       auto [minVal, maxVal] = detail::findArrayMinMax(array);
-      policy_.refine(
-          leftSide, makeConstraint(leftSide, minVal, maxVal, inListSize));
+      refine(leftSide, makeConstraint(leftSide, minVal, maxVal, inListSize));
     }
   }
 
@@ -1407,7 +1442,7 @@ std::optional<Selectivity> SelectivityEngine<Policy>::computeBoundsSelectivity(
 
   if constexpr (Policy::kUpdatesConstraints) {
     if (updateConstraints) {
-      policy_.refine(
+      refine(
           leftSide,
           makeConstraint(
               leftSide,
@@ -1469,8 +1504,7 @@ std::optional<Selectivity> SelectivityEngine<Policy>::rangeSelectivity(
     if constexpr (Policy::kUpdatesConstraints) {
       if (updateConstraints) {
         const auto [lower, upper] = detail::filterBounds(rangeConstraints);
-        policy_.refine(
-            leftSide, detail::refineExcluded(exprValue, lower, upper));
+        refine(leftSide, detail::refineExcluded(exprValue, lower, upper));
       }
     }
     return Selectivity::likelyZero(exprValue.cardinality, nullFraction);
@@ -1550,8 +1584,8 @@ SelectivityEngine<Policy>::cardinalityBasedSelectivity(
       if (updateConstraints) {
         Value newConstraint(leftValue.type, matchingNdv);
         newConstraint.nullFraction = 0.0f;
-        policy_.refine(left, newConstraint);
-        policy_.refine(right, newConstraint);
+        refine(left, newConstraint);
+        refine(right, newConstraint);
       }
     }
 
@@ -1608,10 +1642,8 @@ std::optional<Selectivity> SelectivityEngine<Policy>::comparisonSelectivityImpl(
   if (impossible) {
     if constexpr (Policy::kUpdatesConstraints) {
       if (updateConstraints) {
-        policy_.refine(
-            left, detail::refineExcluded(leftValue, nullptr, nullptr));
-        policy_.refine(
-            right, detail::refineExcluded(rightValue, nullptr, nullptr));
+        refine(left, detail::refineExcluded(leftValue, nullptr, nullptr));
+        refine(right, detail::refineExcluded(rightValue, nullptr, nullptr));
       }
     }
     return Selectivity::likelyZero(leftNdv * rightNdv, nullFraction);
@@ -1639,8 +1671,8 @@ std::optional<Selectivity> SelectivityEngine<Policy>::comparisonSelectivityImpl(
         newConstraint.max =
             detail::variantMin<KIND>(leftValue.max, rightValue.max);
         newConstraint.nullFraction = 0.0f;
-        policy_.refine(left, newConstraint);
-        policy_.refine(right, newConstraint);
+        refine(left, newConstraint);
+        refine(right, newConstraint);
       }
     }
   }

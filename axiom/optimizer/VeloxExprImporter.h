@@ -40,9 +40,20 @@ class VeloxExprImporter {
   ExprCP importExpr(const velox::core::TypedExprPtr& expr);
 
  private:
+  // Converts 'expr', importing its inputs with importExpr().
+  ExprCP convert(const velox::core::TypedExprPtr& expr);
+
   Builder& builder_;
   ExprFactory exprFactory_;
   folly::F14FastMap<std::string_view, ColumnCP> columns_;
+
+  // The result for each expression imported under the current bindings, by
+  // address. A shared input is imported once. Holding the expression keeps
+  // its address from being reused for another one.
+  folly::F14FastMap<
+      const velox::core::ITypedExpr*,
+      std::pair<velox::core::TypedExprPtr, ExprCP>>
+      imported_;
 };
 
 } // namespace facebook::axiom::optimizer

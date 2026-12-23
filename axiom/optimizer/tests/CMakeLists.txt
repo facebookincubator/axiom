@@ -172,6 +172,7 @@ if(AXIOM_BUILD_TESTING)
     JoinHypergraphTest.cpp
     NodePrinterTest.cpp
     PlanningCancellationTest.cpp
+    PlanningStressTest.cpp
     RelationSetTest.cpp
     RelationalPropertiesTest.cpp
     ScalarRewriteTest.cpp
