@@ -23,6 +23,7 @@ target_link_libraries(
   velox_memory
   velox_connector
   velox_presto_type_parser
+  velox_test_index_storage_connector
   re2::re2
 )
 

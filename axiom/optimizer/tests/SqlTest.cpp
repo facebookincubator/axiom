@@ -635,6 +635,7 @@ int main(int argc, char** argv) {
   registerQueryFile<"graphTableRepetition">(/*singleNodeAndDistributed=*/true);
   registerQueryFile<"groupingsets">();
   registerQueryFile<"hiveSampleRate">();
+  registerQueryFile<"indexLookupJoin">(/*singleNodeAndDistributed=*/true);
   registerQueryFile<"informationSchema">();
   registerQueryFile<"join">(/*singleNodeAndDistributed=*/true);
   registerQueryFile<"limit">();

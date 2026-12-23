@@ -29,6 +29,7 @@
 #include "velox/common/Casts.h"
 #include "velox/exec/HashPartitionFunction.h"
 #include "velox/exec/TableWriter.h"
+#include "velox/exec/tests/utils/TestIndexStorageConnector.h"
 #include "velox/tpch/gen/TpchGen.h"
 #include "velox/vector/ComplexVector.h"
 
@@ -1180,9 +1181,62 @@ velox::connector::ColumnHandlePtr TestTableLayout::createColumnHandle(
   auto column = findColumn(columnName);
   VELOX_CHECK_NOT_NULL(
       column, "Column {} not found in table {}", columnName, label());
+  if (!supportsScan()) {
+    VELOX_CHECK(
+        !castToType.has_value(),
+        "Cast of a lookup-only table column is not supported: {}",
+        columnName);
+    return std::make_shared<velox::exec::test::TestIndexColumnHandle>(
+        columnName);
+  }
   return std::make_shared<TestColumnHandle>(
       columnName, castToType.value_or(column->type()));
 }
+
+namespace {
+
+// Returns an index table over 'table's rows whose hash keys are the columns
+// 'keys', in order. The index table allocates from 'table's pool and keeps
+// that pool alive.
+std::shared_ptr<velox::exec::test::TestIndexTable> makeIndexTable(
+    const TestTable& table,
+    const std::vector<std::string>& keys) {
+  // Members are destroyed in reverse order: the index table, then the pool.
+  struct IndexTableAndPool {
+    std::shared_ptr<velox::memory::MemoryPool> pool;
+    std::shared_ptr<velox::exec::test::TestIndexTable> indexTable;
+  };
+  auto owner = std::make_shared<IndexTableAndPool>();
+  owner->pool = table.pool();
+  auto* pool = owner->pool.get();
+
+  auto rows =
+      velox::BaseVector::create<velox::RowVector>(table.dataType(), 0, pool);
+  for (const auto& batch : table.data()) {
+    rows->append(batch.get());
+  }
+  std::vector<velox::VectorPtr> keyColumns;
+  std::vector<velox::TypePtr> keyTypes;
+  keyColumns.reserve(keys.size());
+  keyTypes.reserve(keys.size());
+  for (const auto& key : keys) {
+    keyColumns.push_back(rows->childAt(key));
+    keyTypes.push_back(keyColumns.back()->type());
+  }
+  owner->indexTable = velox::exec::test::TestIndexTable::create(
+      keys.size(),
+      std::make_shared<velox::RowVector>(
+          pool,
+          velox::ROW(keys, std::move(keyTypes)),
+          nullptr,
+          rows->size(),
+          std::move(keyColumns)),
+      rows,
+      *pool);
+  return {owner, owner->indexTable.get()};
+}
+
+} // namespace
 
 ConnectorReadHandlePtr TestTableLayout::createReadHandle(
     const ConnectorSessionPtr& session,
@@ -1211,12 +1265,18 @@ ConnectorReadHandlePtr TestTableLayout::createReadHandle(
   }
   rejectedFilterIndices.resize(filters.size());
   std::iota(rejectedFilterIndices.begin(), rejectedFilterIndices.end(), 0);
+  if (!supportsScan()) {
+    return std::make_shared<ConnectorReadHandle>(
+        std::make_shared<velox::exec::test::TestIndexTableHandle>(
+            testConnector->connectorId(),
+            makeIndexTable(*testTable, lookupKeys->equalityColumns),
+            /*asyncLookup=*/false,
+            /*needsIndexSplit=*/false,
+            testTable->name().toString()));
+  }
   return std::make_shared<ConnectorReadHandle>(
       std::make_shared<TestTableHandle>(
-          *this,
-          tableReferenceId,
-          std::move(columnHandles),
-          lookupKeys.has_value()));
+          *this, tableReferenceId, std::move(columnHandles)));
 }
 
 std::shared_ptr<TestTable> TestConnectorMetadata::addLookupTable(
@@ -1882,6 +1942,26 @@ std::unique_ptr<velox::connector::DataSource> TestConnector::createDataSource(
       outputType, columnHandles, table, connectorQueryCtx->memoryPool());
 }
 
+std::shared_ptr<velox::connector::IndexSource> TestConnector::createIndexSource(
+    const velox::RowTypePtr& inputType,
+    const std::vector<velox::core::IndexLookupConditionPtr>& joinConditions,
+    const velox::RowTypePtr& outputType,
+    const velox::connector::ConnectorTableHandlePtr& tableHandle,
+    const velox::connector::ColumnHandleMap& columnHandles,
+    velox::connector::ConnectorQueryCtx* connectorQueryCtx) {
+  // The index handles TestTableLayout creates look up synchronously, so a
+  // temporary TestIndexConnector without an executor serves.
+  return velox::exec::test::TestIndexConnector(
+             connectorId(), /*config=*/nullptr, /*executor=*/nullptr)
+      .createIndexSource(
+          inputType,
+          joinConditions,
+          outputType,
+          tableHandle,
+          columnHandles,
+          connectorQueryCtx);
+}
+
 std::unique_ptr<velox::connector::DataSink> TestConnector::createDataSink(
     velox::RowTypePtr,
     velox::connector::ConnectorInsertTableHandlePtr tableHandle,
@@ -1987,6 +2067,8 @@ void TestConnector::registerSerDe() {
   TestColumnHandle::registerSerDe();
   TestConnectorSplit::registerSerDe();
   TestInsertTableHandle::registerSerDe();
+  velox::exec::test::TestIndexTableHandle::registerSerDe();
+  velox::exec::test::TestIndexColumnHandle::registerSerDe();
   registered = true;
 }
 

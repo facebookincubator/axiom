@@ -120,7 +120,9 @@ class TestTableLayout : public TableLayout {
 
   /// Models a table that can only be read by key: 'lookupKeys' are the key
   /// columns and a full scan is refused. Lets a test drive the optimizer's
-  /// index-lookup path, which no scannable layout reaches.
+  /// index-lookup path, which no scannable layout reaches. Its column and read
+  /// handles are the TestIndexColumnHandle and TestIndexTableHandle that
+  /// Velox's TestIndexConnector reads.
   TestTableLayout(
       const std::string& label,
       Table* table,
@@ -285,6 +287,11 @@ class TestTable : public Table {
   /// Type of the RowVectors returned by data().
   const velox::RowTypePtr& dataType() const {
     return dataType_;
+  }
+
+  /// Pool the RowVectors returned by data() are allocated from.
+  const std::shared_ptr<velox::memory::MemoryPool>& pool() const {
+    return pool_;
   }
 
   /// Returns the hidden row identifier used by row-level DELETE.
@@ -584,20 +591,13 @@ class TestTableHandle : public velox::connector::ConnectorTableHandle {
   TestTableHandle(
       const TableLayout& layout,
       int32_t tableReferenceId,
-      std::vector<velox::connector::ColumnHandlePtr> columnHandles,
-      bool lookup = false)
+      std::vector<velox::connector::ColumnHandlePtr> columnHandles)
       : TestTableHandle(
             layout.connector()->connectorId(),
             tableReferenceId,
             layout.table().name(),
             getTableSize(layout),
-            std::move(columnHandles)) {
-    lookup_ = lookup;
-  }
-
-  bool supportsIndexLookup() const override {
-    return lookup_;
-  }
+            std::move(columnHandles)) {}
 
   static int64_t getTableSize(const TableLayout& layout) {
     auto& table = dynamic_cast<const TestTable&>(layout.table());
@@ -628,9 +628,6 @@ class TestTableHandle : public velox::connector::ConnectorTableHandle {
   const std::vector<velox::connector::ColumnHandlePtr>& columnHandles() const {
     return columnHandles_;
   }
-
-  // True when the handle was built for an index lookup rather than a scan.
-  bool lookup_{false};
 
   folly::dynamic serialize() const override {
     folly::dynamic obj = folly::dynamic::object;
@@ -789,10 +786,10 @@ class TestMetadataConfigProvider : public velox::config::ConfigProvider {
 
 /// Contains an in-memory map of TestTables inserted via the addTable
 /// API. Tables are retrieved by name using the findTable API. The
-/// splitManager API returns a TestSplitManager. createColumnHandle
-/// returns a TestColumnHandle for the specified layout and column.
-/// createReadHandle returns a ConnectorReadHandle wrapping a TestTableHandle
-/// for the specified layout. Filter pushdown is not supported.
+/// splitManager API returns a TestSplitManager. For a scannable layout,
+/// createColumnHandle returns a TestColumnHandle and createReadHandle returns
+/// a ConnectorReadHandle wrapping a TestTableHandle. Filter pushdown is not
+/// supported.
 class TestConnectorMetadata : public ConnectorMetadata {
  public:
   static constexpr std::string_view kDefaultSchema = "default";
@@ -1207,9 +1204,10 @@ class TestConfigProvider : public velox::config::ConfigProvider {
 /// Contains an embedded TestConnectorMetadata to which TestTables are
 /// added at runtime using the addTable API. Data is appended to a
 /// TestTable via the appendData method. createDataSource creates a
-/// TestDataSource object which returns appended data. createDataSink
-/// creates a TestDataSink object which appends additional data to
-/// the associated table, or a TestDeleteDataSink for a row-level DELETE.
+/// TestDataSource object which returns appended data. createIndexSource
+/// looks up rows of a lookup-only table with Velox's TestIndexConnector.
+/// createDataSink creates a TestDataSink object which appends additional data
+/// to the associated table, or a TestDeleteDataSink for a row-level DELETE.
 ///
 /// Tables can track versions. See "Versioned Tables" in README.md for the
 /// version model and the `validate_table_versions` session property.
@@ -1256,7 +1254,19 @@ class TestConnector : public velox::connector::Connector {
     return false;
   }
 
+  bool supportsIndexLookup() const override {
+    return true;
+  }
+
   std::unique_ptr<velox::connector::DataSource> createDataSource(
+      const velox::RowTypePtr& outputType,
+      const velox::connector::ConnectorTableHandlePtr& tableHandle,
+      const velox::connector::ColumnHandleMap& columnHandles,
+      velox::connector::ConnectorQueryCtx* connectorQueryCtx) override;
+
+  std::shared_ptr<velox::connector::IndexSource> createIndexSource(
+      const velox::RowTypePtr& inputType,
+      const std::vector<velox::core::IndexLookupConditionPtr>& joinConditions,
       const velox::RowTypePtr& outputType,
       const velox::connector::ConnectorTableHandlePtr& tableHandle,
       const velox::connector::ColumnHandleMap& columnHandles,
