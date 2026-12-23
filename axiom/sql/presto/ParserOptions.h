@@ -18,7 +18,6 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 #include <folly/container/F14Map.h>
@@ -53,10 +52,6 @@ struct ParserOptions : public facebook::velox::config::ConfigProvider {
       "system";
 
   ParserOptions();
-
-  /// Overrides code defaults with values from `configOverrides`.
-  explicit ParserOptions(
-      const std::unordered_map<std::string, std::string>& configOverrides);
 
   /// Enables Friendly SQL extensions inspired by DuckDB: named ROW
   /// constructors, trailing commas, FROM-first syntax, etc.

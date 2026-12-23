@@ -17,7 +17,6 @@
 
 #include <fmt/format.h>
 #include <folly/Conv.h>
-#include <glog/logging.h>
 
 #include "velox/common/base/Exceptions.h"
 #include "velox/common/config/Config.h"
@@ -48,8 +47,7 @@ uint64_t parseCapacityBytes(const std::string& value) {
   return bytes.value();
 }
 
-std::vector<ConfigProperty> buildProperties(
-    const std::unordered_map<std::string, std::string>& configOverrides) {
+std::vector<ConfigProperty> buildProperties() {
   std::vector<ConfigProperty> props = {
       {
           std::string(OptimizerOptions::kUseFilteredTableStats),
@@ -158,34 +156,12 @@ std::vector<ConfigProperty> buildProperties(
       },
   };
 
-  if (configOverrides.empty()) {
-    return props;
-  }
-
-  std::unordered_map<std::string, size_t> propIndex;
-  for (size_t i = 0; i < props.size(); ++i) {
-    propIndex[props[i].name] = i;
-  }
-  for (const auto& [key, value] : configOverrides) {
-    auto it = propIndex.find(key);
-    if (it != propIndex.end()) {
-      props[it->second].defaultValue = value;
-    } else {
-      LOG(WARNING) << "Unregistered session property in optimizer config: "
-                   << key;
-    }
-  }
-
   return props;
 }
 
 } // namespace
 
-OptimizerOptions::OptimizerOptions() : properties_(buildProperties({})) {}
-
-OptimizerOptions::OptimizerOptions(
-    std::unordered_map<std::string, std::string> configOverrides)
-    : properties_(buildProperties(configOverrides)) {}
+OptimizerOptions::OptimizerOptions() : properties_(buildProperties()) {}
 
 std::string OptimizerOptions::normalize(
     std::string_view name,
