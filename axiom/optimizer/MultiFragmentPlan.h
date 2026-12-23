@@ -303,8 +303,8 @@ class MultiFragmentPlan {
     int32_t firstPlanNodeId{0};
 
     /// Returns options for single-node, single-threaded local execution.
-    /// Used by constant folding and join sampling which always run via
-    /// LocalRunner regardless of the query's distributed options.
+    /// Used by constant folding, which runs its plan serially in the caller's
+    /// thread regardless of the query's distributed options.
     static Options singleNode() {
       return Options{
           .maxRemotePartitions = 1,

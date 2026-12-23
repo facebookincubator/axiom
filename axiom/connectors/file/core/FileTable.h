@@ -132,10 +132,6 @@ class FileTableLayout : public TableLayout {
       std::vector<std::string> filePaths,
       std::string suffix);
 
-  bool supportsSampling() const override {
-    return false;
-  }
-
   velox::connector::ColumnHandlePtr createColumnHandle(
       const ConnectorSessionPtr& session,
       const std::string& columnName,

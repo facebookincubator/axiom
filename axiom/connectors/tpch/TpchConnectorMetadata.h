@@ -67,7 +67,7 @@ class TpchSplitManager : public ConnectorSplitManager {
       std::optional<double> samplePercentage) override;
 };
 
-/// A TableLayout for TPCH tables. Implements sampling by generating TPCH data.
+/// A TableLayout for TPCH tables.
 class TpchTableLayout : public TableLayout {
  public:
   TpchTableLayout(
@@ -100,10 +100,6 @@ class TpchTableLayout : public TableLayout {
 
   double getScaleFactor() const {
     return scaleFactor_;
-  }
-
-  bool supportsSampling() const override {
-    return false;
   }
 
   velox::connector::ColumnHandlePtr createColumnHandle(
