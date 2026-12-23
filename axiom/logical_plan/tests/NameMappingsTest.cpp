@@ -202,6 +202,28 @@ TEST(NameMappingsTest, chainedMerge) {
   EXPECT_EQ(a.lookup("c", "x"), "x_c");
 }
 
+// Names each column once, as a query can reference it, in the order of the
+// IDs.
+TEST(NameMappingsTest, names) {
+  NameMappings a;
+  a.add("x", "x_a");
+  a.add("y", "y_a");
+  a.setAlias("a");
+
+  NameMappings b;
+  b.add("x", "x_b");
+  b.add("h", "h_b");
+  b.markHidden("h_b");
+  b.setAlias("b");
+
+  a.merge(b);
+
+  // Only the qualified names of 'x' resolve, as both sides have it. 'h' is
+  // hidden and 'z' has no name.
+  const std::vector<std::string> ids{"y_a", "x_a", "h_b", "x_b", "z"};
+  EXPECT_EQ(NameMappings::join(a.names(ids)), "y, a.x, b.x");
+}
+
 TEST(NameMappingsTest, markAmbiguous) {
   NameMappings mappings;
   mappings.add("x", "x_1");
