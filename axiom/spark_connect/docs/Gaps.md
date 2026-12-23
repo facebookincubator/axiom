@@ -30,7 +30,6 @@ runs. A new gap takes the next number.
 | GC11 | `posexplode` returns the position as BIGINT |
 | GC13 | TIMESTAMP values come back in UTC |
 | GF14 | A map lookup that returns an array fails |
-| GC15 | Division of integers returns DECIMAL |
 | GC16 | A generator's columns come last in a select |
 | GC17 | `range` with 2^31 or more rows returns too few rows |
 | GF19 | Casting an array, map or struct to a string, or showing one, fails |
@@ -169,17 +168,6 @@ df.select(df.m["k"])  # m is MAP<STRING, ARRAY<INT>>
 The server fails with
 `Invalid: Expected 1 children for imported format '+l', ArrowArray struct has 0`
 while it converts the result to Arrow. A lookup that returns a scalar works.
-
-### GC15: Division of integers returns DECIMAL
-
-```python
-spark.range(5, 6).select(F.col("id") / 2)
-```
-
-Collagen returns DECIMAL(30, 11). Spark casts both sides to DOUBLE and returns
-DOUBLE, by a rule of its own for division. Collagen picks Spark's DECIMAL
-signature of divide, since BIGINT widens to DECIMAL(20, 0) at a lower cost than
-to DOUBLE.
 
 ### GC16: A generator's columns come last in a select
 
