@@ -126,8 +126,15 @@ def cases(people: DataFrame, numbers: DataFrame, spark: SparkSession) -> None:
 
     case(n.select("id", F.when(n.n > 0, 1).otherwise(0).alias("is_positive")))
 
-    # gap: GC15
+    # Division returns DOUBLE; a decimal divided by an integer returns DECIMAL.
     case(spark.range(5, 6).select((F.col("id") / 2).alias("half")))
+
+    case(spark.range(5, 6).select((F.lit(None) / F.col("id")).alias("v")))
+
+    case(spark.range(1).select((F.lit(None) / F.lit(None)).alias("v")))
+
+    decimal = F.lit(1.5).cast("decimal(2,1)")
+    case(spark.range(5, 6).select((decimal / F.col("id")).alias("v")))
 
     # A query that fails while it runs.
     # error: boom
