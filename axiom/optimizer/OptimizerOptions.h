@@ -17,7 +17,6 @@
 
 #include <folly/container/F14Map.h>
 #include <cstdint>
-#include <unordered_map>
 
 #include "velox/common/config/ConfigProvider.h"
 
@@ -75,12 +74,6 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
 
   /// Constructs with code defaults only.
   OptimizerOptions();
-
-  /// Constructs a config-file-aware provider. Config-file values override
-  /// code defaults in the output of `properties()`, enabling the three-layer
-  /// cascade: code default -> config file -> session override.
-  explicit OptimizerOptions(
-      std::unordered_map<std::string, std::string> configOverrides);
 
   /// Fails a query that creates more than this many plan objects. Planning
   /// memory grows with the square of this count, so raising it is expensive:
