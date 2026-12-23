@@ -139,7 +139,8 @@ class TestTableLayout : public TableLayout {
             /*sortOrder=*/{},
             std::move(lookupKeys),
             /*supportsScan=*/false),
-        partitionType_(std::move(partitionType)) {}
+        partitionType_(std::move(partitionType)),
+        scanPartitionType_(partitionType_) {}
 
   TestTableLayout(
       const std::string& label,
@@ -158,10 +159,31 @@ class TestTableLayout : public TableLayout {
             /*sortOrder=*/{},
             /*lookupKeys=*/{},
             /*supportsScan=*/true),
-        partitionType_(std::move(partitionType)) {}
+        partitionType_(std::move(partitionType)),
+        scanPartitionType_(partitionType_) {}
 
   std::shared_ptr<const PartitionType> partitionType() const override {
     return partitionType_;
+  }
+
+  folly::coro::Task<std::shared_ptr<const PartitionType>> co_scanPartitionType(
+      ConnectorSessionPtr /*session*/,
+      velox::connector::ConnectorTableHandlePtr /*tableHandle*/,
+      velox::core::ExpressionEvaluator& /*evaluator*/) const override {
+    ++numScanPartitionTypeCalls_;
+    co_return scanPartitionType_;
+  }
+
+  /// Overrides the result of co_scanPartitionType() without changing
+  /// partitionType().
+  void setScanPartitionType(
+      std::shared_ptr<const PartitionType> partitionType) {
+    scanPartitionType_ = std::move(partitionType);
+  }
+
+  /// Returns how many times co_scanPartitionType() has been called.
+  int32_t numScanPartitionTypeCalls() const {
+    return numScanPartitionTypeCalls_.load();
   }
 
   /// Records discrete values to use in 'discretePredicateColumns' and
@@ -210,6 +232,8 @@ class TestTableLayout : public TableLayout {
   std::vector<const Column*> discreteValueColumns_;
   std::vector<velox::Variant> discreteValues_;
   std::shared_ptr<const PartitionType> partitionType_;
+  std::shared_ptr<const PartitionType> scanPartitionType_;
+  mutable std::atomic<int32_t> numScanPartitionTypeCalls_{0};
 };
 
 /// RowVectors are appended using the addData() interface and the vector
