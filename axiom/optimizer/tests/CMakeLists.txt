@@ -243,6 +243,7 @@ target_link_libraries(
   velox_expression
   velox_functions_axiom
   velox_presto_query_config
+  velox_overriding_config_provider
   velox_query_config_provider
 )
 
