@@ -1859,7 +1859,7 @@ void SparkToAxiom::visit(
       function.function_name());
   VELOX_USER_CHECK(
       !pythonEnvironmentUri_.empty(),
-      "Python UDFs are not supported without a Python environment: {}",
+      "Python UDFs are not supported in this deployment: {}",
       function.function_name());
 
   std::vector<ExprApi> args;
