@@ -868,19 +868,8 @@ lp::ExprApi ExpressionPlanner::unboundColumn(
   if (!bindsNames()) {
     return lp::Col(name);
   }
-  const auto columns = scopeColumns_ != nullptr
-      ? scopeColumns_()
-      : std::vector<lp::NameMappings::QualifiedName>{};
-  if (columns.empty()) {
-    AXIOM_PRESTO_SEMANTIC_FAIL(
-        location, std::string(name), "Cannot resolve column: {}", name);
-  }
   AXIOM_PRESTO_SEMANTIC_FAIL(
-      location,
-      std::string(name),
-      "Cannot resolve column: {}. Columns in scope: {}",
-      name,
-      lp::NameMappings::join(columns));
+      location, std::string(name), "Cannot resolve column: {}", name);
 }
 
 const ExpressionPlanner::BoundColumnSource*

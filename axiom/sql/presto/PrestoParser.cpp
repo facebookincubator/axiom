@@ -2052,91 +2052,43 @@ class RelationPlanner : public AstVisitor {
     return blockScope_ != nullptr ? blockScope_ : snapshot(builder_);
   }
 
-  // The column a column reference binds, if any, and whether the search for it
-  // stopped at a scope where the name is ambiguous.
-  struct ColumnLookup {
-    std::optional<ExpressionPlanner::BoundColumn> column;
-    bool ambiguous{false};
-  };
-
-  // Looks up 'qualifier.name' or 'name': a column of the current relation, else
-  // of an enclosing query. A name that names several columns of a scope is
-  // ambiguous there; the search does not continue to an enclosing scope.
-  ColumnLookup lookupColumn(
-      const std::optional<std::string>& qualifier,
-      const std::string& name) const {
-    if (const auto* mapping = builder_->outputMapping()) {
-      if (auto id = BindingScope::lookup(*mapping, qualifier, name)) {
-        return {
-            .column = ExpressionPlanner::BoundColumn{
-                .id = std::move(id.value()), .local = true}};
-      }
-      if (mapping->isAmbiguous({qualifier, name})) {
-        return {.ambiguous = true};
-      }
-    }
-    for (auto scope = bindingParent(builder_); scope != nullptr;
-         scope = scope->parent) {
-      auto ids = scope->lookup(qualifier, name);
-      if (ids.size() > 1 ||
-          (ids.empty() && scope->isAmbiguous(qualifier, name))) {
-        return {.ambiguous = true};
-      }
-      if (ids.size() == 1) {
-        return {
-            .column = ExpressionPlanner::BoundColumn{
-                .id = std::move(ids.front()), .local = false}};
-      }
-    }
-    return {};
-  }
-
-  // Binds 'qualifier.name' or 'name' as lookupColumn finds it. Fails if the
-  // name is ambiguous.
+  // Binds 'qualifier.name' or 'name': a column of the current relation, else
+  // of an enclosing query.
   std::optional<ExpressionPlanner::BoundColumn> bindColumn(
       const std::optional<std::string>& qualifier,
       const std::string& name,
       const NodeLocation& location) const {
-    auto lookup = lookupColumn(qualifier, name);
-    AXIOM_PRESTO_SEMANTIC_CHECK(
-        !lookup.ambiguous, location, name, "Column is ambiguous: {}", name);
-    return std::move(lookup.column);
-  }
-
-  // Returns a name that binds each column in scope, in the order lookupColumn
-  // searches: the current relation's columns, then those of enclosing queries.
-  // Prefers the name alone to the name qualified with its alias. Leaves out
-  // hidden columns and columns no name binds, as a nearer column hides them.
-  std::vector<lp::NameMappings::QualifiedName> columnsInScope() const {
-    std::vector<lp::NameMappings::QualifiedName> columns;
-    const auto add = [&](const lp::NameMappings& names, const RowType& type) {
-      for (const auto& id : type.names()) {
-        if (names.isHidden(id)) {
-          continue;
-        }
-        auto candidates = names.reverseLookup(id);
-        std::ranges::sort(candidates, {}, [](const auto& name) {
-          return name.alias.has_value();
-        });
-        for (auto& name : candidates) {
-          auto lookup = lookupColumn(name.alias, name.name);
-          if (lookup.column.has_value() && lookup.column->id == id) {
-            columns.push_back(std::move(name));
-            break;
-          }
-        }
-      }
-    };
+    // A name that names several columns of a scope is ambiguous there; it
+    // does not bind to a column of an enclosing scope.
     if (const auto* mapping = builder_->outputMapping()) {
-      add(*mapping, *builder_->planNode()->outputType());
+      if (auto id = BindingScope::lookup(*mapping, qualifier, name)) {
+        return ExpressionPlanner::BoundColumn{
+            .id = std::move(id.value()), .local = true};
+      }
+      AXIOM_PRESTO_SEMANTIC_CHECK(
+          !mapping->isAmbiguous({qualifier, name}),
+          location,
+          name,
+          "Column is ambiguous: {}",
+          name);
     }
     for (auto scope = bindingParent(builder_); scope != nullptr;
          scope = scope->parent) {
-      for (const auto& relation : scope->relations) {
-        add(relation.names, *relation.type);
+      auto ids = scope->lookup(qualifier, name);
+      AXIOM_PRESTO_SEMANTIC_CHECK_LE(
+          ids.size(), 1, location, name, "Column is ambiguous: {}", name);
+      AXIOM_PRESTO_SEMANTIC_CHECK(
+          !ids.empty() || !scope->isAmbiguous(qualifier, name),
+          location,
+          name,
+          "Column is ambiguous: {}",
+          name);
+      if (ids.size() == 1) {
+        return ExpressionPlanner::BoundColumn{
+            .id = std::move(ids.front()), .local = false};
       }
     }
-    return columns;
+    return std::nullopt;
   }
 
   lp::PlanBuilder::Context context_;
@@ -2178,8 +2130,7 @@ class RelationPlanner : public AstVisitor {
       },
       [this](std::span<const std::string> parts) {
         return resolveRelationQualifier(parts);
-      },
-      [this]() { return columnsInScope(); }};
+      }};
   // Qualified names of the base tables in scope, keyed by the qualifier they
   // answer to -- their table name, until an alias replaces it. A column
   // reference may name a relation by any suffix of its qualified name, so
