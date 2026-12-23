@@ -18,6 +18,7 @@
 
 #include <algorithm>
 
+#include <folly/container/F14Map.h>
 #include <folly/dynamic.h>
 #include <folly/json.h>
 
@@ -103,33 +104,33 @@ Domain columnDomain(ColumnCP column, const ExprVector& columnFilters) {
 
 // The tightest Domain implied by 'expr' for 'column': OR unites branches, AND
 // intersects, an atom on 'column' converts via exprToDomain, anything else is
-// all(). Hence all() unless every disjunct constrains 'column'.
-Domain projectToColumn(ExprCP expr, ColumnCP column) {
-  if (expr->isCall()) {
-    const auto* call = expr->as<Call>();
-    if (call->name() == SpecialFormCallNames::kAnd) {
-      Domain domain = Domain::all();
-      for (auto* arg : call->args()) {
-        domain = domain.intersect(projectToColumn(arg, column));
-      }
-      return domain;
+// all(). Hence all() unless every disjunct constrains 'column'. 'projected'
+// holds the Domain of each subexpression already visited, since one can be
+// reached through many paths.
+Domain projectToColumn(
+    ExprCP expr,
+    ColumnCP column,
+    folly::F14FastMap<ExprCP, Domain>& projected) {
+  if (const auto it = projected.find(expr); it != projected.end()) {
+    return it->second;
+  }
+  Domain domain = Domain::all();
+  if (expr->isCall(SpecialFormCallNames::kAnd)) {
+    for (ExprCP arg : expr->as<Call>()->args()) {
+      domain = domain.intersect(projectToColumn(arg, column, projected));
     }
-    if (call->name() == SpecialFormCallNames::kOr) {
-      Domain domain = Domain::none();
-      for (auto* arg : call->args()) {
-        domain = domain.unite(projectToColumn(arg, column));
-      }
-      return domain;
+  } else if (expr->isCall(SpecialFormCallNames::kOr)) {
+    domain = Domain::none();
+    for (ExprCP arg : expr->as<Call>()->args()) {
+      domain = domain.unite(projectToColumn(arg, column, projected));
+    }
+  } else if (expr->columns().size() == 1 && expr->columns().contains(column)) {
+    if (auto atom = exprToDomain(expr)) {
+      domain = std::move(*atom);
     }
   }
-
-  const auto& columns = expr->columns();
-  if (columns.size() == 1 && columns.contains(column)) {
-    if (auto domain = exprToDomain(expr)) {
-      return *domain;
-    }
-  }
-  return Domain::all();
+  projected.emplace(expr, domain);
+  return domain;
 }
 
 // An includeInExplainIo column paired with its connector metadata.
@@ -185,7 +186,8 @@ std::optional<std::pair<ColumnCP, Domain>> chooseColumnForFilter(
     const std::vector<IoColumn>& ioColumns,
     ExprCP filter) {
   for (const auto& ioColumn : ioColumns) {
-    auto domain = projectToColumn(filter, ioColumn.column);
+    folly::F14FastMap<ExprCP, Domain> projected;
+    auto domain = projectToColumn(filter, ioColumn.column, projected);
     if (!domain.isAll()) {
       return std::make_pair(ioColumn.column, std::move(domain));
     }

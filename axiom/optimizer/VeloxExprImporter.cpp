@@ -16,6 +16,8 @@
 
 #include "axiom/optimizer/VeloxExprImporter.h"
 
+#include <utility>
+
 #include <folly/ScopeGuard.h>
 
 #include "velox/core/Expressions.h"
@@ -28,6 +30,15 @@ VeloxExprImporter::VeloxExprImporter(
     : builder_{builder}, exprFactory_{builder}, columns_{std::move(columns)} {}
 
 ExprCP VeloxExprImporter::importExpr(const velox::core::TypedExprPtr& expr) {
+  if (const auto it = imported_.find(expr.get()); it != imported_.end()) {
+    return it->second.second;
+  }
+  ExprCP result = convert(expr);
+  imported_.emplace(expr.get(), std::make_pair(expr, result));
+  return result;
+}
+
+ExprCP VeloxExprImporter::convert(const velox::core::TypedExprPtr& expr) {
   switch (expr->kind()) {
     case velox::core::ExprKind::kInput: {
       const auto& inputType = expr->type()->asRow();
@@ -115,9 +126,12 @@ ExprCP VeloxExprImporter::importExpr(const velox::core::TypedExprPtr& expr) {
     }
     case velox::core::ExprKind::kLambda: {
       const auto* lambda = expr->asUnchecked<velox::core::LambdaTypedExpr>();
+      // The parameters change what a name in the body reads.
       auto outerColumns = columns_;
+      auto outerImported = std::exchange(imported_, {});
       SCOPE_EXIT {
         columns_ = std::move(outerColumns);
+        imported_ = std::move(outerImported);
       };
       ColumnVector args;
       args.reserve(lambda->signature()->size());

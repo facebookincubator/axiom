@@ -17,14 +17,12 @@
 #pragma once
 
 #include "axiom/optimizer/Builder.h"
+#include "axiom/optimizer/NoContext.h"
 #include "axiom/optimizer/Node.h"
 #include "axiom/optimizer/PrecomputeProjections.h"
 #include "velox/common/base/Exceptions.h"
 
 namespace facebook::axiom::optimizer {
-
-/// Empty context type for stateless rewriters.
-struct NoContext {};
 
 /// Visitor base for tree-IR rewrite passes. Default implementations
 /// recursively rewrite children and rebuild a node only when a child

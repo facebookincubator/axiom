@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <folly/container/F14Set.h>
+
 #include "axiom/optimizer/Filters.h"
 
 namespace facebook::axiom::optimizer {
@@ -34,8 +36,8 @@ class ExprEstimator {
       : constraints_{constraints} {}
 
   /// Returns the estimate of 'expr'. With 'update', re-estimates a call or
-  /// field access already in 'constraints'; a column or literal keeps its
-  /// recorded estimate.
+  /// field access already in 'constraints', once per estimator; a column or
+  /// literal keeps its recorded estimate.
   Value estimate(ExprCP expr, bool update = false);
 
   /// Returns the estimate of 'aggregate's output, one value per group, given
@@ -51,6 +53,9 @@ class ExprEstimator {
   Value estimateCall(const Call& call, bool update);
 
   ConstraintMap& constraints_;
+
+  // Calls and field accesses re-estimated with 'update' so far.
+  folly::F14FastSet<ExprCP> updated_;
 };
 
 } // namespace facebook::axiom::optimizer

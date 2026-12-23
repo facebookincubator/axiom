@@ -88,6 +88,15 @@ TEST_F(VeloxExprImporterTest, expressions) {
       EXPECT_EQ(importer.importExpr(expr)->toString(), expected);
     }
 
+    // Each of 40 levels reads the level below twice.
+    core::TypedExprPtr chain = a;
+    for (int i = 1; i <= 40; ++i) {
+      chain =
+          std::make_shared<core::CallTypedExpr>(BIGINT(), "plus", chain, chain);
+    }
+    const auto* importedChain = importer.importExpr(chain)->as<Call>();
+    EXPECT_EQ(importedChain->args()[0], importedChain->args()[1]);
+
     // A lambda binds its own parameter; its body also reads an outer column.
     ExprCP lambda = importer.importExpr(
         std::make_shared<core::LambdaTypedExpr>(
