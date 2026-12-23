@@ -18,12 +18,16 @@
 
 #include <fmt/format.h>
 #include <folly/container/F14Set.h>
+#include <unordered_set>
 
 #include "axiom/functions/prestosql/ApproxPercentileCombiner.h"
 #include "axiom/optimizer/ExprFactory.h"
 #include "axiom/optimizer/QueryGraph.h"
+#include "velox/common/base/Exceptions.h"
+#include "velox/common/config/OverridingConfigProvider.h"
 #include "velox/common/vectorindex/FaissLocalVectorIndex.h"
-#include "velox/core/QueryConfig.h"
+#include "velox/functions/prestosql/PrestoConfigProvider.h"
+#include "velox/functions/prestosql/PrestoQueryConfig.h"
 #include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
 #include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 #include "velox/functions/prestosql/window/WindowFunctionsRegistration.h"
@@ -480,12 +484,49 @@ void PrestoFunctions::registerVeloxFunctions(std::string_view prefix) {
   velox::window::prestosql::registerAllWindowFunctions(prefixString);
 }
 
+namespace {
+
+// Presto function properties that registerVeloxFunctions() requires, by
+// unqualified property name.
+std::unordered_map<std::string, std::string> requiredPrestoProperties() {
+  return {
+      {velox::functions::prestosql::PrestoQueryConfig::kIgnoreTimeZoneLabel,
+       "true"}};
+}
+
+} // namespace
+
 // static
 const std::unordered_map<std::string, std::string>&
 PrestoFunctions::veloxQueryConfig() {
-  static const std::unordered_map<std::string, std::string> kConfig{
-      {velox::core::QueryConfig::kIgnoreTimeZoneLabel, "true"}};
+  static const auto kConfig = [] {
+    std::unordered_map<std::string, std::string> config;
+    for (const auto& [name, value] : requiredPrestoProperties()) {
+      config.emplace(
+          velox::functions::prestosql::PrestoQueryConfig::qualify(name), value);
+    }
+    return config;
+  }();
   return kConfig;
+}
+
+// static
+std::shared_ptr<velox::config::ConfigProvider>
+PrestoFunctions::makeConfigProvider(
+    std::unordered_map<std::string, std::string> defaults) {
+  std::unordered_set<std::string> fixedProperties;
+  for (const auto& [name, value] : requiredPrestoProperties()) {
+    VELOX_CHECK(
+        defaults.emplace(name, value).second,
+        "Presto function property is fixed: {}",
+        name);
+    fixedProperties.insert(name);
+  }
+  return std::make_shared<velox::config::OverridingConfigProvider>(
+      std::make_shared<velox::functions::prestosql::PrestoConfigProvider>(),
+      defaults,
+      /*source=*/"Presto function defaults",
+      fixedProperties);
 }
 
 } // namespace facebook::axiom::functions::prestosql

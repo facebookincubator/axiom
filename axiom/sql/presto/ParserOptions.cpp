@@ -28,8 +28,7 @@ using facebook::velox::config::ConfigPropertyType;
 
 namespace {
 
-std::vector<ConfigProperty> buildProperties(
-    const std::unordered_map<std::string, std::string>& configOverrides) {
+std::vector<ConfigProperty> buildProperties() {
   std::vector<ConfigProperty> properties = {
       {
           std::string(ParserOptions::kFriendlySql),
@@ -89,33 +88,12 @@ std::vector<ConfigProperty> buildProperties(
       },
   };
 
-  if (configOverrides.empty()) {
-    return properties;
-  }
-
-  std::unordered_map<std::string, size_t> propertyIndex;
-  for (size_t i = 0; i < properties.size(); ++i) {
-    propertyIndex[properties[i].name] = i;
-  }
-  for (const auto& [key, value] : configOverrides) {
-    auto it = propertyIndex.find(key);
-    VELOX_USER_CHECK(
-        it != propertyIndex.end(),
-        "Unknown session property in parser config: {}",
-        key);
-    properties[it->second].defaultValue = value;
-  }
-
   return properties;
 }
 
 } // namespace
 
-ParserOptions::ParserOptions() : properties_(buildProperties({})) {}
-
-ParserOptions::ParserOptions(
-    const std::unordered_map<std::string, std::string>& configOverrides)
-    : properties_(buildProperties(configOverrides)) {}
+ParserOptions::ParserOptions() : properties_(buildProperties()) {}
 
 std::string ParserOptions::normalize(
     std::string_view /*name*/,
