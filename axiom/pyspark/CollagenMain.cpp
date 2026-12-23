@@ -49,7 +49,8 @@ DEFINE_string(
     python_environment,
     "",
     "URI of the Python environment Python UDFs run in, such as "
-    "file:///usr/bin/python3. If empty, a plan with a Python UDF fails.");
+    "file:///usr/bin/python3, when the session doesn't set "
+    "spark.pyspark.python. If both are empty, a plan with a Python UDF fails.");
 DEFINE_int32(num_workers, 4, "Number of in-process workers");
 DEFINE_int32(num_drivers, 4, "Number of drivers per worker");
 

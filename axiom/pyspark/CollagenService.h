@@ -98,6 +98,9 @@ class CollagenService final
     std::string schema;
     // Selects Spark's ANSI coercion rules over its legacy ones.
     bool ansiEnabled{false};
+    // The URI of the environment the query's Python UDFs run in: the session's
+    // spark.pyspark.python, else the server's default.
+    std::string pythonEnvironment;
   };
 
   // A Spark session's state.
@@ -172,8 +175,8 @@ class CollagenService final
   const runner::RunnerFactory runnerFactory_;
   // Catalog name (e.g., "tpch", "local-hive", "test").
   const std::string catalog_;
-  // URI of the Python environment Python UDFs run in. Empty fails a plan with
-  // a Python UDF.
+  // URI of the Python environment Python UDFs run in when the session doesn't
+  // set spark.pyspark.python. Empty fails such a session's Python UDFs.
   const std::string pythonEnvironment_;
 
   // The session properties of the optimizer, Velox, Velox's Spark functions

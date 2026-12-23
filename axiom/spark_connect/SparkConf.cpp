@@ -138,6 +138,14 @@ bool SparkConf::ansiEnabled() const {
   return session_.effectiveValue(ansiEnabledProperty_) == "true";
 }
 
+std::optional<std::string> SparkConf::pythonInterpreter() const {
+  if (auto it = settings_.find(std::string(kPythonInterpreter));
+      it != settings_.end()) {
+    return it->second;
+  }
+  return std::nullopt;
+}
+
 std::optional<std::string> SparkConf::value(const std::string& key) const {
   if (auto it = settings_.find(key); it != settings_.end()) {
     return it->second;
@@ -172,7 +180,7 @@ void SparkConf::set(
         value);
   } else if (name.has_value()) {
     session_.set(*name, value);
-  } else {
+  } else if (key != kPythonInterpreter) {
     response.add_warnings(
         fmt::format("Config has no effect in Collagen: {}", key));
   }
