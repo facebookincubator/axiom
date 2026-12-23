@@ -47,7 +47,8 @@ namespace axiom::spark_connect {
 /// names no property.
 ///
 /// spark.pyspark.python names the interpreter that runs the session's Python
-/// UDFs on workers; pythonInterpreter() returns it.
+/// UDFs on workers; pythonInterpreter() returns it. spark.archives lists
+/// archives for workers to unpack; archives() returns them.
 ///
 /// A setting in kUnimplementedSettings fails unless it has the value listed
 /// there, which is also what it reads back as when not set. The session time
@@ -91,6 +92,10 @@ class SparkConf {
   /// The interpreter that runs the session's Python UDFs on workers.
   static constexpr std::string_view kPythonInterpreter{"spark.pyspark.python"};
 
+  /// Comma-separated archives for workers to unpack, each <uri> or
+  /// <uri>#<directory>.
+  static constexpr std::string_view kArchives{"spark.archives"};
+
   /// 'registry' has the optimizer's properties under 'optimizerPrefix',
   /// Velox's query properties under 'executionPrefix', Velox's Spark function
   /// properties under 'sparkFunctionsPrefix', and each connector's under its
@@ -117,6 +122,10 @@ class SparkConf {
 
   /// Returns the interpreter spark.pyspark.python names, if the session set it.
   std::optional<std::string> pythonInterpreter() const;
+
+  /// Returns the entries of spark.archives, trimmed, with empty entries
+  /// skipped. Empty if the session didn't set it.
+  std::vector<std::string> archives() const;
 
  private:
   // Returns the Axiom session property Spark setting 'key' names, if any.

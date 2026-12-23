@@ -305,6 +305,11 @@ grpc::Status CollagenService::ExecutePlan(
   velox::RowTypePtr outputType;
   PlanAndStats planAndStats;
   try {
+    VELOX_USER_CHECK(
+        readSession(
+            request->session_id(),
+            [](const Session& state) { return state.conf.archives().empty(); }),
+        "Queries with custom packages are not supported in this deployment");
     query = startQuery(
         request->plan(),
         request->session_id(),
