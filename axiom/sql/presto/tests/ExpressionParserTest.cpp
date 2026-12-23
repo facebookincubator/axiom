@@ -909,7 +909,7 @@ TEST_F(ExpressionParserTest, subscript) {
       "ROW subscript index must be an integer constant: a");
   VELOX_ASSERT_THROW(
       parseExpr("row(1, 2)[rand()]"),
-      "ROW subscript index must be an integer constant: rand()");
+      "ROW subscript index must be an integer constant");
 }
 
 TEST_F(ExpressionParserTest, unsupportedIdentifiers) {
@@ -946,7 +946,7 @@ TEST_F(ExpressionParserTest, dereference) {
 
   VELOX_ASSERT_THROW(
       parseExpr("array[1].a"),
-      "Cannot access a field of a non-ROW type: 'a' ARRAY<INTEGER>");
+      "Cannot access a field of a non-ROW type: ARRAY<INTEGER>. Field: a");
 
   VELOX_ASSERT_THROW(
       parseExpr("cast(row(1, 2) as row(a int, b int)).field0"),
@@ -1129,43 +1129,11 @@ TEST_F(ExpressionParserTest, lateralColumnAliasErrors) {
 }
 
 TEST_F(ExpressionParserTest, unresolvedColumn) {
-  // The error names the column and the columns in scope.
-  auto verify = [&](std::string_view sql, const std::string& message) {
-    EXPECT_THAT(
-        [&]() { parseSql(sql); },
-        testing::Throws<PrestoSqlError>(
-            testing::Property(&PrestoSqlError::message, testing::Eq(message))));
-  };
-
-  verify(
-      "SELECT a FROM nation",
-      "Cannot resolve column: a. Columns in scope: n_nationkey, n_name, n_regionkey, n_comment");
-
-  // Hidden columns are left out, as SELECT * leaves them out.
-  connector_->addTable(
-      "t", ROW({"x", "y"}, INTEGER()), ROW({"$path"}, VARCHAR()));
-  verify("SELECT a FROM t", "Cannot resolve column: a. Columns in scope: x, y");
-
-  // A name on both sides of a join is listed with its alias.
-  verify(
-      "SELECT a FROM region x JOIN region y ON x.r_regionkey = y.r_regionkey",
-      "Cannot resolve column: a. Columns in scope: x.r_regionkey, x.r_name, x.r_comment, y.r_regionkey, y.r_name, y.r_comment");
-
-  // A subquery lists the columns of the enclosing query after its own.
-  verify(
-      "SELECT (SELECT max(a) FROM region) FROM nation",
-      "Cannot resolve column: a. Columns in scope: r_regionkey, r_name, r_comment, n_nationkey, n_name, n_regionkey, n_comment");
-
-  // A subquery's column hides the enclosing query's column of the same name.
-  verify(
-      "SELECT (SELECT max(a) FROM nation) FROM nation",
-      "Cannot resolve column: a. Columns in scope: n_nationkey, n_name, n_regionkey, n_comment");
-
-  // A name ambiguous in a subquery hides the enclosing query's column of that
-  // name, which is listed with its alias.
-  verify(
-      "SELECT (SELECT max(a) FROM region x JOIN region y ON x.r_regionkey = y.r_regionkey) FROM region",
-      "Cannot resolve column: a. Columns in scope: x.r_regionkey, x.r_name, x.r_comment, y.r_regionkey, y.r_name, y.r_comment, region.r_regionkey, region.r_name, region.r_comment");
+  // The error names the column, not the columns in scope.
+  EXPECT_THAT(
+      [&]() { parseSql("SELECT a FROM nation"); },
+      testing::Throws<PrestoSqlError>(testing::Property(
+          &PrestoSqlError::message, testing::Eq("Cannot resolve column: a"))));
 }
 
 TEST_F(ExpressionParserTest, unresolvedOperandOrder) {

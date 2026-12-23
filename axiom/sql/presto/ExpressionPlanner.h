@@ -24,7 +24,6 @@
 #include <unordered_set>
 
 #include "axiom/logical_plan/ExprApi.h"
-#include "axiom/logical_plan/NameMappings.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/sql/presto/ParserOptions.h"
 #include "axiom/sql/presto/ParserSession.h"
@@ -133,11 +132,6 @@ class ExpressionPlanner {
   using RelationQualifierResolver = std::function<std::optional<std::string>(
       std::span<const std::string> parts)>;
 
-  /// Returns the names of the columns a column reference can bind at this
-  /// point, which an unresolved column error lists. Can be nullptr.
-  using ScopeColumns =
-      std::function<std::vector<lp::NameMappings::QualifiedName>()>;
-
   /// 'session' provides the user CURRENT_USER is constant-folded to at
   /// planning time, and the catalogs connector-defined types are looked up in.
   ExpressionPlanner(
@@ -146,14 +140,12 @@ class ExpressionPlanner {
       SortingKeyResolver sortingKeyResolver,
       const ParserOptions& options,
       ColumnBinder columnBinder = nullptr,
-      RelationQualifierResolver relationQualifierResolver = nullptr,
-      ScopeColumns scopeColumns = nullptr)
+      RelationQualifierResolver relationQualifierResolver = nullptr)
       : session_{std::move(session)},
         subqueryPlanner_(std::move(subqueryPlanner)),
         sortingKeyResolver_(std::move(sortingKeyResolver)),
         columnBinder_(std::move(columnBinder)),
         relationQualifierResolver_(std::move(relationQualifierResolver)),
-        scopeColumns_(std::move(scopeColumns)),
         options_{options} {
     VELOX_CHECK_NOT_NULL(session_);
   }
@@ -493,7 +485,6 @@ class ExpressionPlanner {
   // See outerBinds().
   std::vector<std::string> outerBinds_;
   RelationQualifierResolver relationQualifierResolver_;
-  ScopeColumns scopeColumns_;
 
   ParserOptions options_;
 

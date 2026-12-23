@@ -965,20 +965,6 @@ class SetNode : public LogicalPlanNode {
 
   static LogicalPlanNodePtr create(const folly::dynamic& obj, void* context);
 
-  /// Fails unless 'first' and 'other', the output types of two inputs, have
-  /// the same number of columns.
-  static void checkNumColumns(
-      const velox::RowType& first,
-      const velox::RowType& other);
-
-  /// Fails naming column 'index', called 'name', as having incompatible types
-  /// 'firstType' and 'otherType' across the inputs.
-  [[noreturn]] static void failIncompatibleTypes(
-      std::string_view name,
-      uint32_t index,
-      const velox::Type& firstType,
-      const velox::Type& otherType);
-
  private:
   bool equalTo(const LogicalPlanNode& other) const override;
 
