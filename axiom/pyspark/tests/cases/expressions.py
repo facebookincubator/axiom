@@ -128,3 +128,11 @@ def cases(people: DataFrame, numbers: DataFrame, spark: SparkSession) -> None:
 
     # gap: GC15
     case(spark.range(5, 6).select((F.col("id") / 2).alias("half")))
+
+    # A query that fails while it runs.
+    # error: boom
+    case(
+        spark.range(2).select(
+            F.when(F.col("id") > 0, F.raise_error(F.lit("boom"))).alias("v")
+        )
+    )
