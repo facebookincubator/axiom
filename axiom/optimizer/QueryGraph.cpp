@@ -206,18 +206,96 @@ const std::vector<velox::Variant>* Call::constantInList() const {
   return &literal.array();
 }
 
-std::string Call::toString() const {
-  std::stringstream out;
-  out << name_ << "(";
-  for (auto i = 0; i < args_.size(); ++i) {
-    out << args_[i]->toString() << (i == args_.size() - 1 ? "" : ", ");
+class Expr::ToStringContext {
+ public:
+  // True in the first pass, which counts the references to each expression.
+  bool counting{true};
+
+  // The number of times the first pass reached each expression.
+  folly::F14FastMap<const Expr*, uint32_t> numReferences;
+
+  // The labels of the shared expressions the second pass wrote.
+  folly::F14FastMap<const Expr*, uint32_t> labels;
+};
+
+void Expr::appendTo(std::string& out, ToStringContext& context) const {
+  if (context.counting) {
+    if (++context.numReferences[this] == 1) {
+      appendNode(out, context);
+    }
+    return;
   }
+  if (const auto it = context.labels.find(this); it != context.labels.end()) {
+    out += fmt::format("#{}", it->second);
+    return;
+  }
+  appendNode(out, context);
+  // A column or a literal is short, so it is written again.
+  if (context.numReferences.at(this) > 1 && !isLiteral() &&
+      !is(PlanType::kColumnExpr)) {
+    const auto label = static_cast<uint32_t>(context.labels.size() + 1);
+    context.labels.emplace(this, label);
+    out += fmt::format(" as #{}", label);
+  }
+}
+
+void Expr::appendNode(std::string& out, ToStringContext& /*context*/) const {
+  out += toString();
+}
+
+std::string Expr::toStringWithSharing() const {
+  ToStringContext context;
+  std::string out;
+  appendTo(out, context);
+  out.clear();
+  context.counting = false;
+  appendTo(out, context);
+  return out;
+}
+
+namespace {
+
+// Appends 'exprs' to 'out', separated by commas.
+void appendList(
+    std::string& out,
+    std::span<const ExprCP> exprs,
+    Expr::ToStringContext& context) {
+  for (auto i = 0; i < exprs.size(); ++i) {
+    if (i > 0) {
+      out += ", ";
+    }
+    exprs[i]->appendTo(out, context);
+  }
+}
+
+// Appends the keys of an ORDER BY with their sort orders.
+void appendOrderBy(
+    std::string& out,
+    const ExprVector& keys,
+    const OrderTypeVector& orderTypes,
+    Expr::ToStringContext& context) {
+  for (auto i = 0; i < keys.size(); ++i) {
+    if (i > 0) {
+      out += ", ";
+    }
+    keys[i]->appendTo(out, context);
+    out += ' ';
+    out += OrderTypeName::toName(orderTypes[i]);
+  }
+}
+
+} // namespace
+
+void Call::appendNode(std::string& out, ToStringContext& context) const {
+  out += name_;
+  out += '(';
+  appendList(out, args_, context);
   if (name_ == SpecialFormCallNames::kCast ||
       name_ == SpecialFormCallNames::kTryCast) {
-    out << " as " << value().type->toString();
+    out += " as ";
+    out += value().type->toString();
   }
-  out << ")";
-  return out.str();
+  out += ')';
 }
 
 namespace {
@@ -402,32 +480,23 @@ velox::Variant Aggregate::emptyInputResult() const {
   return result.isNull() ? velox::Variant::null(value().type->kind()) : result;
 }
 
-std::string Aggregate::toString() const {
-  std::stringstream out;
-  out << name() << "(";
-
+void Aggregate::appendNode(std::string& out, ToStringContext& context) const {
+  out += name();
+  out += '(';
   if (isDistinct_) {
-    out << "DISTINCT ";
+    out += "DISTINCT ";
   }
-
-  for (auto i = 0; i < args().size(); ++i) {
-    if (i > 0) {
-      out << ", ";
-    }
-    out << args()[i]->toString();
-  }
-
+  appendList(out, args(), context);
   if (!orderKeys_.empty()) {
-    out << " ORDER BY " << orderByToString(orderKeys_, orderTypes_);
+    out += " ORDER BY ";
+    appendOrderBy(out, orderKeys_, orderTypes_, context);
   }
-
-  out << ")";
-
+  out += ')';
   if (condition_) {
-    out << " FILTER (WHERE " << condition_->toString() << ")";
+    out += " FILTER (WHERE ";
+    condition_->appendTo(out, context);
+    out += ')';
   }
-
-  return out.str();
 }
 
 FunctionSet Aggregate::ownFunctions() const {
@@ -441,59 +510,44 @@ FunctionSet Aggregate::ownFunctions() const {
   return own;
 }
 
-std::string WindowFunction::toString() const {
-  std::stringstream out;
-  out << name() << "(";
-
-  for (auto i = 0; i < args().size(); ++i) {
-    if (i > 0) {
-      out << ", ";
-    }
-    out << args()[i]->toString();
-  }
-
-  out << ") OVER (";
-
+void WindowFunction::appendNode(std::string& out, ToStringContext& context)
+    const {
+  out += name();
+  out += '(';
+  appendList(out, args(), context);
+  out += ") OVER (";
   if (!partitionKeys_.empty()) {
-    out << "PARTITION BY ";
-    for (auto i = 0; i < partitionKeys_.size(); ++i) {
-      if (i > 0) {
-        out << ", ";
-      }
-      out << partitionKeys_[i]->toString();
-    }
+    out += "PARTITION BY ";
+    appendList(out, partitionKeys_, context);
   }
-
   if (!orderKeys_.empty()) {
     if (!partitionKeys_.empty()) {
-      out << " ";
+      out += ' ';
     }
-    out << "ORDER BY " << orderByToString(orderKeys_, orderTypes_);
+    out += "ORDER BY ";
+    appendOrderBy(out, orderKeys_, orderTypes_, context);
   }
-
-  out << " " << lp::WindowExpr::toName(frame_.type) << " BETWEEN ";
+  out += ' ';
+  out += lp::WindowExpr::toName(frame_.type);
+  out += " BETWEEN ";
   if (frame_.startValue) {
-    out << frame_.startValue->toString() << " ";
+    frame_.startValue->appendTo(out, context);
+    out += ' ';
   }
-  out << lp::WindowExpr::toName(frame_.startType) << " AND ";
+  out += lp::WindowExpr::toName(frame_.startType);
+  out += " AND ";
   if (frame_.endValue) {
-    out << frame_.endValue->toString() << " ";
+    frame_.endValue->appendTo(out, context);
+    out += ' ';
   }
-  out << lp::WindowExpr::toName(frame_.endType);
-
-  out << ")";
-  return out.str();
+  out += lp::WindowExpr::toName(frame_.endType);
+  out += ')';
 }
 
-std::string Field::toString() const {
-  std::stringstream out;
-  out << base_->toString() << ".";
-  if (field_) {
-    out << field_;
-  } else {
-    out << fmt::format("{}", index_);
-  }
-  return out.str();
+void Field::appendNode(std::string& out, ToStringContext& context) const {
+  base_->appendTo(out, context);
+  out += '.';
+  out += field_ != nullptr ? std::string(field_) : std::to_string(index_);
 }
 
 ColumnCP BaseTable::addColumn(Name nameInTable, Name name, Name alias) {
