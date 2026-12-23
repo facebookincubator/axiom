@@ -75,8 +75,4 @@ inline bool isConstantNull(ExprCP expr) {
   return expr->isLiteral() && expr->as<Literal>()->literal().isNull();
 }
 
-std::string orderByToString(
-    const ExprVector& orderKeys,
-    const OrderTypeVector& orderTypes);
-
 } // namespace facebook::axiom::optimizer

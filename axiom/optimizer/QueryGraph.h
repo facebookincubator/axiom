@@ -101,7 +101,25 @@ class Expr : public PlanObject {
 
   virtual const FunctionSet& functions() const;
 
+  /// State for writing an expression with each shared subexpression once.
+  class ToStringContext;
+
+  /// Appends this expression to 'out'. A subexpression 'context' already wrote
+  /// is written as "#N".
+  void appendTo(std::string& out, ToStringContext& context) const;
+
  protected:
+  // Appends the text of this node, writing its inputs with appendTo(). The
+  // default writes toString(), which suits an expression without inputs.
+  virtual void appendNode(std::string& out, ToStringContext& context) const;
+
+  // Returns the text of this expression with each shared subexpression written
+  // once: the first occurrence is followed by " as #N" and every later one is
+  // "#N", so the text is linear in the number of distinct subexpressions. An
+  // expression with inputs returns this from toString() and overrides
+  // appendNode().
+  std::string toStringWithSharing() const;
+
   // The columns this depends on.
   PlanObjectSet columns_;
 
@@ -311,7 +329,9 @@ class Field : public Expr {
     return index_;
   }
 
-  std::string toString() const override;
+  std::string toString() const override {
+    return toStringWithSharing();
+  }
 
   ExprCP base() const {
     return base_;
@@ -326,6 +346,8 @@ class Field : public Expr {
   }
 
  private:
+  void appendNode(std::string& out, ToStringContext& context) const override;
+
   Name field_;
   int32_t index_;
   ExprCP base_;
@@ -399,7 +421,9 @@ class Call : public Expr {
     return {reinterpret_cast<PlanObjectCP const*>(args_.data()), args_.size()};
   }
 
-  std::string toString() const override;
+  std::string toString() const override {
+    return toStringWithSharing();
+  }
 
   FunctionMetadataCP metadata() const {
     return metadata_;
@@ -459,6 +483,8 @@ class Call : public Expr {
   }
 
  private:
+  void appendNode(std::string& out, ToStringContext& context) const override;
+
   // Name of function.
   Name const name_;
 
@@ -838,7 +864,9 @@ class Aggregate : public Call {
   /// count) aggregate, otherwise the function registry's value.
   velox::Variant emptyInputResult() const;
 
-  std::string toString() const override;
+  std::string toString() const override {
+    return toStringWithSharing();
+  }
 
   /// Non-owning identity view for interning an `Aggregate` by content. Result
   /// type and `intermediateType` are determined by (name, args), so they are
@@ -869,6 +897,8 @@ class Aggregate : public Call {
   };
 
  private:
+  void appendNode(std::string& out, ToStringContext& context) const override;
+
   bool isDistinct_;
   ExprCP condition_;
   const velox::Type* intermediateType_;
@@ -992,9 +1022,13 @@ class WindowFunction : public Call {
     return ignoreNulls_;
   }
 
-  std::string toString() const override;
+  std::string toString() const override {
+    return toStringWithSharing();
+  }
 
  private:
+  void appendNode(std::string& out, ToStringContext& context) const override;
+
   ExprVector partitionKeys_;
   ExprVector orderKeys_;
   OrderTypeVector orderTypes_;

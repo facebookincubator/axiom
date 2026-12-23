@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <fmt/format.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -67,7 +68,7 @@ TEST_F(VeloxExprImporterTest, expressions) {
              BOOLEAN(),
              andName,
              std::vector<core::TypedExprPtr>{aGreaterThanOne, aGreaterThanOne}),
-         "__and(gt(a, 1), gt(a, 1))"},
+         "__and(gt(a, 1) as #1, #1)"},
         {std::make_shared<core::CastTypedExpr>(VARCHAR(), a, false),
          "__cast(a as VARCHAR)"},
         {std::make_shared<core::CastTypedExpr>(VARCHAR(), a, true),
@@ -90,12 +91,17 @@ TEST_F(VeloxExprImporterTest, expressions) {
 
     // Each of 40 levels reads the level below twice.
     core::TypedExprPtr chain = a;
+    std::string expectedChain = "a";
     for (int i = 1; i <= 40; ++i) {
       chain =
           std::make_shared<core::CallTypedExpr>(BIGINT(), "plus", chain, chain);
+      expectedChain = i == 1
+          ? "plus(a, a)"
+          : fmt::format("plus({} as #{}, #{})", expectedChain, i - 1, i - 1);
     }
     const auto* importedChain = importer.importExpr(chain)->as<Call>();
     EXPECT_EQ(importedChain->args()[0], importedChain->args()[1]);
+    EXPECT_EQ(importedChain->toString(), expectedChain);
 
     // A lambda binds its own parameter; its body also reads an outer column.
     ExprCP lambda = importer.importExpr(
