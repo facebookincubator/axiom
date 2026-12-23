@@ -46,6 +46,9 @@ namespace axiom::spark_connect {
 /// fails. A spark.sql.catalog setting for a catalog that is not a connector
 /// names no property.
 ///
+/// spark.pyspark.python names the interpreter that runs the session's Python
+/// UDFs on workers; pythonInterpreter() returns it.
+///
 /// A setting in kUnimplementedSettings fails unless it has the value listed
 /// there, which is also what it reads back as when not set. The session time
 /// zone is UTC, whichever setting names it.
@@ -85,6 +88,9 @@ class SparkConf {
       kCaseSensitive,
   };
 
+  /// The interpreter that runs the session's Python UDFs on workers.
+  static constexpr std::string_view kPythonInterpreter{"spark.pyspark.python"};
+
   /// 'registry' has the optimizer's properties under 'optimizerPrefix',
   /// Velox's query properties under 'executionPrefix', Velox's Spark function
   /// properties under 'sparkFunctionsPrefix', and each connector's under its
@@ -108,6 +114,9 @@ class SparkConf {
 
   /// Returns whether spark.sql.ansi.enabled is true.
   bool ansiEnabled() const;
+
+  /// Returns the interpreter spark.pyspark.python names, if the session set it.
+  std::optional<std::string> pythonInterpreter() const;
 
  private:
   // Returns the Axiom session property Spark setting 'key' names, if any.

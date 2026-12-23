@@ -156,7 +156,7 @@ CollagenService::Translation CollagenService::translate(
       catalog_,
       query.schema,
       pool_.get(),
-      pythonEnvironment_,
+      query.pythonEnvironment,
       query.ansiEnabled,
       tableFunctions_,
       facebook::axiom::logical_plan::ExprResolver::makeConstantEvaluator(
@@ -224,10 +224,13 @@ CollagenService::Query CollagenService::startQuery(
     const spark::connect::Plan& plan,
     const std::string& sessionId,
     const std::string& user) {
-  auto [session, schema, ansiEnabled] =
+  auto [session, schema, ansiEnabled, pythonInterpreter] =
       readSession(sessionId, [](const Session& state) {
         return std::tuple(
-            state.conf.session(), state.schema, state.conf.ansiEnabled());
+            state.conf.session(),
+            state.schema,
+            state.conf.ansiEnabled(),
+            state.conf.pythonInterpreter());
       });
   auto properties = queryConnectorProperties(
       session,
@@ -246,6 +249,9 @@ CollagenService::Query CollagenService::startQuery(
       .runner = std::move(runner),
       .schema = std::move(schema),
       .ansiEnabled = ansiEnabled,
+      .pythonEnvironment = pythonInterpreter.has_value()
+          ? "file://" + *pythonInterpreter
+          : pythonEnvironment_,
   };
 }
 
