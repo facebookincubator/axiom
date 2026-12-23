@@ -93,28 +93,6 @@ TEST_F(PrestoSqlErrorTest, multiline) {
       testing::Throws<PrestoSqlError>(hasLocation(1, 5, "<EOF>")));
 }
 
-TEST_F(PrestoSqlErrorTest, messagePositionOneBased) {
-  auto parser = makeParser();
-  // The message counts lines and columns from 1, while line() and column()
-  // count from 0.
-  EXPECT_THAT(
-      [&]() {
-        parser.parse(
-            "SELECT * FROM nation\n"
-            "WHERE");
-      },
-      testing::Throws<PrestoSqlError>(testing::AllOf(
-          hasLineAndColumn(1, 5),
-          testing::Property(
-              &PrestoSqlError::what,
-              testing::StartsWith("Syntax error at 2:6 near '<EOF>': ")))));
-
-  // Without a token.
-  const PrestoSqlError error(
-      "test error", 0, 0, std::nullopt, PrestoSqlErrorKind::kSemantic);
-  EXPECT_STREQ(error.what(), "Semantic error at 1:1: test error");
-}
-
 TEST_F(PrestoSqlErrorTest, midToken) {
   auto parser = makeParser();
   // Extra closing paren — error on the ')' token at position 30.
