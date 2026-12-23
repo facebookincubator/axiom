@@ -35,9 +35,9 @@
 #include "velox/type/Variant.h"
 
 namespace facebook::velox::core {
-// Forward declare because used in sampling and filtering APIs in
-// abstract Connector. The abstract interface does not depend on
-// core:: but implementations do.
+// Forward declare because used in filtering APIs in abstract
+// Connector. The abstract interface does not depend on core:: but
+// implementations do.
 class ITypedExpr;
 using TypedExprPtr = std::shared_ptr<const ITypedExpr>;
 
@@ -481,18 +481,6 @@ enum class DiscreteValueExtreme { kMin, kMax };
 
 AXIOM_DECLARE_ENUM_NAME(DiscreteValueExtreme);
 
-/// Result of sampling a table layout. Both fields are non-negative and
-/// numMatched <= numSampled. numSampled may be zero for empty tables; the
-/// caller treats this as selectivity 1.0.
-struct SampleResult {
-  /// Number of rows sampled. Zero for empty tables.
-  int64_t numSampled;
-
-  /// Number of sampled rows matching the filters in 'readHandle'. At most
-  /// numSampled.
-  int64_t numMatched;
-};
-
 /// Result of estimating filtered table statistics from the connector.
 struct FilteredTableStats {
   /// True only when metadata proves that the accepted filters match no rows.
@@ -701,12 +689,6 @@ class TableLayout {
     return supportsScan_;
   }
 
-  /// True if this layout supports sampling for cardinality estimation. If
-  /// false, the optimizer skips sampling and falls back to default estimates.
-  virtual bool supportsSampling() const {
-    return false;
-  }
-
   /// True if a scan of this layout must run as a single task on the coordinator
   /// node, because the layout's data exists only there -- e.g. process-local
   /// system tables (active queries, session properties) or metadata tables read
@@ -730,13 +712,6 @@ class TableLayout {
   template <typename T>
   const T* asChecked() const {
     return velox::checkedPointerCast<const T>(this);
-  }
-
-  /// Samples a fraction of rows and applies filters from 'readHandle'. Returns
-  /// the number of rows sampled and the number matching the filters.
-  virtual SampleResult sample(
-      [[maybe_unused]] const ConnectorReadHandlePtr& readHandle) const {
-    VELOX_UNSUPPORTED("Sampling is not supported for this layout");
   }
 
   /// Returns estimated statistics for a table scan whose accepted filters are
