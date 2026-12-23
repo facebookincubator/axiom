@@ -922,7 +922,7 @@ TEST_F(PrestoParserTest, leafNodeCountCapped) {
   parserOptions_.maxLeafNodes = 2;
   AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
       parseSql("SELECT * FROM nation, region, (VALUES 1) AS t(a)"),
-      fmt::format("Semantic error at 1:32: {}", kError));
+      fmt::format("Semantic error at 0:31: {}", kError));
 
   // Subqueries without a table, and a SELECT without FROM, add none.
   parserOptions_.maxLeafNodes = 0;
@@ -956,16 +956,16 @@ TEST_F(PrestoParserTest, parseDepthCapped) {
     AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
         parseWithLimit(nested),
         fmt::format(
-            "at 1:{}: Expression exceeds maximum nesting depth",
-            prefix.size() + limit + 1));
+            "at 0:{}: Expression exceeds maximum nesting depth",
+            prefix.size() + limit));
   }
 
   // A closing bracket with nothing open does not lower the count.
   AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
       parseWithLimit(prefix + ")" + std::string(limit + 1, '(')),
       fmt::format(
-          "at 1:{}: Expression exceeds maximum nesting depth",
-          prefix.size() + limit + 2));
+          "at 0:{}: Expression exceeds maximum nesting depth",
+          prefix.size() + 1 + limit));
 
   // Brackets that close before the next one opens do not add up.
   std::string sequential{prefix};
