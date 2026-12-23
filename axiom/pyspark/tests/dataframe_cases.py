@@ -20,11 +20,14 @@ from __future__ import annotations
 import ast
 import contextlib
 import dataclasses
+import importlib
 import inspect
 import io
 import os
+import pkgutil
 import sys
 import tempfile
+import unittest
 import warnings
 from types import ModuleType
 from typing import Any, TypeGuard
@@ -34,6 +37,7 @@ from pyspark.sql.connect import functions as connect_functions
 from pyspark.sql.connect.session import SparkSession as ConnectSparkSession
 from pyspark.sql.connect.window import Window as ConnectWindow
 
+from . import cases as case_files
 from .collagen_test_base import TIME_ZONE
 
 
@@ -318,3 +322,94 @@ def run_cases(
         )
         for line in sorted(collagen_outcomes)
     ]
+
+
+def case_file_names() -> list[str]:
+    return [info.name for info in pkgutil.iter_modules(case_files.__path__)]
+
+
+def case_file(name: str) -> ModuleType:
+    return importlib.import_module(f"{case_files.__name__}.{name}")
+
+
+def _check_gap(
+    test: unittest.TestCase,
+    gap: str,
+    error: str | None,
+    collagen: Outcome,
+    spark: Outcome | None,
+    ordered: bool,
+) -> None:
+    """Checks that Collagen still shows the kind of gap Gaps.md records: a GF
+    gap fails where Spark runs, a GC gap returns a different answer. Without
+    'spark', from a file that does not compare with Spark, only a GF gap can be
+    checked."""
+    if gap.startswith("GF"):
+        test.assertIsNotNone(
+            collagen.error,
+            f"{gap} records a failure, but Collagen ran: if it matches Spark, "
+            "remove the '# gap' annotation and the entry in Gaps.md",
+        )
+        if error is not None:
+            test.assertIn(error, collagen.error or "")
+        return
+
+    assert spark is not None, f"A case not compared with Spark cannot check {gap}"
+    test.assertIsNone(
+        collagen.error, f"{gap} records a different answer, but Collagen failed"
+    )
+    test.assertFalse(
+        matches(collagen, spark, ordered),
+        f"{gap} is fixed: remove the '# gap' annotation and the entry in "
+        "axiom/spark_connect/docs/Gaps.md",
+    )
+
+
+def check(test: unittest.TestCase, case: Case) -> None:
+    annotations = case.annotations
+    collagen = case.collagen
+    spark = case.spark
+
+    if annotations.error is not None:
+        assert collagen.error is not None, "Collagen did not fail"
+        test.assertIn(annotations.error, collagen.error)
+        if spark is not None:
+            test.assertIsNotNone(
+                spark.error,
+                "Spark ran: a query Spark runs and Collagen fails is a gap, "
+                "annotated with '# gap'",
+            )
+        return
+
+    if annotations.count:
+        test.assertIsNone(collagen.error, f"Collagen failed: {collagen.error}")
+        if annotations.num_rows is not None:
+            test.assertEqual(len(collagen.rows), annotations.num_rows)
+            return
+        assert spark is not None, "A case not compared with Spark needs '# count N'"
+        test.assertIsNone(spark.error, f"Spark failed: {spark.error}")
+        test.assertEqual(len(collagen.rows), len(spark.rows))
+        return
+
+    if annotations.gap is not None:
+        if spark is not None:
+            test.assertIsNone(spark.error, f"Spark failed: {spark.error}")
+        _check_gap(
+            test,
+            annotations.gap,
+            annotations.gap_error,
+            collagen,
+            spark,
+            annotations.ordered,
+        )
+        return
+
+    assert spark is not None, "A case not compared with Spark needs '# count N'"
+    test.assertIsNone(spark.error, f"Spark failed: {spark.error}")
+
+    test.assertIsNone(collagen.error, f"Collagen failed: {collagen.error}")
+    test.assertEqual(collagen.columns, spark.columns)
+    test.assertEqual(
+        comparable_rows(collagen, annotations.ordered),
+        comparable_rows(spark, annotations.ordered),
+    )
