@@ -296,6 +296,14 @@ TEST_F(SparkConfTest, unimplementedSettings) {
   apply(unset("spark.velox.session_timezone"));
   EXPECT_EQ(sessionValue("execution.session_timezone"), "UTC");
 
+  // spark.pyspark.python names the interpreter of the session's Python UDFs.
+  EXPECT_EQ(conf_.pythonInterpreter(), std::nullopt);
+  EXPECT_THAT(
+      set("spark.pyspark.python", "/usr/bin/python3"), testing::IsEmpty());
+  EXPECT_EQ(conf_.pythonInterpreter(), "/usr/bin/python3");
+  apply(unset("spark.pyspark.python"));
+  EXPECT_EQ(conf_.pythonInterpreter(), std::nullopt);
+
   // Any other setting has no effect, and says so.
   EXPECT_THAT(
       set("spark.sql.shuffle.partitions", "8"),
