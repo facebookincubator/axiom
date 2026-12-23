@@ -304,6 +304,18 @@ TEST_F(SparkConfTest, unimplementedSettings) {
   apply(unset("spark.pyspark.python"));
   EXPECT_EQ(conf_.pythonInterpreter(), std::nullopt);
 
+  // spark.archives splits on commas, trims entries and skips empty ones,
+  // without a warning.
+  EXPECT_THAT(conf_.archives(), testing::IsEmpty());
+  EXPECT_THAT(
+      set("spark.archives", "file:///a.zip#a, file:///b.tar.gz,"),
+      testing::IsEmpty());
+  EXPECT_THAT(
+      conf_.archives(),
+      testing::ElementsAre("file:///a.zip#a", "file:///b.tar.gz"));
+  apply(unset("spark.archives"));
+  EXPECT_THAT(conf_.archives(), testing::IsEmpty());
+
   // Any other setting has no effect, and says so.
   EXPECT_THAT(
       set("spark.sql.shuffle.partitions", "8"),

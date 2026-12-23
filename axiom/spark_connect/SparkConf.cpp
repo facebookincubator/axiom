@@ -20,6 +20,7 @@
 #include <algorithm>
 
 #include <fmt/format.h>
+#include <folly/String.h>
 
 #include "velox/common/base/Exceptions.h"
 #include "velox/core/QueryConfig.h"
@@ -146,6 +147,21 @@ std::optional<std::string> SparkConf::pythonInterpreter() const {
   return std::nullopt;
 }
 
+std::vector<std::string> SparkConf::archives() const {
+  std::vector<std::string> archives;
+  if (auto it = settings_.find(std::string(kArchives)); it != settings_.end()) {
+    std::vector<std::string_view> parts;
+    folly::split(',', it->second, parts);
+    for (const std::string_view part : parts) {
+      if (const folly::StringPiece archive = folly::trimWhitespace(part);
+          !archive.empty()) {
+        archives.emplace_back(archive);
+      }
+    }
+  }
+  return archives;
+}
+
 std::optional<std::string> SparkConf::value(const std::string& key) const {
   if (auto it = settings_.find(key); it != settings_.end()) {
     return it->second;
@@ -180,7 +196,7 @@ void SparkConf::set(
         value);
   } else if (name.has_value()) {
     session_.set(*name, value);
-  } else if (key != kPythonInterpreter) {
+  } else if (key != kPythonInterpreter && key != kArchives) {
     response.add_warnings(
         fmt::format("Config has no effect in Collagen: {}", key));
   }
