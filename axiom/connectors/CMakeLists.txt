@@ -41,6 +41,10 @@ if(VELOX_ENABLE_HIVE_CONNECTOR)
   add_subdirectory(hive)
 endif()
 
+if(AXIOM_ENABLE_ICEBERG_CPP)
+  add_subdirectory(iceberg)
+endif()
+
 if(VELOX_ENABLE_TPCH_CONNECTOR)
   add_subdirectory(tpch)
 endif()
