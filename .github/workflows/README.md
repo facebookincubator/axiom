@@ -8,8 +8,9 @@
 | `macos.yml` | macOS 15 (arm64, 3 CPUs) |
 
 Both workflows trigger on pushes to main and PRs that modify `axiom/`,
-`velox`, `CMakeLists.txt`, or `Makefile`. Both build debug and release
-configurations and run all Axiom tests.
+`velox`, `CMakeLists.txt`, `Makefile`, or the Iceberg C++ setup script and
+CMake module. Both build debug and release configurations. The release jobs
+build Iceberg C++ and run the Avro manifest reader tests with the Axiom suite.
 
 ## ccache
 
@@ -18,7 +19,7 @@ across CI runs. The cache is stored using the
 `apache/infrastructure-actions/stash` action.
 
 Cache keys:
-- Linux: `ccache-ubuntu-{build_type}-default-gcc`
+- Linux: `ccache-ubuntu-debug-default-gcc` and `ccache-ubuntu-release-gcc14`
 - macOS: `ccache-macos-{build_type}`
 
 The stash action automatically scopes keys by git ref. Caches from the
@@ -47,13 +48,13 @@ Typical warm-cache run times (may vary):
 | Tests | ~2 min | ~3 min |
 | **Total** | **~5 min** | **~8-10 min** |
 
-Linux uses a container with pre-installed deps, so the deps install
-step is skipped.
-
 ## Linux (`linux.yml`)
 
 Uses the pre-built `ghcr.io/facebookincubator/velox-dev:centos9` container
-with all dependencies pre-installed. Dependencies are resolved as `SYSTEM`.
+with Velox dependencies pre-installed and resolved as `SYSTEM`. The release
+job uses GCC 14 to build Iceberg C++ and Axiom, and installs the additional
+reader dependencies into the container. The debug job uses the default compiler
+from the image.
 
 ## macOS (`macos.yml`)
 
@@ -62,7 +63,7 @@ with all dependencies pre-installed. Dependencies are resolved as `SYSTEM`.
 Installs minimal dependencies from the Velox setup scripts:
 
 - **Homebrew packages** (`install_velox_deps_from_brew`): icu4c,
-  libevent, libsodium, lz4, openssl, protobuf, simdjson, snappy, xz,
+  libevent, libsodium, lz4, openssl@3, protobuf, simdjson, snappy, xz,
   xxhash, zstd, bison, flex, ninja, cmake.
 - **Built from source** (`install_gflags`, `install_glog`,
   `install_double_conversion`): installed to `/tmp/deps-install`.

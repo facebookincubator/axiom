@@ -20,6 +20,8 @@ on:
       - axiom/**
       - velox
       - CMakeLists.txt
+      - CMake/resolve_dependency_modules/iceberg-cpp.cmake
+      - scripts/setup-iceberg-cpp.sh
       - .github/workflows/linux.yml
       - Makefile
   pull_request:
@@ -27,6 +29,8 @@ on:
       - axiom/**
       - velox
       - CMakeLists.txt
+      - CMake/resolve_dependency_modules/iceberg-cpp.cmake
+      - scripts/setup-iceberg-cpp.sh
       - .github/workflows/linux.yml
       - Makefile
 permissions:
@@ -39,13 +43,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build_type: [debug, release]
+        include:
+          - build_type: debug
+            compiler: default-gcc
+          - build_type: release
+            compiler: gcc14
     name: Linux ${{ matrix.build_type }}
     runs-on: 32-core-ubuntu
     container:
       image: ghcr.io/facebookincubator/velox-dev:centos9
     env:
       CCACHE_DIR: ${{ github.workspace }}/ccache
+      INSTALL_PREFIX: /tmp/deps-install
       VELOX_DEPENDENCY_SOURCE: SYSTEM
       ICU_SOURCE: SYSTEM
     steps:
@@ -64,7 +73,7 @@ jobs:
         uses: apache/infrastructure-actions/stash/restore@3354c1565d4b0e335b78a76aedd82153a9e144d4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-ubuntu-${{ matrix.build_type }}-default-gcc
+          key: ccache-ubuntu-${{ matrix.build_type }}-${{ matrix.compiler }}
       - name: Ccache Restore Status
         run: echo "Restored ccache $(du -sh $CCACHE_DIR 2>/dev/null | cut -f1 || echo empty)"
 
@@ -76,11 +85,27 @@ jobs:
             ccache -sz -M 5Gi
           fi
 
+      - name: Install Iceberg C++
+        if: matrix.build_type == 'release'
+        shell: bash
+        run: |
+          dnf install -y -q bzip2-devel xz-devel perl-Digest-SHA
+          # GCC 12 is the image default. Use GCC 14 for the C++23 Iceberg
+          # build and Axiom's C++20 release build.
+          source /opt/rh/gcc-toolset-14/enable
+          export CC=gcc CXX=g++
+          echo "CC=$(command -v gcc)" >> "$GITHUB_ENV"
+          echo "CXX=$(command -v g++)" >> "$GITHUB_ENV"
+          echo "$(dirname "$(command -v gcc)")" >> "$GITHUB_PATH"
+          BUILD_THREADS=4 scripts/setup-iceberg-cpp.sh
+
       - name: Build
         env:
           MAKEFLAGS: NUM_THREADS=4 MAX_HIGH_MEM_JOBS=4 MAX_LINK_JOBS=2
           CPU_TARGET: "avx"
-          EXTRA_CMAKE_FLAGS: -DAXIOM_ENABLE_COLLAGEN=ON
+          EXTRA_CMAKE_FLAGS: >-
+            -DAXIOM_ENABLE_COLLAGEN=ON
+            -DAXIOM_ENABLE_ICEBERG_CPP=${{ matrix.build_type == 'release' && 'ON' || 'OFF' }}
         run: |
           make ${{ matrix.build_type }}
 
@@ -102,7 +127,7 @@ jobs:
         uses: apache/infrastructure-actions/stash/save@3354c1565d4b0e335b78a76aedd82153a9e144d4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-ubuntu-${{ matrix.build_type }}-default-gcc
+          key: ccache-ubuntu-${{ matrix.build_type }}-${{ matrix.compiler }}
 
       - name: Run Tests
         run: |

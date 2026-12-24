@@ -20,6 +20,8 @@ on:
       - axiom/**
       - velox
       - CMakeLists.txt
+      - CMake/resolve_dependency_modules/iceberg-cpp.cmake
+      - scripts/setup-iceberg-cpp.sh
       - .github/workflows/macos.yml
       - Makefile
   pull_request:
@@ -27,6 +29,8 @@ on:
       - axiom/**
       - velox
       - CMakeLists.txt
+      - CMake/resolve_dependency_modules/iceberg-cpp.cmake
+      - scripts/setup-iceberg-cpp.sh
       - .github/workflows/macos.yml
       - Makefile
 permissions:
@@ -111,7 +115,13 @@ jobs:
           install_faiss_deps
 
           echo "NJOBS=$(sysctl -n hw.ncpu)" >> $GITHUB_ENV
+          echo "OPENSSL_ROOT_DIR=$OPENSSL_ROOT_DIR" >> "$GITHUB_ENV"
           echo "$INSTALL_PREFIX/bin" >> $GITHUB_PATH
+
+      - name: Install Iceberg C++
+        if: matrix.build_type == 'release'
+        run: |
+          BUILD_THREADS="$NJOBS" scripts/setup-iceberg-cpp.sh
 
       - name: Restore Ccache
         uses: apache/infrastructure-actions/stash/restore@3354c1565d4b0e335b78a76aedd82153a9e144d4
@@ -144,7 +154,9 @@ jobs:
           # CRC path consistently and passes; release inlines and
           # mismatches.
           EXTRA_CMAKE_CXX_FLAGS="-mcpu=apple-m1+crc"
+          ENABLE_ICEBERG_CPP=OFF
           if [ "$BUILD_TYPE" = "release" ]; then
+            ENABLE_ICEBERG_CPP=ON
             ccache -sz -M 1Gi
           else
             ccache -sz -M 5Gi
@@ -162,6 +174,7 @@ jobs:
               -DVELOX_BUILD_SHARED=ON \
               -DVELOX_BUILD_TESTING=OFF \
               -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
+              -DAXIOM_ENABLE_ICEBERG_CPP="$ENABLE_ICEBERG_CPP" \
               -DAXIOM_BUILD_TESTING=ON
 
       - name: Build

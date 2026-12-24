@@ -39,7 +39,6 @@
 #include <avro/NodeImpl.hh>
 
 #include "iceberg/constants.h"
-#include "iceberg/encryption/encryption_register.h"
 #include "iceberg/expression/literal.h"
 #include "iceberg/file_io.h"
 #include "iceberg/file_reader.h"
@@ -925,11 +924,8 @@ class IcebergAvroManifestReader final : public ::iceberg::Reader {
     ICEBERG_RETURN_UNEXPECTED(Close());
     ICEBERG_ASSIGN_OR_RAISE(
         auto file,
-        options.manifest_list_key_id
-            ? options.io->NewInputFileForManifestList(
-                  options.path, *options.manifest_list_key_id)
-            : options.io->NewInputFile(
-                  options.path, options.length, options.key_metadata));
+        options.length ? options.io->NewInputFile(options.path, *options.length)
+                       : options.io->NewInputFile(options.path));
     ICEBERG_ASSIGN_OR_RAISE(auto input, file->Open());
     try {
       auto stream =
@@ -1046,7 +1042,6 @@ class IcebergAvroManifestReader final : public ::iceberg::Reader {
 void registerIcebergManifestReaders() {
   using ::iceberg::FileFormatType;
   static const auto registry = [] {
-    ::iceberg::encryption::RegisterAll();
     // Avro discards unknown logical types when parsing the writer schema.
     avro::CustomLogicalTypeRegistry::instance().registerType(
         "map", [](const std::string&) {
