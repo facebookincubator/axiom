@@ -51,39 +51,23 @@ bool isNarrowing(ExprCP expr) {
 
 } // namespace
 
-ExprVector JoinInputRewriter::rewrite(const ExprVector& exprs) {
-  ExprVector result;
-  result.reserve(exprs.size());
-  for (ExprCP expr : exprs) {
-    result.push_back(rewrite(expr));
-  }
-  return result;
+ExprCP JoinInputRewriter::rewriteColumn(
+    ColumnCP column,
+    NoContext& /*context*/) {
+  keep(column);
+  return column;
 }
 
-ExprCP JoinInputRewriter::rewrite(ExprCP expr) {
-  switch (expr->type()) {
-    case PlanType::kCallExpr:
-      return rewriteCall(expr->as<Call>());
-    case PlanType::kFieldExpr:
-      return rewriteField(expr->as<Field>());
-    case PlanType::kColumnExpr:
-      keep(expr->as<Column>());
-      return expr;
-    case PlanType::kLiteralExpr:
-      // No columns to keep and nothing to compute.
-      return expr;
-    case PlanType::kLambdaExpr:
-      // An aggregate's lambda argument stays with the aggregate, as a call's
-      // stays with the call.
-      keepAll(expr);
-      return expr;
-    default:
-      VELOX_UNREACHABLE(
-          "Unexpected expression over a join: {}", expr->toString());
-  }
+// An aggregate's lambda argument stays with the aggregate, as a call's stays
+// with the call.
+ExprCP JoinInputRewriter::rewriteLambda(
+    const Lambda* lambda,
+    NoContext& /*context*/) {
+  keepAll(lambda);
+  return lambda;
 }
 
-ExprCP JoinInputRewriter::rewriteCall(const Call* call) {
+ExprCP JoinInputRewriter::rewriteCall(CallCP call, NoContext& context) {
   if (ExprCP column = tryPrecompute(call)) {
     return column;
   }
@@ -104,14 +88,14 @@ ExprCP JoinInputRewriter::rewriteCall(const Call* call) {
       name == SpecialFormCallNames::kCase ||
       name == SpecialFormCallNames::kCoalesce) {
     ExprVector newArgs = call->args();
-    newArgs[0] = rewrite(newArgs[0]);
+    newArgs[0] = rewrite(newArgs[0], context);
     for (size_t i = 1; i < newArgs.size(); ++i) {
       keepAll(newArgs[i]);
     }
     if (newArgs[0] == call->args()[0]) {
       return call;
     }
-    return ExprFactory(builder_).rebuildCall(call, std::move(newArgs));
+    return factory().rebuildCall(call, std::move(newArgs));
   }
 
   ExprVector newArgs;
@@ -127,25 +111,21 @@ ExprCP JoinInputRewriter::rewriteCall(const Call* call) {
       newArgs.push_back(arg);
       continue;
     }
-    ExprCP newArg = rewrite(arg);
+    ExprCP newArg = rewrite(arg, context);
     changed |= newArg != arg;
     newArgs.push_back(newArg);
   }
   if (!changed) {
     return call;
   }
-  return ExprFactory(builder_).rebuildCall(call, std::move(newArgs));
+  return factory().rebuildCall(call, std::move(newArgs));
 }
 
-ExprCP JoinInputRewriter::rewriteField(const Field* field) {
+ExprCP JoinInputRewriter::rewriteField(const Field* field, NoContext& context) {
   if (ExprCP column = tryPrecompute(field)) {
     return column;
   }
-  ExprCP newBase = rewrite(field->base());
-  if (newBase == field->base()) {
-    return field;
-  }
-  return ExprFactory(builder_).rebuildField(field, newBase);
+  return ExprRewriter::rewriteField(field, context);
 }
 
 ExprCP JoinInputRewriter::tryPrecompute(ExprCP expr) {

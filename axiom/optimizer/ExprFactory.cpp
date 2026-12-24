@@ -21,6 +21,7 @@
 #include <folly/container/F14Map.h>
 #include <folly/container/F14Set.h>
 
+#include "axiom/optimizer/ExprRewriter.h"
 #include "axiom/optimizer/FunctionRegistry.h"
 #include "velox/exec/AggregateFunctionRegistry.h"
 
@@ -58,15 +59,29 @@ ExprCP ExprFactory::makeAnd(ExprCP lhs, ExprCP rhs) const {
 namespace {
 
 // Recursively appends conjuncts/disjuncts of `expr` to `out` by
-// descending through calls named `targetName`.
-void flattenInto(ExprCP expr, Name targetName, ExprVector& out) {
+// descending through calls named `targetName`. A deterministic expression
+// reached again through another path adds nothing, as `x AND x` is `x`.
+// `visited` holds the deterministic expressions reached so far.
+void flattenInto(
+    ExprCP expr,
+    Name targetName,
+    ExprVector& out,
+    folly::F14FastSet<ExprCP>& visited) {
+  if (!expr->containsNonDeterministic() && !visited.insert(expr).second) {
+    return;
+  }
   if (expr->isCall(targetName)) {
     for (ExprCP arg : expr->as<Call>()->args()) {
-      flattenInto(arg, targetName, out);
+      flattenInto(arg, targetName, out, visited);
     }
     return;
   }
   out.push_back(expr);
+}
+
+void flattenInto(ExprCP expr, Name targetName, ExprVector& out) {
+  folly::F14FastSet<ExprCP> visited;
+  flattenInto(expr, targetName, out, visited);
 }
 
 } // namespace
@@ -452,84 +467,47 @@ ExprCP ExprFactory::makeSwitch(
 
 namespace {
 
-// Maps each call, field and lambda reached under one mapping to its rewrite.
-using ReplaceMemo = folly::F14FastMap<ExprCP, ExprCP>;
+// Replaces each subexpression that is a key of 'mapping_' with the mapped
+// value, without descending into it.
+class Replacer : public ExprRewriter<> {
+ public:
+  Replacer(Builder& builder, const ExprFactory::ExprSubstitution& mapping)
+      : ExprRewriter{builder}, mapping_{mapping} {}
 
-// Rewrites `expr` under `mapping`. `memo` holds the rewrites already made under
-// the same mapping and records the new ones.
-ExprCP replaceExpr(
-    const ExprFactory& factory,
-    ExprCP expr,
-    const ExprFactory::ExprSubstitution& mapping,
-    ReplaceMemo& memo);
-
-// Rebuilds `call` with each argument replaced, sharing the original
-// when no argument changed.
-ExprCP replaceInCall(
-    const ExprFactory& factory,
-    const Call* call,
-    const ExprFactory::ExprSubstitution& mapping,
-    ReplaceMemo& memo) {
-  ExprVector newArgs;
-  newArgs.reserve(call->args().size());
-
-  bool anyChange = false;
-  for (ExprCP arg : call->args()) {
-    ExprCP newArg = replaceExpr(factory, arg, mapping, memo);
-    anyChange |= newArg != arg;
-    newArgs.push_back(newArg);
+ protected:
+  ExprCP rewriteExpr(ExprCP expr, NoContext& context) override {
+    if (expr == nullptr) {
+      return nullptr;
+    }
+    if (const auto it = mapping_.find(expr); it != mapping_.end()) {
+      return it->second;
+    }
+    return ExprRewriter::rewriteExpr(expr, context);
   }
 
-  if (!anyChange) {
-    return call;
-  }
-
-  return factory.rebuildCall(call, std::move(newArgs));
-}
-
-// Rebuilds `field` with its base replaced, sharing the original when the
-// base did not change.
-ExprCP replaceInField(
-    const ExprFactory& factory,
-    const Field* field,
-    const ExprFactory::ExprSubstitution& mapping,
-    ReplaceMemo& memo) {
-  ExprCP newBase = replaceExpr(factory, field->base(), mapping, memo);
-  if (newBase == field->base()) {
-    return field;
-  }
-  return factory.rebuildField(field, newBase);
-}
-
-// Rebuilds `lambda` with its body replaced. The lambda's bound args shadow
-// anything outside, so they are dropped from the mapping before recursing.
-ExprCP replaceInLambda(
-    const ExprFactory& factory,
-    const Lambda* lambda,
-    const ExprFactory::ExprSubstitution& mapping,
-    ReplaceMemo& memo) {
-  const bool shadowsMapping = std::ranges::any_of(
-      lambda->args(),
-      [&](ColumnCP boundArg) { return mapping.contains(boundArg); });
-  ExprCP newBody{nullptr};
-  if (!shadowsMapping) {
-    // The body can capture subexpressions that the enclosing expression also
-    // reads, so it shares the memo.
-    newBody = replaceExpr(factory, lambda->body(), mapping, memo);
-  } else {
-    // The body sees a narrower mapping, so it gets a memo of its own.
-    ExprFactory::ExprSubstitution visible{mapping};
+  // The lambda's bound arguments shadow anything outside, so a body that binds
+  // a key of the mapping is rewritten under the mapping without it.
+  ExprCP rewriteLambda(const Lambda* lambda, NoContext& context) override {
+    const bool shadowsMapping = std::ranges::any_of(
+        lambda->args(),
+        [&](ColumnCP boundArg) { return mapping_.contains(boundArg); });
+    if (!shadowsMapping) {
+      return ExprRewriter::rewriteLambda(lambda, context);
+    }
+    ExprFactory::ExprSubstitution visible{mapping_};
     for (ColumnCP boundArg : lambda->args()) {
       visible.erase(boundArg);
     }
-    ReplaceMemo bodyMemo;
-    newBody = replaceExpr(factory, lambda->body(), visible, bodyMemo);
+    ExprCP body = Replacer{builder(), visible}.rewrite(lambda->body());
+    if (body == lambda->body()) {
+      return lambda;
+    }
+    return factory().rebuildLambda(lambda, body);
   }
-  if (newBody == lambda->body()) {
-    return lambda;
-  }
-  return factory.rebuildLambda(lambda, newBody);
-}
+
+ private:
+  const ExprFactory::ExprSubstitution& mapping_;
+};
 
 ExprFactory::ExprSubstitution toSubstitution(
     const ColumnVector& sources,
@@ -547,61 +525,17 @@ ExprFactory::ExprSubstitution toSubstitution(
   return mapping;
 }
 
-ExprCP replaceExpr(
-    const ExprFactory& factory,
-    ExprCP expr,
-    const ExprFactory::ExprSubstitution& mapping,
-    ReplaceMemo& memo) {
-  if (expr == nullptr) {
-    return nullptr;
-  }
-  if (auto it = mapping.find(expr); it != mapping.end()) {
-    return it->second;
-  }
-  if (auto it = memo.find(expr); it != memo.end()) {
-    return it->second;
-  }
-  ExprCP result{nullptr};
-  switch (expr->type()) {
-    case PlanType::kColumnExpr:
-    case PlanType::kLiteralExpr:
-      return expr;
-    case PlanType::kCallExpr:
-      result = replaceInCall(factory, expr->as<Call>(), mapping, memo);
-      break;
-    case PlanType::kFieldExpr:
-      result = replaceInField(factory, expr->as<Field>(), mapping, memo);
-      break;
-    case PlanType::kLambdaExpr:
-      result = replaceInLambda(factory, expr->as<Lambda>(), mapping, memo);
-      break;
-    default:
-      VELOX_NYI(
-          "ExprFactory::replace: unsupported expression type {}",
-          expr->typeName());
-  }
-  memo.emplace(expr, result);
-  return result;
-}
-
 } // namespace
 
 ExprCP ExprFactory::replace(ExprCP expr, const ExprSubstitution& mapping)
     const {
-  ReplaceMemo memo;
-  return replaceExpr(*this, expr, mapping, memo);
+  return Replacer{builder_, mapping}.rewrite(expr);
 }
 
 ExprVector ExprFactory::replace(
     const ExprVector& exprs,
     const ExprSubstitution& mapping) const {
-  ReplaceMemo memo;
-  ExprVector result;
-  result.reserve(exprs.size());
-  for (ExprCP expr : exprs) {
-    result.push_back(replaceExpr(*this, expr, mapping, memo));
-  }
-  return result;
+  return Replacer{builder_, mapping}.rewrite(exprs);
 }
 
 ExprCP ExprFactory::substitute(

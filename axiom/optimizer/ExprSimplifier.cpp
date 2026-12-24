@@ -22,6 +22,7 @@
 #include "axiom/optimizer/Domain.h"
 #include "axiom/optimizer/ExprEmitter.h"
 #include "axiom/optimizer/ExprFactory.h"
+#include "axiom/optimizer/ExprRewriter.h"
 #include "axiom/optimizer/FunctionRegistry.h"
 #include "axiom/optimizer/QueryGraph.h"
 #include "velox/core/Expressions.h"
@@ -538,108 +539,121 @@ ExprCP ExprSimplifier::simplifyConditional(const Call* call) {
   return exprFactory_.rebuildCall(call, std::move(args));
 }
 
-bool ExprSimplifier::isKnownNonNull(
+namespace {
+
+// Returns whether 'expr' cannot produce NULL when 'nonNullColumns' are
+// non-null. 'known' holds the answer for each COALESCE already visited; a chain
+// of COALESCEs that each read the previous one twice is reached through many
+// paths.
+bool isKnownNonNull(
     ExprCP expr,
-    const PlanObjectSet& nonNullColumns) const {
+    const PlanObjectSet& nonNullColumns,
+    folly::F14FastMap<ExprCP, bool>& known) {
   if (expr->is(PlanType::kColumnExpr)) {
     return nonNullColumns.contains(expr);
   }
   if (expr->isLiteral()) {
     return !literalValue(expr).isNull();
   }
-  if (expr->isCall(SpecialFormCallNames::kCoalesce)) {
-    return std::ranges::any_of(expr->as<Call>()->args(), [&](ExprCP argument) {
-      return isKnownNonNull(argument, nonNullColumns);
-    });
+  if (!expr->isCall(SpecialFormCallNames::kCoalesce)) {
+    return false;
   }
-  return false;
+  if (const auto it = known.find(expr); it != known.end()) {
+    return it->second;
+  }
+  const bool result =
+      std::ranges::any_of(expr->as<Call>()->args(), [&](ExprCP argument) {
+        return isKnownNonNull(argument, nonNullColumns, known);
+      });
+  known.emplace(expr, result);
+  return result;
+}
+
+// Simplifies expressions using columns known to be non-null: COALESCE stops at
+// its first non-null argument, `x IS NULL` is false for a non-null `x`, and
+// `x = x` is true for a non-null, deterministic `x` of a primitive type.
+class NonNullSimplifier : public ExprRewriter<> {
+ public:
+  NonNullSimplifier(Builder& builder, const PlanObjectSet& nonNullColumns)
+      : ExprRewriter{builder}, nonNullColumns_{nonNullColumns} {}
+
+ protected:
+  ExprCP rewriteCall(CallCP call, NoContext& context) override {
+    ExprCP rewritten = ExprRewriter::rewriteCall(call, context);
+    if (!rewritten->isCall()) {
+      return rewritten;
+    }
+    return simplifyCall(rewritten->as<Call>());
+  }
+
+ private:
+  // Applies the non-null rules to 'call', whose arguments are simplified.
+  ExprCP simplifyCall(CallCP call) {
+    const ExprVector& args = call->args();
+    if (call->name() == SpecialFormCallNames::kCoalesce) {
+      return simplifyCoalesce(call);
+    }
+    if (call->name() == builder().functionNames().isNull &&
+        isKnownNonNull(args[0])) {
+      return builder().makeBoolean(false);
+    }
+    if (call->name() == builder().functionNames().equality) {
+      ExprCP lhs = args[0];
+      ExprCP rhs = args[1];
+      // A complex value can hold NULL elements, which make its equality NULL.
+      if (lhs == rhs && lhs->value().type->isPrimitiveType() &&
+          !lhs->containsNonDeterministic() && isKnownNonNull(lhs)) {
+        return builder().makeBoolean(true);
+      }
+    }
+    return call;
+  }
+
+  // Drops the NULL arguments of 'call', which never supply the result, and the
+  // arguments after the first one known to be non-null. A COALESCE of one
+  // argument is that argument.
+  ExprCP simplifyCoalesce(CallCP call) {
+    ExprVector args;
+    for (ExprCP arg : call->args()) {
+      if (isConstantNull(arg)) {
+        continue;
+      }
+      args.push_back(arg);
+      if (isKnownNonNull(arg)) {
+        break;
+      }
+    }
+    if (args.size() <= 1) {
+      return args.empty() ? factory().makeNull(call->value().type)
+                          : args.front();
+    }
+    if (args.size() == call->args().size()) {
+      return call;
+    }
+    return factory().rebuildCall(call, std::move(args));
+  }
+
+  bool isKnownNonNull(ExprCP expr) {
+    return optimizer::isKnownNonNull(expr, nonNullColumns_, known_);
+  }
+
+  const PlanObjectSet& nonNullColumns_;
+  folly::F14FastMap<ExprCP, bool> known_;
+};
+
+} // namespace
+
+bool ExprSimplifier::isKnownNonNull(
+    ExprCP expr,
+    const PlanObjectSet& nonNullColumns) const {
+  folly::F14FastMap<ExprCP, bool> known;
+  return optimizer::isKnownNonNull(expr, nonNullColumns, known);
 }
 
 ExprCP ExprSimplifier::simplify(
     ExprCP expr,
     const PlanObjectSet& nonNullColumns) const {
-  if (expr->is(PlanType::kFieldExpr)) {
-    const auto* field = expr->as<Field>();
-    const auto* base = simplify(field->base(), nonNullColumns);
-    return base == field->base() ? expr
-                                 : exprFactory_.rebuildField(field, base);
-  }
-  if (expr->is(PlanType::kLambdaExpr)) {
-    const auto* lambda = expr->as<Lambda>();
-    const auto* body = simplify(lambda->body(), nonNullColumns);
-    return body == lambda->body() ? expr
-                                  : exprFactory_.rebuildLambda(lambda, body);
-  }
-  if (!expr->isCall()) {
-    return expr;
-  }
-
-  const auto* call = expr->as<Call>();
-  ExprVector rewrittenArgs;
-  bool changed = false;
-  const bool isCoalesce = call->name() == SpecialFormCallNames::kCoalesce;
-  for (size_t i = 0; i < call->args().size(); ++i) {
-    ExprCP argument = call->args()[i];
-    const auto* simplified = simplify(argument, nonNullColumns);
-    if (simplified != argument && !changed) {
-      changed = true;
-      rewrittenArgs.reserve(call->args().size());
-      rewrittenArgs.insert(
-          rewrittenArgs.end(), call->args().begin(), call->args().begin() + i);
-    }
-    // A null argument of coalesce never supplies the result.
-    if (isCoalesce && isConstantNull(simplified)) {
-      if (!changed) {
-        changed = true;
-        rewrittenArgs.reserve(call->args().size());
-        rewrittenArgs.insert(
-            rewrittenArgs.end(),
-            call->args().begin(),
-            call->args().begin() + i);
-      }
-      continue;
-    }
-    if (changed) {
-      rewrittenArgs.push_back(simplified);
-    }
-    if (isCoalesce && isKnownNonNull(simplified, nonNullColumns)) {
-      if (i == 0) {
-        return simplified;
-      }
-      if (i + 1 < call->args().size() && !changed) {
-        changed = true;
-        rewrittenArgs.assign(
-            call->args().begin(), call->args().begin() + i + 1);
-      }
-      break;
-    }
-  }
-
-  if (call->name() == builder_.functionNames().isNull &&
-      isKnownNonNull(
-          changed ? rewrittenArgs[0] : call->args()[0], nonNullColumns)) {
-    return builder_.makeBoolean(false);
-  }
-
-  if (call->name() == builder_.functionNames().equality) {
-    ExprCP lhs = changed ? rewrittenArgs[0] : call->args()[0];
-    ExprCP rhs = changed ? rewrittenArgs[1] : call->args()[1];
-    // A complex value can hold NULL elements, which make its equality NULL.
-    if (lhs == rhs && lhs->value().type->isPrimitiveType() &&
-        !lhs->containsNonDeterministic() &&
-        isKnownNonNull(lhs, nonNullColumns)) {
-      return builder_.makeBoolean(true);
-    }
-  }
-
-  if (!changed) {
-    return expr;
-  }
-  if (isCoalesce && rewrittenArgs.size() <= 1) {
-    return rewrittenArgs.empty() ? exprFactory_.makeNull(call->value().type)
-                                 : rewrittenArgs.front();
-  }
-  return exprFactory_.rebuildCall(call, std::move(rewrittenArgs));
+  return NonNullSimplifier{builder_, nonNullColumns}.rewrite(expr);
 }
 
 ExprCP ExprSimplifier::tryFoldConjunct(ExprCP expr) {

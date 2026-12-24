@@ -15,7 +15,6 @@
  */
 
 #include "axiom/optimizer/PlanUtils.h"
-#include "axiom/optimizer/QueryGraph.h"
 
 namespace facebook::axiom::optimizer {
 
@@ -47,20 +46,6 @@ bool isSpecialForm(
     logical_plan::SpecialForm form) {
   return expr->isSpecialForm() &&
       expr->as<logical_plan::SpecialFormExpr>()->form() == form;
-}
-
-std::string orderByToString(
-    const ExprVector& orderKeys,
-    const OrderTypeVector& orderTypes) {
-  std::stringstream out;
-  for (auto i = 0; i < orderKeys.size(); ++i) {
-    if (i > 0) {
-      out << ", ";
-    }
-    out << orderKeys[i]->toString() << " "
-        << OrderTypeName::toName(orderTypes[i]);
-  }
-  return out.str();
 }
 
 } // namespace facebook::axiom::optimizer

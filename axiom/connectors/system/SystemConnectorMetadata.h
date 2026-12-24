@@ -53,10 +53,6 @@ class SystemTableLayout : public TableLayout {
             /*lookupKeys=*/{},
             /*supportsScan=*/true) {}
 
-  bool supportsSampling() const override {
-    return false;
-  }
-
   bool runsOnCoordinator() const override {
     return true;
   }

@@ -383,7 +383,8 @@ Value withConditionalNulls(
 
 Value ExprEstimator::estimate(ExprCP expr, bool update) {
   const bool isLeaf = expr->isLiteral() || expr->is(PlanType::kColumnExpr);
-  if (!update || isLeaf) {
+  // An expression is re-estimated once; it can be reached through many paths.
+  if (!update || isLeaf || !updated_.insert(expr).second) {
     if (const auto it = constraints_.find(expr); it != constraints_.end()) {
       return it->second;
     }

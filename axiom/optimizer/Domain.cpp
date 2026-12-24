@@ -18,6 +18,9 @@
 
 #include <algorithm>
 #include <limits>
+#include <utility>
+
+#include <folly/container/F14Map.h>
 
 #include "axiom/optimizer/PlanUtils.h"
 #include "axiom/optimizer/QueryGraph.h"
@@ -518,146 +521,172 @@ std::optional<Domain> likePatternToDomain(const velox::Variant& pattern) {
   return domain;
 }
 
-// Converts 'expr' to the Domain of 'column' where 'expr' evaluates to
-// 'result'. A child that cannot be converted makes the whole expression
-// unconvertible. With 'skipUnconverted', such a child is left out where
-// children are intersected, which widens the result.
-std::optional<Domain> exprToDomain(
-    ExprCP expr,
-    ColumnCP column,
-    PredicateResult result,
-    bool skipUnconverted) {
-  if (!expr->isCall()) {
-    return std::nullopt;
-  }
+// Converts a predicate to the Domain of one column. Expressions are interned,
+// so one subexpression can be reached through many paths; the converter
+// remembers the Domain of each subexpression for each result it is converted
+// for, and converts it once.
+class DomainConverter {
+ public:
+  // With 'skipUnconverted', a child that cannot be converted is left out where
+  // children are intersected, which widens the result. Otherwise it makes the
+  // whole expression unconvertible.
+  DomainConverter(ColumnCP column, bool skipUnconverted)
+      : column_{column}, skipUnconverted_{skipUnconverted} {}
 
-  const auto* call = expr->as<Call>();
-  const auto& args = call->args();
-  const auto name = call->name();
-  const auto& functionNames = queryCtx()->functionNames();
-
-  if (name == functionNames.negation && args.size() == 1) {
-    return exprToDomain(
-        args.front(), column, opposite(result), skipUnconverted);
-  }
-
-  if (name == SpecialFormCallNames::kAnd || name == SpecialFormCallNames::kOr) {
-    if (args.empty()) {
+  // Returns the Domain of the column where 'expr' evaluates to 'result', or
+  // std::nullopt when 'expr' cannot be converted.
+  std::optional<Domain> convert(ExprCP expr, PredicateResult result) {
+    if (!expr->isCall()) {
       return std::nullopt;
     }
-    const bool intersect = (name == SpecialFormCallNames::kAnd) ==
-        (result == PredicateResult::kTrue);
-    std::optional<Domain> domain;
-    for (ExprCP arg : args) {
-      auto next = exprToDomain(arg, column, result, skipUnconverted);
-      if (!next.has_value()) {
-        if (intersect && skipUnconverted) {
-          continue;
-        }
-        return std::nullopt;
-      }
-      if (!domain.has_value()) {
-        domain = std::move(next);
-      } else {
-        domain = intersect ? domain->intersect(*next) : domain->unite(*next);
-      }
+    const auto key = std::make_pair(expr, result);
+    if (const auto it = converted_.find(key); it != converted_.end()) {
+      return it->second;
     }
+    auto domain = convertCall(expr->as<Call>(), result);
+    converted_.emplace(key, domain);
     return domain;
   }
 
-  if (name == functionNames.isNull && args.size() == 1 &&
-      domainColumn(args.front()) == column) {
-    return result == PredicateResult::kTrue ? Domain::onlyNull()
-                                            : nonNullDomain(column);
-  }
+ private:
+  // Converts 'call' by its function, converting its arguments with convert().
+  std::optional<Domain> convertCall(CallCP call, PredicateResult result) {
+    const auto& args = call->args();
+    const auto name = call->name();
+    const auto& functionNames = queryCtx()->functionNames();
 
-  if (const auto* inList = call->constantInList();
-      inList != nullptr && domainColumn(args.front()) == column) {
-    std::vector<velox::Variant> values;
-    bool hasNull{false};
-    for (const auto& element : *inList) {
-      auto value = normalizeLiteral(column, element);
-      if (!value.has_value()) {
+    if (name == functionNames.negation && args.size() == 1) {
+      return convert(args.front(), opposite(result));
+    }
+
+    if (name == SpecialFormCallNames::kAnd ||
+        name == SpecialFormCallNames::kOr) {
+      if (args.empty()) {
         return std::nullopt;
       }
-      if (value->isNull()) {
-        hasNull = true;
-      } else {
-        values.push_back(std::move(*value));
+      const bool intersect = (name == SpecialFormCallNames::kAnd) ==
+          (result == PredicateResult::kTrue);
+      std::optional<Domain> domain;
+      for (ExprCP arg : args) {
+        auto next = convert(arg, result);
+        if (!next.has_value()) {
+          if (intersect && skipUnconverted_) {
+            continue;
+          }
+          return std::nullopt;
+        }
+        if (!domain.has_value()) {
+          domain = std::move(next);
+        } else {
+          domain = intersect ? domain->intersect(*next) : domain->unite(*next);
+        }
       }
+      return domain;
     }
-    auto trueValues =
-        Domain::in(std::move(values)).intersect(nonNullDomain(column));
-    if (result == PredicateResult::kTrue) {
-      return trueValues;
-    }
-    return hasNull ? Domain::none()
-                   : nonNullDomain(column).subtract(trueValues);
-  }
 
-  if (name == functionNames.between && args.size() == 3 &&
-      domainColumn(args[0]) == column && args[1]->isLiteral() &&
-      args[2]->isLiteral()) {
-    auto lower = comparisonDomain(
-        column, functionNames.gte, args[1]->as<Literal>()->literal(), result);
-    auto upper = comparisonDomain(
-        column, functionNames.lte, args[2]->as<Literal>()->literal(), result);
-    if (!lower.has_value() || !upper.has_value()) {
+    if (name == functionNames.isNull && args.size() == 1 &&
+        domainColumn(args.front()) == column_) {
+      return result == PredicateResult::kTrue ? Domain::onlyNull()
+                                              : nonNullDomain(column_);
+    }
+
+    if (const auto* inList = call->constantInList();
+        inList != nullptr && domainColumn(args.front()) == column_) {
+      std::vector<velox::Variant> values;
+      bool hasNull{false};
+      for (const auto& element : *inList) {
+        auto value = normalizeLiteral(column_, element);
+        if (!value.has_value()) {
+          return std::nullopt;
+        }
+        if (value->isNull()) {
+          hasNull = true;
+        } else {
+          values.push_back(std::move(*value));
+        }
+      }
+      auto trueValues =
+          Domain::in(std::move(values)).intersect(nonNullDomain(column_));
+      if (result == PredicateResult::kTrue) {
+        return trueValues;
+      }
+      return hasNull ? Domain::none()
+                     : nonNullDomain(column_).subtract(trueValues);
+    }
+
+    if (name == functionNames.between && args.size() == 3 &&
+        domainColumn(args[0]) == column_ && args[1]->isLiteral() &&
+        args[2]->isLiteral()) {
+      auto lower = comparisonDomain(
+          column_,
+          functionNames.gte,
+          args[1]->as<Literal>()->literal(),
+          result);
+      auto upper = comparisonDomain(
+          column_,
+          functionNames.lte,
+          args[2]->as<Literal>()->literal(),
+          result);
+      if (!lower.has_value() || !upper.has_value()) {
+        return std::nullopt;
+      }
+      return result == PredicateResult::kTrue ? lower->intersect(*upper)
+                                              : lower->unite(*upper);
+    }
+
+    if (name == functionNames.like && result == PredicateResult::kTrue &&
+        args.size() == 2 && domainColumn(args[0]) == column_ &&
+        args[1]->isLiteral()) {
+      return likePatternToDomain(args[1]->as<Literal>()->literal());
+    }
+
+    if (args.size() != 2) {
       return std::nullopt;
     }
-    return result == PredicateResult::kTrue ? lower->intersect(*upper)
-                                            : lower->unite(*upper);
-  }
-
-  if (name == functionNames.like && result == PredicateResult::kTrue &&
-      args.size() == 2 && domainColumn(args[0]) == column &&
-      args[1]->isLiteral()) {
-    return likePatternToDomain(args[1]->as<Literal>()->literal());
-  }
-
-  if (args.size() != 2) {
+    if (domainColumn(args[0]) == column_ && args[1]->isLiteral()) {
+      return comparisonDomain(
+          column_, name, args[1]->as<Literal>()->literal(), result);
+    }
+    if (domainColumn(args[1]) == column_ && args[0]->isLiteral()) {
+      Name reversed = name;
+      if (reversed == functionNames.lt) {
+        reversed = functionNames.gt;
+      } else if (reversed == functionNames.lte) {
+        reversed = functionNames.gte;
+      } else if (reversed == functionNames.gt) {
+        reversed = functionNames.lt;
+      } else if (reversed == functionNames.gte) {
+        reversed = functionNames.lte;
+      }
+      return comparisonDomain(
+          column_, reversed, args[0]->as<Literal>()->literal(), result);
+    }
     return std::nullopt;
   }
-  if (domainColumn(args[0]) == column && args[1]->isLiteral()) {
-    return comparisonDomain(
-        column, name, args[1]->as<Literal>()->literal(), result);
-  }
-  if (domainColumn(args[1]) == column && args[0]->isLiteral()) {
-    Name reversed = name;
-    if (reversed == functionNames.lt) {
-      reversed = functionNames.gt;
-    } else if (reversed == functionNames.lte) {
-      reversed = functionNames.gte;
-    } else if (reversed == functionNames.gt) {
-      reversed = functionNames.lt;
-    } else if (reversed == functionNames.gte) {
-      reversed = functionNames.lte;
-    }
-    return comparisonDomain(
-        column, reversed, args[0]->as<Literal>()->literal(), result);
-  }
-  return std::nullopt;
-}
 
+  const ColumnCP column_;
+  const bool skipUnconverted_;
+  folly::F14FastMap<std::pair<ExprCP, PredicateResult>, std::optional<Domain>>
+      converted_;
+};
 } // namespace
 
 std::optional<Domain> exprToDomain(ExprCP expr) {
   if (expr->columns().size() != 1) {
     return std::nullopt;
   }
-  return exprToDomain(
-      expr,
+  return DomainConverter{
       expr->columns().onlyObject<Column>(),
-      PredicateResult::kTrue,
-      /*skipUnconverted=*/false);
+      /*skipUnconverted=*/false}
+      .convert(expr, PredicateResult::kTrue);
 }
 
 // static
 std::optional<Domain> Domain::valuesAccepted(
     ExprCP predicate,
     ColumnCP column) {
-  return exprToDomain(
-      predicate, column, PredicateResult::kTrue, /*skipUnconverted=*/true);
+  return DomainConverter{column, /*skipUnconverted=*/true}.convert(
+      predicate, PredicateResult::kTrue);
 }
 
 } // namespace facebook::axiom::optimizer

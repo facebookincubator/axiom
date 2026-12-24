@@ -25,25 +25,27 @@ using namespace facebook::velox;
 namespace axiom::sql {
 namespace {
 
-class ExplainIoTest : public PrestoSqlQueryRunnerTestBase {};
-
-TEST_F(ExplainIoTest, inputAndOutputTables) {
-  testConnector_->addTpchTables();
-
-  // Parses and re-serializes JSON with sorted keys for deterministic
+class ExplainIoTest : public PrestoSqlQueryRunnerTestBase {
+ protected:
+  // Parses and re-serializes 'json' with sorted keys for deterministic
   // comparison.
-  auto normalizeJson = [](const std::string& jsonStr) {
+  static std::string normalizeJson(const std::string& json) {
     folly::json::serialization_opts opts;
     opts.pretty_formatting = true;
     opts.sort_keys = true;
-    return folly::json::serialize(folly::parseJson(jsonStr), opts);
-  };
+    return folly::json::serialize(folly::parseJson(json), opts);
+  }
 
-  auto getJson = [&](const std::string& query) {
+  // Returns the normalized JSON that running 'query' produces.
+  std::string getJson(const std::string& query) {
     auto result = run(query);
     VELOX_CHECK(result.message.has_value());
     return normalizeJson(result.message.value());
-  };
+  }
+};
+
+TEST_F(ExplainIoTest, inputAndOutputTables) {
+  testConnector_->addTpchTables();
 
   // SELECT with no table scans.
   ASSERT_EQ(
@@ -138,19 +140,6 @@ TEST_F(ExplainIoTest, columnConstraints) {
       "WITH (explain_io = ARRAY['n', 'b', 'ds', 'region'])");
   SCOPE_EXIT {
     run("DROP TABLE t");
-  };
-
-  auto normalizeJson = [](const std::string& jsonStr) {
-    folly::json::serialization_opts opts;
-    opts.pretty_formatting = true;
-    opts.sort_keys = true;
-    return folly::json::serialize(folly::parseJson(jsonStr), opts);
-  };
-
-  auto getJson = [&](const std::string& query) {
-    auto result = run(query);
-    VELOX_CHECK(result.message.has_value());
-    return normalizeJson(result.message.value());
   };
 
   auto makeConstraint = [&](const std::string& columnName,
@@ -921,6 +910,49 @@ TEST_F(ExplainIoTest, columnConstraints) {
               }
             ]
           })")));
+}
+
+// A filter over a chain of 30 projections, each reading the previous value `v`
+// twice, reads two columns, so it collapses onto one of them. Stage n is
+// `n > 0 AND (n > n' OR x > n')` for n' from 1 to n, which constrains column n
+// to `n > 0`, up to the largest BIGINT. Planning must take time linear in the
+// number of expressions.
+TEST_F(ExplainIoTest, orChain) {
+  run("CREATE TABLE t (x BIGINT, n BIGINT) WITH (explain_io = ARRAY['n'])");
+  SCOPE_EXIT {
+    run("DROP TABLE t");
+  };
+
+  std::string sql =
+      "EXPLAIN (TYPE IO) WITH s0 AS (SELECT n, x, n > 0 AS v FROM t)";
+  for (int i = 1; i <= 30; ++i) {
+    sql += fmt::format(
+        ", s{0} AS (SELECT n, x, (v AND n > {0}) OR (v AND x > {0}) AS v "
+        "FROM s{1})",
+        i,
+        i - 1);
+  }
+  sql += " SELECT n FROM s30 WHERE v";
+
+  ASSERT_EQ(getJson(sql), normalizeJson(R"({
+        "inputTableColumnInfos": [{
+          "table": {
+            "catalog": "test",
+            "schemaTable": {"schema": "default", "table": "t"}
+          },
+          "columnConstraints": [{
+            "columnName": "n",
+            "typeSignature": "BIGINT",
+            "domain": {
+              "nullsAllowed": false,
+              "ranges": [{
+                "low": {"value": 0, "bound": "ABOVE"},
+                "high": {"value": 9223372036854775807, "bound": "EXACTLY"}
+              }]
+            }
+          }]
+        }]
+      })"));
 }
 
 } // namespace

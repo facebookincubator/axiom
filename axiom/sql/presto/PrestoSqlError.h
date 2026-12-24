@@ -40,8 +40,7 @@ AXIOM_DECLARE_ENUM_NAME(PrestoSqlErrorKind);
 
 /// Exception thrown when a Presto SQL query fails parsing, type checking,
 /// or name resolution. The `kind()` accessor indicates which phase
-/// produced the error. `what()` reports the position 1-based, while `line()`
-/// and `column()` return it 0-based.
+/// produced the error.
 class PrestoSqlError : public std::exception {
  public:
   PrestoSqlError(

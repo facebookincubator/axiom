@@ -21,10 +21,8 @@
 #include "axiom/connectors/hive/HiveConnectorMetadata.h"
 #include "axiom/connectors/hive/HiveMetadataConfig.h"
 #include "axiom/connectors/hive/LocalTableMetadata.h"
-#include "axiom/connectors/hive/StatisticsBuilder.h"
 #include "folly/coro/Task.h"
 #include "velox/common/base/Fs.h"
-#include "velox/common/memory/HashStringAllocator.h"
 #include "velox/connectors/hive/HiveConnector.h"
 #include "velox/core/QueryCtx.h"
 #include "velox/dwio/common/Options.h"
@@ -110,8 +108,7 @@ struct PartitionStats {
   std::vector<ColumnStatistics> columnStats;
 };
 
-/// A HiveTableLayout backed by local files. Implements sampling by reading
-/// local files and stores the file list inside 'this'.
+/// A HiveTableLayout backed by local files. Stores the list of files.
 class LocalHiveTableLayout : public HiveTableLayout {
  public:
   LocalHiveTableLayout(
@@ -127,12 +124,6 @@ class LocalHiveTableLayout : public HiveTableLayout {
       std::vector<const Column*> hivePartitionColumns,
       velox::dwio::common::FileFormat fileFormat,
       std::unordered_map<std::string, std::string> serdeParameters = {});
-
-  bool supportsSampling() const override {
-    return true;
-  }
-
-  SampleResult sample(const ConnectorReadHandlePtr& readHandle) const override;
 
   const std::vector<std::unique_ptr<const FileInfo>>& files() const {
     return files_;
@@ -151,14 +142,6 @@ class LocalHiveTableLayout : public HiveTableLayout {
       const override {
     return serdeParameters_;
   }
-
-  /// Like sample() above, but fills 'builders' with the data.
-  std::pair<int64_t, int64_t> sample(
-      const velox::connector::ConnectorTableHandlePtr& handle,
-      float pct,
-      const std::vector<velox::common::Subfield>& fields,
-      velox::HashStringAllocator* allocator,
-      std::vector<std::unique_ptr<StatisticsBuilder>>* statsBuilders) const;
 
   /// Returns estimated statistics by pruning files using the partition key and
   /// hidden column filters pushed into 'readHandle', then aggregating per-file

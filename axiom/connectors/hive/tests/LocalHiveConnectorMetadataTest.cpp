@@ -22,6 +22,7 @@
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/common/testutil/TempDirectoryPath.h"
 #include "velox/connectors/hive/HiveConfig.h"
+#include "velox/connectors/hive/HiveConnectorSplit.h"
 #include "velox/connectors/hive/HivePartitionFunction.h"
 #include "velox/exec/tests/utils/AssertQueryBuilder.h"
 #include "velox/exec/tests/utils/PlanBuilder.h"
@@ -505,50 +506,38 @@ TEST_F(LocalHiveConnectorMetadataTest, basic) {
   VELOX_ASSERT_USER_THROW(
       metadata_->deleteLayout(makeSession(), readHandle, /*exact=*/false),
       "DELETE requires row-level support from the connector");
-
-  std::vector<common::Subfield> fields;
-  auto c0 = common::Subfield::create("c0");
-  fields.push_back(std::move(*c0));
-  HashStringAllocator allocator(pool_.get());
-  std::vector<std::unique_ptr<StatisticsBuilder>> statsBuilders;
-  const auto* localLayout = layout->as<LocalHiveTableLayout>();
-  ASSERT_NE(localLayout, nullptr);
-  auto pair = localLayout->sample(
-      readHandle->veloxHandle(), 100, fields, &allocator, &statsBuilders);
-  EXPECT_EQ(250'000, pair.first);
-  EXPECT_EQ(250'000, pair.second);
 }
 
-// Verifies that sample() only samples files matching $path filter.
-TEST_F(LocalHiveConnectorMetadataTest, sampleWithPathFilter) {
+// Verifies that a $path filter limits the splits to the file it selects.
+TEST_F(LocalHiveConnectorMetadataTest, splitsWithPathFilter) {
   auto table = metadata_->findTable(qualifiedName("t"));
   ASSERT_TRUE(table != nullptr);
   const auto* layout = table->primaryLayout()->as<LocalHiveTableLayout>();
   ASSERT_TRUE(layout != nullptr);
   const auto& files = layout->files();
   ASSERT_GT(files.size(), 1);
-
-  // Get the first file path for testing.
   const auto& targetFilePath = files[0]->path;
 
   auto pathFilterExpr = parseExpr(
       fmt::format("\"{}\" = '{}'", HiveTable::kPath, targetFilePath),
       ROW({{HiveTable::kPath, VARCHAR()}}));
-  auto readHandle = makeReadHandle(*layout, {"c0", "$path"}, {pathFilterExpr});
-
-  std::vector<common::Subfield> fields;
-  auto c0 = common::Subfield::create("c0");
-  fields.push_back(std::move(*c0));
-  HashStringAllocator allocator(pool_.get());
-
-  // sample() should only sample the file matching $path filter.
-  // With 5 files and 50,000 rows per file, filtering to 1 file should
-  // result in approximately 50,000 rows sampled (not 250,000).
-  std::vector<std::unique_ptr<StatisticsBuilder>> statsBuilders;
-  auto pair = layout->sample(
-      readHandle->veloxHandle(), 100, fields, &allocator, &statsBuilders);
-  EXPECT_EQ(kRowsPerVector * kNumVectors, pair.first);
-  EXPECT_EQ(kRowsPerVector * kNumVectors, pair.second);
+  auto source = metadata_->splitManager()->getSplitSource(
+      /*session=*/nullptr,
+      makeReadHandle(*layout, {"c0", "$path"}, {pathFilterExpr}),
+      /*partitions=*/{},
+      /*partitionType=*/nullptr,
+      /*samplePercentage=*/std::nullopt);
+  auto batch = folly::coro::blockingWait(source->co_getSplits(1'000));
+  folly::coro::blockingWait(source->co_close());
+  EXPECT_TRUE(batch.noMoreSplits);
+  std::set<std::string> paths;
+  for (const auto& split : batch.splits) {
+    paths.insert(
+        checkedPointerCast<velox::connector::hive::HiveConnectorSplit>(
+            split.connectorSplit)
+            ->filePath);
+  }
+  EXPECT_EQ(paths, std::set<std::string>{targetFilePath});
 }
 
 TEST_F(LocalHiveConnectorMetadataTest, createTable) {

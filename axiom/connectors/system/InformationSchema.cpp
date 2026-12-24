@@ -351,10 +351,6 @@ class InformationSchemaTableLayout : public TableLayout {
             /*supportsScan=*/true),
         metadataRegistry_{metadataRegistry} {}
 
-  bool supportsSampling() const override {
-    return false;
-  }
-
   // The rows come from catalog metadata, which only the coordinator can read.
   bool runsOnCoordinator() const override {
     return true;
