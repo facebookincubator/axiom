@@ -39,7 +39,6 @@
 #include <avro/NodeImpl.hh>
 
 #include "iceberg/constants.h"
-#include "iceberg/encryption/encryption_register.h"
 #include "iceberg/expression/literal.h"
 #include "iceberg/file_io.h"
 #include "iceberg/file_reader.h"
@@ -155,6 +154,7 @@ struct Projection {
   std::vector<size_t> missingFields;
   bool timestampMillis{false};
   std::optional<Literal> defaultValue;
+  std::optional<std::string> requiredFieldName;
   std::vector<Projection> children;
 };
 
@@ -391,10 +391,12 @@ Result<Projection> bindField(
           schema, reinterpret_cast<const char*>(metadata->data)),
       "Setting Arrow field metadata"));
   if (!field.optional()) {
+    projection.requiredFieldName = field.name();
     schema->flags &= ~ARROW_FLAG_NULLABLE;
   }
   if (!avroNode && validateMissing) {
-    if (field.initial_default()) {
+    if (field.initial_default() &&
+        (field.optional() || !field.initial_default()->IsNull())) {
       projection.defaultValue = *field.initial_default();
     } else if (!field.optional()) {
       return ::iceberg::InvalidSchema(
@@ -718,7 +720,12 @@ class ArrowAppender {
       const avro::NodePtr& node,
       ArrowArray* array,
       const Projection& projection) {
-    if (projection.type == TypeId::kUnknown) {
+    if (projection.type == TypeId::kUnknown ||
+        node->type() == avro::AVRO_NULL) {
+      if (projection.requiredFieldName) {
+        return ::iceberg::InvalidSchema(
+            "Null in required Avro field {}", *projection.requiredFieldName);
+      }
       skipValue(decoder, node);
       return appendDefault(array, std::nullopt);
     }
@@ -731,9 +738,6 @@ class ArrowAppender {
             node->leafAt(decoder.decodeUnionIndex()),
             array,
             projection);
-      case avro::AVRO_NULL:
-        decoder.decodeNull();
-        return appendDefault(array, std::nullopt);
       default:
         break;
     }
@@ -925,11 +929,8 @@ class IcebergAvroManifestReader final : public ::iceberg::Reader {
     ICEBERG_RETURN_UNEXPECTED(Close());
     ICEBERG_ASSIGN_OR_RAISE(
         auto file,
-        options.manifest_list_key_id
-            ? options.io->NewInputFileForManifestList(
-                  options.path, *options.manifest_list_key_id)
-            : options.io->NewInputFile(
-                  options.path, options.length, options.key_metadata));
+        options.length ? options.io->NewInputFile(options.path, *options.length)
+                       : options.io->NewInputFile(options.path));
     ICEBERG_ASSIGN_OR_RAISE(auto input, file->Open());
     try {
       auto stream =
@@ -1046,7 +1047,6 @@ class IcebergAvroManifestReader final : public ::iceberg::Reader {
 void registerIcebergManifestReaders() {
   using ::iceberg::FileFormatType;
   static const auto registry = [] {
-    ::iceberg::encryption::RegisterAll();
     // Avro discards unknown logical types when parsing the writer schema.
     avro::CustomLogicalTypeRegistry::instance().registerType(
         "map", [](const std::string&) {

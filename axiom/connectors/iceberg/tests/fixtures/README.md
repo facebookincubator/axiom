@@ -49,7 +49,8 @@ rows.
 These two files contain the manifest list and manifest from
 `identity_partitions_v1`, rewritten using the Apache Avro library in the Spark
 JVM with bzip2 and XZ compression, respectively. Their record schemas, metadata
-and values are preserved. They exercise additional codecs for Iceberg metadata.
+and values are preserved. The reader tests verify that stock Avro C++ rejects
+these codecs.
 
 ### `manifest_rewrite_v4`
 
@@ -58,18 +59,3 @@ rows and deletes one with copy-on-write semantics. The manifest lists and
 manifests cover the v4 metadata layout, including added, existing, and deleted
 entries and preservation of the first row IDs when the manifest is rewritten.
 The tests open the Avro metadata files directly.
-
-## Table regeneration
-
-Run the [generator](generate_spark_tables.py) from this directory with Spark
-4.1.1 and a fresh output directory.
-
-```sh
-spark-submit --master 'local[2]' \
-  --packages org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.11.0 \
-  generate_spark_tables.py --output /path/to/fixture-output
-```
-
-Copy each generated table directory and the `manifest_codecs` directory in full.
-Iceberg assigns new snapshot IDs
-and file names on each run, and the metadata references those files.

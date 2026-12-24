@@ -14,9 +14,6 @@
 
 include(FetchContent)
 
-find_package(Git REQUIRED)
-find_package(BZip2 REQUIRED)
-find_package(LibLZMA REQUIRED)
 find_package(Snappy CONFIG REQUIRED)
 find_package(zstd CONFIG REQUIRED)
 
@@ -29,20 +26,20 @@ set(AVRO_USE_BOOST OFF)
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
   set(avro_fetch_options EXCLUDE_FROM_ALL)
 endif()
+
 # Match the avro-cpp revision pinned by Iceberg C++.
 FetchContent_Declare(
   iceberg-avro-cpp
   GIT_REPOSITORY https://github.com/apache/avro.git
   GIT_TAG 3a207fa6e87c535b95eafca4cf5a6ef524d77df2
+  # Keep the stock checkout separate from previously patched sources.
+  SOURCE_DIR
+  "${FETCHCONTENT_BASE_DIR}/iceberg-avro-cpp-stock-src"
   SOURCE_SUBDIR
   lang/c++
-  PATCH_COMMAND
-    ${CMAKE_COMMAND} "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
-    "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/avro-manifest-codecs.patch" -P
-    "${CMAKE_CURRENT_LIST_DIR}/apply-avro-patch.cmake" ${avro_fetch_options}
+  ${avro_fetch_options}
 )
 FetchContent_MakeAvailable(iceberg-avro-cpp)
-target_link_libraries(avrocpp_s PRIVATE BZip2::BZip2 LibLZMA::LibLZMA)
 
 add_library(axiom_iceberg_avro STATIC IcebergAvroReader.cpp)
 target_link_libraries(axiom_iceberg_avro PRIVATE axiom_iceberg_cpp avrocpp_s)
