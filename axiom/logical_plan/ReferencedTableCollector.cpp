@@ -36,15 +36,9 @@ ReferencedTables ReferencedTableCollector::collect(
     }
 
     const auto* write = node.as<TableWriteNode>();
-    CatalogSchemaTableName outputTable{
+    tables.outputTable = CatalogSchemaTableName{
         .catalogName = write->connectorId(),
         .schemaTableName = write->tableName()};
-    VELOX_USER_CHECK(
-        !tables.outputTable.has_value(),
-        "Plan cannot write more than one table: {} and {}",
-        tables.outputTable.value(),
-        outputTable);
-    tables.outputTable = std::move(outputTable);
   });
   return tables;
 }

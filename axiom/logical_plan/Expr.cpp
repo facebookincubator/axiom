@@ -1268,6 +1268,8 @@ SubqueryExpr::SubqueryExpr(LogicalPlanNodePtr subquery)
       1,
       subquery_->outputType()->size(),
       "Subquery must produce at least one column");
+  VELOX_USER_CHECK(
+      !subquery_->is(NodeKind::kTableWrite), "Subquery cannot write a table");
 }
 
 } // namespace facebook::axiom::logical_plan

@@ -284,25 +284,6 @@ TEST_F(ReferencedTableCollectorTest, deleteTargetIsBothReadAndWritten) {
   EXPECT_EQ(referenced.outputTable, table("orders"));
 }
 
-TEST_F(ReferencedTableCollectorTest, secondWriteFails) {
-  // A write reaches the collector twice only through a subquery, since a node
-  // rejects a write as its input.
-  auto write =
-      startScan("orders")
-          .tableWrite("orders_copy", WriteKind::kInsert, {"id", "amount"})
-          .build();
-
-  auto plan = startScan("orders")
-                  .filter(Exists(Subquery(write)))
-                  .tableWrite("orders", WriteKind::kInsert, {"id", "amount"})
-                  .build();
-
-  VELOX_ASSERT_USER_THROW(
-      collect(plan),
-      "Plan cannot write more than one table: "
-      "test.default.orders and test.default.orders_copy");
-}
-
 TEST_F(ReferencedTableCollectorTest, planWithoutTablesReferencesNothing) {
   auto plan =
       planBuilder()
