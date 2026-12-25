@@ -29,6 +29,7 @@
 #include "axiom/logical_plan/LogicalPlanNode.h"
 #include "axiom/pyspark/QueryPlanner.h"
 #include "axiom/pyspark/runners/Runner.h"
+#include "axiom/spark_connect/ExplainRequest.h"
 #include "axiom/spark_connect/SparkConf.h"
 #include "axiom/spark_connect/SparkToAxiom.h"
 #include "axiom/spark_connect/third-party/protos/base.grpc.pb.h" // @manual=fbcode//axiom/spark_connect/third-party/protos:spark_connect_proto-cpp
@@ -146,13 +147,12 @@ class CollagenService final
   QueryPlanner planner(const Translation& translation, const Query& query)
       const;
 
-  // Returns what df.explain prints for 'request', in the mode it asks for.
-  std::string explainText(const spark::connect::AnalyzePlanRequest& request);
-
-  // Returns what Axiom's EXPLAIN prints for 'request', a command whose
-  // extension is an AxiomExplain. Fails on any other extension.
-  std::string axiomExplainText(
-      const spark::connect::ExecutePlanRequest& request);
+  // Returns the text 'request' asks for, explaining its query in the session
+  // 'sessionId' of 'user'.
+  std::string explainText(
+      const spark_connect::ExplainRequest& request,
+      const std::string& sessionId,
+      const std::string& user);
 
   // Answers 'request', whose plan is a spark.catalog request:
   // setCurrentDatabase or currentDatabase. Fails on any other request, and on

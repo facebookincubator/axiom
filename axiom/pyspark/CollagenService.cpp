@@ -22,10 +22,8 @@
 #include "axiom/application/SessionProperties.h"
 #include "axiom/common/ConfigRegistry.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
-#include "axiom/optimizer/MultiFragmentPlanPrinter.h"
 #include "axiom/optimizer/OptimizerOptions.h"
 #include "axiom/optimizer/PlanAndStats.h"
-#include "axiom/pyspark/explain.pb.h" // @manual=fbcode//axiom/pyspark:explain_proto-cpp
 #include "axiom/pyspark/runners/Runner.h"
 #include "axiom/spark_connect/ArrowIpc.h"
 #include "axiom/spark_connect/ShowStringFormatter.h"
@@ -294,7 +292,14 @@ grpc::Status CollagenService::ExecutePlan(
   if (request->plan().has_command() &&
       request->plan().command().has_extension()) {
     try {
-      write({makeText("explain", axiomExplainText(*request), pool_.get())});
+      write({makeText(
+          "explain",
+          explainText(
+              spark_connect::ExplainRequest::fromAxiomExplain(
+                  request->plan().command().extension()),
+              request->session_id(),
+              request->user_context().user_id()),
+          pool_.get())});
       return grpc::Status::OK;
     } catch (const std::exception& e) {
       return failed(e);
@@ -402,7 +407,10 @@ grpc::Status CollagenService::AnalyzePlan(
                 sparkSchema(request->tree_string().plan())));
         break;
       case Request::kExplain:
-        response->mutable_explain()->set_explain_string(explainText(*request));
+        response->mutable_explain()->set_explain_string(explainText(
+            spark_connect::ExplainRequest::fromSparkExplain(request->explain()),
+            request->session_id(),
+            request->user_context().user_id()));
         break;
       case Request::kDdlParse:
         *response->mutable_ddl_parse()->mutable_parsed() =
@@ -433,124 +441,28 @@ grpc::Status CollagenService::AnalyzePlan(
 }
 
 std::string CollagenService::explainText(
-    const spark::connect::AnalyzePlanRequest& request) {
-  using SparkExplain = spark::connect::AnalyzePlanRequest::Explain;
-  using facebook::axiom::application::Explain;
-  static constexpr std::string_view kLogical = "== Axiom Logical Plan ==\n";
-  static constexpr std::string_view kOptimized = "== Axiom Optimized Plan ==\n";
-  static constexpr std::string_view kSummary = "== Velox Plan Summary ==\n";
-  static constexpr std::string_view kPhysical =
-      "== Velox Physical Plan (MultiFragmentPlan) ==\n";
-
-  const auto mode = request.explain().explain_mode();
-  switch (mode) {
-    case SparkExplain::EXPLAIN_MODE_UNSPECIFIED:
-    case SparkExplain::EXPLAIN_MODE_SIMPLE:
-    case SparkExplain::EXPLAIN_MODE_EXTENDED:
-    case SparkExplain::EXPLAIN_MODE_COST:
-    case SparkExplain::EXPLAIN_MODE_FORMATTED:
-      break;
-    case SparkExplain::EXPLAIN_MODE_CODEGEN:
-      VELOX_USER_FAIL(
-          "df.explain mode codegen is not supported: Velox does not generate code");
-    default:
-      VELOX_NYI("Explain mode is not supported: {}", static_cast<int>(mode));
-  }
-
-  const auto query = startQuery(
-      request.explain().plan(),
-      request.session_id(),
-      request.user_context().user_id());
-  const auto translation = translate(request.explain().plan(), query);
+    const spark_connect::ExplainRequest& request,
+    const std::string& sessionId,
+    const std::string& user) {
+  const auto query = startQuery(request.plan(), sessionId, user);
+  const auto translation = translate(request.plan(), query);
   const auto queryPlanner = planner(translation, query);
-  if (mode == SparkExplain::EXPLAIN_MODE_COST) {
-    return fmt::format(
-        "{}{}",
-        kOptimized,
-        queryPlanner.explain(
-            {.type = facebook::axiom::ExplainOptions::Type::kOptimized}));
-  }
-
-  // Simple prints the physical plan; extended and formatted print a section
-  // before it.
-  const auto planAndStats = queryPlanner.toPlan(/*explain=*/true);
-  std::string text;
-  if (mode == SparkExplain::EXPLAIN_MODE_EXTENDED) {
-    text = fmt::format(
-        "{}{}\n\n",
-        kLogical,
-        Explain::logical(
-            *translation.plan, facebook::axiom::ExplainOptions::Format::kText));
-  } else if (mode == SparkExplain::EXPLAIN_MODE_FORMATTED) {
-    text = fmt::format(
-        "{}{}\n\n",
-        kSummary,
-        facebook::axiom::optimizer::MultiFragmentPlanPrinter::toSummaryText(
-            *planAndStats.plan));
-  }
-  return fmt::format("{}{}{}", text, kPhysical, planAndStats.toString());
-}
-
-std::string CollagenService::axiomExplainText(
-    const spark::connect::ExecutePlanRequest& request) {
-  using facebook::axiom::ExplainOptions;
-  using facebook::axiom::application::Explain;
-
-  const auto& extension = request.plan().command().extension();
-  AxiomExplain axiomExplain;
-  const bool unpacked = extension.UnpackTo(&axiomExplain);
-  VELOX_USER_CHECK(
-      unpacked, "Command extension is not supported: {}", extension.type_url());
-  spark::connect::Plan plan;
-  const bool parsed = plan.ParseFromString(axiomExplain.plan());
-  VELOX_USER_CHECK(
-      parsed, "AxiomExplain plan must be a serialized spark.connect.Plan");
-
-  // A client that leaves the type or format unset gets the default.
-  const auto type = axiomExplain.type().empty()
-      ? std::optional{ExplainOptions{}.type}
-      : ExplainOptions::tryToType(axiomExplain.type());
-  VELOX_USER_CHECK(
-      type.has_value(),
-      "Unknown EXPLAIN type: {}. Expected one of: {}",
-      axiomExplain.type(),
-      ExplainOptions::allTypeNames());
-  const auto format = axiomExplain.format().empty()
-      ? std::optional{ExplainOptions{}.format}
-      : ExplainOptions::tryToFormat(axiomExplain.format());
-  VELOX_USER_CHECK(
-      format.has_value(),
-      "Unknown EXPLAIN format: {}. Expected one of: {}",
-      axiomExplain.format(),
-      ExplainOptions::allFormatNames());
-  ExplainOptions::Settings settings;
-  for (const auto& [name, value] : axiomExplain.settings()) {
-    settings.emplace(name, value);
-  }
-  const ExplainOptions options{
-      .type = *type,
-      .format = *format,
-      .settings = std::move(settings),
-      .analyze = axiomExplain.analyze(),
-      .verbose = axiomExplain.verbose(),
-  };
-  Explain::check(options);
-
-  const auto query =
-      startQuery(plan, request.session_id(), request.user_context().user_id());
-  const auto translation = translate(plan, query);
-  const auto queryPlanner = planner(translation, query);
-
-  if (options.analyze) {
+  std::vector<std::string> printed;
+  for (const auto& section : request.sections()) {
+    const auto& options = section.options;
+    facebook::axiom::application::Explain::check(options);
+    if (!options.analyze) {
+      printed.push_back(queryPlanner.explain(options));
+      continue;
+    }
     auto planAndStats = queryPlanner.toPlan(/*explain=*/false);
-    return query.runner->analyze(
+    printed.push_back(query.runner->analyze(
         planAndStats.plan,
         std::move(planAndStats.finishWrite),
         planAndStats.prediction,
-        options.verbose);
+        options.verbose));
   }
-
-  return queryPlanner.explain(options);
+  return request.text(printed);
 }
 
 CollagenService::Session& CollagenService::sessionOf(

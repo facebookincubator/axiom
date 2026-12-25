@@ -16,11 +16,11 @@
 
 syntax = "proto3";
 
-package axiom.collagen;
+package axiom.spark_connect;
 
 // An EXPLAIN of a query, as Axiom prints it. A client sends it as the
-// extension of a Spark Connect command, and Collagen returns the text as the
-// one value of the command's result.
+// extension of a Spark Connect command, and the server returns the text as
+// the one value of the command's result.
 message AxiomExplain {
   // The query: a serialized spark.connect.Plan.
   bytes plan = 1;

@@ -29,7 +29,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 import pyspark.sql.connect.proto as proto
-from axiom.pyspark.explain_pb2 import AxiomExplain
+from axiom.spark_connect.explain_pb2 import AxiomExplain
 from pyspark.sql.connect.dataframe import DataFrame
 from pyspark.sql.connect.session import SparkSession
 
