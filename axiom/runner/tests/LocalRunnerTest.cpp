@@ -29,7 +29,6 @@
 #include <folly/coro/WithCancellation.h>
 #include <folly/synchronization/Baton.h>
 #include <thread>
-#include "axiom/connectors/tests/TestConnectorContext.h"
 #include "axiom/runner/tests/DistributedPlanBuilder.h"
 #include "axiom/runner/tests/LocalRunnerTestBase.h"
 #include "velox/common/base/ConcurrentRuntimeStatWriter.h"
@@ -106,7 +105,7 @@ class LocalRunnerTest : public test::LocalRunnerTestBase {
         .maxRemotePartitions = numWorkers,
         .maxLocalPartitions = 2};
 
-    test::DistributedPlanBuilder builder(options, idGenerator_, pool_.get());
+    test::DistributedPlanBuilder builder(options, pool_.get());
     builder.tableScan(
         velox::exec::test::kHiveConnectorId, {"default", "t"}, rowType_);
     if (numWorkers > 1) {
@@ -124,8 +123,7 @@ class LocalRunnerTest : public test::LocalRunnerTestBase {
         .maxLocalPartitions = 2};
     const int32_t width = 3;
 
-    test::DistributedPlanBuilder rootBuilder(
-        options, idGenerator_, pool_.get());
+    test::DistributedPlanBuilder rootBuilder(options, pool_.get());
     rootBuilder
         .tableScan(
             velox::exec::test::kHiveConnectorId, {"default", "t"}, rowType_)
@@ -191,9 +189,6 @@ class LocalRunnerTest : public test::LocalRunnerTestBase {
         /*outputPool=*/nullptr,
         /*baseSpillDirectory=*/"");
   }
-
-  std::shared_ptr<velox::core::PlanNodeIdGenerator> idGenerator_{
-      std::make_shared<velox::core::PlanNodeIdGenerator>()};
 
   int32_t queryCounter_{0};
   // The runner's own bucket.
@@ -431,16 +426,16 @@ TEST_F(LocalRunnerTest, fixedPoint) {
       .maxLocalPartitions = 2,
   };
   auto schema = velox::ROW("n", velox::BIGINT());
+  test::DistributedPlanBuilder builder(options, pool_.get());
   auto initialPlan =
-      PlanBuilder(idGenerator_, pool_.get())
+      builder.newPlan()
           .values({makeNamedRowVector("n", makeFlatVector<int64_t>({1}))})
           .planNode();
-  auto step = PlanBuilder(idGenerator_, pool_.get())
+  auto step = builder.newPlan()
                   .stateSource("r", schema)
                   .filter("n < 5")
                   .project({"n + 1 AS n"});
 
-  test::DistributedPlanBuilder builder(options, idGenerator_, pool_.get());
   builder
       .fixedPoint(
           velox::core::VectorState("r", schema, /*append=*/true)
@@ -893,7 +888,7 @@ TEST_F(LocalRunnerTest, lastStageWithMultipleInputs) {
   optimizer::MultiFragmentPlan::Options options = {
       .queryId = "test.", .maxRemotePartitions = 1, .maxLocalPartitions = 1};
 
-  test::DistributedPlanBuilder rootBuilder(options, idGenerator_, pool_.get());
+  test::DistributedPlanBuilder rootBuilder(options, pool_.get());
   auto probe =
       test::DistributedPlanBuilder(rootBuilder)
           .tableScan(

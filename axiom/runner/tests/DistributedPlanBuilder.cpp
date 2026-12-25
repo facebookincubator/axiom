@@ -118,11 +118,10 @@ class AxiomTableScanResolver {
 
 DistributedPlanBuilder::DistributedPlanBuilder(
     const optimizer::MultiFragmentPlan::Options& options,
-    std::shared_ptr<velox::core::PlanNodeIdGenerator> planNodeIdGenerator,
     velox::memory::MemoryPool* pool)
     : DistributedPlanBuilder(
           options,
-          std::move(planNodeIdGenerator),
+          std::make_shared<velox::core::PlanNodeIdGenerator>(),
           pool,
           std::make_shared<AxiomTableScanResolver>()) {}
 
