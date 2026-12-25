@@ -75,6 +75,13 @@ def cases(
 
     case(people.select("first_name", "age"))
 
+    # 'db.t.*' expands to the columns of table 't'.
+    table = _write(spark, [(1, "a")], ["id", "value"])
+    case(spark.read.table(table).select(f"default.{table}.*"))
+
+    # gap: GF41 Unable to resolve reference: _metadata
+    case(people.select("_metadata.*"))
+
     case(numbers.filter(F.col("value") > 950))
 
     case(sales.groupBy("category").agg(F.sum("amount").alias("total")))

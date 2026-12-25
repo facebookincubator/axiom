@@ -20,7 +20,6 @@ runs. A new gap takes the next number.
 
 | ID | Gap |
 | --- | --- |
-| GC2 | `*` is supported only in `count(*)` |
 | GC3 | Some of Spark's implicit casts are missing |
 | GC4 | Aggregate and window functions are a mix of Spark's and Presto's |
 | GF5 | `exists()` with a lambda fails |
@@ -49,17 +48,12 @@ runs. A new gap takes the next number.
 | GF35 | `_metadata` after `distinct` fails |
 | GC36 | `struct` names a field taken from another struct `col<N>` |
 | GF37 | A reference to a non-key column across `dropDuplicates` with a subset fails |
+| GF38 | An array column next to `explode` fails |
+| GF39 | `count` of more than one column fails |
+| GF40 | `s.*` on a struct whose field names differ only in capitalization fails |
+| GF41 | `_metadata.*` fails |
 
 ## Details
-
-### GC2: `*` is supported only in `count(*)`
-
-```python
-df.select("*")
-```
-
-Collagen translates `*` as a TRUE constant, so this returns one boolean column.
-Spark returns all of the input's columns.
 
 ### GC3: Some of Spark's implicit casts are missing
 
@@ -389,3 +383,45 @@ df.dropDuplicates(["k"]).select(df.v)
 Collagen fails with `Column is not available in the current input`. Collagen
 keeps one row of each key's other columns as a row value and unpacks it into new
 columns. Spark keeps the input's columns, so a reference to them resolves.
+
+### GF38: An array column next to `explode` fails
+
+```python
+df.select("b", F.explode("a"))
+```
+
+Collagen fails with `Expected 1 children for imported format '+l', ArrowArray
+struct has 0` when it exports the result to Arrow. Here 'a' and 'b' are arrays.
+
+### GF39: `count` of more than one column fails
+
+```python
+df.agg(F.count_distinct(F.col("*")))
+```
+
+Collagen fails with `Aggregate function signature is not supported: count`.
+Collagen uses Presto's `count`, which takes at most one argument (see GC4).
+Spark's `count` takes several and counts the rows where none of them is null.
+`count(DISTINCT *)` and `count(t.*)` expand to that form.
+
+### GF40: `s.*` on a struct whose field names differ only in capitalization fails
+
+```python
+df = spark.createDataFrame([((1, 2),)], "s struct<a: int, A: int>")
+df.select("s.*")
+```
+
+Collagen fails with `'.*' of a struct with field names that differ only in
+capitalization is not supported`. Collagen reads struct fields by name,
+matched case-insensitively, so it cannot tell 'a' and 'A' apart. Spark reads
+each field by position.
+
+### GF41: `_metadata.*` fails
+
+```python
+df.select("_metadata.*")
+```
+
+Collagen fails with `Unable to resolve reference: _metadata`. Spark expands
+every field of the file metadata. Collagen supports `_metadata.file_path` and
+`_metadata.file_size` one at a time.

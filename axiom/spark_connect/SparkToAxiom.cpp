@@ -72,6 +72,17 @@ std::vector<std::string> splitNameParts(const std::string& text) {
   return parts;
 }
 
+// Returns the position of the field of 'rowType' named 'name', matched
+// case-insensitively, as Spark matches field names.
+uint32_t fieldIndex(const velox::RowType& rowType, std::string_view name) {
+  for (uint32_t i = 0; i < rowType.size(); ++i) {
+    if (boost::iequals(rowType.nameOf(i), name)) {
+      return i;
+    }
+  }
+  VELOX_USER_FAIL("Struct field not found: {}", name);
+}
+
 // Resolves Spark's 'x[key]', which reaches the resolver as a subscript call
 // once the type of 'x' is known:
 //  - an array subscript reads a 0-based index, Spark's get();
@@ -98,22 +109,19 @@ lp::ExprPtr resolveSubscript(
   }
 
   const auto& rowType = type->asRow();
-  const auto field = args[1]
-                         ->as<lp::ConstantExpr>()
-                         ->value()
-                         ->value<velox::TypeKind::VARCHAR>();
-  for (uint32_t i = 0; i < rowType.size(); ++i) {
-    if (boost::iequals(rowType.nameOf(i), field)) {
-      return std::make_shared<lp::SpecialFormExpr>(
-          rowType.childAt(i),
-          lp::SpecialForm::kDereference,
-          args[0],
-          std::make_shared<lp::ConstantExpr>(
-              velox::VARCHAR(),
-              std::make_shared<velox::Variant>(rowType.nameOf(i))));
-    }
-  }
-  VELOX_USER_FAIL("Struct field not found: {}", field);
+  const auto index = fieldIndex(
+      rowType,
+      args[1]
+          ->as<lp::ConstantExpr>()
+          ->value()
+          ->value<velox::TypeKind::VARCHAR>());
+  return std::make_shared<lp::SpecialFormExpr>(
+      rowType.childAt(index),
+      lp::SpecialForm::kDereference,
+      args[0],
+      std::make_shared<lp::ConstantExpr>(
+          velox::VARCHAR(),
+          std::make_shared<velox::Variant>(rowType.nameOf(index))));
 }
 
 bool isGeneratorFunction(const std::string& functionName) {
@@ -275,24 +283,159 @@ SparkToAxiom::Columns SparkToAxiom::columnsOf(
   return columns;
 }
 
+std::vector<SparkToAxiom::ExprApi> SparkToAxiom::toCols(
+    const Columns& columns) {
+  std::vector<ExprApi> exprs;
+  exprs.reserve(columns.size());
+  for (const auto& column : columns) {
+    exprs.push_back(toCol(column));
+  }
+  return exprs;
+}
+
 std::vector<SparkToAxiom::ExprApi> SparkToAxiom::visibleColumns() const {
-  std::vector<ExprApi> columns;
-  columns.reserve(scope_.size());
-  for (const auto& column : scope_) {
-    columns.push_back(toCol(column));
+  return toCols(scope_);
+}
+
+namespace {
+
+// Returns field 'field' of struct 'expr'. Resolved by 'resolveSubscript' once
+// the type of 'expr' is known.
+lp::ExprApi readField(const lp::ExprApi& expr, const std::string& field) {
+  return lp::Call("subscript", expr, lp::Lit(field));
+}
+
+// Returns 'column' with the struct fields the parts of a name after the first
+// 'numBound' read. Spark names a field read through a name after the field.
+lp::ExprApi readFields(
+    lp::ExprApi column,
+    std::span<const std::string> nameParts,
+    size_t numBound) {
+  if (numBound == nameParts.size()) {
+    return column;
+  }
+  for (const auto& field : nameParts.subspan(numBound)) {
+    column = readField(column, field);
+  }
+  return column.as(nameParts.back());
+}
+
+// Returns true if two fields of 'rowType' have names that match
+// case-insensitively.
+bool hasCaseInsensitiveDuplicates(const velox::RowType& rowType) {
+  folly::F14FastSet<std::string> names;
+  for (const auto& name : rowType.names()) {
+    if (!names.insert(boost::algorithm::to_lower_copy(name)).second) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Returns the columns of 'scope' that one of 'outputs' has, in the order of
+// 'scope'.
+template <typename Columns>
+Columns columnsProducedBy(
+    const Columns& scope,
+    const std::vector<Columns>& outputs) {
+  Columns columns;
+  for (const auto& column : scope) {
+    const bool produced = std::ranges::any_of(outputs, [&](const auto& output) {
+      return std::ranges::any_of(output, [&](const auto& outputColumn) {
+        return outputColumn.id == column.id;
+      });
+    });
+    if (produced) {
+      columns.push_back(column);
+    }
   }
   return columns;
+}
+
+} // namespace
+
+std::vector<SparkToAxiom::ExprApi> SparkToAxiom::expandStar(
+    const spark::connect::Expression::UnresolvedStar& star) const {
+  if (!star.has_unparsed_target()) {
+    return visibleColumns();
+  }
+
+  constexpr std::string_view kStarSuffix{".*"};
+  const auto& target = star.unparsed_target();
+  VELOX_USER_CHECK(
+      target.ends_with(kStarSuffix),
+      "Star target must end with '.*': {}",
+      target);
+  const auto nameParts =
+      splitNameParts(target.substr(0, target.size() - kStarSuffix.size()));
+
+  if (const auto* outputs = findAlias(nameParts)) {
+    auto columns = toCols(columnsProducedBy(scope_, *outputs));
+    if (!columns.empty()) {
+      return columns;
+    }
+  }
+  return expandStruct(nameParts);
+}
+
+std::vector<SparkToAxiom::ExprApi> SparkToAxiom::expandStruct(
+    std::span<const std::string> nameParts) const {
+  const auto bound = bindColumnOf(nameParts);
+  auto type = bound.type;
+  for (auto i = bound.numBound; i <= nameParts.size(); ++i) {
+    VELOX_USER_CHECK(
+        type->isRow(),
+        "'.*' and a field read must follow a struct: {} has type {}",
+        folly::join(".", nameParts.first(i)),
+        type->toString());
+    if (i < nameParts.size()) {
+      type = type->childAt(fieldIndex(type->asRow(), nameParts[i]));
+    }
+  }
+
+  const auto& rowType = type->asRow();
+  VELOX_USER_CHECK(
+      !hasCaseInsensitiveDuplicates(rowType),
+      "'.*' of a struct with field names that differ only in capitalization "
+      "is not supported: {}",
+      folly::join(".", nameParts));
+
+  const auto structExpr = readFields(bound.expr, nameParts, bound.numBound);
+  std::vector<ExprApi> fields;
+  fields.reserve(rowType.size());
+  for (const auto& name : rowType.names()) {
+    fields.push_back(readField(structExpr, name).as(name));
+  }
+  return fields;
+}
+
+std::vector<SparkToAxiom::ExprApi> SparkToAxiom::translateListItem(
+    const spark::connect::Expression& expression,
+    SparkPlanVisitorContext& context) {
+  if (expression.has_unresolved_star()) {
+    return expandStar(expression.unresolved_star());
+  }
+  return {toExpr(expression, context)};
+}
+
+std::vector<SparkToAxiom::ExprApi> SparkToAxiom::translateList(
+    const google::protobuf::RepeatedPtrField<spark::connect::Expression>&
+        expressions,
+    SparkPlanVisitorContext& context) {
+  std::vector<ExprApi> exprs;
+  exprs.reserve(expressions.size());
+  for (const auto& expression : expressions) {
+    std::ranges::move(
+        translateListItem(expression, context), std::back_inserter(exprs));
+  }
+  return exprs;
 }
 
 void SparkToAxiom::dropHiddenColumns(PlanBuilder& builder) {
   if (columnsOf(builder, /*hidden=*/true).empty()) {
     return;
   }
-  std::vector<ExprApi> columns;
-  for (const auto& column : columnsOf(builder, /*hidden=*/false)) {
-    columns.push_back(toCol(column));
-  }
-  builder.project(columns);
+  builder.project(toCols(columnsOf(builder, /*hidden=*/false)));
 }
 
 void SparkToAxiom::projectResultColumns(PlanBuilder& builder) {
@@ -427,7 +570,10 @@ void SparkToAxiom::visit(
       table.table,
       /*includeHiddenColumns=*/true);
   finishRelation(context);
-  aliasOutputs_[splitTableName(identifier).back()].push_back(scope_);
+  // A table is named t or s.t, s defaulting to the session's schema.
+  const auto name = splitTableName(identifier).back();
+  aliasOutputs_[name].push_back(scope_);
+  aliasOutputs_[fmt::format("{}.{}", table.schema, name)].push_back(scope_);
 }
 
 namespace {
@@ -633,13 +779,8 @@ void SparkToAxiom::visit(
 
   SparkPlanVisitor::visit(project.input(), context);
 
-  std::vector<ExprApi> projections;
-  projections.reserve(project.expressions().size());
-  for (const auto& expression : project.expressions()) {
-    projections.push_back(toExpr(expression, context));
-  }
-
-  builder_->projectWithHiddenColumns(projections);
+  builder_->projectWithHiddenColumns(
+      translateList(project.expressions(), context));
   finishRelation(context);
 }
 
@@ -1184,14 +1325,15 @@ bool SparkToAxiom::referencesInput(
     auto it = planIdOutputs_.find(attribute.plan_id());
     return it != planIdOutputs_.end() && inScope(it->second, nameParts[0]);
   }
-  if (nameParts.size() >= 3) {
-    if (auto it = aliasOutputs_.find(nameParts[1]); it != aliasOutputs_.end()) {
-      return inScope(it->second, nameParts[2]);
+  const std::span<const std::string> parts{nameParts};
+  if (parts.size() >= 3) {
+    if (const auto* outputs = findAlias(parts.first(2))) {
+      return inScope(*outputs, parts[2]);
     }
   }
-  if (nameParts.size() >= 2) {
-    if (auto it = aliasOutputs_.find(nameParts[0]); it != aliasOutputs_.end()) {
-      return inScope(it->second, nameParts[1]);
+  if (parts.size() >= 2) {
+    if (const auto* outputs = findAlias(parts.first(1))) {
+      return inScope(*outputs, parts[1]);
     }
   }
   return findByName(scope_, nameParts[0]) != nullptr;
@@ -1424,25 +1566,29 @@ void SparkToAxiom::visit(
   finishRelation(context);
 }
 
-void SparkToAxiom::visitProjectWithGenerator(
-    const spark::connect::Project& project,
-    SparkPlanVisitorContext& context) {
-  SparkPlanVisitor::visit(project.input(), context);
+namespace {
 
-  const spark::connect::Expression* generatorExpr = nullptr;
+// The generator of a Project and its other expressions.
+struct GeneratorProject {
+  const spark::connect::Expression* generator;
   std::string generatorName;
-  int numGenerators = 0;
   std::vector<const spark::connect::Expression*> otherExprs;
+};
+
+// Splits the expressions of 'project' into its one generator and the others.
+GeneratorProject splitGenerator(const spark::connect::Project& project) {
+  GeneratorProject result{.generator = nullptr};
+  int numGenerators = 0;
   for (const auto& expression : project.expressions()) {
     auto name = findGeneratorFunction(expression);
     if (name.empty()) {
-      otherExprs.push_back(&expression);
+      result.otherExprs.push_back(&expression);
       continue;
     }
     ++numGenerators;
-    if (generatorExpr == nullptr) {
-      generatorExpr = &expression;
-      generatorName = std::move(name);
+    if (result.generator == nullptr) {
+      result.generator = &expression;
+      result.generatorName = std::move(name);
     }
   }
 
@@ -1451,77 +1597,101 @@ void SparkToAxiom::visitProjectWithGenerator(
       1,
       "Only one generator allowed per select clause. "
       "Use separate select() calls for multiple explode operations.");
-
   VELOX_NYI_CHECK(
-      !isOuterGenerator(generatorName),
+      !isOuterGenerator(result.generatorName),
       "{} is not supported yet. UnnestNode uses inner semantics "
       "(rows with empty arrays/maps are dropped). Use explode/posexplode instead.",
-      generatorName);
+      result.generatorName);
+  return result;
+}
 
-  std::vector<std::string> aliases;
-  if (generatorExpr->has_alias()) {
-    aliases.assign(
-        generatorExpr->alias().name().begin(),
-        generatorExpr->alias().name().end());
-  }
-  const auto& generator = generatorExpr->has_alias()
-      ? generatorExpr->alias().expr().unresolved_function()
-      : generatorExpr->unresolved_function();
-  VELOX_USER_CHECK_GE(
-      generator.arguments().size(),
-      1,
-      "{} requires at least 1 argument",
-      generatorName);
-
-  const bool isPosExplode = generatorName == "posexplode";
-  const auto numInputColumns = builder_->numOutput();
-  auto unnestExpr = toExpr(generator.arguments(0), context);
-  builder_->unnest(
-      {unnestExpr},
-      isPosExplode ? std::make_optional(lp::Ordinality()) : std::nullopt);
-
-  // Unnest emits the input columns, then the unnested columns, then the
-  // ordinality column, if any.
-  const auto outputType = builder_->planNode()->outputType();
-  const auto numUnnested =
-      outputType->size() - numInputColumns - (isPosExplode ? 1 : 0);
-
-  // For posexplode, the first alias names the position.
-  const size_t aliasOffset = isPosExplode ? 1 : 0;
+// Returns the columns a generator adds to the select, named as
+// visitProjectWithGenerator describes, read from the output of its Unnest. The
+// Unnest emits its 'numInputColumns' input columns, then the unnested columns,
+// then the ordinality column, if any.
+std::vector<lp::ExprApi> generatorColumns(
+    const velox::RowType& outputType,
+    size_t numInputColumns,
+    bool isPosExplode,
+    const std::vector<std::string>& aliases) {
   const auto aliasAt = [&](size_t index, std::string_view fallback) {
     return index < aliases.size() ? aliases[index] : std::string{fallback};
   };
 
-  std::vector<std::string> unnestedNames;
-  if (numUnnested == 1) {
-    unnestedNames.push_back(aliasAt(aliasOffset, "col"));
-  } else {
-    unnestedNames.push_back(aliasAt(aliasOffset, "key"));
-    unnestedNames.push_back(aliasAt(aliasOffset + 1, "value"));
-  }
-
-  scope_ = columnsOf(*builder_, /*hidden=*/false);
-  hiddenScope_ = columnsOf(*builder_, /*hidden=*/true);
-
-  std::vector<ExprApi> projections;
-  projections.reserve(otherExprs.size());
-  for (const auto* expression : otherExprs) {
-    projections.push_back(toExpr(*expression, context));
-  }
+  std::vector<lp::ExprApi> columns;
   if (isPosExplode) {
     // Spark's position is 0-based; the ordinality is 1-based.
-    projections.push_back(
+    columns.push_back(
         lp::Call(
             "subtract",
-            lp::Col(outputType->nameOf(outputType->size() - 1)),
+            lp::Col(outputType.nameOf(outputType.size() - 1)),
             lp::Lit(int64_t{1}))
             .as(aliasAt(0, "pos")));
   }
-  for (size_t i = 0; i < numUnnested; ++i) {
-    projections.push_back(
-        lp::Col(outputType->nameOf(numInputColumns + i)).as(unnestedNames[i]));
+
+  // For posexplode, the first alias names the position.
+  const size_t aliasOffset = isPosExplode ? 1 : 0;
+  const auto numUnnested =
+      outputType.size() - numInputColumns - (isPosExplode ? 1 : 0);
+  const auto unnested = [&](size_t i, std::string_view fallback) {
+    return lp::Col(outputType.nameOf(numInputColumns + i))
+        .as(aliasAt(aliasOffset + i, fallback));
+  };
+  if (numUnnested == 1) {
+    columns.push_back(unnested(0, "col"));
+  } else {
+    columns.push_back(unnested(0, "key"));
+    columns.push_back(unnested(1, "value"));
+  }
+  return columns;
+}
+
+} // namespace
+
+void SparkToAxiom::visitProjectWithGenerator(
+    const spark::connect::Project& project,
+    SparkPlanVisitorContext& context) {
+  SparkPlanVisitor::visit(project.input(), context);
+
+  const auto split = splitGenerator(project);
+  const auto& generatorExpr = *split.generator;
+  std::vector<std::string> aliases;
+  if (generatorExpr.has_alias()) {
+    aliases.assign(
+        generatorExpr.alias().name().begin(),
+        generatorExpr.alias().name().end());
+  }
+  const auto& generator = generatorExpr.has_alias()
+      ? generatorExpr.alias().expr().unresolved_function()
+      : generatorExpr.unresolved_function();
+  VELOX_USER_CHECK_GE(
+      generator.arguments().size(),
+      1,
+      "{} requires at least 1 argument",
+      split.generatorName);
+
+  // The other expressions, '*' included, read the input of the Unnest, whose
+  // columns pass through it.
+  std::vector<ExprApi> projections;
+  for (const auto* expression : split.otherExprs) {
+    std::ranges::move(
+        translateListItem(*expression, context),
+        std::back_inserter(projections));
   }
 
+  const bool isPosExplode = split.generatorName == "posexplode";
+  const auto numInputColumns = builder_->numOutput();
+  builder_->unnest(
+      {toExpr(generator.arguments(0), context)},
+      isPosExplode ? std::make_optional(lp::Ordinality()) : std::nullopt);
+
+  std::ranges::move(
+      generatorColumns(
+          *builder_->planNode()->outputType(),
+          numInputColumns,
+          isPosExplode,
+          aliases),
+      std::back_inserter(projections));
   builder_->project(projections);
   finishRelation(context);
 }
@@ -1534,22 +1704,6 @@ void SparkToAxiom::visit(
 }
 
 namespace {
-
-// Returns 'column' with the struct fields the parts of a name after the first
-// 'numBound' read. Spark names a field read through a name after the field.
-lp::ExprApi readFields(
-    lp::ExprApi column,
-    std::span<const std::string> nameParts,
-    size_t numBound) {
-  if (numBound == nameParts.size()) {
-    return column;
-  }
-  // Resolved by 'resolveSubscript' once the type of the column is known.
-  for (const auto& field : nameParts.subspan(numBound)) {
-    column = lp::Call("subscript", column, lp::Lit(field));
-  }
-  return column.as(nameParts.back());
-}
 
 // Returns true if 'nameParts' read a field of Spark's '_metadata' column, the
 // metadata of the file a row comes from. A column of that name in 'columns'
@@ -1567,23 +1721,24 @@ bool readsMetadataField(
 
 } // namespace
 
-SparkToAxiom::ExprApi SparkToAxiom::bindColumn(std::string_view name) const {
+const SparkToAxiom::Column& SparkToAxiom::bindColumn(
+    std::string_view name) const {
   const Column* match = findByName(scope_, name);
   if (match == nullptr) {
     match = findByName(hiddenScope_, name);
   }
   VELOX_USER_CHECK_NOT_NULL(match, "Unable to resolve reference: {}", name);
-  return toCol(*match);
+  return *match;
 }
 
-SparkToAxiom::ExprApi SparkToAxiom::bindColumn(
+const SparkToAxiom::Column& SparkToAxiom::bindColumn(
     std::string_view name,
     const std::vector<Columns>& outputs,
     std::string_view reference) const {
   const Column* match = findColumn(name, outputs, reference, scope_);
   VELOX_USER_CHECK_NOT_NULL(
       match, "Unable to resolve reference: {}", reference);
-  return toCol(*match);
+  return *match;
 }
 
 const std::vector<SparkToAxiom::Columns>& SparkToAxiom::planOutputs(
@@ -1639,10 +1794,9 @@ void SparkToAxiom::visit(
     if (std::all_of(outputs.begin(), outputs.end(), [&](const auto& columns) {
           return readsMetadataField(nameParts, columns);
         })) {
-      expr_ = readFields(
-          bindMetadataField(nameParts[1], planIdHiddenOutputs_.at(planId)),
-          nameParts,
-          2);
+      const auto column =
+          bindMetadataField(nameParts[1], planIdHiddenOutputs_.at(planId));
+      expr_ = readFields(lp::Col(column.id).as(nameParts[1]), nameParts, 2);
     } else {
       const Column* match =
           findColumn(nameParts.front(), outputs, text, scope_);
@@ -1661,16 +1815,28 @@ void SparkToAxiom::visit(
   }
 }
 
+namespace {
+
+// Returns true for count(*): count without DISTINCT of an unqualified '*'.
+bool isCountStar(
+    const spark::connect::Expression::UnresolvedFunction& function) {
+  return boost::iequals(function.function_name(), "count") &&
+      !function.is_distinct() && function.arguments().size() == 1 &&
+      function.arguments(0).has_unresolved_star() &&
+      !function.arguments(0).unresolved_star().has_unparsed_target();
+}
+
+} // namespace
+
 void SparkToAxiom::visit(
     const spark::connect::Expression::UnresolvedFunction& unresolvedFunction,
     SparkPlanVisitorContext& context) {
   const auto& functionName = unresolvedFunction.function_name();
 
-  std::vector<ExprApi> args;
-  args.reserve(unresolvedFunction.arguments().size());
-  for (const auto& argument : unresolvedFunction.arguments()) {
-    args.push_back(toExpr(argument, context));
-  }
+  // Spark plans count(*) as count(1).
+  auto args = isCountStar(unresolvedFunction)
+      ? std::vector<ExprApi>{lp::Lit(int32_t{1})}
+      : translateList(unresolvedFunction.arguments(), context);
 
   auto call = sql::spark::SparkFunctions::call(functionName, std::move(args));
   expr_ = unresolvedFunction.is_distinct() ? call.distinct() : call;
@@ -1688,11 +1854,12 @@ void SparkToAxiom::visit(
 }
 
 void SparkToAxiom::visit(
-    const spark::connect::Expression::UnresolvedStar& /*unresolvedStar*/,
+    const spark::connect::Expression::UnresolvedStar& unresolvedStar,
     SparkPlanVisitorContext& /*context*/) {
-  // '*' appears as the argument of count(*), which counts every row.
-  // TODO: Expand '*' to the input columns elsewhere.
-  expr_ = lp::Lit(true);
+  VELOX_USER_FAIL(
+      "'*' must be an item of a select list or a function argument: {}",
+      unresolvedStar.has_unparsed_target() ? unresolvedStar.unparsed_target()
+                                           : "*");
 }
 
 void SparkToAxiom::visit(
@@ -1928,47 +2095,55 @@ void SparkToAxiom::visit(
   expr_ = lp::Col(it->second);
 }
 
-SparkToAxiom::ExprApi SparkToAxiom::bindName(
+const std::vector<SparkToAxiom::Columns>* SparkToAxiom::findAlias(
+    std::span<const std::string> qualifier) const {
+  auto it = aliasOutputs_.find(folly::join(".", qualifier));
+  return it == aliasOutputs_.end() ? nullptr : &it->second;
+}
+
+SparkToAxiom::BoundColumn SparkToAxiom::bindColumnOf(
     std::span<const std::string> nameParts) const {
-  // Returns the outputs of the DataFrame alias or table 'name', if any.
-  auto findAlias = [&](const std::string& name) -> const std::vector<Columns>* {
-    auto it = aliasOutputs_.find(name);
-    return it == aliasOutputs_.end() ? nullptr : &it->second;
+  const auto boundTo = [](const Column& column, size_t numBound) {
+    return BoundColumn{
+        .expr = toCol(column), .type = column.type, .numBound = numBound};
   };
 
   // Qualifiers come first, the longest first: s.t.a, then t.a, then a column.
-  // The schema of s.t.a is not checked.
-  std::optional<ExprApi> expr;
-  size_t numBound{0};
   if (nameParts.size() >= 3) {
-    if (const auto* outputs = findAlias(nameParts[1])) {
-      expr = bindColumn(
-          nameParts[2], *outputs, folly::join(".", nameParts.first(3)));
-      numBound = 3;
+    if (const auto* outputs = findAlias(nameParts.first(2))) {
+      return boundTo(
+          bindColumn(
+              nameParts[2], *outputs, folly::join(".", nameParts.first(3))),
+          3);
     }
   }
-  if (!expr.has_value() && nameParts.size() >= 2) {
-    if (const auto* outputs = findAlias(nameParts[0])) {
-      expr = bindColumn(
-          nameParts[1],
-          *outputs,
-          fmt::format("{}.{}", nameParts[0], nameParts[1]));
-      numBound = 2;
+  if (nameParts.size() >= 2) {
+    if (const auto* outputs = findAlias(nameParts.first(1))) {
+      return boundTo(
+          bindColumn(
+              nameParts[1],
+              *outputs,
+              fmt::format("{}.{}", nameParts[0], nameParts[1])),
+          2);
     }
   }
-  if (!expr.has_value() && readsMetadataField(nameParts, scope_)) {
-    expr = bindMetadataField(nameParts[1], {hiddenScope_});
-    numBound = 2;
+  if (readsMetadataField(nameParts, scope_)) {
+    const auto column = bindMetadataField(nameParts[1], {hiddenScope_});
+    return {
+        .expr = lp::Col(column.id).as(nameParts[1]),
+        .type = column.type,
+        .numBound = 2};
   }
-  if (!expr.has_value()) {
-    expr = bindColumn(nameParts[0]);
-    numBound = 1;
-  }
-
-  return readFields(*expr, nameParts, numBound);
+  return boundTo(bindColumn(nameParts[0]), 1);
 }
 
-SparkToAxiom::ExprApi SparkToAxiom::bindMetadataField(
+SparkToAxiom::ExprApi SparkToAxiom::bindName(
+    std::span<const std::string> nameParts) const {
+  const auto bound = bindColumnOf(nameParts);
+  return readFields(bound.expr, nameParts, bound.numBound);
+}
+
+SparkToAxiom::Column SparkToAxiom::bindMetadataField(
     const std::string& field,
     const std::vector<Columns>& candidates) const {
   // The fields of Spark's '_metadata' and the hidden columns of a Hive table
@@ -1999,7 +2174,7 @@ SparkToAxiom::ExprApi SparkToAxiom::bindMetadataField(
   }
   VELOX_USER_CHECK_NOT_NULL(
       match, "Metadata field is not available in the current input: {}", field);
-  return lp::Col(match->id).as(field);
+  return *match;
 }
 
 void SparkToAxiom::visit(
