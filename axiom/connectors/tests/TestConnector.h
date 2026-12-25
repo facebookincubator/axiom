@@ -762,6 +762,26 @@ class TestDeleteTableHandle
     return tableName_.toString();
   }
 
+  folly::dynamic serialize() const override {
+    folly::dynamic obj = folly::dynamic::object;
+    obj["name"] = TestDeleteTableHandle::getClassName();
+    obj["schemaName"] = tableName_.schema;
+    obj["tableName"] = tableName_.table;
+    return obj;
+  }
+
+  static std::shared_ptr<TestDeleteTableHandle> create(
+      const folly::dynamic& obj) {
+    return std::make_shared<TestDeleteTableHandle>(SchemaTableName(
+        obj["schemaName"].asString(), obj["tableName"].asString()));
+  }
+
+  static void registerSerDe() {
+    velox::registerDeserializer<TestDeleteTableHandle>();
+  }
+
+  VELOX_DEFINE_CLASS_NAME(TestDeleteTableHandle)
+
  private:
   const SchemaTableName tableName_;
 };
