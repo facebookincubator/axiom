@@ -32,7 +32,6 @@ class DistributedPlanBuilder : public velox::exec::test::PlanBuilder {
   /// Constructs a top level DistributedPlanBuilder.
   DistributedPlanBuilder(
       const optimizer::MultiFragmentPlan::Options& options,
-      std::shared_ptr<velox::core::PlanNodeIdGenerator> planNodeIdGenerator,
       velox::memory::MemoryPool* pool = nullptr);
 
   /// Constructs a child builder. Used for branching plans, e.g. the subplan for
