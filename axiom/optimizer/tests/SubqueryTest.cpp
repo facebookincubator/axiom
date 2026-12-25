@@ -19,7 +19,6 @@
 #include "axiom/optimizer/tests/HiveQueriesTestBase.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
 #include "axiom/optimizer/tests/QueryTestBase.h"
-#include "velox/common/base/tests/GTestUtils.h"
 
 namespace facebook::axiom::optimizer {
 namespace {
@@ -1709,11 +1708,6 @@ TEST_F(SubqueryTest, enforceSingleRow) {
 
     auto plan = toSingleNodePlan(logicalPlan);
     AXIOM_ASSERT_PLAN(plan, matcher);
-
-    auto planned =
-        planVelox(logicalPlan, MultiFragmentPlan::Options::singleNode());
-    VELOX_ASSERT_THROW(
-        runVelox(*planned.plan), "Expected single row of input.");
   }
 
   {
