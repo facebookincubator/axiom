@@ -261,31 +261,9 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
   /// records of their scans.
   TestResult runVelox(const MultiFragmentPlan& reference);
 
-  /// Checks that 'reference' and 'experiment' produce the same result.
-  /// Runs 'reference' single-threaded.
-  /// @return 'reference' result.
-  TestResult checkSame(
-      PlannedQuery& experiment,
-      const MultiFragmentPlan& reference);
-
-  /// Checks that 'reference' and 'velox' produce the same result.
-  /// Runs 'reference' single-threaded. Runs 'planNode' multiple times using
-  /// different parallelism settings. Runs single-node-single-threaded,
-  /// single-node-multi-threaded, multi-node-single-threaded, and
-  /// multi-node-multi-threaded. Uses options.maxRemotePartitions for multi-node
-  /// runs and options.maxLocalPartitions for multi-threaded runs. Doesn't run
-  /// with higher parallelism than specified in 'options'. E.g. if options =
-  /// {.maxRemotePartitions = 1, .maxLocalPartitions = 1}, then runs only once
-  /// (single-node-single-threaded). All runs are expected to produce the same
-  /// result that matches result of 'reference'.
-  void checkSame(
-      const logical_plan::LogicalPlanNodePtr& planNode,
-      const MultiFragmentPlan& reference,
-      const MultiFragmentPlan::Options& options = {
-          .maxRemotePartitions = 4,
-          .maxLocalPartitions = 4,
-      });
-
+  /// Checks that 'planNode' produces 'referenceResult' single-node and
+  /// multi-node, single- and multi-threaded, up to the parallelism in
+  /// 'options'.
   void checkSame(
       const logical_plan::LogicalPlanNodePtr& planNode,
       const std::vector<velox::RowVectorPtr>& referenceResult,
@@ -316,16 +294,6 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
       const logical_plan::LogicalPlanNodePtr& logicalPlan,
       const std::vector<velox::Variant>& placeholderValues,
       int32_t numDrivers = 1);
-
-  void checkSameSingleNode(
-      const logical_plan::LogicalPlanNodePtr& planNode,
-      const MultiFragmentPlan& reference,
-      int32_t numDrivers = 1) {
-    checkSame(
-        planNode,
-        reference,
-        {.maxRemotePartitions = 1, .maxLocalPartitions = numDrivers});
-  }
 
   void checkSameSingleNode(
       const logical_plan::LogicalPlanNodePtr& planNode,
@@ -532,12 +500,6 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
   // Returns a context for 'queryId' with this fixture's connector session
   // properties and connector stat writer.
   connector::ConnectorContextPtr makeConnectorContext(std::string queryId);
-
-  // Checks that 'experiment' produces 'referenceResult'. Returns
-  // 'referenceResult'.
-  TestResult checkSameResult(
-      PlannedQuery& experiment,
-      TestResult referenceResult);
 
   // Transposes 'rows' into 'numColumns' flat vectors.
   template <typename T>

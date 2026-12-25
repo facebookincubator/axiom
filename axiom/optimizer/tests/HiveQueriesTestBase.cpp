@@ -158,15 +158,6 @@ RowTypePtr HiveQueriesTestBase::getSchema(std::string_view tableName) {
       ->type();
 }
 
-runner::test::DistributedPlanBuilder& HiveQueriesTestBase::hiveScan(
-    runner::test::DistributedPlanBuilder& builder,
-    std::string_view tableName) {
-  return builder.tableScan(
-      velox::exec::test::kHiveConnectorId,
-      {kDefaultSchema, std::string(tableName)},
-      getSchema(tableName));
-}
-
 velox::core::PlanNodePtr HiveQueriesTestBase::toSingleNodePlan(
     std::string_view sql,
     int32_t numDrivers) {
