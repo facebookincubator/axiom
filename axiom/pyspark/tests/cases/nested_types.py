@@ -144,6 +144,28 @@ def cases(
 
     case(structs.filter(structs.s["a"] > 1).select(structs.s.b.alias("b")))
 
+    # 's.*' expands to a column per field of struct 's'.
+    case(structs.select("*", "s.*"))
+
+    case(structs.select(F.struct("s", F.lit(1).alias("n")).alias("o")).select("o.s.*"))
+
+    # gap: GF40 differ only in capitalization
+    case(spark.createDataFrame([((1, 2),)], "s struct<a: int, A: int>").select("s.*"))
+
+    # error: must follow a struct
+    case(mixed.select("id.*"))
+
+    # A name that is both a DataFrame alias and a struct reads the alias.
+    case(structs.alias("s").select("s.*"))
+
+    # An alias with no columns in the input leaves the name to a struct.
+    case(structs.alias("t").select(F.col("s").alias("t")).select("t.*"))
+
+    case(structs.select(F.struct("s.*").alias("t")))
+
+    # '*' in a function's arguments expands to every column of the input.
+    case(structs.select(F.struct("*").alias("t")))
+
     # error: Struct field not found: c
     case(structs.select(structs.s["c"]))
 
@@ -152,6 +174,16 @@ def cases(
     case(mixed.select("id", F.explode("arr")))
 
     case(mixed.select(F.explode("arr").alias("x")))
+
+    # '*' next to a generator expands to the columns of the generator's input.
+    ids = spark.createDataFrame([(1,), (2,)], ["id"])
+    case(ids.select("*", F.explode(F.array(F.lit(10), F.lit(20)))))
+
+    # gap: GF38 Expected 1 children
+    case(mixed.select("*", F.explode("arr")))
+
+    # gap: GC16
+    case(ids.select(F.explode(F.array(F.lit(10), F.lit(20))), "*"))
 
     case(mixed.select(F.explode("m")))
 

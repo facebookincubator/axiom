@@ -97,6 +97,13 @@ def cases(employees: DataFrame, sales: DataFrame, spark: SparkSession) -> None:
 
     case(sales.agg(F.count("*").alias("n"), F.max("amount").alias("m")))
 
+    # count('t.*') counts the rows where every column of 't' is not null.
+    # gap: GF39 Aggregate function signature is not supported: count
+    case(sales.alias("s").agg(F.count("s.*").alias("n")))
+
+    # error: '*' must be an item of a select list or a function argument
+    case(sales.filter(F.col("*")))
+
     scores = spark.createDataFrame(
         [("a", 1), ("a", 1), ("a", 2), ("b", 3), ("b", 3), ("b", None)], ["k", "v"]
     )
@@ -110,6 +117,10 @@ def cases(employees: DataFrame, sales: DataFrame, spark: SparkSession) -> None:
     )
 
     case(scores.agg(F.countDistinct("k").alias("n")))
+
+    # count(DISTINCT *) counts the distinct rows.
+    # gap: GF39 Aggregate function signature is not supported: count
+    case(scores.agg(F.count_distinct(F.col("*")).alias("n")))
 
     case(e.select("department").distinct())
 

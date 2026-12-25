@@ -34,6 +34,16 @@ def cases(orders: DataFrame, customers: DataFrame) -> None:
 
     case(orders.select(F.col("amount")))
 
+    # '*' expands to every column of the input.
+    case(orders.select("*", (orders.amount * 2).alias("double")))
+
+    # 'o.*' expands to the columns of DataFrame alias 'o'.
+    case(
+        orders.alias("o")
+        .join(customers, F.col("o.customer_id") == customers.id)
+        .select("o.*")
+    )
+
     case(orders.join(customers, orders.customer_id == customers.id, "left"))
 
     # error: Reference is ambiguous: id

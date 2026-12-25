@@ -335,8 +335,40 @@ class SparkToAxiom : public SparkPlanVisitor {
   // which PlanBuilder reads as a reference rather than a rename.
   static ExprApi toCol(const Column& column);
 
+  // Returns each of 'columns' as toCol returns it.
+  static std::vector<ExprApi> toCols(const Columns& columns);
+
   // Returns the columns of 'scope_', each as toCol returns it.
   std::vector<ExprApi> visibleColumns() const;
+
+  // Returns the columns '*' stands for in a select list or a function's
+  // arguments:
+  //   - '*': the columns of 'scope_'.
+  //   - 't.*' or 'db.t.*': the columns of 'scope_' that DataFrame alias or
+  //     table 't' produced.
+  //   - 'x.*': a column per field of struct 'x', named after the field.
+  // A name that is both an alias with columns in 'scope_' and a struct reads
+  // the alias, as Spark does.
+  std::vector<ExprApi> expandStar(
+      const spark::connect::Expression::UnresolvedStar& star) const;
+
+  // Returns a column per field of the struct that 'nameParts' name, each
+  // named after its field.
+  std::vector<ExprApi> expandStruct(
+      std::span<const std::string> nameParts) const;
+
+  // Translates an item of a select list or of a function's arguments: a '*'
+  // to the columns expandStar returns, anything else as toExpr does.
+  std::vector<ExprApi> translateListItem(
+      const spark::connect::Expression& expression,
+      SparkPlanVisitorContext& context);
+
+  // Translates the items of a select list or of a function's arguments, as
+  // translateListItem does.
+  std::vector<ExprApi> translateList(
+      const google::protobuf::RepeatedPtrField<spark::connect::Expression>&
+          expressions,
+      SparkPlanVisitorContext& context);
 
   // Returns the hidden output columns of 'builder' if 'hidden', else the
   // others.
@@ -369,11 +401,11 @@ class SparkToAxiom : public SparkPlanVisitor {
 
   // Returns the column of 'scope_' with the given name, or else the hidden
   // column of 'hiddenScope_' with that name, such as $bucket.
-  ExprApi bindColumn(std::string_view name) const;
+  const Column& bindColumn(std::string_view name) const;
 
   // Returns the column of 'scope_' that one of 'outputs' named 'name'.
   // 'reference' describes the reference in error messages.
-  ExprApi bindColumn(
+  const Column& bindColumn(
       std::string_view name,
       const std::vector<Columns>& outputs,
       std::string_view reference) const;
@@ -396,6 +428,24 @@ class SparkToAxiom : public SparkPlanVisitor {
       std::string_view reference,
       const Columns& scope) const;
 
+  // Returns the outputs of the DataFrame alias or table that 'qualifier', t or
+  // s.t, names, or nullptr. A two-part qualifier names a table by its schema.
+  const std::vector<Columns>* findAlias(
+      std::span<const std::string> qualifier) const;
+
+  // The column a name binds to, and how many of the name's parts the binding
+  // used. The parts after them read struct fields of the column.
+  struct BoundColumn {
+    // A reference to the column, named as the name names it.
+    ExprApi expr;
+    facebook::velox::TypePtr type;
+    size_t numBound;
+  };
+
+  // Returns the column a name binds to: a, a column of a DataFrame alias or
+  // table, t.a or s.t.a, or a field of '_metadata'.
+  BoundColumn bindColumnOf(std::span<const std::string> nameParts) const;
+
   // Returns the column a name refers to: a, a column of a DataFrame alias or
   // table, t.a or s.t.a, or a struct field, a.f or t.a.f.
   ExprApi bindName(std::span<const std::string> nameParts) const;
@@ -403,7 +453,7 @@ class SparkToAxiom : public SparkPlanVisitor {
   // Returns the column holding Spark's '_metadata.<field>', one of the hidden
   // columns in 'candidates' that 'hiddenScope_' has. Supports file_path and
   // file_size.
-  ExprApi bindMetadataField(
+  Column bindMetadataField(
       const std::string& field,
       const std::vector<Columns>& candidates) const;
 
@@ -458,7 +508,8 @@ class SparkToAxiom : public SparkPlanVisitor {
   // Hidden columns of each relation with a plan ID, as 'planIdOutputs_'.
   folly::F14FastMap<int64_t, std::vector<Columns>> planIdHiddenOutputs_;
 
-  // Output columns of each DataFrame alias and table name.
+  // Output columns of each DataFrame alias and table, by alias, table name t
+  // and schema-qualified table name s.t.
   folly::F14FastMap<std::string, std::vector<Columns>> aliasOutputs_;
 
   // Lambda variables in scope, innermost last: the name in the Spark plan and
