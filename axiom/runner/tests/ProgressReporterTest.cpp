@@ -27,8 +27,8 @@
 
 #include "axiom/connectors/ConnectorSplitManager.h"
 #include "axiom/runner/LocalRunner.h"
-#include "axiom/runner/tests/DistributedPlanBuilder.h"
 #include "axiom/runner/tests/LocalRunnerTestBase.h"
+#include "velox/exec/tests/utils/PlanBuilder.h"
 
 namespace facebook::axiom::runner {
 namespace {
@@ -103,10 +103,17 @@ class ProgressReporterTest : public test::LocalRunnerTestBase {
         .queryId = "progress-q",
         .maxRemotePartitions = 1,
         .maxLocalPartitions = 1};
-    test::DistributedPlanBuilder builder(options, idGenerator_, pool_.get());
-    builder.tableScan(
-        velox::exec::test::kHiveConnectorId, {"default", "t"}, rowType_);
-    return builder.build();
+    auto scanPlan =
+        velox::exec::test::PlanBuilder().tableScan("t", rowType_).planNode();
+    const auto* scan = scanPlan->as<velox::core::TableScanNode>();
+    optimizer::FragmentScans scans;
+    scans.scans[scan->id()].readHandle =
+        std::make_shared<connector::ConnectorReadHandle>(scan->tableHandle());
+    return std::make_shared<optimizer::MultiFragmentPlan>(
+        std::vector<velox::core::Stage>{{.id = 1, .plan = std::move(scanPlan)}},
+        folly::F14FastMap<int32_t, optimizer::FragmentScans>{
+            {1, std::move(scans)}},
+        options);
   }
 
   RunnerSessionPtr makeRunnerSession(std::string_view queryId) {
@@ -117,8 +124,6 @@ class ProgressReporterTest : public test::LocalRunnerTestBase {
   }
 
   velox::RowTypePtr rowType_;
-  std::shared_ptr<velox::core::PlanNodeIdGenerator> idGenerator_{
-      std::make_shared<velox::core::PlanNodeIdGenerator>()};
 };
 
 // Releases scan splits one at a time and asserts the scheduler's periodic poll
