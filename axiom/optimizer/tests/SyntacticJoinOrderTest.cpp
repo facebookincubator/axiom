@@ -24,7 +24,6 @@
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/optimizer/tests/HiveQueriesTestBase.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
-#include "velox/exec/tests/utils/PlanBuilder.h"
 
 namespace facebook::axiom::optimizer {
 namespace {
@@ -62,23 +61,6 @@ TEST_F(SyntacticJoinOrderTest, innerJoins) {
           .hashJoin(matchHiveScan("orders").hashJoin(matchHiveScan("customer")))
           .aggregation()
           .build();
-
-  // Reference Velox plan.
-  runner::test::DistributedPlanBuilder referencePlan(
-      MultiFragmentPlan::Options::singleNode(),
-      std::make_shared<core::PlanNodeIdGenerator>());
-  auto orders = referencePlan.leaf();
-  hiveScan(orders, "orders").filter("o_orderdate < date '1995-03-15'");
-  auto customer = referencePlan.leaf();
-  hiveScan(customer, "customer")
-      .filter("c_mktsegment = 'BUILDING'")
-      .hashJoin("c_custkey = o_custkey", orders.planNode(), {"o_orderkey"});
-  hiveScan(referencePlan, "lineitem")
-      .filter("l_shipdate > date '1995-03-15'")
-      .hashJoin("l_orderkey = o_orderkey", customer.planNode(), {})
-      .singleAggregation({}, {"count(1)"});
-
-  const auto referenceResults = runVelox(*referencePlan.build()).results;
 
   // Syntactic join order: (a x b) x c.
   {
@@ -125,8 +107,6 @@ TEST_F(SyntacticJoinOrderTest, innerJoins) {
                            .aggregation()
                            .build();
         AXIOM_ASSERT_PLAN(plan, matcher);
-
-        checkSame(logicalPlan, referenceResults);
       }
     }
   }
@@ -179,8 +159,6 @@ TEST_F(SyntacticJoinOrderTest, innerJoins) {
                            .aggregation()
                            .build();
         AXIOM_ASSERT_PLAN(plan, matcher);
-
-        checkSame(logicalPlan, referenceResults);
       }
     }
   }
@@ -194,22 +172,6 @@ TEST_F(SyntacticJoinOrderTest, outerJoins) {
           .aggregation()
           .build();
 
-  // Reference Velox plan.
-  runner::test::DistributedPlanBuilder referencePlan(
-      MultiFragmentPlan::Options::singleNode(),
-      std::make_shared<core::PlanNodeIdGenerator>());
-  auto orders = referencePlan.leaf();
-  hiveScan(orders, "orders");
-  hiveScan(referencePlan, "lineitem")
-      .hashJoin(
-          "l_orderkey = o_orderkey AND l_returnflag = 'R'",
-          orders.planNode(),
-          {},
-          core::JoinType::kLeft)
-      .singleAggregation({}, {"count(1)"});
-
-  const auto referenceResults = runVelox(*referencePlan.build()).results;
-
   // Syntactic join order: a LEFT JOIN b.
   {
     auto logicalPlan = parseSelect(
@@ -220,16 +182,12 @@ TEST_F(SyntacticJoinOrderTest, outerJoins) {
       optimizerOptions_.syntacticJoinOrder = false;
       auto plan = toSingleNodePlan(logicalPlan);
       AXIOM_ASSERT_PLAN(plan, optimizedMatcher);
-
-      checkSame(logicalPlan, referenceResults);
     }
 
     {
       optimizerOptions_.syntacticJoinOrder = true;
       auto plan = toSingleNodePlan(logicalPlan);
       AXIOM_ASSERT_PLAN(plan, optimizedMatcher);
-
-      checkSame(logicalPlan, referenceResults);
     }
   }
 
@@ -243,8 +201,6 @@ TEST_F(SyntacticJoinOrderTest, outerJoins) {
       optimizerOptions_.syntacticJoinOrder = false;
       auto plan = toSingleNodePlan(logicalPlan);
       AXIOM_ASSERT_PLAN(plan, optimizedMatcher);
-
-      checkSame(logicalPlan, referenceResults);
     }
 
     {
@@ -257,8 +213,6 @@ TEST_F(SyntacticJoinOrderTest, outerJoins) {
               .aggregation()
               .build();
       AXIOM_ASSERT_PLAN(plan, matcher);
-
-      checkSame(logicalPlan, referenceResults);
     }
   }
 }

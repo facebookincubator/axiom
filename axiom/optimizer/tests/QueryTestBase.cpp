@@ -531,33 +531,6 @@ TestResult QueryTestBase::runVelox(
   return runFragmentedPlan(veloxPlan);
 }
 
-TestResult QueryTestBase::checkSame(
-    PlannedQuery& experiment,
-    const MultiFragmentPlan& reference) {
-  return checkSameResult(experiment, runVelox(reference));
-}
-
-TestResult QueryTestBase::checkSameResult(
-    PlannedQuery& experiment,
-    TestResult referenceResult) {
-  auto experimentResult = runFragmentedPlan(experiment);
-
-  exec::test::assertEqualResults(
-      referenceResult.results, experimentResult.results);
-
-  return referenceResult;
-}
-
-void QueryTestBase::checkSame(
-    const logical_plan::LogicalPlanNodePtr& planNode,
-    const MultiFragmentPlan& reference,
-    const MultiFragmentPlan::Options& options) {
-  VELOX_CHECK_NOT_NULL(planNode);
-
-  SCOPED_TRACE("reference plan:\n" + reference.toString());
-  checkSame(planNode, runVelox(reference).results, options);
-}
-
 void QueryTestBase::checkSame(
     const logical_plan::LogicalPlanNodePtr& planNode,
     const std::vector<velox::RowVectorPtr>& referenceResult,

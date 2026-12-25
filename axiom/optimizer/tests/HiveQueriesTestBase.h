@@ -20,7 +20,6 @@
 #include "axiom/connectors/tests/TestConnectorContext.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
 #include "axiom/optimizer/tests/QueryTestBase.h"
-#include "axiom/runner/tests/DistributedPlanBuilder.h"
 #include "axiom/sql/presto/PrestoParser.h"
 #include "velox/common/testutil/TempDirectoryPath.h"
 #include "velox/tpch/gen/TpchGen.h"
@@ -62,12 +61,6 @@ class HiveQueriesTestBase : public QueryTestBase {
 
   /// Returns a schema of a table.
   velox::RowTypePtr getSchema(std::string_view tableName);
-
-  /// Adds to 'builder' a scan of all columns of Hive table 'tableName', built
-  /// from the table's read handle. Returns 'builder'.
-  runner::test::DistributedPlanBuilder& hiveScan(
-      runner::test::DistributedPlanBuilder& builder,
-      std::string_view tableName);
 
   logical_plan::LogicalPlanNodePtr parseInsert(std::string_view sql);
 

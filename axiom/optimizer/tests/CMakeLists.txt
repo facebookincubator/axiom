@@ -77,7 +77,6 @@ target_link_libraries(
   axiom_optimizer_tests_query_test_base
   axiom_sql_presto_parser
   axiom_optimizer_multifragment_plan
-  axiom_runner_tests_utils
 )
 
 add_library(axiom_optimizer_tests_tpch_queries TpchQueries.cpp)
