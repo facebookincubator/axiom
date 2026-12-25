@@ -1414,6 +1414,9 @@ ConnectorWriteHandlePtr TestConnectorMetadata::beginWrite(
     const TablePtr& table,
     WriteKind kind,
     bool /*explain*/) {
+  if (const auto& callback = connector_->onBeginWrite()) {
+    callback();
+  }
   auto insertHandle = std::make_shared<TestInsertTableHandle>(
       table->name(), kind, nextWriteId_++);
   return std::make_shared<ConnectorWriteHandle>(
@@ -1440,6 +1443,9 @@ ConnectorDeleteHandlePtr TestConnectorMetadata::beginDelete(
     const ConnectorReadHandlePtr& readHandle,
     const DeleteLayout& layout,
     bool /*explain*/) {
+  if (const auto& callback = connector_->onBeginDelete()) {
+    callback();
+  }
   VELOX_CHECK(layout.hasWriter());
   const auto* testHandle =
       readHandle->veloxHandle()->asChecked<TestTableHandle>();

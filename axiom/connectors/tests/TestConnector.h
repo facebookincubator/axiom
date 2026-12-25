@@ -1478,6 +1478,30 @@ class TestConnector : public velox::connector::Connector {
     return onListPartitions_;
   }
 
+  /// Installs a callback invoked on every beginWrite call. A callback that
+  /// throws fails the write before it begins.
+  void setOnBeginWrite(std::function<void()> callback) {
+    onBeginWrite_ = std::move(callback);
+  }
+
+  /// Returns the installed callback, or an empty std::function if none was
+  /// set.
+  const std::function<void()>& onBeginWrite() const {
+    return onBeginWrite_;
+  }
+
+  /// Installs a callback invoked on every beginDelete call. A callback that
+  /// throws fails the delete before it begins.
+  void setOnBeginDelete(std::function<void()> callback) {
+    onBeginDelete_ = std::move(callback);
+  }
+
+  /// Returns the installed callback, or an empty std::function if none was
+  /// set.
+  const std::function<void()>& onBeginDelete() const {
+    return onBeginDelete_;
+  }
+
   /// Installs a callback invoked once per aborted row-level DELETE.
   void setOnAbortDelete(std::function<void()> callback) {
     onAbortDelete_ = std::move(callback);
@@ -1505,6 +1529,8 @@ class TestConnector : public velox::connector::Connector {
   DiscretePredicatesInspector onDiscretePredicates_;
   DeleteInspector onFinishDelete_;
   std::function<void()> onAbortDelete_;
+  std::function<void()> onBeginWrite_;
+  std::function<void()> onBeginDelete_;
   SessionInspector onListPartitions_;
 };
 
