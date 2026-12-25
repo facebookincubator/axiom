@@ -115,8 +115,7 @@ class LocalRunnerTest : public test::LocalRunnerTestBase {
   }
 
   optimizer::MultiFragmentPlanPtr makeJoinPlan(
-      std::string_view project = "c0",
-      bool broadcastBuild = false) {
+      std::string_view project = "c0") {
     optimizer::MultiFragmentPlan::Options options = {
         .queryId = makeQueryId(),
         .maxRemotePartitions = 4,
@@ -131,21 +130,13 @@ class LocalRunnerTest : public test::LocalRunnerTestBase {
         .shufflePartitioned({"c0"}, 3, false)
         .hashJoin(
             "c0 = b0",
-            broadcastBuild
-                ? test::DistributedPlanBuilder(rootBuilder)
-                      .tableScan(
-                          velox::exec::test::kHiveConnectorId,
-                          {"default", "u"},
-                          rowType_)
-                      .project({"c0 as b0"})
-                      .shuffleBroadcastResult()
-                : test::DistributedPlanBuilder(rootBuilder)
-                      .tableScan(
-                          velox::exec::test::kHiveConnectorId,
-                          {"default", "u"},
-                          rowType_)
-                      .project({"c0 as b0"})
-                      .shufflePartitionedResult({"b0"}, width, false),
+            test::DistributedPlanBuilder(rootBuilder)
+                .tableScan(
+                    velox::exec::test::kHiveConnectorId,
+                    {"default", "u"},
+                    rowType_)
+                .project({"c0 as b0"})
+                .shufflePartitionedResult({"b0"}, width, false),
             {"c0", "b0"})
         .shufflePartitioned({}, 1, false)
         .localPartition({})
@@ -236,110 +227,6 @@ class CleanupTrackingLocalRunner : public LocalRunner {
   bool cleanupComplete_{false};
 };
 
-// A Runner whose result stream raises an implementation-specific error when
-// its execution token is cancelled.
-class BlockingRunner : public Runner {
- public:
-  BlockingRunner() = default;
-
-  explicit BlockingRunner(folly::coro::Baton& pending) : pending_{&pending} {}
-
-  folly::coro::AsyncGenerator<velox::RowVectorPtr> executeImpl() override {
-    state_ = State::kRunning;
-    const auto token = co_await folly::coro::co_current_cancellation_token;
-    folly::coro::Baton baton;
-    folly::CancellationCallback unblock{token, [&baton] { baton.post(); }};
-    if (pending_) {
-      pending_->post();
-    }
-    co_await baton;
-    state_ = State::kCancelled;
-    VELOX_FAIL("injected cancellation error");
-  }
-
-  folly::coro::Task<void> co_cleanupImpl() override {
-    co_return;
-  }
-
-  // Only execute() and co_cleanupImpl() are exercised by drain(); the rest of
-  // the Runner interface is required but unused here.
-  std::vector<velox::exec::TaskStats> stats() const override {
-    VELOX_UNREACHABLE();
-  }
-
-  const std::vector<velox::core::Stage>& stages() const override {
-    VELOX_UNREACHABLE();
-  }
-
-  State state() const override {
-    return state_;
-  }
-
-  ObservedValues observedValues() const override {
-    VELOX_UNREACHABLE();
-  }
-
- private:
-  // Signals when the result pull starts waiting for cancellation.
-  folly::coro::Baton* pending_{nullptr};
-  // Tracks execution while the result pull waits for cancellation.
-  std::atomic<State> state_{State::kInitialized};
-};
-
-// Holds a terminal runner state until a test releases the result pull.
-class ControlledTerminalRunner : public Runner {
- public:
-  enum class Result { kFinished, kError };
-
-  explicit ControlledTerminalRunner(Result result) : result_{result} {}
-
-  folly::coro::AsyncGenerator<velox::RowVectorPtr> executeImpl() override {
-    state_ = State::kRunning;
-    const auto token = co_await folly::coro::co_current_cancellation_token;
-    folly::coro::Baton cancelled;
-    folly::CancellationCallback cancellation{
-        token, [&cancelled] { cancelled.post(); }};
-    switch (result_) {
-      case Result::kFinished:
-        state_ = State::kFinished;
-        break;
-      case Result::kError:
-        state_ = State::kError;
-        break;
-    }
-    co_await cancelled;
-    if (result_ == Result::kError) {
-      VELOX_FAIL("injected execution error");
-    }
-  }
-
-  folly::coro::Task<void> co_cleanupImpl() override {
-    co_return;
-  }
-
-  std::vector<velox::exec::TaskStats> stats() const override {
-    VELOX_UNREACHABLE();
-  }
-
-  const std::vector<velox::core::Stage>& stages() const override {
-    VELOX_UNREACHABLE();
-  }
-
-  State state() const override {
-    return state_;
-  }
-
-  ObservedValues observedValues() const override {
-    VELOX_UNREACHABLE();
-  }
-
- private:
-  // Selects the terminal outcome produced by executeImpl().
-  const Result result_;
-  // Exposes the terminal transition through Runner::state().
-  std::atomic<State> state_{State::kInitialized};
-};
-
 // Blocks the first split request until the test releases it or split
 // enumeration is cancelled, placing the result pull in a pending state.
 class PendingSplitSource : public connector::SplitSource {
@@ -403,77 +290,6 @@ class PendingSplitSourceFactory : public SplitSourceFactory {
   // Receives the first-wait notification from each wrapped split source.
   std::shared_ptr<folly::coro::Baton> waiting_;
 };
-
-TEST_F(LocalRunnerTest, count) {
-  auto join = makeJoinPlan();
-  auto localRunner = makeRunner(join);
-
-  std::vector<velox::RowVectorPtr> results;
-  localRunner->drain(
-      [&](velox::RowVectorPtr batch) { results.push_back(std::move(batch)); });
-  auto stats = localRunner->stats();
-  EXPECT_EQ(1, results.size());
-  EXPECT_EQ(1, results[0]->size());
-  EXPECT_EQ(kNumRows, extractSingleInt64(results));
-  results.clear();
-  EXPECT_EQ(Runner::State::kFinished, localRunner->state());
-}
-
-TEST_F(LocalRunnerTest, fixedPoint) {
-  optimizer::MultiFragmentPlan::Options options = {
-      .queryId = makeQueryId(),
-      .maxRemotePartitions = 1,
-      .maxLocalPartitions = 2,
-  };
-  auto schema = velox::ROW("n", velox::BIGINT());
-  test::DistributedPlanBuilder builder(options, pool_.get());
-  auto initialPlan =
-      builder.newPlan()
-          .values({makeNamedRowVector("n", makeFlatVector<int64_t>({1}))})
-          .planNode();
-  auto step = builder.newPlan()
-                  .stateSource("r", schema)
-                  .filter("n < 5")
-                  .project({"n + 1 AS n"});
-
-  builder
-      .fixedPoint(
-          velox::core::VectorState("r", schema, /*append=*/true)
-              .initial(initialPlan),
-          step,
-          velox::core::ConvergenceConfig::whenDeltaEmpty(/*maxIterations=*/10))
-      .orderBy({"n"}, /*isPartial=*/false);
-  auto localRunner = makeRunner(builder.build());
-
-  std::vector<int64_t> values;
-  localRunner->drain([&](const velox::RowVectorPtr& batch) {
-    const auto* vector = batch->childAt(0)->as<velox::SimpleVector<int64_t>>();
-    for (velox::vector_size_t i = 0; i < batch->size(); ++i) {
-      values.push_back(vector->valueAt(i));
-    }
-  });
-  EXPECT_EQ(values, std::vector<int64_t>({1, 2, 3, 4, 5}));
-}
-
-// execute() yields all result batches and reports kFinished on completion.
-TEST_F(LocalRunnerTest, execute) {
-  auto join = makeJoinPlan();
-  auto localRunner = makeRunner(join);
-
-  std::vector<velox::RowVectorPtr> results;
-  folly::coro::blockingWait([&]() -> folly::coro::Task<void> {
-    auto generator = localRunner->execute();
-    while (auto rows = co_await generator.next()) {
-      results.push_back(std::move(*rows));
-    }
-    co_await std::move(generator).cleanup();
-  }());
-
-  EXPECT_EQ(1, results.size());
-  EXPECT_EQ(kNumRows, extractSingleInt64(results));
-  results.clear();
-  EXPECT_EQ(Runner::State::kFinished, localRunner->state());
-}
 
 // A terminal pull reports its result only after runner cleanup completes.
 CO_TEST_F(LocalRunnerTest, terminalCleanup) {
@@ -545,73 +361,6 @@ TEST_F(LocalRunnerTest, perPullTimeout) {
   }()));
   EXPECT_EQ(kNumRows, numRows);
   EXPECT_EQ(Runner::State::kFinished, localRunner->state());
-}
-
-// The runner's terminal state decides the outcome when a deadline races with
-// completion or an execution error.
-CO_TEST_F(LocalRunnerTest, deadlineRace) {
-  struct TestCase {
-    std::string_view name;
-    ControlledTerminalRunner::Result result;
-  };
-  const TestCase testCases[] = {
-      {"finished", ControlledTerminalRunner::Result::kFinished},
-      {"error", ControlledTerminalRunner::Result::kError},
-  };
-
-  for (const auto& testCase : testCases) {
-    SCOPED_TRACE(testCase.name);
-    ControlledTerminalRunner runner{testCase.result};
-    auto generator = runner.execute(/*timeoutMicros=*/10'000);
-
-    auto pullResult = co_await folly::coro::co_awaitTry(
-        folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
-          while (co_await generator.next()) {
-          }
-        }));
-
-    co_await std::move(generator).cleanup();
-
-    switch (testCase.result) {
-      case ControlledTerminalRunner::Result::kFinished:
-        EXPECT_TRUE(pullResult.hasValue());
-        break;
-      case ControlledTerminalRunner::Result::kError: {
-        auto* error =
-            pullResult.tryGetExceptionObject<velox::VeloxRuntimeError>();
-        CO_ASSERT_NE(error, nullptr);
-        EXPECT_EQ(error->message(), "injected execution error");
-        break;
-      }
-    }
-  }
-}
-
-// Caller cancellation has one public exception type across Runner
-// implementations.
-CO_TEST_F(LocalRunnerTest, cancellationContract) {
-  folly::coro::Baton pending;
-  BlockingRunner runner{pending};
-  auto generator = runner.execute();
-  folly::CancellationSource cancellation;
-
-  auto [pullResult, cancellationResult] = co_await folly::coro::collectAllTry(
-      folly::coro::co_withCancellation(
-          cancellation.getToken(),
-          folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
-            while (co_await generator.next()) {
-            }
-          })),
-      [&]() -> folly::coro::Task<void> {
-        co_await pending;
-        cancellation.requestCancellation();
-      }());
-
-  co_await folly::coro::co_cleanup(std::move(generator));
-
-  CO_ASSERT_TRUE(cancellationResult.hasValue());
-  EXPECT_NE(
-      pullResult.tryGetExceptionObject<folly::OperationCancelled>(), nullptr);
 }
 
 // Each blockingWait() pull returns its batch while a deadline is armed.
@@ -800,17 +549,6 @@ TEST_F(LocalRunnerTest, drainCallbackError) {
   EXPECT_EQ(Runner::State::kCancelled, localRunner->state());
 }
 
-// drain(..., timeoutMicros) fails with a user error when execution overruns the
-// cooperative deadline. BlockingRunner blocks until the deadline cancels it, so
-// the timeout is the sole exit and the test is deterministic regardless of
-// platform or query speed.
-TEST_F(LocalRunnerTest, drainTimeout) {
-  BlockingRunner runner;
-  VELOX_ASSERT_THROW(
-      runner.drain([](velox::RowVectorPtr) {}, /*timeoutMicros=*/1'000),
-      "exceeded maximum time limit");
-}
-
 // A reap failure must not mask the original stop reason: the genuine execution
 // error surfaces from drain() while the secondary reap failure is logged.
 TEST_F(LocalRunnerTest, drainReapFailureDoesNotMaskError) {
@@ -820,26 +558,6 @@ TEST_F(LocalRunnerTest, drainReapFailureDoesNotMaskError) {
   VELOX_ASSERT_THROW(
       localRunner->drain([](velox::RowVectorPtr) {}), "division by zero");
   EXPECT_EQ(Runner::State::kError, localRunner->state());
-}
-
-TEST_F(LocalRunnerTest, scan) {
-  auto checkScanCount = [&](int32_t numWorkers) {
-    auto scan = makeScanPlan(numWorkers);
-    auto localRunner = makeRunner(scan);
-
-    {
-      int32_t count = 0;
-      auto generator = localRunner->execute();
-      while (auto rows = folly::coro::blockingWait(generator.next())) {
-        count += (*rows)->size();
-      }
-      folly::coro::blockingWait(std::move(generator).cleanup());
-      EXPECT_EQ(kNumRows, count);
-    }
-  };
-
-  checkScanCount(1);
-  checkScanCount(3);
 }
 
 // Both halves of split enumeration are the runner's work, so both land in the
@@ -867,56 +585,6 @@ TEST_F(LocalRunnerTest, splitEnumerationStatsAreRunnerScoped) {
       connectorStats.contains(std::string(LocalRunner::kListPartitionsCount)));
   EXPECT_FALSE(
       connectorStats.contains(std::string(LocalRunner::kGetSplitsCount)));
-}
-
-TEST_F(LocalRunnerTest, broadcast) {
-  auto join = makeJoinPlan("c0", true);
-  auto localRunner = makeRunner(join);
-
-  std::vector<velox::RowVectorPtr> results;
-  localRunner->drain(
-      [&](velox::RowVectorPtr batch) { results.push_back(std::move(batch)); });
-  auto stats = localRunner->stats();
-  EXPECT_EQ(1, results.size());
-  EXPECT_EQ(1, results[0]->size());
-  EXPECT_EQ(kNumRows, extractSingleInt64(results));
-  results.clear();
-  EXPECT_EQ(Runner::State::kFinished, localRunner->state());
-}
-
-TEST_F(LocalRunnerTest, lastStageWithMultipleInputs) {
-  optimizer::MultiFragmentPlan::Options options = {
-      .queryId = "test.", .maxRemotePartitions = 1, .maxLocalPartitions = 1};
-
-  test::DistributedPlanBuilder rootBuilder(options, pool_.get());
-  auto probe =
-      test::DistributedPlanBuilder(rootBuilder)
-          .tableScan(
-              velox::exec::test::kHiveConnectorId, {"default", "t"}, rowType_)
-          .project({"c0"})
-          .shuffleBroadcastResult();
-  auto build =
-      test::DistributedPlanBuilder(rootBuilder)
-          .tableScan(
-              velox::exec::test::kHiveConnectorId, {"default", "u"}, rowType_)
-          .project({"c0 as b0"})
-          .shuffleBroadcastResult();
-  rootBuilder.addNode([&](const auto&, auto) { return probe; })
-      .hashJoin("c0 = b0", build, {"c0", "b0"});
-
-  auto plan = rootBuilder.build();
-
-  auto localRunner = makeRunner(plan);
-
-  size_t numRows = 0;
-  auto generator = localRunner->execute();
-  while (auto rows = folly::coro::blockingWait(generator.next())) {
-    numRows += (*rows)->size();
-  }
-  folly::coro::blockingWait(std::move(generator).cleanup());
-
-  EXPECT_EQ(kNumRows, numRows);
-  EXPECT_EQ(Runner::State::kFinished, localRunner->state());
 }
 
 TEST_F(LocalRunnerTest, spillDirectoryWiring) {

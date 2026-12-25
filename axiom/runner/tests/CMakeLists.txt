@@ -40,7 +40,7 @@ target_link_libraries(
 )
 
 if(AXIOM_BUILD_TESTING)
-  add_executable(axiom_runner_local_runner_test LocalRunnerTest.cpp Main.cpp)
+  add_executable(axiom_runner_local_runner_test LocalRunnerTest.cpp RunnerTest.cpp Main.cpp)
 
   add_test(axiom_runner_local_runner_test axiom_runner_local_runner_test)
 
