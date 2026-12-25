@@ -20,6 +20,7 @@
 #include "axiom/logical_plan/DuckSql.h"
 #include "axiom/logical_plan/ExprApi.h"
 #include "axiom/logical_plan/ExprResolver.h"
+#include "axiom/logical_plan/LogicalPlanNode.h"
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/type/Type.h"
 
@@ -455,6 +456,25 @@ TEST_F(ExprTest, nestedLambdaOverEmptyMap) {
           "COALESCE(v1, 0) + COALESCE(v2, 0)), s -> s)")
           ->type(),
       MAP(VARCHAR(), BIGINT()));
+}
+
+// A write can only be the root of a plan, so a subquery cannot write.
+TEST_F(ExprTest, subqueryCannotWrite) {
+  auto values = std::make_shared<ValuesNode>(
+      "values",
+      ROW("a", BIGINT()),
+      ValuesNode::Variants{Variant::row({Variant(int64_t{1})})});
+  auto write = std::make_shared<TableWriteNode>(
+      "write",
+      values,
+      "test",
+      SchemaTableName{"default", "t"},
+      WriteKind::kInsert,
+      std::vector<std::string>{"a"},
+      std::vector<ExprPtr>{
+          std::make_shared<InputReferenceExpr>(BIGINT(), "a")});
+  VELOX_ASSERT_USER_THROW(
+      std::make_shared<SubqueryExpr>(write), "Subquery cannot write a table");
 }
 
 TEST_F(ExprTest, windowFrameValidation) {
