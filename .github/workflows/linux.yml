@@ -121,7 +121,7 @@ jobs:
             psutil parameterized grpcio-tools
           # The client of Axiom's EXPLAIN imports the module generated from
           # its message.
-          python -m grpc_tools.protoc -I. --python_out=. axiom/pyspark/explain.proto
+          python -m grpc_tools.protoc -I. --python_out=. axiom/spark_connect/explain.proto
           # So does the table function client.
           python -m grpc_tools.protoc -I. --python_out=. axiom/spark_connect/table_function.proto
           export COLLAGEN_SERVER="$GITHUB_WORKSPACE/_build/release/axiom/pyspark/collagen_test_server"

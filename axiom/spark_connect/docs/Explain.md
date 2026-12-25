@@ -39,6 +39,7 @@ VALIDATE returns the text `true`.
 format or settings; `verbose=True` adds VERBOSE. A query that writes a table
 writes it.
 
-`explain` sends the DataFrame's plan to Collagen in a Spark Connect command,
-as the extension message `AxiomExplain` (`axiom/pyspark/explain.proto`).
-Collagen returns the text as the one value of the command's result.
+`explain` sends the DataFrame's plan to the server in a Spark Connect command,
+as the extension message `AxiomExplain` (`axiom/spark_connect/explain.proto`).
+The server, Collagen or Axel, returns the text as the one value of the
+command's result.

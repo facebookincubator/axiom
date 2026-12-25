@@ -14,28 +14,6 @@
 
 add_subdirectory(runners)
 
-file(RELATIVE_PATH EXPLAIN_PROTO_DIR ${PROJECT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
-set(EXPLAIN_PROTO_SRC "${PROJECT_BINARY_DIR}/${EXPLAIN_PROTO_DIR}/explain.pb.cc")
-set(EXPLAIN_PROTO_HDR "${PROJECT_BINARY_DIR}/${EXPLAIN_PROTO_DIR}/explain.pb.h")
-
-find_program(PROTOC_EXECUTABLE protoc REQUIRED)
-
-add_custom_command(
-  OUTPUT ${EXPLAIN_PROTO_SRC} ${EXPLAIN_PROTO_HDR}
-  COMMAND
-    ${PROTOC_EXECUTABLE} --proto_path=${PROJECT_SOURCE_DIR} --cpp_out=${PROJECT_BINARY_DIR}
-    ${EXPLAIN_PROTO_DIR}/explain.proto
-  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-  DEPENDS explain.proto
-  COMMENT "Generating the AxiomExplain protobuf C++ sources"
-)
-
-add_library(collagen_explain_proto ${EXPLAIN_PROTO_SRC})
-
-target_include_directories(collagen_explain_proto PUBLIC ${PROJECT_BINARY_DIR})
-
-target_link_libraries(collagen_explain_proto protobuf::libprotobuf)
-
 add_library(query_planner QueryPlanner.cpp)
 
 target_link_libraries(
@@ -56,7 +34,7 @@ target_link_libraries(
   collagen_service
   query_planner
   axiom_application
-  collagen_explain_proto
+  axiom_spark_connect_explain_request
   velox_connector_registry
   velox_query_config_provider
   velox_spark_query_config
@@ -65,7 +43,6 @@ target_link_libraries(
   axiom_sql_spark
   collagen_runners
   axiom_optimizer_core
-  axiom_optimizer_multifragment_plan
   velox_memory
   Folly::folly
   gRPC::grpc++
