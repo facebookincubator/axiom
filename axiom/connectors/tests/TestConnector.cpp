@@ -1987,6 +1987,7 @@ void TestConnector::registerSerDe() {
   TestColumnHandle::registerSerDe();
   TestConnectorSplit::registerSerDe();
   TestInsertTableHandle::registerSerDe();
+  TestDeleteTableHandle::registerSerDe();
   registered = true;
 }
 
