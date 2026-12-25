@@ -965,8 +965,10 @@ bool Scan::lookupOnly() const {
 
 Partitioning Scan::storageBucketing() const {
   const connector::TableLayout* layout = baseTable_->layout();
-  return bucketPartition(
-      layout, outputColumns(), layout->partitionType().get());
+  const connector::PartitionType* partitionType = scanHandle_ != nullptr
+      ? scanHandle_->storagePartitionType.get()
+      : layout->partitionType().get();
+  return bucketPartition(layout, outputColumns(), partitionType);
 }
 
 size_t Scan::KeyHash::operator()(const Key& key) const {

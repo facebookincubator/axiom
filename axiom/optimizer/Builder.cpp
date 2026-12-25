@@ -448,6 +448,19 @@ NodeCP withImpliedEqualities(
 
 } // namespace
 
+void Builder::setStoragePartitionType(
+    const TableAccessHandle* handle,
+    std::shared_ptr<const connector::PartitionType> partitionType) {
+  VELOX_CHECK_NOT_NULL(handle);
+  for (auto& owned : tableAccessHandles_) {
+    if (&owned == handle) {
+      owned.storagePartitionType = std::move(partitionType);
+      return;
+    }
+  }
+  VELOX_FAIL("TableAccessHandle is not owned by this Builder");
+}
+
 void Builder::checkGlobalPartition([[maybe_unused]] NodeCP node) {
 #ifndef NDEBUG
   if (!node->placed()) {

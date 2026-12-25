@@ -141,6 +141,7 @@ TableAccessHandle buildTableAccess(
       .readHandle = std::move(readHandle),
       .acceptedFilters = std::move(acceptedFilters),
       .columnHandles = std::move(columnHandles),
+      .storagePartitionType = layout->partitionType(),
   };
 }
 

@@ -29,6 +29,12 @@ struct OptimizerMetrics {
   static constexpr std::string_view kEstimateStatsWallNanos{
       "estimateStatsWallNanos"};
 
+  /// Covers waiting for the connectors to confirm the storage partitioning of
+  /// the scans a physical plan reads by bucket. One sample per batch of scans;
+  /// nests inside the optimize phase timing.
+  static constexpr std::string_view kScanPartitionTypeWallNanos{
+      "scanPartitionTypeWallNanos"};
+
   /// One sample per table resolved from the connector. Repeat references
   /// within an optimization run hit the Schema's cache and are not sampled, so
   /// count is below the number of table references in the query. Nests inside
