@@ -81,16 +81,20 @@ SparkConf::SparkConf(
     std::shared_ptr<const facebook::axiom::ConfigRegistry> registry,
     std::string_view optimizerPrefix,
     std::string_view executionPrefix,
-    std::string_view sparkFunctionsPrefix)
+    std::string_view sparkFunctionsPrefix,
+    std::string_view applicationPrefix)
     : registry_(std::move(registry)),
       prefixes_{
           {"spark.axiom.optimizer.", fmt::format("{}.", optimizerPrefix)},
           {"spark.velox.", fmt::format("{}.", executionPrefix)},
+          {fmt::format("spark.{}.", applicationPrefix),
+           fmt::format("{}.", applicationPrefix)},
       },
       componentPrefixes_{
           std::string(optimizerPrefix),
           std::string(executionPrefix),
           std::string(sparkFunctionsPrefix),
+          std::string(applicationPrefix),
       },
       ansiEnabledProperty_{fmt::format(
           "{}.{}",
