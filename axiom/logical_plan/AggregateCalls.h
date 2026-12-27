@@ -40,7 +40,8 @@ class AggregateCalls {
   /// if their DISTINCT, FILTER and ORDER BY are equal too. A window function is
   /// not an aggregate call; its inputs, keys and frame bounds are searched.
   /// When 'expr' itself is the last call collected, the call takes 'expr's
-  /// alias.
+  /// alias. Fails if an aggregate call's arguments, FILTER or ORDER BY contain
+  /// an aggregate call, such as 'sum(max(a))'.
   void collect(const ExprApi& expr);
 
   /// The calls collected, in the order first collected.
