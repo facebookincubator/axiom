@@ -50,6 +50,9 @@ class SparkConfTest : public ::testing::Test {
     registry->add(
         "test",
         std::make_shared<facebook::axiom::connector::TestConfigProvider>());
+    registry->add(
+        "app",
+        std::make_shared<facebook::axiom::connector::TestConfigProvider>());
     return registry;
   }
 
@@ -97,7 +100,7 @@ class SparkConfTest : public ::testing::Test {
     return conf_.session().effectiveValue(name);
   }
 
-  SparkConf conf_{makeRegistry(), "optimizer", "execution", "spark"};
+  SparkConf conf_{makeRegistry(), "optimizer", "execution", "spark", "app"};
 };
 
 TEST_F(SparkConfTest, operations) {
@@ -198,10 +201,12 @@ TEST_F(SparkConfTest, sessionProperties) {
       set("spark.velox.max_output_batch_rows", "100"), testing::IsEmpty());
   EXPECT_THAT(
       set("spark.sql.catalog.test.sample_seed", "7"), testing::IsEmpty());
+  EXPECT_THAT(set("spark.app.sample_seed", "9"), testing::IsEmpty());
   EXPECT_THAT(set("spark.sql.ansi.enabled", "true"), testing::IsEmpty());
   EXPECT_EQ(sessionValue("optimizer.syntactic_join_order"), "true");
   EXPECT_EQ(sessionValue("execution.max_output_batch_rows"), "100");
   EXPECT_EQ(sessionValue("test.sample_seed"), "7");
+  EXPECT_EQ(sessionValue("app.sample_seed"), "9");
   EXPECT_EQ(sessionValue("spark.ansi_enabled"), "true");
 
   // The ANSI setting reaches Velox's Spark functions.
@@ -243,6 +248,12 @@ TEST_F(SparkConfTest, sessionProperties) {
           "Config has no effect in Collagen: "
           "spark.sql.catalog.optimizer.syntactic_join_order"));
   EXPECT_EQ(sessionValue("optimizer.syntactic_join_order"), "true");
+  EXPECT_THAT(
+      set("spark.sql.catalog.app.sample_seed", "1"),
+      testing::ElementsAre(
+          "Config has no effect in Collagen: "
+          "spark.sql.catalog.app.sample_seed"));
+  EXPECT_EQ(sessionValue("app.sample_seed"), "9");
   EXPECT_THAT(
       set("spark.sql.catalog.test", "org.example.Catalog"),
       testing::ElementsAre(

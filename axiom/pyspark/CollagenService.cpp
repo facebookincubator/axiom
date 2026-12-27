@@ -43,6 +43,8 @@ namespace {
 
 constexpr std::string_view kOptimizerPrefix{"optimizer"};
 constexpr std::string_view kExecutionPrefix{"execution"};
+// Collagen has no session properties of its own yet.
+constexpr std::string_view kApplicationPrefix{"collagen"};
 // Velox's Spark functions read their properties from the QueryConfig under
 // SparkQueryConfig::kPrefix, which includes the dot that ends a registry
 // prefix.
@@ -76,7 +78,11 @@ std::shared_ptr<const facebook::axiom::ConfigRegistry> makeConfigRegistry() {
 ::axiom::spark_connect::SparkConf newSparkConf(
     const std::shared_ptr<const facebook::axiom::ConfigRegistry>& registry) {
   return ::axiom::spark_connect::SparkConf{
-      registry, kOptimizerPrefix, kExecutionPrefix, kSparkFunctionsPrefix};
+      registry,
+      kOptimizerPrefix,
+      kExecutionPrefix,
+      kSparkFunctionsPrefix,
+      kApplicationPrefix};
 }
 
 // Returns the gRPC status for a failed request. A Velox error carries whether
