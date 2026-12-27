@@ -24,6 +24,10 @@
 #include "axiom/spark_connect/SparkPlanVisitor.h"
 #include "axiom/spark_connect/third-party/protos/relations.grpc.pb.h" // @manual=fbcode//axiom/spark_connect/third-party/protos:spark_connect_proto-cpp
 
+namespace facebook::axiom::logical_plan {
+class AggregateCalls;
+} // namespace facebook::axiom::logical_plan
+
 namespace axiom::spark_connect {
 
 /// Converts a Spark Connect plan into an Axiom logical plan.
@@ -344,6 +348,16 @@ class SparkToAxiom : public SparkPlanVisitor {
 
   // Projects 'builder' onto its visible columns when it has hidden ones.
   static void dropHiddenColumns(PlanBuilder& builder);
+
+  // Aggregates the plan in 'builder_' by 'groupingKeys' and computes
+  // 'expressions' over the result. Each expression may read the grouping keys
+  // and the aggregate calls in 'calls', which were collected from
+  // 'expressions', such as max(x) + 1.
+  void addAggregation(
+      const std::vector<ExprApi>& groupingKeys,
+      const std::vector<ExprApi>& expressions,
+      const facebook::axiom::logical_plan::AggregateCalls& calls,
+      SparkPlanVisitorContext& context);
 
   // Projects 'builder' onto the columns of a query's result: its visible
   // columns, with '<anonymous>' as the name of each one without a name, such

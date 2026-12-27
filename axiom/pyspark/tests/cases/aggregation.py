@@ -97,6 +97,27 @@ def cases(employees: DataFrame, sales: DataFrame, spark: SparkSession) -> None:
 
     case(sales.agg(F.count("*").alias("n"), F.max("amount").alias("m")))
 
+    # An aggregate in a select with no groupBy aggregates the whole DataFrame.
+    case(sales.select(F.max("amount").alias("m")))
+
+    case(sales.select(F.count("*").alias("n"), (F.max("amount") + 1).alias("m")))
+
+    # A lambda can transform an aggregate's result.
+    case(
+        sales.groupBy("category").agg(
+            F.transform(F.collect_list("value"), lambda x: x + 1).alias("t")
+        )
+    )
+
+    # error: Column must be an aggregate expression or appear in GROUP BY clause: category
+    case(sales.select("category", F.max("amount").alias("m")))
+
+    # error: Cannot nest aggregations inside aggregation: sum
+    case(sales.select(F.sum(F.max("amount")).alias("s")))
+
+    # error: Cannot nest aggregations inside aggregation: sum
+    case(sales.agg(F.sum(F.max(F.min("amount"))).alias("s")))
+
     scores = spark.createDataFrame(
         [("a", 1), ("a", 1), ("a", 2), ("b", 3), ("b", 3), ("b", None)], ["k", "v"]
     )
