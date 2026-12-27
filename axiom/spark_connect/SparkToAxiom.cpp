@@ -635,8 +635,17 @@ void SparkToAxiom::visit(
 
   std::vector<ExprApi> projections;
   projections.reserve(project.expressions().size());
+  lp::AggregateCalls calls;
   for (const auto& expression : project.expressions()) {
     projections.push_back(toExpr(expression, context));
+    calls.collect(projections.back());
+  }
+
+  // A select whose expressions contain aggregate calls aggregates the whole
+  // input into one row.
+  if (!calls.calls().empty()) {
+    addAggregation({}, projections, calls, context);
+    return;
   }
 
   builder_->projectWithHiddenColumns(projections);
@@ -685,6 +694,14 @@ void SparkToAxiom::visit(
     calls.collect(expressions.back());
   }
 
+  addAggregation(groupingKeys, expressions, calls, context);
+}
+
+void SparkToAxiom::addAggregation(
+    const std::vector<ExprApi>& groupingKeys,
+    const std::vector<ExprApi>& expressions,
+    const lp::AggregateCalls& calls,
+    SparkPlanVisitorContext& context) {
   // When each expression is an aggregate call, the Aggregate computes them as
   // is. Otherwise, it computes the calls, and a Project the expressions over
   // the calls' results and the grouping keys.
@@ -700,6 +717,26 @@ void SparkToAxiom::visit(
     finishRelation(context);
     return;
   }
+
+  // A column of the input outside the grouping keys and the aggregate calls
+  // survives the substitution below and has no value after the aggregation.
+  folly::F14FastMap<std::string, std::string> inputNames;
+  for (const auto* columns : {&scope_, &hiddenScope_}) {
+    for (const auto& column : *columns) {
+      inputNames.emplace(column.id, column.name);
+    }
+  }
+  auto checkGrouped = [&](const velox::core::FieldAccessExpr& field) {
+    if (!field.isRootColumn()) {
+      return;
+    }
+    const auto it = inputNames.find(field.name());
+    if (it != inputNames.end()) {
+      VELOX_USER_FAIL(
+          "Column must be an aggregate expression or appear in GROUP BY clause: {}",
+          it->second);
+    }
+  };
 
   const auto aggregates = namedCalls(calls);
   builder_->aggregate(groupingKeys, aggregates);
@@ -718,7 +755,7 @@ void SparkToAxiom::visit(
   }
   for (const auto& expression : expressions) {
     projections.emplace_back(
-        lp::IExprRewriter::replace(expression.expr(), inputs, nullptr),
+        lp::IExprRewriter::replace(expression.expr(), inputs, checkGrouped),
         expression.alias());
   }
   builder_->project(projections);
