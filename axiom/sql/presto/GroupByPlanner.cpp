@@ -61,9 +61,10 @@ class ExprAnalyzer : public DefaultTraversalVisitor {
 
   void visitFunctionCall(FunctionCall* node) override {
     const auto& name = node->name()->suffix();
-    if ((exec::getAggregateFunctionEntry(name) ||
-         specialAggregateKind(name).has_value()) &&
-        node->window() == nullptr) {
+    const bool isAggregate = (exec::getAggregateFunctionEntry(name) ||
+                              specialAggregateKind(name).has_value()) &&
+        node->window() == nullptr;
+    if (isAggregate) {
       AXIOM_PRESTO_SEMANTIC_CHECK(
           !aggregateName_.has_value(),
           node->location(),
@@ -77,7 +78,9 @@ class ExprAnalyzer : public DefaultTraversalVisitor {
 
     DefaultTraversalVisitor::visitFunctionCall(node);
 
-    aggregateName_.reset();
+    if (isAggregate) {
+      aggregateName_.reset();
+    }
   }
 
   void visitSubqueryExpression(SubqueryExpression* node) override {
@@ -92,6 +95,9 @@ class ExprAnalyzer : public DefaultTraversalVisitor {
 
  private:
   size_t numAggregates_{0};
+
+  // Name of the aggregate whose arguments, FILTER or ORDER BY are being
+  // visited.
   std::optional<std::string> aggregateName_;
 };
 
