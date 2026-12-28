@@ -56,6 +56,7 @@
 #include "axiom/sql/presto/PrestoParser.h"
 #include "axiom/sql/presto/PrestoSqlError.h"
 #include "axiom/sql/presto/ShowStatsBuilder.h"
+#include "velox/common/config/OverridingConfigProvider.h"
 #include "velox/common/file/FileSystems.h"
 #include "velox/common/time/Timer.h"
 #include "velox/connectors/ConnectorRegistry.h"
@@ -64,7 +65,6 @@
 #include "velox/exec/tests/utils/LocalExchangeSource.h"
 #include "velox/expression/Expr.h"
 #include "velox/functions/axiom/Register.h"
-#include "velox/functions/prestosql/PrestoConfigProvider.h"
 #include "velox/functions/prestosql/PrestoQueryConfig.h"
 #include "velox/functions/prestosql/types/PrestoTypes.h"
 #include "velox/serializers/CompactRowSerializer.h"
@@ -341,26 +341,22 @@ void PrestoSqlQueryRunner::initialize(
       std::make_shared<facebook::axiom::optimizer::OptimizerOptions>());
   configRegistry_->add(
       kParserPrefix, std::make_shared<presto::ParserOptions>());
-  const auto& prestoQueryConfig =
-      functions::prestosql::PrestoFunctions::veloxQueryConfig();
-  std::unordered_set<std::string> fixedProperties;
-  for (const auto& [name, _] : prestoQueryConfig) {
-    fixedProperties.insert(name);
-  }
   // Defaults, not overrides, so that RESET SESSION restores them.
-  auto executionDefaults = prestoQueryConfig;
-  executionDefaults[velox::core::QueryConfig::kSessionTimezone] =
-      getLocalTimezone();
-  executionDefaults[velox::core::QueryConfig::kAdjustTimestampToTimezone] =
-      "true";
+  std::unordered_map<std::string, std::string> executionDefaults{
+      {velox::core::QueryConfig::kSessionTimezone, getLocalTimezone()},
+      {velox::core::QueryConfig::kAdjustTimestampToTimezone, "true"},
+  };
   configRegistry_->add(
       kExecutionPrefix,
-      std::make_shared<velox::core::QueryConfigProvider>(
-          std::move(executionDefaults), std::move(fixedProperties)));
+      std::make_shared<velox::config::OverridingConfigProvider>(
+          std::make_shared<velox::core::QueryConfigProvider>(),
+          executionDefaults,
+          /*source=*/"execution config",
+          /*fixedProperties=*/std::unordered_set<std::string>{}));
   configRegistry_->add(
       velox::functions::prestosql::PrestoQueryConfig::kPrefix,
-      std::make_shared<
-          facebook::velox::functions::prestosql::PrestoConfigProvider>());
+      functions::prestosql::PrestoFunctions::makeConfigProvider(
+          /*defaults=*/{}));
 
   application::SessionProperties::addConnectorProviders(
       *configRegistry_, connectorRegistry_, metadataRegistry_);

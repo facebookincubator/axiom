@@ -21,7 +21,13 @@ target_link_libraries(
   velox_aggregates
   velox_core
   velox_functions_prestosql
+  velox_overriding_config_provider
+  velox_presto_query_config
   velox_vector_index
   velox_window
   fmt::fmt
 )
+
+if(AXIOM_BUILD_TESTING)
+  add_subdirectory(tests)
+endif()

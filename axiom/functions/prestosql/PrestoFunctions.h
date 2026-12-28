@@ -24,6 +24,10 @@
 #include "axiom/optimizer/FunctionRegistry.h"
 #include "velox/common/vectorindex/LocalVectorIndex.h"
 
+namespace facebook::velox::config {
+class ConfigProvider;
+} // namespace facebook::velox::config
+
 namespace facebook::axiom::functions::prestosql {
 
 /// Presto functions for Axiom: optimizer semantics, Velox registration, and the
@@ -54,13 +58,22 @@ class PrestoFunctions {
   makeVectorIndexFormats();
 
   /// Registers Velox's Presto scalar, aggregate and window functions with
-  /// 'prefix'. Scalars use ignoreTimeZoneLabel=true, which requires
-  /// veloxQueryConfig(); aggregates use companion functions and Presto-only
-  /// signatures.
+  /// 'prefix'. Scalars use ignoreTimeZoneLabel=true, which requires the
+  /// properties in veloxQueryConfig(); makeConfigProvider() fixes them.
+  /// Aggregates use companion functions and Presto-only signatures.
   static void registerVeloxFunctions(std::string_view prefix = "");
 
-  /// Returns the query config that registerVeloxFunctions() requires.
+  /// Returns the query config that registerVeloxFunctions() requires, with
+  /// qualified keys such as "presto.ignore_time_zone_label".
   static const std::unordered_map<std::string, std::string>& veloxQueryConfig();
+
+  /// Returns the provider of Presto function session properties, with the
+  /// properties in veloxQueryConfig() fixed and 'defaults' replacing the
+  /// code defaults of others. Applications register it under
+  /// velox::functions::prestosql::PrestoQueryConfig::kPrefix. Throws if
+  /// 'defaults' names a fixed property.
+  static std::shared_ptr<velox::config::ConfigProvider> makeConfigProvider(
+      std::unordered_map<std::string, std::string> defaults);
 };
 
 } // namespace facebook::axiom::functions::prestosql
