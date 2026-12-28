@@ -169,7 +169,14 @@ class Expr : public velox::ISerializable {
   void forEachSubquery(
       folly::FunctionRef<void(const SubqueryExpr&)> visit) const;
 
-  /// Invokes 'visit' for each input reference in this expression.
+  /// Invokes 'visit' for each reference to a column in this expression:
+  /// - in its inputs;
+  /// - in an aggregate's filter and ordering;
+  /// - in a window's partition keys, ordering and frame bounds;
+  /// - in a lambda's body, where a reference to an argument of an enclosing
+  ///   lambda names no column and is skipped.
+  /// A subquery's plan is not visited, so the outer columns a correlated
+  /// subquery reads are not reported.
   void forEachInputReference(
       folly::FunctionRef<void(const InputReferenceExpr&)> visit) const;
 
