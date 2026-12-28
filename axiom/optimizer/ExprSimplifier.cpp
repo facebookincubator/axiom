@@ -372,6 +372,7 @@ ExprCP ExprSimplifier::simplify(ExprCP expr) {
   if (const auto it = simplified_.find(expr); it != simplified_.end()) {
     return it->second;
   }
+  queryCtx()->checkpoint();
 
   const ExprCP original = expr;
   if (expr->isCall()) {

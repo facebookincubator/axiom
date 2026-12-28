@@ -350,12 +350,14 @@ TestResult QueryTestBase::runFragmentedPlan(PlannedQuery& query) {
 
 QueryTestBase::ScopedQueryGraphContext::ScopedQueryGraphContext(
     velox::memory::MemoryPool& pool,
-    std::shared_ptr<optimizer::FunctionRegistry> functionRegistry)
+    std::shared_ptr<optimizer::FunctionRegistry> functionRegistry,
+    std::function<void()> yield)
     : allocator_{&pool},
       context_{
           allocator_,
           OptimizerOptions::kMaxPlanObjectsDefault,
-          std::move(functionRegistry)} {
+          std::move(functionRegistry),
+          std::move(yield)} {
   optimizer::queryCtx() = &context_;
 }
 

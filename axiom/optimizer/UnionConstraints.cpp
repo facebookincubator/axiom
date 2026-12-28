@@ -65,6 +65,11 @@ std::optional<float> unionNdv(
   std::vector<CoveredRange> covered;
   float rangeless = 0;
   for (const Value* input : inputs) {
+    // A wide conditional can spend most of planning combining the ranges
+    // of its result expressions.
+    if (auto* context = queryCtx()) {
+      context->checkpoint();
+    }
     if (!input->cardinality.has_value()) {
       return std::nullopt;
     }

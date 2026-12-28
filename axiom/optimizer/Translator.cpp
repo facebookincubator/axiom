@@ -3628,6 +3628,7 @@ ExprCP Translator::translateExpr(
     const Scope& scope,
     LiftTarget* liftTarget,
     Name symbol) {
+  queryCtx()->checkpoint();
   switch (expr.kind()) {
     case lp::ExprKind::kInputReference:
       return translateInputReference(*expr.as<lp::InputReferenceExpr>(), scope);

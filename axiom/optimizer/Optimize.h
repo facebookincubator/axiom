@@ -71,9 +71,9 @@ struct QueryStats {
 /// Planning is cancellable through the token of the session's connector
 /// context (see ConnectorContext::setCancellationToken). The optimizer passes
 /// the token to every connector call it waits on, so a call that observes it
-/// returns early. It checks the token after each pass and between the join
-/// orders it enumerates. Other work inside a pass runs until the pass ends.
-/// Every entry point then throws folly::OperationCancelled.
+/// returns early. It also checks the token between passes and join orders,
+/// during expression traversal and after plan emission. Every entry point
+/// throws folly::OperationCancelled when it observes cancellation.
 class Optimizer {
  public:
   Optimizer(
@@ -237,13 +237,10 @@ class Optimizer {
       const MultiFragmentPlan::Options* options,
       const PassCallback& afterPass);
 
-  // One entry point per instance: the passes annotate shared IR objects and
-  // the front end runs once, so a second call would plan over what the first
-  // left behind.
-  void markUsed() {
-    VELOX_CHECK(!used_, "Optimizer is single use: construct one per query");
-    used_ = true;
-  }
+  // Start one planning call per instance. The passes annotate shared IR
+  // objects, so a second call would plan over what the first left behind.
+  // The returned guard binds cancellation for the entire call, including Emit.
+  [[nodiscard]] auto startPlanning();
 
   const logical_plan::LogicalPlanNode& plan_;
   const std::vector<velox::Variant> placeholderValues_;

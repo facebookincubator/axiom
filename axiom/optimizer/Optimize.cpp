@@ -19,7 +19,6 @@
 #include <functional>
 #include <limits>
 
-#include <folly/OperationCancelled.h>
 #include <glog/logging.h>
 
 #include "axiom/optimizer/Builder.h"
@@ -165,18 +164,23 @@ Optimizer::~Optimizer() {
   }
 }
 
+auto Optimizer::startPlanning() {
+  VELOX_CHECK(!used_, "Optimizer is single use: construct one per query");
+  used_ = true;
+  return queryCtx()->scopedCancellation(session_);
+}
+
 NodeCP Optimizer::planTo(
     std::optional<Pass> pass,
     PushdownAndPrunePass::ConnectorPushdown connectorPushdown,
     const MultiFragmentPlan::Options* options,
     const PassCallback& afterPass) {
-  const auto cancellationToken = session_.cancellationToken();
+  queryCtx()->checkpoint();
   const auto afterEachPass = [&](Pass finishedPass, NodeCP root) {
-    if (cancellationToken.isCancellationRequested()) {
-      throw folly::OperationCancelled{};
-    }
+    queryCtx()->checkpoint();
     if (afterPass) {
       afterPass(finishedPass, root);
+      queryCtx()->checkpoint();
     }
   };
 
@@ -286,7 +290,7 @@ NodeCP Optimizer::planTo(
 Optimizer::DebugPlan Optimizer::debugPlanTo(
     const MultiFragmentPlan::Options& options,
     std::optional<Pass> pass) {
-  markUsed();
+  const auto guard = startPlanning();
   NodeCP root = planTo(
       pass,
       PushdownAndPrunePass::ConnectorPushdown::kOffer,
@@ -310,7 +314,7 @@ PlanAndStats Optimizer::optimize(const MultiFragmentPlan::Options& options) {
 PlanAndStats Optimizer::optimize(
     const MultiFragmentPlan::Options& options,
     const PassCallback& afterPass) {
-  markUsed();
+  const auto guard = startPlanning();
 
   NodeCP planned = planTo(
       /*pass=*/std::nullopt,
@@ -327,6 +331,7 @@ PlanAndStats Optimizer::optimize(
       estimateProvider_,
       planOptions_,
       observes_);
+  queryCtx()->checkpoint();
 
   PlanAndStats result;
   result.plan = std::make_shared<MultiFragmentPlan>(
@@ -355,7 +360,7 @@ PlanAndStats Optimizer::optimize(
 
 std::string Optimizer::explainIo(
     std::optional<CatalogSchemaTableName> outputTable) {
-  markUsed();
+  const auto guard = startPlanning();
 
   // The filters are not offered to the connector: the report is what the query
   // applies to each table, not how some connector would read it.
@@ -371,7 +376,7 @@ std::string Optimizer::explainIo(
 }
 
 QueryStats Optimizer::estimateQueryStats() {
-  markUsed();
+  const auto guard = startPlanning();
 
   NodeCP root = planTo(
       Pass::kEstimateLeafStats,
