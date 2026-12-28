@@ -39,6 +39,7 @@ target_link_libraries(
   velox_presto_query_config
   velox_presto_types
   velox_query_config_provider
+  velox_overriding_config_provider
   axiom_runner_local_runner
   axiom_optimizer_multifragment_plan
   axiom_optimizer_core

@@ -30,6 +30,7 @@
 #include "axiom/sql/presto/PrestoParser.h"
 #include "axiom/sql/presto/SqlStatement.h"
 #include "velox/common/base/tests/GTestUtils.h"
+#include "velox/common/config/OverridingConfigProvider.h"
 #include "velox/connectors/ConnectorRegistry.h"
 #include "velox/core/QueryConfig.h"
 #include "velox/core/QueryConfigProvider.h"
@@ -73,8 +74,11 @@ std::shared_ptr<const ConfigRegistry> makeConfigRegistry() {
   }
   registry->add(
       SqlTestBase::kExecutionPrefix,
-      std::make_shared<velox::core::QueryConfigProvider>(
-          prestoQueryConfig, std::move(fixedProperties)));
+      std::make_shared<velox::config::OverridingConfigProvider>(
+          std::make_shared<velox::core::QueryConfigProvider>(),
+          prestoQueryConfig,
+          /*source=*/"execution config",
+          fixedProperties));
   registry->add(
       velox::functions::prestosql::PrestoQueryConfig::kPrefix,
       std::make_shared<velox::functions::prestosql::PrestoConfigProvider>());

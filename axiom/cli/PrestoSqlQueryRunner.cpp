@@ -56,6 +56,7 @@
 #include "axiom/sql/presto/PrestoParser.h"
 #include "axiom/sql/presto/PrestoSqlError.h"
 #include "axiom/sql/presto/ShowStatsBuilder.h"
+#include "velox/common/config/OverridingConfigProvider.h"
 #include "velox/common/file/FileSystems.h"
 #include "velox/common/time/Timer.h"
 #include "velox/connectors/ConnectorRegistry.h"
@@ -355,8 +356,11 @@ void PrestoSqlQueryRunner::initialize(
       "true";
   configRegistry_->add(
       kExecutionPrefix,
-      std::make_shared<velox::core::QueryConfigProvider>(
-          std::move(executionDefaults), std::move(fixedProperties)));
+      std::make_shared<velox::config::OverridingConfigProvider>(
+          std::make_shared<velox::core::QueryConfigProvider>(),
+          executionDefaults,
+          /*source=*/"execution config",
+          fixedProperties));
   configRegistry_->add(
       velox::functions::prestosql::PrestoQueryConfig::kPrefix,
       std::make_shared<

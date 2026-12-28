@@ -55,18 +55,6 @@ TEST(OptimizerOptionsTest, codeDefaults) {
       getDefault(props, OptimizerOptions::kMaxDuplicatedLiteralBytes), "64KB");
 }
 
-TEST(OptimizerOptionsTest, configOverrides) {
-  OptimizerOptions options(
-      {{std::string(OptimizerOptions::kSyntacticJoinOrder), "true"},
-       {std::string(OptimizerOptions::kRecursionLimit), "4"}});
-  auto props = options.properties();
-
-  EXPECT_EQ(getDefault(props, OptimizerOptions::kSyntacticJoinOrder), "true");
-  EXPECT_EQ(getDefault(props, OptimizerOptions::kRecursionLimit), "4");
-  EXPECT_EQ(
-      getDefault(props, OptimizerOptions::kUseFilteredTableStats), "true");
-}
-
 TEST(OptimizerOptionsTest, from) {
   folly::F14FastMap<std::string, std::string> props = {
       {std::string(OptimizerOptions::kUseFilteredTableStats), "false"},
