@@ -153,8 +153,8 @@ TEST_F(DdlParserTest, createTableAsSelect) {
 
   EXPECT_EQ(
       "table",
-      parseSql("CREATE TABLE t COMMENT 'table' AS SELECT 1 AS a")
-          ->as<CreateTableAsSelectStatement>()
+      parseDdl<lp::CreateTableAsStatement>(
+          "CREATE TABLE t COMMENT 'table' AS SELECT 1 AS a")
           ->comment());
 
   // Missing column names.
@@ -198,10 +198,8 @@ TEST_F(DdlParserTest, createTable) {
 
   // if not exists
   {
-    auto statement = parseSql("CREATE TABLE IF NOT EXISTS t (id BIGINT)");
-    ASSERT_TRUE(statement->isCreateTable());
-
-    const auto* createTable = statement->as<CreateTableStatement>();
+    const auto createTable = parseDdl<lp::CreateTableStatement>(
+        "CREATE TABLE IF NOT EXISTS t (id BIGINT)");
     ASSERT_EQ("t", createTable->tableName().table);
     ASSERT_TRUE(createTable->ifNotExists());
   }
@@ -315,12 +313,11 @@ TEST_F(DdlParserTest, createTable) {
   // statement. The table and its columns are named as the connector stores
   // them: lowercase.
   {
-    auto statement = parseSql(
+    const auto create = parseDdl<lp::CreateTableStatement>(
         "CREATE TABLE MyT (Id BIGINT NOT NULL COMMENT 'key', "
         "V VARCHAR WITH (x = 1), PRIMARY KEY (ID)) COMMENT 'table'");
-    const auto* create = statement->as<CreateTableStatement>();
     EXPECT_EQ("myt", create->tableName().table);
-    const auto& columns = create->columns();
+    const auto& columns = create->declaration().columns;
     ASSERT_EQ(2, columns.size());
     EXPECT_EQ("id", columns[0].name);
     EXPECT_EQ("v", columns[1].name);
@@ -330,8 +327,8 @@ TEST_F(DdlParserTest, createTable) {
     EXPECT_TRUE(columns[1].nullable);
     EXPECT_EQ(std::nullopt, columns[1].comment);
     assertProperties(columns[1].properties, {{"x", "1"}});
-    EXPECT_EQ("table", create->comment());
-    EXPECT_THAT(create->primaryKey(), testing::ElementsAre("id"));
+    EXPECT_EQ("table", create->declaration().comment);
+    EXPECT_THAT(create->declaration().primaryKey, testing::ElementsAre("id"));
   }
 
   AXIOM_EXPECT_PRESTO_SEMANTIC_ERROR(
@@ -425,19 +422,14 @@ TEST_F(DdlParserTest, createTableLikeProperties) {
 
 TEST_F(DdlParserTest, dropTable) {
   {
-    auto statement = parseSql("DROP TABLE t");
-    ASSERT_TRUE(statement->isDropTable());
-
-    const auto* dropTable = statement->as<DropTableStatement>();
+    const auto dropTable = parseDdl<lp::DropTableStatement>("DROP TABLE t");
     ASSERT_EQ("t", dropTable->tableName().table);
     ASSERT_FALSE(dropTable->ifExists());
   }
 
   {
-    auto statement = parseSql("DROP TABLE IF EXISTS u");
-    ASSERT_TRUE(statement->isDropTable());
-
-    const auto* dropTable = statement->as<DropTableStatement>();
+    const auto dropTable =
+        parseDdl<lp::DropTableStatement>("DROP TABLE IF EXISTS u");
     ASSERT_EQ("u", dropTable->tableName().table);
     ASSERT_TRUE(dropTable->ifExists());
   }
@@ -445,12 +437,9 @@ TEST_F(DdlParserTest, dropTable) {
 
 TEST_F(DdlParserTest, vectorIndex) {
   {
-    auto statement = parseSql(
+    const auto add = parseDdl<lp::AddVectorIndexStatement>(
         "ALTER TABLE t ADD VECTOR INDEX i (embedding) KEY (id) "
         "WITH (distance_metric = 'cosine', num_clusters = 10)");
-    ASSERT_TRUE(statement->isAddVectorIndex());
-
-    const auto* add = statement->as<AddVectorIndexStatement>();
     ASSERT_EQ("t", add->tableName().table);
     ASSERT_FALSE(add->ifTableExists());
     ASSERT_FALSE(add->ifNotExists());
@@ -467,9 +456,8 @@ TEST_F(DdlParserTest, vectorIndex) {
   }
 
   {
-    auto statement = parseSql(
+    const auto add = parseDdl<lp::AddVectorIndexStatement>(
         "ALTER TABLE IF EXISTS t ADD VECTOR INDEX IF NOT EXISTS i (e)");
-    const auto* add = statement->as<AddVectorIndexStatement>();
     ASSERT_TRUE(add->ifTableExists());
     ASSERT_TRUE(add->ifNotExists());
     ASSERT_TRUE(add->index().key.empty());
@@ -477,18 +465,15 @@ TEST_F(DdlParserTest, vectorIndex) {
   }
 
   {
-    auto statement = parseSql("ALTER TABLE t DROP VECTOR INDEX i");
-    ASSERT_TRUE(statement->isDropVectorIndex());
-
-    const auto* drop = statement->as<DropVectorIndexStatement>();
+    auto drop = parseDdl<lp::DropVectorIndexStatement>(
+        "ALTER TABLE t DROP VECTOR INDEX i");
     ASSERT_EQ("t", drop->tableName().table);
-    ASSERT_EQ("i", drop->name());
+    ASSERT_EQ("i", drop->indexName());
     ASSERT_FALSE(drop->ifTableExists());
     ASSERT_FALSE(drop->ifExists());
 
-    statement =
-        parseSql("ALTER TABLE IF EXISTS t DROP VECTOR INDEX IF EXISTS i");
-    drop = statement->as<DropVectorIndexStatement>();
+    drop = parseDdl<lp::DropVectorIndexStatement>(
+        "ALTER TABLE IF EXISTS t DROP VECTOR INDEX IF EXISTS i");
     ASSERT_TRUE(drop->ifTableExists());
     ASSERT_TRUE(drop->ifExists());
   }
@@ -496,25 +481,27 @@ TEST_F(DdlParserTest, vectorIndex) {
   // An index, its column and its key are named as the connector stores them:
   // lowercase.
   {
-    auto statement = parseSql(
+    const auto add = parseDdl<lp::AddVectorIndexStatement>(
         "ALTER TABLE nation ADD VECTOR INDEX MyIndex (N_NAME) KEY (N_NATIONKEY)");
-    const auto& index = statement->as<AddVectorIndexStatement>()->index();
+    const auto& index = add->index();
     ASSERT_EQ("myindex", index.name);
     ASSERT_EQ("n_name", index.column);
     ASSERT_THAT(index.key, testing::ElementsAre("n_nationkey"));
 
-    statement = parseSql("ALTER TABLE nation DROP VECTOR INDEX MyIndex");
-    ASSERT_EQ("myindex", statement->as<DropVectorIndexStatement>()->name());
+    ASSERT_EQ(
+        "myindex",
+        parseDdl<lp::DropVectorIndexStatement>(
+            "ALTER TABLE nation DROP VECTOR INDEX MyIndex")
+            ->indexName());
   }
 
   // CREATE TABLE declares indexes as elements.
   {
-    auto statement = parseSql(
+    const auto create = parseDdl<lp::CreateTableStatement>(
         "CREATE TABLE t (Id BIGINT, Embedding ARRAY(REAL), ds VARCHAR, "
         "VECTOR INDEX i (embedding) WITH (num_clusters = 10), "
         "VECTOR INDEX j (EMBEDDING) KEY (id, DS))");
-    const auto& indexes =
-        statement->as<CreateTableStatement>()->vectorIndexes();
+    const auto& indexes = create->declaration().vectorIndexes;
     ASSERT_EQ(2, indexes.size());
     ASSERT_EQ("i", indexes[0].name);
     ASSERT_EQ("embedding", indexes[0].column);
@@ -877,7 +864,9 @@ TEST_F(DdlParserTest, createTableAndInsert) {
   ASSERT_TRUE(statements[1]->isInsert());
 
   const auto* ctasWrite = statements[0]
-                              ->as<CreateTableAsSelectStatement>()
+                              ->as<DdlSqlStatement>()
+                              ->statement()
+                              ->as<lp::CreateTableAsStatement>()
                               ->plan()
                               ->as<lp::TableWriteNode>();
   ASSERT_EQ(lp::WriteKind::kCreate, ctasWrite->writeKind());
@@ -890,10 +879,8 @@ TEST_F(DdlParserTest, createTableAndInsert) {
 TEST_F(DdlParserTest, addColumn) {
   // Basic ALTER TABLE ADD COLUMN.
   {
-    auto statement = parseSql("ALTER TABLE t ADD COLUMN c BIGINT");
-    ASSERT_TRUE(statement->isAddColumn());
-
-    const auto* add = statement->as<AddColumnStatement>();
+    const auto add =
+        parseDdl<lp::AddColumnStatement>("ALTER TABLE t ADD COLUMN c BIGINT");
     ASSERT_EQ("t", add->tableName().table);
     ASSERT_EQ("c", add->column().name);
     ASSERT_EQ(*BIGINT(), *add->column().type);
@@ -903,62 +890,58 @@ TEST_F(DdlParserTest, addColumn) {
 
   // NOT NULL and a comment reach the statement.
   {
-    auto statement =
-        parseSql("ALTER TABLE t ADD COLUMN c BIGINT NOT NULL COMMENT 'x'");
-    const auto& column = statement->as<AddColumnStatement>()->column();
+    const auto add = parseDdl<lp::AddColumnStatement>(
+        "ALTER TABLE t ADD COLUMN c BIGINT NOT NULL COMMENT 'x'");
+    const auto& column = add->column();
     EXPECT_FALSE(column.nullable);
     EXPECT_EQ("x", column.comment);
   }
 
   // IF NOT EXISTS on the column.
   {
-    auto statement =
-        parseSql("ALTER TABLE t ADD COLUMN IF NOT EXISTS c VARCHAR");
-    const auto* add = statement->as<AddColumnStatement>();
+    const auto add = parseDdl<lp::AddColumnStatement>(
+        "ALTER TABLE t ADD COLUMN IF NOT EXISTS c VARCHAR");
     ASSERT_FALSE(add->ifTableExists());
     ASSERT_TRUE(add->ifNotExists());
   }
 
   // IF EXISTS on the table.
   {
-    auto statement = parseSql("ALTER TABLE IF EXISTS t ADD COLUMN c DOUBLE");
-    const auto* add = statement->as<AddColumnStatement>();
+    const auto add = parseDdl<lp::AddColumnStatement>(
+        "ALTER TABLE IF EXISTS t ADD COLUMN c DOUBLE");
     ASSERT_TRUE(add->ifTableExists());
     ASSERT_FALSE(add->ifNotExists());
   }
 
   // Both IF clauses.
   {
-    auto statement =
-        parseSql("ALTER TABLE IF EXISTS t ADD COLUMN IF NOT EXISTS c INTEGER");
-    const auto* add = statement->as<AddColumnStatement>();
+    const auto add = parseDdl<lp::AddColumnStatement>(
+        "ALTER TABLE IF EXISTS t ADD COLUMN IF NOT EXISTS c INTEGER");
     ASSERT_TRUE(add->ifTableExists());
     ASSERT_TRUE(add->ifNotExists());
   }
 
   // Complex column types.
   {
-    auto statement = parseSql("ALTER TABLE t ADD COLUMN c ARRAY<INTEGER>");
-    const auto* add = statement->as<AddColumnStatement>();
+    const auto add = parseDdl<lp::AddColumnStatement>(
+        "ALTER TABLE t ADD COLUMN c ARRAY<INTEGER>");
     ASSERT_EQ(*ARRAY(INTEGER()), *add->column().type);
   }
   {
-    auto statement =
-        parseSql("ALTER TABLE t ADD COLUMN c MAP<VARCHAR, BIGINT>");
-    const auto* add = statement->as<AddColumnStatement>();
+    const auto add = parseDdl<lp::AddColumnStatement>(
+        "ALTER TABLE t ADD COLUMN c MAP<VARCHAR, BIGINT>");
     ASSERT_EQ(*MAP(VARCHAR(), BIGINT()), *add->column().type);
   }
   {
-    auto statement =
-        parseSql("ALTER TABLE t ADD COLUMN c ROW(a INTEGER, b VARCHAR)");
-    const auto* add = statement->as<AddColumnStatement>();
+    const auto add = parseDdl<lp::AddColumnStatement>(
+        "ALTER TABLE t ADD COLUMN c ROW(a INTEGER, b VARCHAR)");
     ASSERT_EQ(*ROW({"a", "b"}, {INTEGER(), VARCHAR()}), *add->column().type);
   }
 
   // Schema-qualified table name.
   {
-    auto statement = parseSql("ALTER TABLE myschema.t ADD COLUMN c BIGINT");
-    const auto* add = statement->as<AddColumnStatement>();
+    const auto add = parseDdl<lp::AddColumnStatement>(
+        "ALTER TABLE myschema.t ADD COLUMN c BIGINT");
     ASSERT_EQ("myschema", add->tableName().schema);
     ASSERT_EQ("t", add->tableName().table);
     ASSERT_EQ("test", add->connectorId());
@@ -966,8 +949,8 @@ TEST_F(DdlParserTest, addColumn) {
 
   // Catalog-, schema-, and table-qualified name.
   {
-    auto statement = parseSql("ALTER TABLE cat.myschema.t ADD COLUMN c BIGINT");
-    const auto* add = statement->as<AddColumnStatement>();
+    const auto add = parseDdl<lp::AddColumnStatement>(
+        "ALTER TABLE cat.myschema.t ADD COLUMN c BIGINT");
     ASSERT_EQ("myschema", add->tableName().schema);
     ASSERT_EQ("t", add->tableName().table);
     ASSERT_EQ(kOtherConnectorId, add->connectorId());
