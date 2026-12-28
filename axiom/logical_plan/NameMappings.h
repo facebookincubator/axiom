@@ -18,7 +18,6 @@
 #include <folly/container/F14Map.h>
 #include <folly/container/F14Set.h>
 #include <optional>
-#include <span>
 #include <string>
 #include <vector>
 
@@ -89,14 +88,6 @@ class NameMappings {
   /// Returns all names for the specified ID. There can be up to 2 names: w/ and
   /// w/o alias.
   std::vector<QualifiedName> reverseLookup(const std::string& id) const;
-
-  /// Returns the names a query can use for the columns 'ids', in that order:
-  /// the name alone if it resolves, else the name qualified with its alias.
-  /// Skips hidden columns and columns without a name.
-  std::vector<QualifiedName> names(std::span<const std::string> ids) const;
-
-  /// Returns 'names' as a comma-separated list.
-  static std::string join(std::span<const QualifiedName> names);
 
   /// Sets new alias for the names. Unique names will be accessible both with
   /// the new alias and without. A name marked ambiguous stays ambiguous, with
