@@ -624,6 +624,32 @@ class TableLayout {
     return nullptr;
   }
 
+  /// Returns the storage partitioning a scan reading 'tableHandle' can rely on,
+  /// or nullptr when bucket-aware routing is not safe for the selected data
+  /// (for example, when a partition lacks or disagrees with the table's
+  /// bucketing). Defaults to partitionType() for connectors whose partitioning
+  /// does not depend on the scan's filters or session.
+  ///
+  /// The optimizer plans each scan with partitionType(), then calls this at
+  /// most once per scan, for the scans a plan reads by bucket, and plans again
+  /// when an answer differs. An implementation that agrees returns
+  /// partitionType() itself. A scan asked once may end up read plainly after
+  /// another scan's answer changes the plan. An implementation may record query
+  /// state that the scan's split generation reads, so that the scan reads the
+  /// data the answer was based on.
+  ///
+  /// @param session Connector session for the current query.
+  /// @param tableHandle Table handle carrying the scan's accepted filters.
+  /// @param evaluator Query-configured evaluator for accepted expressions that
+  /// the connector evaluates while inspecting metadata. Must not be retained.
+  virtual folly::coro::Task<std::shared_ptr<const PartitionType>>
+  co_scanPartitionType(
+      [[maybe_unused]] ConnectorSessionPtr session,
+      [[maybe_unused]] velox::connector::ConnectorTableHandlePtr tableHandle,
+      [[maybe_unused]] velox::core::ExpressionEvaluator& evaluator) const {
+    co_return partitionType();
+  }
+
   /// Columns on which content is ordered within the range of rows covered by a
   /// Split.
   const std::vector<const Column*>& orderColumns() const {

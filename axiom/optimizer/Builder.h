@@ -217,6 +217,12 @@ class Builder {
     return &tableAccessHandles_.emplace_back(std::move(handle));
   }
 
+  /// Records connector-verified storage partitioning on 'handle', which this
+  /// builder owns.
+  void setStoragePartitionType(
+      const TableAccessHandle* handle,
+      std::shared_ptr<const connector::PartitionType> partitionType);
+
   /// Takes ownership of 'layout' and returns the stable pointer a
   /// `TableWrite` carries through physical planning. `TableWrite` nodes live
   /// in an arena that does not run destructors.

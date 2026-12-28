@@ -18,10 +18,15 @@
 
 #include <functional>
 #include <limits>
+#include <utility>
 
+#include <fmt/format.h>
 #include <folly/OperationCancelled.h>
+#include <folly/container/F14Set.h>
+#include <folly/coro/Collect.h>
 #include <glog/logging.h>
 
+#include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/optimizer/Builder.h"
 #include "axiom/optimizer/ConnectorPushdownPass.h"
 #include "axiom/optimizer/ConstantFold.h"
@@ -36,7 +41,9 @@
 #include "axiom/optimizer/OptimizerMetrics.h"
 #include "axiom/optimizer/PlanPhysicalPass.h"
 #include "axiom/optimizer/PushdownAndPrunePass.h"
+#include "axiom/optimizer/TableAccessHandle.h"
 #include "axiom/optimizer/TranslatePass.h"
+#include "velox/expression/Expr.h"
 
 namespace facebook::axiom::optimizer {
 
@@ -123,6 +130,95 @@ int32_t chooseNumWorkers(
   }
 
   return std::min(options.smallQueryNumWorkers, maxWorkers);
+}
+
+// Collects the table access handles of the scans that 'node', a physical plan,
+// reads grouped and that 'resolved' does not hold yet, adding them to it.
+void collectGroupedScans(
+    NodeCP node,
+    folly::F14FastSet<const TableAccessHandle*>& resolved,
+    std::vector<
+        std::pair<const TableAccessHandle*, const connector::TableLayout*>>&
+        scans) {
+  if (node->is(NodeType::kScan)) {
+    const auto* scan = node->as<Scan>();
+    if (scan->groupedPartitionType() != nullptr) {
+      const auto* handle = scan->scanHandle();
+      VELOX_CHECK_NOT_NULL(
+          handle,
+          "Scan partitioning resolution needs the connector's read handle");
+      if (resolved.insert(handle).second) {
+        scans.emplace_back(handle, scan->baseTable()->layout());
+      }
+    }
+    return;
+  }
+
+  for (NodeCP input : node->inputs()) {
+    collectGroupedScans(input, resolved, scans);
+  }
+}
+
+// Asks each scan's connector for the storage partitioning the scan can rely on
+// and records the answers on the scans' TableAccessHandles. Returns true when
+// an answer differs from the partitioning physical planning assumed, so the
+// plan must be made again.
+bool resolveScanPartitioning(
+    const std::vector<
+        std::pair<const TableAccessHandle*, const connector::TableLayout*>>&
+        scans,
+    Builder& builder,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
+    const OptimizerSession& session) {
+  if (scans.empty()) {
+    return false;
+  }
+
+  struct ScanTask {
+    const TableAccessHandle* handle;
+    std::shared_ptr<velox::memory::MemoryPool> evaluatorPool;
+    std::unique_ptr<velox::core::ExpressionEvaluator> evaluator;
+  };
+  std::vector<ScanTask> tasks;
+  std::vector<
+      folly::coro::Task<std::shared_ptr<const connector::PartitionType>>>
+      requests;
+  tasks.reserve(scans.size());
+  requests.reserve(scans.size());
+  for (const auto& [handle, layout] : scans) {
+    auto connectorSession =
+        session.context()->sessionFor(layout->connectorId());
+    auto evaluatorPool = queryCtx->pool()->addLeafChild(
+        fmt::format("scanPartitionType{}", tasks.size()));
+    auto evaluator = std::make_unique<velox::exec::SimpleExpressionEvaluator>(
+        queryCtx.get(), evaluatorPool.get());
+    auto* evaluatorPtr = evaluator.get();
+    tasks.push_back(
+        ScanTask{
+            .handle = handle,
+            .evaluatorPool = std::move(evaluatorPool),
+            .evaluator = std::move(evaluator)});
+    requests.push_back(layout->co_scanPartitionType(
+        std::move(connectorSession),
+        handle->readHandle->veloxHandle(),
+        *evaluatorPtr));
+  }
+
+  auto start = std::chrono::steady_clock::now();
+  auto results =
+      session.blockingWait(folly::coro::collectAllRange(std::move(requests)));
+  session.statsWriter().addTiming(
+      OptimizerMetrics::kScanPartitionTypeWallNanos,
+      std::chrono::steady_clock::now() - start);
+  VELOX_CHECK_EQ(results.size(), tasks.size());
+  bool changed = false;
+  for (size_t i = 0; i < tasks.size(); ++i) {
+    if (results[i] != tasks[i].handle->storagePartitionType) {
+      changed = true;
+      builder.setStoragePartitionType(tasks[i].handle, std::move(results[i]));
+    }
+  }
+  return changed;
 }
 
 } // namespace
@@ -270,15 +366,28 @@ NodeCP Optimizer::planTo(
         node, session_.options(), options->maxRemotePartitions);
   }
 
-  node = PlanPhysicalPass::run(
-      node,
-      builder_,
-      evaluator_,
-      estimateProvider_,
-      session_,
-      session_.options(),
-      planOptions_.maxRemotePartitions,
-      planOptions_.maxLocalPartitions);
+  // Physical planning assumes each table's declared bucketing. The connector
+  // confirms it only for the scans the chosen plan reads grouped, and a scan it
+  // answers differently for is planned again. Each scan is asked at most once.
+  const NodeCP logical = node;
+  folly::F14FastSet<const TableAccessHandle*> resolved;
+  std::vector<
+      std::pair<const TableAccessHandle*, const connector::TableLayout*>>
+      groupedScans;
+  do {
+    node = PlanPhysicalPass::run(
+        logical,
+        builder_,
+        evaluator_,
+        estimateProvider_,
+        session_,
+        session_.options(),
+        planOptions_.maxRemotePartitions,
+        planOptions_.maxLocalPartitions);
+    groupedScans.clear();
+    collectGroupedScans(node, resolved, groupedScans);
+  } while (
+      resolveScanPartitioning(groupedScans, builder_, queryCtx_, session_));
   afterEachPass(Pass::kPlanPhysical, node);
   return node;
 }

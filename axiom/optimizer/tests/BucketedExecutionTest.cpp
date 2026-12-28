@@ -18,6 +18,7 @@
 #include <gtest/gtest.h>
 #include "axiom/connectors/tests/TestConnector.h"
 #include "axiom/logical_plan/PlanBuilder.h"
+#include "axiom/optimizer/OptimizerMetrics.h"
 #include "axiom/optimizer/tests/PlanMatcher.h"
 #include "axiom/optimizer/tests/QueryTestBase.h"
 
@@ -29,14 +30,14 @@ namespace lp = facebook::axiom::logical_plan;
 
 class BucketedExecutionTest : public test::QueryTestBase {
  protected:
-  void addBucketedTable(
+  std::shared_ptr<connector::TestTable> addBucketedTable(
       const std::string& name,
       const std::vector<std::string>& bucketColumns,
       int32_t numBuckets,
       const RowTypePtr& schema =
           ROW({{"customer_id", BIGINT()}, {"amount", DOUBLE()}}),
       int64_t numRows = 1'000'000) {
-    testConnector_->addTable(
+    auto table = testConnector_->addTable(
         name,
         schema,
         velox::ROW({}),
@@ -46,21 +47,140 @@ class BucketedExecutionTest : public test::QueryTestBase {
       stats[column] = {.numDistinct = numRows / 10};
     }
     testConnector_->setStats(name, numRows, stats);
+    return table;
   }
 
-  void addUnbucketedTable(
+  std::shared_ptr<connector::TestTable> addUnbucketedTable(
       const std::string& name,
       const RowTypePtr& schema =
           ROW({{"customer_id", BIGINT()}, {"amount", DOUBLE()}}),
       int64_t numRows = 1'000'000) {
-    testConnector_->addTable(name, schema);
+    auto table = testConnector_->addTable(name, schema);
     std::unordered_map<std::string, connector::ColumnStatistics> stats;
     for (const auto& column : schema->names()) {
       stats[column] = {.numDistinct = numRows / 10};
     }
     testConnector_->setStats(name, numRows, stats);
+    return table;
   }
 };
+
+// Verifies that the optimizer asks the connector to confirm a scan's bucketing
+// only for scans the chosen plan reads by bucket, and replans a scan the
+// connector rejects without bucket-aware routing.
+TEST_F(BucketedExecutionTest, scanPartitioning) {
+  auto unverified = addBucketedTable("t", {"customer_id"}, 128);
+  unverified->mutableLayout()->setScanPartitionType(nullptr);
+  auto verified = addBucketedTable(
+      "u", {"id"}, 128, ROW({{"id", BIGINT()}, {"name", VARCHAR()}}));
+  auto grouped = addBucketedTable("w", {"customer_id"}, 128);
+  auto unbucketed = addUnbucketedTable("v");
+
+  const auto numCalls = [](const std::shared_ptr<connector::TestTable>& table) {
+    return table->mutableLayout()->numScanPartitionTypeCalls();
+  };
+
+  {
+    SCOPED_TRACE("Grouped aggregation asks only when planned on many workers");
+    const auto logicalPlan =
+        parseSelect("SELECT customer_id, sum(amount) FROM w GROUP BY 1");
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan, /*numDrivers=*/4),
+        matchScan("w")
+            .localAggregation({"customer_id"}, {"sum(amount)"})
+            .build());
+    EXPECT_EQ(numCalls(grouped), 0);
+
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("w")
+            .localAggregation({"customer_id"}, {"sum(amount)"})
+            .fragment({.width = 4, .bucketedScans = 1})
+            .gather()
+            .build());
+    EXPECT_EQ(numCalls(grouped), 1);
+    EXPECT_TRUE(statsWriter_.runtimeStats().contains(
+        std::string(OptimizerMetrics::kScanPartitionTypeWallNanos)));
+  }
+
+  {
+    SCOPED_TRACE("Rejected scan is replanned with a shuffle");
+    const auto logicalPlan =
+        parseSelect("SELECT customer_id, sum(amount) FROM t GROUP BY 1");
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(logicalPlan),
+        matchScan("t")
+            .partialAggregation({"customer_id"}, {"sum(amount)"})
+            .shuffle({"customer_id"})
+            .localPartition({"customer_id"})
+            .finalAggregation()
+            .gather()
+            .build());
+    EXPECT_EQ(numCalls(unverified), 1);
+  }
+
+  {
+    SCOPED_TRACE("Different answer replans the scan with that bucketing");
+    // One bucket co-locates nothing, so the replanned scan is read plainly.
+    auto changed = addBucketedTable("x", {"customer_id"}, 128);
+    changed->mutableLayout()->setScanPartitionType(
+        addBucketedTable("x_one", {"customer_id"}, 1)
+            ->mutableLayout()
+            ->partitionType());
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(
+            parseSelect("SELECT customer_id, sum(amount) FROM x GROUP BY 1")),
+        matchScan("x")
+            .partialAggregation({"customer_id"}, {"sum(amount)"})
+            .shuffle({"customer_id"})
+            .localPartition({"customer_id"})
+            .finalAggregation()
+            .gather()
+            .build());
+    EXPECT_EQ(numCalls(changed), 1);
+  }
+
+  {
+    SCOPED_TRACE("Join shuffles the rejected side onto the verified side");
+    const auto unverifiedBefore = numCalls(unverified);
+    const auto verifiedBefore = numCalls(verified);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(
+            parseSelect("SELECT * FROM t JOIN u ON t.customer_id = u.id")),
+        matchScan("u")
+            .hashJoinInner(matchScan("t").shuffle({"customer_id"}))
+            .project({"customer_id", "amount", "customer_id AS id", "name"})
+            .fragment({.width = 4, .bucketedScans = 1})
+            .gather()
+            .build());
+    EXPECT_EQ(numCalls(unverified), unverifiedBefore + 1);
+    EXPECT_EQ(numCalls(verified), verifiedBefore + 1);
+  }
+
+  {
+    SCOPED_TRACE("Plain read of the bucket column does not ask");
+    const auto verifiedBefore = numCalls(verified);
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(parseSelect("SELECT id, name FROM u")),
+        matchScan("u").gather().build());
+    EXPECT_EQ(numCalls(verified), verifiedBefore);
+  }
+
+  {
+    SCOPED_TRACE("Unbucketed table does not ask");
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        toDistributedPlan(
+            parseSelect("SELECT customer_id, sum(amount) FROM v GROUP BY 1")),
+        matchScan("v")
+            .partialAggregation({"customer_id"}, {"sum(amount)"})
+            .shuffle({"customer_id"})
+            .localPartition({"customer_id"})
+            .finalAggregation()
+            .gather()
+            .build());
+    EXPECT_EQ(numCalls(unbucketed), 0);
+  }
+}
 
 TEST_F(BucketedExecutionTest, join) {
   addBucketedTable("j_orders", {"customer_id"}, 128);

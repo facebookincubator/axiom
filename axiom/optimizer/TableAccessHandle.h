@@ -71,6 +71,12 @@ struct TableAccessHandle {
   /// `Scan` outputs, plus the ones only the connector's own filters read,
   /// which it reads without projecting.
   folly::F14FastMap<ColumnCP, velox::connector::ColumnHandlePtr> columnHandles;
+
+  /// Storage partitioning physical planning reads `tableHandle` by. Starts as
+  /// the layout's `partitionType()` and is replaced by
+  /// `TableLayout::co_scanPartitionType()` once the plan reads the scan by
+  /// bucket. Null plans the scan without bucket-aware routing.
+  std::shared_ptr<const connector::PartitionType> storagePartitionType;
 };
 
 } // namespace facebook::axiom::optimizer
