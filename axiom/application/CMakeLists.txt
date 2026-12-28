@@ -15,6 +15,7 @@
 add_library(
   axiom_application
   CatalogProperties.cpp
+  DdlExecutor.cpp
   Explain.cpp
   QueryIdGenerator.cpp
   SessionProperties.cpp

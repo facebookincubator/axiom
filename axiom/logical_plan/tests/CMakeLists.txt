@@ -23,6 +23,7 @@ target_link_libraries(
 add_executable(
   axiom_logical_plan_tests
   ExprEqualityTest.cpp
+  DdlStatementTest.cpp
   ExprSerdeTest.cpp
   ExprTest.cpp
   LogicalPlanNodeSerdeTest.cpp

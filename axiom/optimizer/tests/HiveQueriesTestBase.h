@@ -121,8 +121,8 @@ class HiveQueriesTestBase : public QueryTestBase {
   /// populates it with data. Drops the table first if it already exists.
   void runCtas(const std::string& sql);
 
-  /// Parses a CREATE TABLE statement and creates the table, as
-  /// createEmptyTable() does.
+  /// Parses a CREATE TABLE statement and runs it through DdlExecutor. Drops the
+  /// table first if it already exists.
   void runCreateTable(const std::string& sql);
 
   /// Matches a TableScan of 'tableName' without asserting anything about the

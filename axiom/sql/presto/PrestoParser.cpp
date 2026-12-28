@@ -3371,8 +3371,6 @@ SqlStatementPtr parseCreateTableAsSelect(
 
   auto& planBuilder = planner.builder();
 
-  auto columnTypes = planBuilder.outputTypes();
-
   const auto inputColumns = planBuilder.outputNames();
   const auto numInputColumns = inputColumns.size();
 
@@ -3421,19 +3419,24 @@ SqlStatementPtr parseCreateTableAsSelect(
         toColumnExprs(planBuilder.findOrAssignOutputNames()));
   }
 
-  return std::make_shared<CreateTableAsSelectStatement>(
-      std::move(connectorId),
-      std::move(connectorTable),
-      ROW(std::move(columnNames), std::move(columnTypes)),
-      ctas.comment(),
-      std::move(properties),
-      planner.plan(),
+  return std::make_shared<DdlSqlStatement>(
+      std::make_shared<lp::CreateTableAsStatement>(
+          planner.plan(), ctas.comment(), std::move(properties)),
       planner.views(),
       planner.inputTables());
 }
 
+// Returns 'statement', which reads no tables or views.
+SqlStatementPtr makeDdl(lp::DdlStatementPtr statement) {
+  return std::make_shared<DdlSqlStatement>(
+      std::move(statement),
+      /*views=*/ViewMap{},
+      /*inputTables=*/
+      std::unordered_set<facebook::axiom::CatalogSchemaTableName>{});
+}
+
 // Returns what 'column', a column of a table of 'connectorId', declares.
-ColumnDeclaration parseColumnDefinition(
+lp::ColumnDeclaration parseColumnDefinition(
     const ParserSessionPtr& session,
     const std::string& connectorId,
     const ColumnDefinition& column) {
@@ -3453,7 +3456,7 @@ ColumnDeclaration parseColumnDefinition(
 }
 
 // Returns the vector index 'index' declares, its properties unevaluated.
-VectorIndexDeclaration parseVectorIndexDefinition(
+lp::VectorIndexDeclaration parseVectorIndexDefinition(
     const ParserSessionPtr& session,
     const std::string& connectorId,
     const VectorIndexDefinition& index) {
@@ -3482,9 +3485,9 @@ SqlStatementPtr parseCreateTable(
 
   auto properties = parseTableProperties(session, createTable.properties());
 
-  std::vector<ColumnDeclaration> columns;
+  std::vector<lp::ColumnDeclaration> columns;
   std::vector<std::string> primaryKey;
-  std::vector<VectorIndexDeclaration> vectorIndexes;
+  std::vector<lp::VectorIndexDeclaration> vectorIndexes;
 
   for (const auto& element : createTable.elements()) {
     switch (element->type()) {
@@ -3576,15 +3579,18 @@ SqlStatementPtr parseCreateTable(
     }
   }
 
-  return std::make_shared<CreateTableStatement>(
-      std::move(connectorId),
-      std::move(connectorTable),
-      std::move(columns),
-      createTable.comment(),
-      std::move(properties),
-      std::move(primaryKey),
-      std::move(vectorIndexes),
-      createTable.isNotExists());
+  return makeDdl(
+      std::make_shared<lp::CreateTableStatement>(
+          std::move(connectorId),
+          std::move(connectorTable),
+          lp::TableDeclaration{
+              .columns = std::move(columns),
+              .comment = createTable.comment(),
+              .properties = std::move(properties),
+              .primaryKey = std::move(primaryKey),
+              .vectorIndexes = std::move(vectorIndexes),
+          },
+          createTable.isNotExists()));
 }
 
 SqlStatementPtr parseDropTable(
@@ -3595,8 +3601,11 @@ SqlStatementPtr parseDropTable(
   auto [connectorId, connectorTable] = toConnectorTable(
       session, *dropTable.tableName(), defaultConnectorId, defaultSchema);
 
-  return std::make_shared<DropTableStatement>(
-      std::move(connectorId), std::move(connectorTable), dropTable.isExists());
+  return makeDdl(
+      std::make_shared<lp::DropTableStatement>(
+          std::move(connectorId),
+          std::move(connectorTable),
+          dropTable.isExists()));
 }
 
 SqlStatementPtr parseAddVectorIndex(
@@ -3608,12 +3617,13 @@ SqlStatementPtr parseAddVectorIndex(
       session, *addIndex.tableName(), defaultConnectorId, defaultSchema);
   auto index =
       parseVectorIndexDefinition(session, connectorId, *addIndex.definition());
-  return std::make_shared<AddVectorIndexStatement>(
-      std::move(connectorId),
-      std::move(tableName),
-      std::move(index),
-      addIndex.isTableExists(),
-      addIndex.isNotExists());
+  return makeDdl(
+      std::make_shared<lp::AddVectorIndexStatement>(
+          std::move(connectorId),
+          std::move(tableName),
+          std::move(index),
+          addIndex.isTableExists(),
+          addIndex.isNotExists()));
 }
 
 SqlStatementPtr parseDropVectorIndex(
@@ -3626,12 +3636,13 @@ SqlStatementPtr parseDropVectorIndex(
   auto name =
       normalizeIdentifier(session, connectorId, dropIndex.name()->value());
 
-  return std::make_shared<DropVectorIndexStatement>(
-      std::move(connectorId),
-      std::move(tableName),
-      std::move(name),
-      dropIndex.isTableExists(),
-      dropIndex.isExists());
+  return makeDdl(
+      std::make_shared<lp::DropVectorIndexStatement>(
+          std::move(connectorId),
+          std::move(tableName),
+          std::move(name),
+          dropIndex.isTableExists(),
+          dropIndex.isExists()));
 }
 
 SqlStatementPtr parseAddColumn(
@@ -3641,12 +3652,15 @@ SqlStatementPtr parseAddColumn(
     const std::string& defaultSchema) {
   auto [connectorId, connectorTable] = toConnectorTable(
       session, *addColumn.tableName(), defaultConnectorId, defaultSchema);
-  return std::make_shared<AddColumnStatement>(
-      std::move(connectorId),
-      std::move(connectorTable),
-      parseColumnDefinition(session, connectorId, *addColumn.column()),
-      addColumn.isTableExists(),
-      addColumn.isColumnNotExists());
+  auto column =
+      parseColumnDefinition(session, connectorId, *addColumn.column());
+  return makeDdl(
+      std::make_shared<lp::AddColumnStatement>(
+          std::move(connectorId),
+          std::move(connectorTable),
+          std::move(column),
+          addColumn.isTableExists(),
+          addColumn.isColumnNotExists()));
 }
 
 SqlStatementPtr parseCreateSchema(
@@ -3670,11 +3684,12 @@ SqlStatementPtr parseCreateSchema(
 
   auto properties = parseTableProperties(session, createSchema.properties());
 
-  return std::make_shared<CreateSchemaStatement>(
-      std::move(connectorId),
-      std::move(schemaName),
-      createSchema.isNotExists(),
-      std::move(properties));
+  return makeDdl(
+      std::make_shared<lp::CreateSchemaStatement>(
+          std::move(connectorId),
+          std::move(schemaName),
+          std::move(properties),
+          createSchema.isNotExists()));
 }
 
 SqlStatementPtr parseDropSchema(
@@ -3702,8 +3717,11 @@ SqlStatementPtr parseDropSchema(
       findCatalog(session, connectorId, dropSchema.schemaName()->location())
           ->normalizeIdentifier(parts.back());
 
-  return std::make_shared<DropSchemaStatement>(
-      std::move(connectorId), std::move(schemaName), dropSchema.isExists());
+  return makeDdl(
+      std::make_shared<lp::DropSchemaStatement>(
+          std::move(connectorId),
+          std::move(schemaName),
+          dropSchema.isExists()));
 }
 
 SqlStatementPtr parseShowSchemas(

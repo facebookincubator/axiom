@@ -205,7 +205,7 @@ TEST_F(ExplainTest, explainCreateTable) {
 
 TEST_F(ExplainTest, explainDropTable) {
   // Fails if the table doesn't exist.
-  VELOX_ASSERT_THROW(run("EXPLAIN DROP TABLE t"), "Table does not exist");
+  VELOX_ASSERT_THROW(run("EXPLAIN DROP TABLE t"), "Table doesn't exist");
 
   // IF EXISTS succeeds even if the table doesn't exist.
   auto result = run("EXPLAIN DROP TABLE IF EXISTS t");
@@ -218,6 +218,37 @@ TEST_F(ExplainTest, explainDropTable) {
 
   // EXPLAIN is side-effect-free.
   run("DROP TABLE t");
+}
+
+TEST_F(ExplainTest, explainCreateSchema) {
+  auto result = run("EXPLAIN CREATE SCHEMA s");
+  EXPECT_EQ(result.message, "CREATE SCHEMA test.s");
+
+  // Fails if the schema already exists.
+  VELOX_ASSERT_THROW(
+      run(R"(EXPLAIN CREATE SCHEMA "default")"),
+      "Schema already exists: default");
+
+  // IF NOT EXISTS succeeds even if the schema exists.
+  result = run(R"(EXPLAIN CREATE SCHEMA IF NOT EXISTS "default")");
+  EXPECT_EQ(result.message, "CREATE SCHEMA IF NOT EXISTS test.default");
+}
+
+TEST_F(ExplainTest, explainDropSchema) {
+  // Fails if the schema doesn't exist.
+  VELOX_ASSERT_THROW(run("EXPLAIN DROP SCHEMA s"), "Schema does not exist: s");
+
+  // IF EXISTS succeeds even if the schema doesn't exist.
+  auto result = run("EXPLAIN DROP SCHEMA IF EXISTS s");
+  EXPECT_EQ(result.message, "DROP SCHEMA IF EXISTS test.s");
+
+  run("CREATE SCHEMA s");
+
+  result = run("EXPLAIN DROP SCHEMA s");
+  EXPECT_EQ(result.message, "DROP SCHEMA test.s");
+
+  // EXPLAIN is side-effect-free.
+  run("DROP SCHEMA s");
 }
 
 TEST_F(ExplainTest, explainAddColumn) {

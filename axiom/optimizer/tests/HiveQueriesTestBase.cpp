@@ -17,11 +17,11 @@
 #include "axiom/optimizer/tests/HiveQueriesTestBase.h"
 #include <gflags/gflags.h>
 #include <optional>
+#include "axiom/application/DdlExecutor.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/connectors/hive/HiveMetadataConfig.h"
 #include "axiom/connectors/tests/TestConnectorContext.h"
 #include "axiom/logical_plan/PlanBuilder.h"
-#include "axiom/optimizer/ConstantExprEvaluator.h"
 #include "axiom/optimizer/tests/TpchDataGenerator.h"
 #include "velox/connectors/hive/HiveConnector.h"
 #include "velox/dwio/parquet/RegisterParquetReader.h"
@@ -259,38 +259,40 @@ std::string HiveQueriesTestBase::localTablePath(std::string_view tableName) {
 void HiveQueriesTestBase::runCreateTable(const std::string& sql) {
   auto statement = prestoParser_->parse(sql);
   VELOX_CHECK(statement->isCreateTable());
-  const auto* create =
-      statement->as<::axiom::sql::presto::CreateTableStatement>();
-  createEmptyTable(
-      create->tableName().table,
-      create->definition(ConstantExprEvaluator::evaluateProperties));
+  const auto& create = *statement->as<::axiom::sql::presto::DdlSqlStatement>()
+                            ->statement()
+                            ->as<logical_plan::CreateTableStatement>();
+  hiveMetadata().dropTableIfExists(create.tableName());
+  folly::coro::blockingWait(
+      application::DdlExecutor::co_execute(
+          create,
+          *connector::makeTestContext("test"),
+          velox::core::QueryCtx::create()));
 }
 
 void HiveQueriesTestBase::runCtas(const std::string& sql) {
   auto statement = prestoParser_->parse(sql);
   VELOX_CHECK(statement->isCreateTableAsSelect());
 
-  auto ctasStatement =
-      statement->as<::axiom::sql::presto::CreateTableAsSelectStatement>();
+  const auto& ctas = *statement->as<::axiom::sql::presto::DdlSqlStatement>()
+                          ->statement()
+                          ->as<logical_plan::CreateTableAsStatement>();
 
-  hiveMetadata().dropTableIfExists(ctasStatement->tableName());
+  hiveMetadata().dropTableIfExists(ctas.tableName());
 
-  auto session = makeSession();
   auto table = folly::coro::blockingWait(
-      hiveMetadata().co_createTable(
-          session,
-          ctasStatement->tableName(),
-          ctasStatement->definition(ConstantExprEvaluator::evaluateProperties),
-          /*ifNotExists=*/false,
+      application::DdlExecutor::co_createTable(
+          ctas,
+          *connector::makeTestContext("test"),
+          velox::core::QueryCtx::create(),
           /*explain=*/false));
-  VELOX_CHECK_NOT_NULL(table);
 
   connector::SchemaResolver schemaResolver{
       connector::ConnectorMetadataRegistry::global()};
   schemaResolver.setTargetTable(
-      ctasStatement->connectorId(), ctasStatement->tableName(), table);
+      std::string(ctas.connectorId()), ctas.tableName(), table);
 
-  auto plan = planVelox(ctasStatement->plan(), schemaResolver);
+  auto plan = planVelox(ctas.plan(), schemaResolver);
   runFragmentedPlan(plan);
 }
 
