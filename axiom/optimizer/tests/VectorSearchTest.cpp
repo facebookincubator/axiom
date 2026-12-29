@@ -203,10 +203,10 @@ class VectorSearchTest : public test::QueryTestBase {
 };
 
 // A refresh's build assigns each valid row of a day to the nearest cluster of
-// the day's codec and builds the local indexes of each cluster, where they are
-// built: the workers write them, each over every driver. A partition the train
-// gave a NULL codec adds a row of NULL local index. The build reads only the
-// refreshed partitions of the codec table.
+// the day's codec and builds the local indexes of each cluster. In a
+// distributed plan, a stage of scaled writers writes them. A partition the
+// train gave a NULL codec adds a row of NULL local index. The build reads only
+// the refreshed partitions of the codec table.
 TEST_F(VectorSearchTest, refresh) {
   const auto matchBuild = [&](bool distributed) {
     // The nearest cluster 'cluster', as 'alias', failing a row with none.
@@ -269,6 +269,7 @@ TEST_F(VectorSearchTest, refresh) {
                  .project({"empty_cluster", "empty_cluster", "empty_index"})})
         .aliases({"cluster", "group_id", "local_index"})
         .project({"1", "cluster", "group_id", "local_index", "'2026-01-01'"})
+        .arbitraryIf(distributed)
         .tableWrite(
             {"codec_id", "cluster_id", "group_id", "local_index", "ds"});
   };

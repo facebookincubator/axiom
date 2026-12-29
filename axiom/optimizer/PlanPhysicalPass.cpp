@@ -4279,10 +4279,32 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
          builder().takeDeleteLayout(std::move(layout))});
   }
 
+  bool shouldScaleWriters(const TableWrite& write, NodeCP input) const {
+    if (!options_.scaleWriters || numWorkers_ == 1 ||
+        !write.table()->primaryLayout()->partitionColumns().empty()) {
+      return false;
+    }
+    while (input->is(NodeType::kProject) || input->is(NodeType::kFilter)) {
+      input = input->inputs()[0];
+    }
+    switch (input->nodeType()) {
+      case NodeType::kValues:
+      case NodeType::kLimit:
+      case NodeType::kTopN:
+      case NodeType::kEnforceSingleRow:
+        return false;
+      case NodeType::kAggregate:
+        return !input->as<Aggregation>()->groupingKeys().empty();
+      default:
+        return true;
+    }
+  }
+
   // A CREATE or INSERT into a bucketed/partitioned layout needs each partition
   // on one worker, else workers race to create the same bucket file.
   // Repartition unless the input is already compatibly bucketed or runs on one
-  // worker.
+  // worker. When its writers should scale, a write reads its input through an
+  // arbitrary exchange, so its writers run in a stage of their own.
   NodeCP rewriteTableWrite(const TableWrite* node, PhysicalContext& context)
       override {
     NodeCP newInput = rewrite(node->input(), context);
@@ -4290,6 +4312,9 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       return rewriteDelete(*node, newInput);
     }
 
+    if (shouldScaleWriters(*node, newInput)) {
+      newInput = arbitrary(newInput);
+    }
     newInput =
         applyWriterRequirements(newInput, resolveInsertRequirements(*node));
     if (newInput == node->input()) {

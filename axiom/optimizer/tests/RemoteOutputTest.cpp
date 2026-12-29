@@ -191,7 +191,10 @@ TEST_F(RemoteOutputTest, tableWrite) {
          .maxLocalPartitions = 2,
          .remoteOutput = remoteOutput});
 
-    auto builder = matchScan("t").tableWrite().localGather().tableWriteMerge();
+    // The writers run in a stage of scaled writers, fed by an arbitrary
+    // exchange.
+    auto builder =
+        matchScan("t").arbitrary().tableWrite().localGather().tableWriteMerge();
     // The final TableWriteMerge runs on a separate coordinator fragment fed by
     // a shuffle.
     builder.shuffle().tableWriteMerge();
