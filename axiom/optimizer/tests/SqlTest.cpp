@@ -21,11 +21,11 @@
 #include <algorithm>
 #include <filesystem>
 #include <optional>
+#include "axiom/application/DdlExecutor.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/connectors/hive/LocalHiveConnectorMetadata.h"
 #include "axiom/connectors/system/SystemConnectorMetadata.h"
 #include "axiom/connectors/tests/TestConnectorContext.h"
-#include "axiom/optimizer/ConstantExprEvaluator.h"
 #include "axiom/optimizer/OptimizerOptions.h"
 #include "axiom/optimizer/tests/SqlFile.h"
 #include "axiom/optimizer/tests/SqlTestBase.h"
@@ -115,12 +115,11 @@ std::string stripTablePropertiesForDuckDb(const std::string& sql) {
   return sql.substr(0, pos) + sql.substr(i + 1);
 }
 
-// Runs one setup DDL statement against 'metadata's connector: CREATE TABLE
-// registers the (possibly partitioned) table with any table properties; INSERT
-// / CTAS write data through the connector's write path. Works for any connector
-// whose metadata implements createTable (TestConnector, LocalHive). DuckDB
-// installation is done by the caller. Returns false for a statement DuckDB has
-// no counterpart of: one that adds or refreshes a vector index.
+// Runs one setup statement against the connector 'connectorId' names: CREATE
+// TABLE and ADD VECTOR INDEX run through DdlExecutor; INSERT / CTAS write data
+// through the connector's write path; REFRESH VECTOR INDEX uses 'metadata'.
+// DuckDB installation is done by the caller. Returns false for a statement
+// DuckDB has no counterpart of: one that adds or refreshes a vector index.
 bool runSetupStatement(
     const std::string& sql,
     const std::string& connectorId,
@@ -143,32 +142,16 @@ bool runSetupStatement(
               velox::core::QueryCtx::create())));
   auto stmt = parser.parse(sql);
 
-  auto session = connector::makeTestContext("test")->sessionFor(connectorId);
+  auto context = connector::makeTestContext("test");
+  auto session = context->sessionFor(connectorId);
 
-  if (stmt->isCreateTable()) {
-    const auto& create =
-        *stmt->as<::axiom::sql::presto::CreateTableStatement>();
-    folly::coro::blockingWait(metadata.co_createTable(
-        session,
-        create.tableName(),
-        create.definition(optimizer::ConstantExprEvaluator::evaluateProperties),
-        /*ifNotExists=*/false,
-        /*explain=*/false));
-    return true;
-  }
-
-  if (stmt->isAddVectorIndex()) {
-    const auto& add =
-        *stmt->as<::axiom::sql::presto::AddVectorIndexStatement>();
-    folly::coro::blockingWait(metadata.co_addVectorIndex(
-        session,
-        add.tableName(),
-        add.index().definition(
-            optimizer::ConstantExprEvaluator::evaluateProperties),
-        add.ifTableExists(),
-        add.ifNotExists(),
-        /*explain=*/false));
-    return false;
+  if (stmt->isCreateTable() || stmt->isAddVectorIndex()) {
+    folly::coro::blockingWait(
+        application::DdlExecutor::co_execute(
+            *stmt->as<::axiom::sql::presto::DdlSqlStatement>()->statement(),
+            *context,
+            velox::core::QueryCtx::create()));
+    return stmt->isCreateTable();
   }
 
   if (stmt->isRefreshVectorIndex()) {
@@ -190,14 +173,15 @@ bool runSetupStatement(
   if (stmt->isInsert()) {
     plan = stmt->as<::axiom::sql::presto::InsertStatement>()->plan();
   } else if (stmt->isCreateTableAsSelect()) {
-    const auto& ctas =
-        *stmt->as<::axiom::sql::presto::CreateTableAsSelectStatement>();
-    folly::coro::blockingWait(metadata.co_createTable(
-        session,
-        ctas.tableName(),
-        ctas.definition(optimizer::ConstantExprEvaluator::evaluateProperties),
-        /*ifNotExists=*/false,
-        /*explain=*/false));
+    const auto& ctas = *stmt->as<::axiom::sql::presto::DdlSqlStatement>()
+                            ->statement()
+                            ->as<logical_plan::CreateTableAsStatement>();
+    folly::coro::blockingWait(
+        application::DdlExecutor::co_createTable(
+            ctas,
+            *context,
+            velox::core::QueryCtx::create(),
+            /*explain=*/false));
     plan = ctas.plan();
   } else {
     VELOX_USER_FAIL("Unsupported setup statement: {}", sql);

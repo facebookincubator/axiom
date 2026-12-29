@@ -539,53 +539,11 @@ class PrestoSqlQueryRunner {
     return *sessionConfig_;
   }
 
-  /// Runs CREATE TABLE: creates the table and commits it. With 'explain',
-  /// checks the statement without creating the table.
-  folly::coro::Task<facebook::axiom::connector::TablePtr> co_createTable(
-      const facebook::axiom::connector::ConnectorContextPtr& context,
-      const presto::CreateTableStatement& statement,
-      bool explain);
-
-  folly::coro::Task<facebook::axiom::connector::TablePtr> co_createTable(
-      const facebook::axiom::connector::ConnectorContextPtr& context,
-      const presto::CreateTableAsSelectStatement& statement,
-      bool explain);
-
-  std::string dropTable(
-      const facebook::axiom::connector::ConnectorContextPtr& context,
-      const presto::DropTableStatement& statement);
-
-  folly::coro::Task<std::string> co_addColumn(
-      const facebook::axiom::connector::ConnectorContextPtr& context,
-      const presto::AddColumnStatement& statement,
-      bool explain);
-
-  /// Runs ALTER TABLE ADD VECTOR INDEX and returns the message to show. With
-  /// 'explain', checks the statement without adding the index.
-  folly::coro::Task<std::string> co_addVectorIndex(
-      const facebook::axiom::connector::ConnectorContextPtr& context,
-      const presto::AddVectorIndexStatement& statement,
-      bool explain);
-
-  /// Runs ALTER TABLE DROP VECTOR INDEX and returns the message to show. With
-  /// 'explain', checks the statement without dropping the index.
-  std::string dropVectorIndex(
-      const facebook::axiom::connector::ConnectorContextPtr& context,
-      const presto::DropVectorIndexStatement& statement,
-      bool explain);
-
-  std::string createSchema(
-      const facebook::axiom::connector::ConnectorContextPtr& context,
-      const presto::CreateSchemaStatement& statement);
-
-  std::string dropSchema(
-      const facebook::axiom::connector::ConnectorContextPtr& context,
-      const presto::DropSchemaStatement& statement);
-
   /// Constant-folds the CALL statement's bound arguments and awaits the
   /// procedure's execute(); returns "CALL".
   folly::coro::Task<std::string> co_call(
       const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx,
       const presto::CallStatement& statement);
 
   /// Returns the default connector ID set during initialization.
@@ -620,7 +578,8 @@ class PrestoSqlQueryRunner {
   folly::coro::Task<std::shared_ptr<facebook::axiom::connector::SchemaResolver>>
   co_createTargetTable(
       const facebook::axiom::connector::ConnectorContextPtr& context,
-      const presto::CreateTableAsSelectStatement& ctas,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx,
+      const facebook::axiom::logical_plan::CreateTableAsStatement& ctas,
       bool explain);
 
   // Creates a query context over this runner's execution state. The context
@@ -796,7 +755,8 @@ class PrestoSqlQueryRunner {
   // Executes a CREATE, DROP, or ALTER statement and returns its status message.
   folly::coro::Task<std::string> co_runDataDefinitionStatement(
       const presto::SqlStatement& statement,
-      const facebook::axiom::connector::ConnectorContextPtr& context);
+      const facebook::axiom::connector::ConnectorContextPtr& context,
+      const std::shared_ptr<facebook::velox::core::QueryCtx>& queryCtx);
 
   // Runs a SHOW, SET, RESET, or USE session statement.
   folly::coro::CleanableAsyncGenerator<SqlResultChunk> co_runSessionStatement(

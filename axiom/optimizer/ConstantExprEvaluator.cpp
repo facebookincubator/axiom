@@ -130,15 +130,15 @@ class ExprTranslator : public lp::ExprVisitor {
 
 // static
 velox::Variant ConstantExprEvaluator::evaluateConstantExpr(
-    const lp::Expr& expr) {
+    const lp::Expr& expr,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx) {
+  VELOX_CHECK_NOT_NULL(queryCtx);
   ExprTranslatorContext context;
   ExprTranslator translator;
   expr.accept(translator, context);
 
   auto result = velox::exec::tryEvaluateConstantExpression(
-      context.veloxExpr,
-      &velox::memory::deprecatedSharedLeafPool(),
-      velox::core::QueryCtx::create());
+      context.veloxExpr, &velox::memory::deprecatedSharedLeafPool(), queryCtx);
 
   VELOX_CHECK_NOT_NULL(result);
 
@@ -147,10 +147,11 @@ velox::Variant ConstantExprEvaluator::evaluateConstantExpr(
 // static
 folly::F14FastMap<std::string, velox::Variant>
 ConstantExprEvaluator::evaluateProperties(
-    const folly::F14FastMap<std::string, logical_plan::ExprPtr>& properties) {
+    const folly::F14FastMap<std::string, logical_plan::ExprPtr>& properties,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx) {
   folly::F14FastMap<std::string, velox::Variant> values;
   for (const auto& [name, expr] : properties) {
-    values[name] = evaluateConstantExpr(*expr);
+    values[name] = evaluateConstantExpr(*expr, queryCtx);
   }
   return values;
 }

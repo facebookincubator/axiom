@@ -15,6 +15,7 @@
  */
 
 #include "axiom/cli/PrestoSqlQueryRunner.h"
+
 #include <fmt/ranges.h>
 #include <folly/CancellationToken.h>
 #include <folly/OperationCancelled.h>
@@ -34,6 +35,7 @@
 #include <optional>
 #include <unordered_set>
 #include <vector>
+#include "axiom/application/DdlExecutor.h"
 #include "velox/common/base/VeloxException.h"
 #include "velox/common/process/ProcessBase.h"
 
@@ -436,138 +438,17 @@ void onComplete(
 
 } // namespace
 
-folly::coro::Task<connector::TablePtr> PrestoSqlQueryRunner::co_createTable(
-    const facebook::axiom::connector::ConnectorContextPtr& context,
-    const presto::CreateTableStatement& statement,
-    bool explain) {
-  auto metadata = context->metadataRegistry().get(statement.connectorId());
-
-  auto session = makeConnectorSession(context, statement.connectorId());
-  if (explain) {
-    co_return co_await metadata->co_createTable(
-        session,
-        statement.tableName(),
-        statement.definition(
-            optimizer::ConstantExprEvaluator::evaluateProperties),
-        statement.ifNotExists(),
-        /*explain=*/true);
-  }
-  auto table = co_await metadata->co_createEmptyTable(
-      session,
-      statement.tableName(),
-      statement.definition(
-          optimizer::ConstantExprEvaluator::evaluateProperties),
-      statement.ifNotExists());
-  VELOX_CHECK(table != nullptr || statement.ifNotExists());
-  co_return table;
-}
-
-folly::coro::Task<connector::TablePtr> PrestoSqlQueryRunner::co_createTable(
-    const facebook::axiom::connector::ConnectorContextPtr& context,
-    const presto::CreateTableAsSelectStatement& statement,
-    bool explain) {
-  auto metadata = context->metadataRegistry().get(statement.connectorId());
-
-  auto table = co_await metadata->co_createTable(
-      makeConnectorSession(context, statement.connectorId()),
-      statement.tableName(),
-      statement.definition(
-          optimizer::ConstantExprEvaluator::evaluateProperties),
-      /*ifNotExists=*/false,
-      explain);
-  VELOX_CHECK_NOT_NULL(table);
-  co_return table;
-}
-
-folly::coro::Task<std::string> PrestoSqlQueryRunner::co_addVectorIndex(
-    const facebook::axiom::connector::ConnectorContextPtr& context,
-    const presto::AddVectorIndexStatement& statement,
-    bool explain) {
-  auto metadata = context->metadataRegistry().get(statement.connectorId());
-  const auto& name = statement.index().name;
-  const std::optional<bool> added = co_await metadata->co_addVectorIndex(
-      makeConnectorSession(context, statement.connectorId()),
-      statement.tableName(),
-      statement.index().definition(
-          optimizer::ConstantExprEvaluator::evaluateProperties),
-      statement.ifTableExists(),
-      statement.ifNotExists(),
-      explain);
-  if (!added.has_value()) {
-    co_return fmt::format(
-        "Table does not exist: {}.{}",
-        statement.connectorId(),
-        statement.tableName());
-  }
-  if (!added.value()) {
-    co_return fmt::format(
-        "Vector index '{}' already exists in {} (no-op)",
-        name,
-        statement.tableName());
-  }
-  co_return fmt::format(
-      "Added vector index '{}' to {}", name, statement.tableName());
-}
-
-std::string PrestoSqlQueryRunner::dropVectorIndex(
-    const facebook::axiom::connector::ConnectorContextPtr& context,
-    const presto::DropVectorIndexStatement& statement,
-    bool explain) {
-  auto metadata = context->metadataRegistry().get(statement.connectorId());
-  const std::optional<bool> dropped = metadata->dropVectorIndex(
-      makeConnectorSession(context, statement.connectorId()),
-      statement.tableName(),
-      statement.name(),
-      statement.ifTableExists(),
-      statement.ifExists(),
-      explain);
-  if (!dropped.has_value()) {
-    return fmt::format(
-        "Table does not exist: {}.{}",
-        statement.connectorId(),
-        statement.tableName());
-  }
-  if (!dropped.value()) {
-    return fmt::format(
-        "Vector index '{}' does not exist in {} (no-op)",
-        statement.name(),
-        statement.tableName());
-  }
-  return fmt::format(
-      "Dropped vector index '{}' from {}",
-      statement.name(),
-      statement.tableName());
-}
-
-std::string PrestoSqlQueryRunner::dropTable(
-    const facebook::axiom::connector::ConnectorContextPtr& context,
-    const presto::DropTableStatement& statement) {
-  auto metadata = context->metadataRegistry().get(statement.connectorId());
-
-  const auto& tableName = statement.tableName();
-
-  const bool dropped = metadata->dropTable(
-      makeConnectorSession(context, statement.connectorId()),
-      statement.tableName(),
-      statement.ifExists(),
-      /*explain=*/false);
-
-  if (dropped) {
-    return fmt::format("Dropped table: {}", tableName);
-  } else {
-    return fmt::format("Table doesn't exist: {}", tableName);
-  }
-}
-
 folly::coro::Task<std::string> PrestoSqlQueryRunner::co_call(
     const facebook::axiom::connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
     const presto::CallStatement& statement) {
   // Fold each bound argument expression to a value.
   std::vector<velox::Variant> boundArguments;
   boundArguments.reserve(statement.arguments().size());
   for (const auto& argument : statement.arguments()) {
     boundArguments.push_back(
-        optimizer::ConstantExprEvaluator::evaluateConstantExpr(*argument));
+        optimizer::ConstantExprEvaluator::evaluateConstantExpr(
+            *argument, queryCtx));
   }
 
   // Procedure implementations may retain references to their call arguments in
@@ -579,66 +460,6 @@ folly::coro::Task<std::string> PrestoSqlQueryRunner::co_call(
   auto task = procedure->execute(session, boundArguments);
   co_await std::move(task);
   co_return "CALL";
-}
-
-folly::coro::Task<std::string> PrestoSqlQueryRunner::co_addColumn(
-    const facebook::axiom::connector::ConnectorContextPtr& context,
-    const presto::AddColumnStatement& statement,
-    bool explain) {
-  auto metadata = context->metadataRegistry().get(statement.connectorId());
-
-  auto result = co_await metadata->co_addColumn(
-      makeConnectorSession(context, statement.connectorId()),
-      statement.tableName(),
-      statement.column().definition(
-          optimizer::ConstantExprEvaluator::evaluateProperties),
-      statement.ifTableExists(),
-      statement.ifNotExists(),
-      explain);
-
-  if (!result.has_value()) {
-    co_return fmt::format(
-        "Table does not exist: {}.{}",
-        statement.connectorId(),
-        statement.tableName());
-  }
-  if (!result.value()) {
-    co_return fmt::format(
-        "Column '{}' already exists in {} (no-op)",
-        statement.column().name,
-        statement.tableName());
-  }
-  co_return fmt::format(
-      "Added column '{}' to {}",
-      statement.column().name,
-      statement.tableName());
-}
-
-std::string PrestoSqlQueryRunner::createSchema(
-    const facebook::axiom::connector::ConnectorContextPtr& context,
-    const presto::CreateSchemaStatement& statement) {
-  auto metadata = context->metadataRegistry().get(statement.connectorId());
-
-  auto properties = optimizer::ConstantExprEvaluator::evaluateProperties(
-      statement.properties());
-
-  metadata->createSchema(
-      makeConnectorSession(context, statement.connectorId()),
-      statement.schemaName(),
-      statement.ifNotExists(),
-      properties);
-  return fmt::format("Created schema: {}", statement.schemaName());
-}
-
-std::string PrestoSqlQueryRunner::dropSchema(
-    const facebook::axiom::connector::ConnectorContextPtr& context,
-    const presto::DropSchemaStatement& statement) {
-  auto metadata = context->metadataRegistry().get(statement.connectorId());
-  metadata->dropSchema(
-      makeConnectorSession(context, statement.connectorId()),
-      statement.schemaName(),
-      statement.ifExists());
-  return fmt::format("Dropped schema: {}", statement.schemaName());
 }
 
 std::string messageTemplateOf(const std::exception& e) {
@@ -1116,7 +937,7 @@ PrestoSqlQueryRunner::co_runExplainStatement(
 
   logical_plan::LogicalPlanNodePtr logicalPlan;
   std::shared_ptr<connector::SchemaResolver> schemaResolver;
-  const presto::CreateTableAsSelectStatement* ctas{nullptr};
+  const logical_plan::CreateTableAsStatement* ctas{nullptr};
 
   if (statement->isSelect()) {
     logicalPlan = statement->as<presto::SelectStatement>()->plan();
@@ -1125,67 +946,13 @@ PrestoSqlQueryRunner::co_runExplainStatement(
   } else if (statement->isDelete()) {
     logicalPlan = statement->as<presto::DeleteStatement>()->plan();
   } else if (statement->isCreateTableAsSelect()) {
-    ctas = statement->as<presto::CreateTableAsSelectStatement>();
+    ctas = statement->as<presto::DdlSqlStatement>()
+               ->statement()
+               ->as<logical_plan::CreateTableAsStatement>();
     logicalPlan = ctas->plan();
-  } else if (statement->isCreateTable()) {
-    const auto* create = statement->as<presto::CreateTableStatement>();
-    co_await co_createTable(context, *create, /*explain=*/true);
-    co_yield SqlResultChunk{fmt::format(
-        "CREATE TABLE {}{}.{}",
-        create->ifNotExists() ? "IF NOT EXISTS " : "",
-        create->connectorId(),
-        create->tableName())};
-    co_return;
-  } else if (statement->isDropTable()) {
-    const auto* drop = statement->as<presto::DropTableStatement>();
-    if (!drop->ifExists()) {
-      auto metadata = context->metadataRegistry().get(drop->connectorId());
-      VELOX_USER_CHECK(
-          metadata->findTableForWrite(
-              context->sessionFor(drop->connectorId()), drop->tableName()),
-          "Table does not exist: {}.{}",
-          drop->connectorId(),
-          drop->tableName());
-    }
-    co_yield SqlResultChunk{fmt::format(
-        "DROP TABLE {}{}.{}",
-        drop->ifExists() ? "IF EXISTS " : "",
-        drop->connectorId(),
-        drop->tableName())};
-    co_return;
-  } else if (statement->isAddVectorIndex()) {
-    const auto* add = statement->as<presto::AddVectorIndexStatement>();
-    co_await co_addVectorIndex(context, *add, /*explain=*/true);
-    co_yield SqlResultChunk{fmt::format(
-        "ALTER TABLE {}{}.{} ADD VECTOR INDEX {}{}",
-        add->ifTableExists() ? "IF EXISTS " : "",
-        add->connectorId(),
-        add->tableName(),
-        add->ifNotExists() ? "IF NOT EXISTS " : "",
-        add->index().name)};
-    co_return;
-  } else if (statement->isDropVectorIndex()) {
-    const auto* drop = statement->as<presto::DropVectorIndexStatement>();
-    dropVectorIndex(context, *drop, /*explain=*/true);
-    co_yield SqlResultChunk{fmt::format(
-        "ALTER TABLE {}{}.{} DROP VECTOR INDEX {}{}",
-        drop->ifTableExists() ? "IF EXISTS " : "",
-        drop->connectorId(),
-        drop->tableName(),
-        drop->ifExists() ? "IF EXISTS " : "",
-        drop->name())};
-    co_return;
-  } else if (statement->isAddColumn()) {
-    const auto* add = statement->as<presto::AddColumnStatement>();
-    co_await co_addColumn(context, *add, /*explain=*/true);
-    co_yield SqlResultChunk{fmt::format(
-        "ALTER TABLE {}{}.{} ADD COLUMN {}{} {}",
-        add->ifTableExists() ? "IF EXISTS " : "",
-        add->connectorId(),
-        add->tableName(),
-        add->ifNotExists() ? "IF NOT EXISTS " : "",
-        add->column().name,
-        add->column().type->toString())};
+  } else if (const auto* ddl = statement->as<presto::DdlSqlStatement>()) {
+    co_yield SqlResultChunk{co_await application::DdlExecutor::co_explain(
+        *ddl->statement(), *context, queryCtx)};
     co_return;
   } else if (statement->isShowSession()) {
     logicalPlan = showSessionPlan(
@@ -1294,7 +1061,7 @@ PrestoSqlQueryRunner::co_runExplainStatement(
 
   if (ctas != nullptr) {
     schemaResolver = co_await co_createTargetTable(
-        context, *ctas, /*explain=*/!explain.isAnalyze());
+        context, queryCtx, *ctas, /*explain=*/!explain.isAnalyze());
   }
 
   if (explain.type() == presto::ExplainStatement::Type::kIo) {
@@ -1339,10 +1106,12 @@ PrestoSqlQueryRunner::co_runPlanStatement(
   logical_plan::LogicalPlanNodePtr logicalPlan;
   std::shared_ptr<connector::SchemaResolver> schemaResolver;
   velox::RowTypePtr emptyResultType;
-  const presto::CreateTableAsSelectStatement* ctas{nullptr};
+  const logical_plan::CreateTableAsStatement* ctas{nullptr};
 
   if (sqlStatement.isCreateTableAsSelect()) {
-    ctas = sqlStatement.as<presto::CreateTableAsSelectStatement>();
+    ctas = sqlStatement.as<presto::DdlSqlStatement>()
+               ->statement()
+               ->as<logical_plan::CreateTableAsStatement>();
     logicalPlan = ctas->plan();
   } else if (sqlStatement.isInsert()) {
     logicalPlan = sqlStatement.as<presto::InsertStatement>()->plan();
@@ -1360,8 +1129,8 @@ PrestoSqlQueryRunner::co_runPlanStatement(
   checkLogicalPlan(*logicalPlan);
 
   if (ctas != nullptr) {
-    schemaResolver =
-        co_await co_createTargetTable(context, *ctas, /*explain=*/false);
+    schemaResolver = co_await co_createTargetTable(
+        context, queryCtx, *ctas, /*explain=*/false);
   }
 
   auto&& [generator] = co_await folly::coro::co_scope_exit(
@@ -1388,53 +1157,91 @@ PrestoSqlQueryRunner::co_runPlanStatement(
 folly::coro::Task<std::string>
 PrestoSqlQueryRunner::co_runDataDefinitionStatement(
     const presto::SqlStatement& sqlStatement,
-    const facebook::axiom::connector::ConnectorContextPtr& context) {
-  if (sqlStatement.isCreateTable()) {
-    const auto* create = sqlStatement.as<presto::CreateTableStatement>();
-    auto table = co_await co_createTable(context, *create, /*explain=*/false);
-    if (!table) {
-      co_return fmt::format(
-          "Table already exists: {}.{}",
-          create->connectorId(),
-          create->tableName());
+    const facebook::axiom::connector::ConnectorContextPtr& context,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx) {
+  namespace lp = logical_plan;
+  const auto& statement =
+      *sqlStatement.as<presto::DdlSqlStatement>()->statement();
+  const auto result = co_await application::DdlExecutor::co_execute(
+      statement, *context, queryCtx);
+  const auto connectorId = statement.connectorId();
+
+  // Returns the message for an ALTER TABLE: 'done' when it ran, 'noOp' when
+  // IF EXISTS or IF NOT EXISTS on the column or index made it do nothing, and
+  // "Table does not exist" when the table is missing and the statement says IF
+  // EXISTS.
+  const auto alterMessage = [&](const facebook::axiom::SchemaTableName& table,
+                                std::string done,
+                                std::string noOp) {
+    if (!result.applied.has_value()) {
+      return fmt::format("Table does not exist: {}.{}", connectorId, table);
     }
-    co_return fmt::format("Created table: {}", create->tableName());
-  }
+    return result.applied.value() ? std::move(done) : std::move(noOp);
+  };
 
-  if (sqlStatement.isDropTable()) {
-    const auto* drop = sqlStatement.as<presto::DropTableStatement>();
-    co_return dropTable(context, *drop);
+  switch (statement.kind()) {
+    case lp::DdlKind::kCreateTable: {
+      const auto& table = statement.as<lp::CreateTableStatement>()->tableName();
+      if (result.table == nullptr) {
+        co_return fmt::format(
+            "Table already exists: {}.{}", connectorId, table);
+      }
+      co_return fmt::format("Created table: {}", table);
+    }
+    case lp::DdlKind::kDropTable: {
+      const auto& table = statement.as<lp::DropTableStatement>()->tableName();
+      co_return result.applied.value()
+          ? fmt::format("Dropped table: {}", table)
+          : fmt::format("Table doesn't exist: {}", table);
+    }
+    case lp::DdlKind::kAddVectorIndex: {
+      const auto& add = *statement.as<lp::AddVectorIndexStatement>();
+      co_return alterMessage(
+          add.tableName(),
+          fmt::format(
+              "Added vector index '{}' to {}",
+              add.index().name,
+              add.tableName()),
+          fmt::format(
+              "Vector index '{}' already exists in {} (no-op)",
+              add.index().name,
+              add.tableName()));
+    }
+    case lp::DdlKind::kDropVectorIndex: {
+      const auto& drop = *statement.as<lp::DropVectorIndexStatement>();
+      co_return alterMessage(
+          drop.tableName(),
+          fmt::format(
+              "Dropped vector index '{}' from {}",
+              drop.indexName(),
+              drop.tableName()),
+          fmt::format(
+              "Vector index '{}' does not exist in {} (no-op)",
+              drop.indexName(),
+              drop.tableName()));
+    }
+    case lp::DdlKind::kAddColumn: {
+      const auto& add = *statement.as<lp::AddColumnStatement>();
+      co_return alterMessage(
+          add.tableName(),
+          fmt::format(
+              "Added column '{}' to {}", add.column().name, add.tableName()),
+          fmt::format(
+              "Column '{}' already exists in {} (no-op)",
+              add.column().name,
+              add.tableName()));
+    }
+    case lp::DdlKind::kCreateSchema:
+      co_return fmt::format(
+          "Created schema: {}",
+          statement.as<lp::CreateSchemaStatement>()->schemaName());
+    case lp::DdlKind::kDropSchema:
+      co_return fmt::format(
+          "Dropped schema: {}",
+          statement.as<lp::DropSchemaStatement>()->schemaName());
+    case lp::DdlKind::kCreateTableAs:
+      break;
   }
-
-  if (sqlStatement.isAddVectorIndex()) {
-    co_return co_await co_addVectorIndex(
-        context,
-        *sqlStatement.as<presto::AddVectorIndexStatement>(),
-        /*explain=*/false);
-  }
-
-  if (sqlStatement.isDropVectorIndex()) {
-    co_return dropVectorIndex(
-        context,
-        *sqlStatement.as<presto::DropVectorIndexStatement>(),
-        /*explain=*/false);
-  }
-
-  if (sqlStatement.isAddColumn()) {
-    const auto* add = sqlStatement.as<presto::AddColumnStatement>();
-    co_return co_await co_addColumn(context, *add, /*explain=*/false);
-  }
-
-  if (sqlStatement.isCreateSchema()) {
-    const auto* create = sqlStatement.as<presto::CreateSchemaStatement>();
-    co_return createSchema(context, *create);
-  }
-
-  if (sqlStatement.isDropSchema()) {
-    const auto* drop = sqlStatement.as<presto::DropSchemaStatement>();
-    co_return dropSchema(context, *drop);
-  }
-
   VELOX_UNREACHABLE(
       "Unexpected data definition statement: {}", sqlStatement.kindName());
 }
@@ -1660,14 +1467,14 @@ PrestoSqlQueryRunner::co_runUnchecked(
       sqlStatement.isAddVectorIndex() || sqlStatement.isDropVectorIndex() ||
       sqlStatement.isAddColumn() || sqlStatement.isCreateSchema() ||
       sqlStatement.isDropSchema()) {
-    co_yield SqlResultChunk{
-        co_await co_runDataDefinitionStatement(sqlStatement, context)};
+    co_yield SqlResultChunk{co_await co_runDataDefinitionStatement(
+        sqlStatement, context, queryCtx)};
     co_return;
   }
 
   if (sqlStatement.isCall()) {
     const auto* call = sqlStatement.as<presto::CallStatement>();
-    co_yield SqlResultChunk{co_await co_call(context, *call)};
+    co_yield SqlResultChunk{co_await co_call(context, queryCtx, *call)};
     co_return;
   }
 
@@ -2158,12 +1965,15 @@ void PrestoSqlQueryRunner::checkLogicalPlan(
 folly::coro::Task<std::shared_ptr<connector::SchemaResolver>>
 PrestoSqlQueryRunner::co_createTargetTable(
     const facebook::axiom::connector::ConnectorContextPtr& context,
-    const presto::CreateTableAsSelectStatement& ctas,
+    const std::shared_ptr<velox::core::QueryCtx>& queryCtx,
+    const logical_plan::CreateTableAsStatement& ctas,
     bool explain) {
-  auto table = co_await co_createTable(context, ctas, explain);
+  auto table = co_await application::DdlExecutor::co_createTable(
+      ctas, *context, queryCtx, explain);
   auto schemaResolver =
       std::make_shared<connector::SchemaResolver>(context->metadataRegistry());
-  schemaResolver->setTargetTable(ctas.connectorId(), ctas.tableName(), table);
+  schemaResolver->setTargetTable(
+      std::string(ctas.connectorId()), ctas.tableName(), std::move(table));
   co_return schemaResolver;
 }
 

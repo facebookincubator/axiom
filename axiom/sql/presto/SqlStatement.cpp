@@ -51,28 +51,6 @@ const auto& statementKindNames() {
   return kNames;
 }
 
-std::unordered_set<std::string> checkUniqueColumns(const RowTypePtr& schema) {
-  std::unordered_set<std::string> columns;
-  for (const auto& name : schema->names()) {
-    VELOX_USER_CHECK(
-        columns.insert(name).second, "Duplicate column name: {}", name);
-  }
-  return columns;
-}
-
-// Checks that all properties appear constant such that
-// they can be evaluated without any runtime dependencies.
-void checkPropertiesLookConstant(
-    const folly::F14FastMap<std::string, lp::ExprPtr>& properties) {
-  for (const auto& [name, expr] : properties) {
-    VELOX_USER_CHECK(
-        expr->looksConstant(),
-        "Property {} = {} is not constant",
-        name,
-        expr->toString());
-  }
-}
-
 } // namespace
 
 AXIOM_DEFINE_ENUM_NAME(SqlStatementKind, statementKindNames);
@@ -114,166 +92,52 @@ facebook::axiom::connector::QueryKind SqlStatement::queryKind() const {
   VELOX_UNREACHABLE();
 }
 
-facebook::axiom::connector::VectorIndexDefinition
-VectorIndexDeclaration::definition(const PropertyEvaluator& evaluate) const {
-  return {
-      .name = name,
-      .column = column,
-      .key = key,
-      .properties = evaluate(properties),
-  };
-}
-
-AddVectorIndexStatement::AddVectorIndexStatement(
-    std::string connectorId,
-    facebook::axiom::SchemaTableName tableName,
-    VectorIndexDeclaration index,
-    bool ifTableExists,
-    bool ifNotExists)
-    : SqlStatement(
-          SqlStatementKind::kAddVectorIndex,
-          /*views=*/{},
-          lp::ReferencedTables{
-              /*inputTables=*/{},
-              facebook::axiom::CatalogSchemaTableName{connectorId, tableName}}),
-      connectorId_{std::move(connectorId)},
-      tableName_{std::move(tableName)},
-      index_{std::move(index)},
-      ifTableExists_{ifTableExists},
-      ifNotExists_{ifNotExists} {
-  checkPropertiesLookConstant(index_.properties);
-}
-
 namespace {
-// Checks that each column of 'primaryKey' is a column of 'schema', once, and
-// returns 'primaryKey'.
-std::vector<std::string> checkPrimaryKey(
-    std::vector<std::string> primaryKey,
-    const RowTypePtr& schema) {
-  std::unordered_set<std::string> keyColumns;
-  for (const auto& column : primaryKey) {
-    VELOX_USER_CHECK(
-        schema->containsChild(column),
-        "Constraint on unknown column: {}",
-        column);
-    VELOX_USER_CHECK(
-        keyColumns.insert(column).second,
-        "Duplicate constraint column: {}",
-        column);
+
+SqlStatementKind toStatementKind(lp::DdlKind kind) {
+  switch (kind) {
+    case lp::DdlKind::kCreateTable:
+      return SqlStatementKind::kCreateTable;
+    case lp::DdlKind::kCreateTableAs:
+      return SqlStatementKind::kCreateTableAsSelect;
+    case lp::DdlKind::kDropTable:
+      return SqlStatementKind::kDropTable;
+    case lp::DdlKind::kAddColumn:
+      return SqlStatementKind::kAddColumn;
+    case lp::DdlKind::kAddVectorIndex:
+      return SqlStatementKind::kAddVectorIndex;
+    case lp::DdlKind::kDropVectorIndex:
+      return SqlStatementKind::kDropVectorIndex;
+    case lp::DdlKind::kCreateSchema:
+      return SqlStatementKind::kCreateSchema;
+    case lp::DdlKind::kDropSchema:
+      return SqlStatementKind::kDropSchema;
   }
-  return primaryKey;
+  VELOX_UNREACHABLE();
 }
 
-RowTypePtr toRowType(const std::vector<ColumnDeclaration>& columns) {
-  std::vector<std::string> names;
-  std::vector<TypePtr> types;
-  names.reserve(columns.size());
-  types.reserve(columns.size());
-  for (const auto& column : columns) {
-    names.push_back(column.name);
-    types.push_back(column.type);
+// Returns the table 'statement' creates, drops or alters. Nullopt for a
+// schema statement.
+std::optional<facebook::axiom::CatalogSchemaTableName> targetTable(
+    const lp::DdlStatement& statement) {
+  if (const auto* table = statement.as<lp::TableDdlStatement>()) {
+    return table->targetTable();
   }
-  return ROW(std::move(names), std::move(types));
+  return std::nullopt;
 }
+
 } // namespace
 
-facebook::axiom::connector::ColumnDefinition ColumnDeclaration::definition(
-    const PropertyEvaluator& evaluate) const {
-  return {
-      .name = name,
-      .type = type,
-      .nullable = nullable,
-      .comment = comment,
-      .properties = evaluate(properties),
-  };
-}
-
-CreateTableStatement::CreateTableStatement(
-    std::string connectorId,
-    facebook::axiom::SchemaTableName tableName,
-    std::vector<ColumnDeclaration> columns,
-    std::optional<std::string> comment,
-    folly::F14FastMap<std::string, lp::ExprPtr> properties,
-    std::vector<std::string> primaryKey,
-    std::vector<VectorIndexDeclaration> vectorIndexes,
-    bool ifNotExists)
-    : SqlStatement(
-          SqlStatementKind::kCreateTable,
-          /*views=*/{},
-          lp::ReferencedTables{
-              /*inputTables=*/{},
-              facebook::axiom::CatalogSchemaTableName{connectorId, tableName}}),
-      connectorId_{std::move(connectorId)},
-      tableName_{std::move(tableName)},
-      columns_{std::move(columns)},
-      tableSchema_{toRowType(columns_)},
-      comment_{std::move(comment)},
-      properties_{std::move(properties)},
-      primaryKey_{checkPrimaryKey(std::move(primaryKey), tableSchema_)},
-      vectorIndexes_{std::move(vectorIndexes)},
-      ifNotExists_{ifNotExists} {
-  VELOX_CHECK_GT(tableSchema_->size(), 0);
-  checkUniqueColumns(tableSchema_);
-  checkPropertiesLookConstant(properties_);
-  for (const auto& column : columns_) {
-    checkPropertiesLookConstant(column.properties);
-  }
-  for (const auto& index : vectorIndexes_) {
-    checkPropertiesLookConstant(index.properties);
-  }
-}
-
-facebook::axiom::connector::TableDefinition CreateTableStatement::definition(
-    const PropertyEvaluator& evaluate) const {
-  facebook::axiom::connector::TableDefinition definition{
-      .comment = comment_,
-      .properties = evaluate(properties_),
-      .primaryKey = primaryKey_,
-  };
-  definition.columns.reserve(columns_.size());
-  for (const auto& column : columns_) {
-    definition.columns.push_back(column.definition(evaluate));
-  }
-  definition.vectorIndexes.reserve(vectorIndexes_.size());
-  for (const auto& index : vectorIndexes_) {
-    definition.vectorIndexes.push_back(index.definition(evaluate));
-  }
-  return definition;
-}
-
-CreateTableAsSelectStatement::CreateTableAsSelectStatement(
-    std::string connectorId,
-    facebook::axiom::SchemaTableName tableName,
-    RowTypePtr tableSchema,
-    std::optional<std::string> comment,
-    folly::F14FastMap<std::string, lp::ExprPtr> properties,
-    lp::LogicalPlanNodePtr plan,
+DdlSqlStatement::DdlSqlStatement(
+    lp::DdlStatementPtr statement,
     ViewMap views,
     std::unordered_set<facebook::axiom::CatalogSchemaTableName> inputTables)
     : SqlStatement(
-          SqlStatementKind::kCreateTableAsSelect,
+          toStatementKind(statement->kind()),
           std::move(views),
           lp::ReferencedTables{
               std::move(inputTables),
-              facebook::axiom::CatalogSchemaTableName{connectorId, tableName}}),
-      connectorId_{std::move(connectorId)},
-      tableName_{std::move(tableName)},
-      tableSchema_{std::move(tableSchema)},
-      comment_{std::move(comment)},
-      properties_{std::move(properties)},
-      plan_{std::move(plan)} {
-  VELOX_CHECK_GT(tableSchema_->size(), 0);
-  checkUniqueColumns(tableSchema_);
-  checkPropertiesLookConstant(properties_);
-}
-
-facebook::axiom::connector::TableDefinition
-CreateTableAsSelectStatement::definition(
-    const PropertyEvaluator& evaluate) const {
-  auto definition = facebook::axiom::connector::TableDefinition::create(
-      tableSchema_, evaluate(properties_));
-  definition.comment = comment_;
-  return definition;
-}
+              targetTable(*statement)}),
+      statement_{std::move(statement)} {}
 
 } // namespace axiom::sql::presto

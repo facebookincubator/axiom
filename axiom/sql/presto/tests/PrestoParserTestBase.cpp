@@ -183,15 +183,16 @@ void PrestoParserTestBase::testCtas(
   auto statement = parser.parse(sql);
   ASSERT_TRUE(statement->isCreateTableAsSelect());
 
-  auto ctasStatement = statement->as<CreateTableAsSelectStatement>();
+  const auto& ctas = *statement->as<DdlSqlStatement>()
+                          ->statement()
+                          ->as<lp::CreateTableAsStatement>();
 
-  ASSERT_EQ(ctasStatement->tableName().table, tableName);
-  ASSERT_TRUE(*ctasStatement->tableSchema() == *tableSchema);
+  ASSERT_EQ(ctas.tableName().table, tableName);
+  ASSERT_TRUE(*ctas.rowType() == *tableSchema);
 
-  auto logicalPlan = ctasStatement->plan();
-  AXIOM_ASSERT_LOGICAL_PLAN(logicalPlan, matcher.build());
+  AXIOM_ASSERT_LOGICAL_PLAN(ctas.plan(), matcher.build());
 
-  assertProperties(ctasStatement->properties(), properties);
+  assertProperties(ctas.properties(), properties);
 }
 
 void PrestoParserTestBase::testCreateTable(
@@ -205,12 +206,14 @@ void PrestoParserTestBase::testCreateTable(
   auto statement = parser.parse(sql);
   ASSERT_TRUE(statement->isCreateTable());
 
-  auto* createTable = statement->as<CreateTableStatement>();
+  const auto& createTable = *statement->as<DdlSqlStatement>()
+                                 ->statement()
+                                 ->as<lp::CreateTableStatement>();
 
-  ASSERT_EQ(createTable->tableName().table, tableName);
-  ASSERT_TRUE(*createTable->tableSchema() == *tableSchema);
+  ASSERT_EQ(createTable.tableName().table, tableName);
+  ASSERT_TRUE(*createTable.declaration().rowType() == *tableSchema);
 
-  assertProperties(createTable->properties(), properties);
+  assertProperties(createTable.declaration().properties, properties);
 }
 
 // static

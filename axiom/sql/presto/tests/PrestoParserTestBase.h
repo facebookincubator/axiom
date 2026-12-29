@@ -51,6 +51,17 @@ class PrestoParserTestBase : public testing::Test {
   /// Parses a SQL statement with expression optimization enabled.
   SqlStatementPtr parseSql(std::string_view sql);
 
+  /// Parses a DDL statement and returns its logical form, which must be a 'T'.
+  template <typename T>
+  std::shared_ptr<const T> parseDdl(std::string_view sql) {
+    const auto statement = parseSql(sql);
+    const auto* ddl = statement->as<DdlSqlStatement>();
+    VELOX_CHECK_NOT_NULL(ddl, "Expected a DDL statement: {}", sql);
+    auto typed = std::dynamic_pointer_cast<const T>(ddl->statement());
+    VELOX_CHECK_NOT_NULL(typed, "Unexpected DDL statement: {}", sql);
+    return typed;
+  }
+
   /// Parses a SQL statement like parseSql, with Friendly SQL disabled.
   SqlStatementPtr parseStrictSql(std::string_view sql);
 
