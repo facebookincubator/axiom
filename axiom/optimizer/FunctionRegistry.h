@@ -289,7 +289,9 @@ using FunctionMetadataCP = const FunctionMetadata*;
 /// 'max' to recognize those aggregates; see FunctionRegistry::min() and max().
 ///
 /// All functions take a single argument. 'count' is not included here since
-/// it has its own slot via registerCount().
+/// it has its own slot via registerCount(). Varchar columns get their min and
+/// max from the internal functions min_short_string and max_short_string, so
+/// writing statistics requires the internal prefix.
 struct StatsAggregates {
   /// min(x) -> same type as x. Applicable to orderable types (numeric, date,
   /// timestamp). Not used for boolean, varchar, varbinary, array, map, or row.

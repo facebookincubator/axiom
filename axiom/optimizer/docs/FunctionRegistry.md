@@ -315,7 +315,9 @@ with different semantics gives wrong results. Presto's names are shown.
 when a table is written: `min`, `max`, `count_if`, `approx_distinct`, and two
 that measure data size and vector index size. The optimizer also uses `min` and
 `max` to recognize those aggregates: both ignore duplicate inputs, and a fold of
-one asks the connector for only the extreme partition value.
+one asks the connector for only the extreme partition value. A varchar column
+gets its min and max from the internal functions `min_short_string` and
+`max_short_string`, when every value is at most 20 bytes long.
 [FunctionRegistry.h](../FunctionRegistry.h) gives the semantics of each.
 
 `registerReversibleFunction` names a function whose two arguments can swap,
