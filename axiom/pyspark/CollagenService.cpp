@@ -169,7 +169,7 @@ CollagenService::Translation CollagenService::translate(
   converter.visit(plan, context);
   return {
       .plan = converter.planNode(),
-      .writeTarget = converter.writeTarget(),
+      .createTableAs = converter.createTableAs(),
   };
 }
 
@@ -181,7 +181,7 @@ QueryPlanner CollagenService::planner(
   options.queryId = queryCtx->queryId();
   return QueryPlanner(
       translation.plan,
-      translation.writeTarget.tableOptions,
+      translation.createTableAs,
       pool_.get(),
       functionRegistry_,
       std::move(options),

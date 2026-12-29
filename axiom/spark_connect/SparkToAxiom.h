@@ -20,6 +20,7 @@
 
 #include <folly/container/F14Map.h>
 #include "axiom/connectors/ConnectorSession.h"
+#include "axiom/logical_plan/DdlStatement.h"
 #include "axiom/logical_plan/PlanBuilder.h"
 #include "axiom/spark_connect/SparkPlanVisitor.h"
 #include "axiom/spark_connect/third-party/protos/relations.grpc.pb.h" // @manual=fbcode//axiom/spark_connect/third-party/protos:spark_connect_proto-cpp
@@ -268,18 +269,11 @@ class SparkToAxiom : public SparkPlanVisitor {
   /// ends in an OutputNode carrying the user-visible column names.
   LogicalPlanNodePtr planNode();
 
-  /// What a write needs from its connector beyond the logical plan, in the
-  /// Hive connector's terms.
-  struct WriteTarget {
-    /// The options to create the table with, for a write that creates one,
-    /// such as its partition columns.
-    folly::F14FastMap<std::string, facebook::velox::Variant> tableOptions;
-  };
-
-  /// Returns what the visited write needs. Empty for a query.
-  const WriteTarget& writeTarget() const {
-    return writeTarget_;
-  }
+  /// Returns the statement of a visited write that creates its table: the
+  /// plan planNode() returns and the table's properties, such as its partition
+  /// columns, in the Hive connector's terms. Nullptr for anything else.
+  std::shared_ptr<const facebook::axiom::logical_plan::CreateTableAsStatement>
+  createTableAs();
 
  private:
   using PlanBuilder = ::facebook::axiom::logical_plan::PlanBuilder;
@@ -321,8 +315,8 @@ class SparkToAxiom : public SparkPlanVisitor {
 
   // Writes the current relation to 'table' with 'kind', with
   // 'partitionColumns' last, as a Hive table has them. A create records
-  // 'options', 'partitionColumns', 'bucketing' and 'format' as the options of
-  // the table. Only a create may set 'bucketing'.
+  // 'options', 'partitionColumns', 'bucketing' and 'format' as the properties
+  // of the table it creates. Only a create may set 'bucketing'.
   void write(
       const TableName& table,
       facebook::axiom::logical_plan::WriteKind kind,
@@ -482,8 +476,9 @@ class SparkToAxiom : public SparkPlanVisitor {
   // True if the plan is a table write, which has no OutputNode.
   bool isWrite_{false};
 
-  // What the visited write needs from its connector.
-  WriteTarget writeTarget_;
+  // The properties of the table a visited write creates. Nullopt unless the
+  // write creates its table.
+  std::optional<facebook::axiom::logical_plan::DdlProperties> createProperties_;
 
   // Plan returned by planNode(), built on first use.
   LogicalPlanNodePtr plan_;

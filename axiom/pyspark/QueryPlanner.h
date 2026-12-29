@@ -18,18 +18,16 @@
 
 #include <string>
 
-#include <folly/container/F14Map.h>
-
 #include "axiom/common/ExplainOptions.h"
 #include "axiom/connectors/ConnectorContext.h"
 #include "axiom/connectors/ConnectorSession.h"
+#include "axiom/logical_plan/DdlStatement.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
 #include "axiom/optimizer/FunctionRegistry.h"
 #include "axiom/optimizer/MultiFragmentPlan.h"
 #include "axiom/optimizer/PlanAndStats.h"
 #include "velox/common/memory/Memory.h"
 #include "velox/core/QueryCtx.h"
-#include "velox/type/Variant.h"
 
 namespace axiom::collagen {
 
@@ -37,8 +35,9 @@ namespace axiom::collagen {
 class QueryPlanner {
  public:
   /// @param logicalPlan The query's logical plan.
-  /// @param tableOptions The options of the table a create writes, such as its
-  /// format and partition columns.
+  /// @param createTableAs The CREATE TABLE AS statement whose plan is
+  /// 'logicalPlan', if the plan creates its table. Planning stages that table
+  /// first. Nullptr for any other plan.
   /// @param pool Memory pool for the structures the optimizer allocates.
   /// @param functionRegistry Function semantics to plan with.
   /// @param options How many workers and threads the plan runs on.
@@ -49,7 +48,9 @@ class QueryPlanner {
   /// shares.
   QueryPlanner(
       ::facebook::axiom::logical_plan::LogicalPlanNodePtr logicalPlan,
-      folly::F14FastMap<std::string, ::facebook::velox::Variant> tableOptions,
+      std::shared_ptr<
+          const ::facebook::axiom::logical_plan::CreateTableAsStatement>
+          createTableAs,
       ::facebook::velox::memory::MemoryPool* pool,
       std::shared_ptr<const ::facebook::axiom::optimizer::FunctionRegistry>
           functionRegistry,
@@ -74,7 +75,8 @@ class QueryPlanner {
   auto withOptimizer(bool explain, Operation&& operation) const;
 
   ::facebook::axiom::logical_plan::LogicalPlanNodePtr logicalPlan_;
-  folly::F14FastMap<std::string, ::facebook::velox::Variant> tableOptions_;
+  std::shared_ptr<const ::facebook::axiom::logical_plan::CreateTableAsStatement>
+      createTableAs_;
   ::facebook::velox::memory::MemoryPool* pool_;
   std::shared_ptr<const ::facebook::axiom::optimizer::FunctionRegistry>
       functionRegistry_;

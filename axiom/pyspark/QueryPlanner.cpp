@@ -19,8 +19,8 @@
 
 #include <folly/ScopeGuard.h>
 #include <folly/coro/BlockingWait.h>
+#include "axiom/application/DdlExecutor.h"
 #include "axiom/application/Explain.h"
-#include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/connectors/SchemaResolver.h"
 #include "axiom/logical_plan/LogicalPlanNode.h"
@@ -30,61 +30,11 @@
 using namespace facebook;
 
 namespace axiom::collagen {
-namespace {
-
-// Returns the root of 'plan' if it creates a table, else nullptr.
-const facebook::axiom::logical_plan::TableWriteNode* FOLLY_NULLABLE
-createTableNode(const facebook::axiom::logical_plan::LogicalPlanNode& plan) {
-  using namespace facebook::axiom::logical_plan;
-  if (!plan.is(NodeKind::kTableWrite)) {
-    return nullptr;
-  }
-  const auto* writeNode = plan.as<TableWriteNode>();
-  return writeNode->writeKind() == WriteKind::kCreate ? writeNode : nullptr;
-}
-
-// Creates the table 'writeNode' writes, with 'options'.
-facebook::axiom::connector::TablePtr createTable(
-    const facebook::axiom::connector::ConnectorContextPtr& connectorContext,
-    const facebook::axiom::logical_plan::TableWriteNode& writeNode,
-    const folly::F14FastMap<std::string, velox::Variant>& options,
-    bool explain) {
-  const auto& connectorId = writeNode.connectorId();
-  auto* metadata =
-      facebook::axiom::connector::ConnectorMetadata::metadata(connectorId);
-
-  // Build the table schema from column names and column expressions
-  const auto& columnNames = writeNode.columnNames();
-  const auto& columnExpressions = writeNode.columnExpressions();
-
-  std::vector<std::string> schemaNames;
-  std::vector<velox::TypePtr> schemaTypes;
-  schemaNames.reserve(columnNames.size());
-  schemaTypes.reserve(columnExpressions.size());
-
-  for (size_t i = 0; i < columnNames.size(); ++i) {
-    schemaNames.push_back(columnNames[i]);
-    schemaTypes.push_back(columnExpressions[i]->type());
-  }
-
-  auto tableSchema = velox::ROW(std::move(schemaNames), std::move(schemaTypes));
-
-  auto session = connectorContext->sessionFor(connectorId);
-  auto table = folly::coro::blockingWait(metadata->co_createTable(
-      session,
-      writeNode.tableName(),
-      facebook::axiom::connector::TableDefinition::create(tableSchema, options),
-      /*ifNotExists=*/false,
-      explain));
-  VELOX_CHECK_NOT_NULL(table);
-  return table;
-}
-
-} // namespace
 
 QueryPlanner::QueryPlanner(
     facebook::axiom::logical_plan::LogicalPlanNodePtr logicalPlan,
-    folly::F14FastMap<std::string, velox::Variant> tableOptions,
+    std::shared_ptr<const facebook::axiom::logical_plan::CreateTableAsStatement>
+        createTableAs,
     velox::memory::MemoryPool* pool,
     std::shared_ptr<const facebook::axiom::optimizer::FunctionRegistry>
         functionRegistry,
@@ -93,13 +43,16 @@ QueryPlanner::QueryPlanner(
     facebook::axiom::connector::Properties optimizerProperties,
     facebook::axiom::connector::ConnectorContextPtr connectorContext)
     : logicalPlan_{std::move(logicalPlan)},
-      tableOptions_{std::move(tableOptions)},
+      createTableAs_{std::move(createTableAs)},
       pool_{pool},
       functionRegistry_{std::move(functionRegistry)},
       options_{std::move(options)},
       queryCtx_{std::move(queryCtx)},
       optimizerProperties_{std::move(optimizerProperties)},
-      connectorContext_{std::move(connectorContext)} {}
+      connectorContext_{std::move(connectorContext)} {
+  VELOX_CHECK(
+      createTableAs_ == nullptr || createTableAs_->plan() == logicalPlan_);
+}
 
 template <typename Operation>
 auto QueryPlanner::withOptimizer(bool explain, Operation&& operation) const {
@@ -120,12 +73,15 @@ auto QueryPlanner::withOptimizer(bool explain, Operation&& operation) const {
       std::make_shared<facebook::axiom::connector::SchemaResolver>(
           facebook::axiom::connector::ConnectorMetadataRegistry::global());
 
-  // A create plans its writes against the table it creates.
-  if (const auto* writeNode = createTableNode(*logicalPlan_)) {
-    auto table =
-        createTable(connectorContext_, *writeNode, tableOptions_, explain);
+  // A create plans its write against the table it stages.
+  if (createTableAs_ != nullptr) {
+    auto table = folly::coro::blockingWait(
+        facebook::axiom::application::DdlExecutor::co_createTable(
+            *createTableAs_, *connectorContext_, queryCtx_, explain));
     schemaResolver->setTargetTable(
-        writeNode->connectorId(), writeNode->tableName(), std::move(table));
+        std::string(createTableAs_->connectorId()),
+        createTableAs_->tableName(),
+        std::move(table));
   }
 
   velox::exec::SimpleExpressionEvaluator evaluator(queryCtx_.get(), pool_);
