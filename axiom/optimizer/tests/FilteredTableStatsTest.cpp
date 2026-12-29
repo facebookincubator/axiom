@@ -257,6 +257,29 @@ TEST_F(FilteredTableStatsTest, partitionFilter) {
       kCardinalityTolerance);
 }
 
+// A partition key's distinct values are those of the partitions the scan
+// reads. Nulls form a group of their own.
+TEST_F(FilteredTableStatsTest, partitionKeyDistinct) {
+  EXPECT_FLOAT_EQ(
+      estimatedCardinality("SELECT k, sum(a) FROM t GROUP BY k"), 3);
+  EXPECT_FLOAT_EQ(
+      estimatedCardinality(
+          "SELECT k, sum(a) FROM t WHERE k IN (1, 2) GROUP BY k"),
+      2);
+
+  SCOPE_EXIT {
+    hiveMetadata().dropTableIfExists("u");
+  };
+  runCtas(
+      "CREATE TABLE u WITH (partitioned_by = ARRAY['k']) AS "
+      "SELECT n_nationkey AS a, "
+      "  CASE WHEN n_nationkey < 5 THEN NULL "
+      "    ELSE CAST(n_nationkey % 3 AS INTEGER) END AS k "
+      "FROM nation");
+  EXPECT_FLOAT_EQ(
+      estimatedCardinality("SELECT k, sum(a) FROM u GROUP BY k"), 4);
+}
+
 // A filter on "$path" selects whole files: the scan's rows and the rows it
 // reads are those of the files the filter keeps.
 TEST_F(FilteredTableStatsTest, pathFilter) {

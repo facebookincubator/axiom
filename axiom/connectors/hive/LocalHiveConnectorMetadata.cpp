@@ -36,6 +36,7 @@
 #include "velox/common/base/Exceptions.h"
 #include "velox/connectors/Connector.h"
 #include "velox/connectors/hive/HiveBucketPruning.h"
+#include "velox/connectors/hive/HiveConfig.h"
 #include "velox/connectors/hive/HiveConnectorSplit.h"
 #include "velox/connectors/hive/HivePartitionName.h"
 #include "velox/expression/Expr.h"
@@ -226,9 +227,15 @@ FilteredTableStats estimateStatsFromPartitionStats(
     const std::vector<PartitionStats>& partitionStats,
     const std::vector<PartitionFilter>& partitionFilters,
     const std::vector<const Column*>& requestedColumns,
-    std::optional<int32_t> numBuckets) {
+    std::optional<int32_t> numBuckets,
+    const velox::RowType& partitionColumns,
+    const PartitionValueParsingOptions& parsingOptions) {
   size_t numMatchingPartitions{0};
   PersistedStats merged;
+  std::vector<PartitionKeyValues> matchingPartitionKeys;
+  // Rows of the matching partitions whose value of each partition column is
+  // not null.
+  std::vector<int64_t> numPartitionKeyValues(partitionColumns.size(), 0);
   for (const auto& partition : partitionStats) {
     if (!matchesPartitionFilters(partition.partitionKeys, partitionFilters)) {
       continue;
@@ -236,6 +243,27 @@ FilteredTableStats estimateStatsFromPartitionStats(
 
     ++numMatchingPartitions;
     merged.merge(partition.numRows, partition.columnStats);
+    matchingPartitionKeys.push_back(partition.partitionKeys);
+    for (uint32_t i = 0; i < partitionColumns.size(); ++i) {
+      const auto it = partition.partitionKeys.find(partitionColumns.nameOf(i));
+      if (it != partition.partitionKeys.end() && it->second.has_value()) {
+        numPartitionKeyValues[i] += static_cast<int64_t>(partition.numRows);
+      }
+    }
+  }
+
+  // The partition listing gives a partition column's statistics exactly; the
+  // per-partition statistics each see only one of its values.
+  auto partitionKeyStats = HiveTableLayout::partitionColumnStats(
+      matchingPartitionKeys, partitionColumns, parsingOptions);
+  for (uint32_t i = 0; i < partitionColumns.size(); ++i) {
+    auto& stats = partitionKeyStats[i];
+    stats.numValues = numPartitionKeyValues[i];
+    if (merged.numRows > 0) {
+      stats.nullPct = 100.0f *
+          static_cast<float>(merged.numRows - stats.numValues) /
+          static_cast<float>(merged.numRows);
+    }
   }
 
   // Filter to only the requested columns and fill in missing ones.
@@ -250,6 +278,11 @@ FilteredTableStats estimateStatsFromPartitionStats(
     if (column->name() == HiveTable::kBucket) {
       columnStats.push_back(
           HiveTableLayout::bucketColumnStats(numBuckets, merged.numRows));
+      continue;
+    }
+    if (const auto keyIndex =
+            partitionColumns.getChildIdxIfExists(column->name())) {
+      columnStats.push_back(std::move(partitionKeyStats[*keyIndex]));
       continue;
     }
     auto it = statsNameToIndex.find(column->name());
@@ -543,7 +576,7 @@ LocalHiveTableLayout::LocalHiveTableLayout(
 
 folly::coro::Task<std::optional<FilteredTableStats>>
 LocalHiveTableLayout::co_estimateStats(
-    ConnectorSessionPtr /*session*/,
+    ConnectorSessionPtr session,
     ConnectorReadHandlePtr readHandle,
     velox::core::ExpressionEvaluator& /*evaluator*/,
     std::vector<std::string> columns,
@@ -586,8 +619,15 @@ LocalHiveTableLayout::co_estimateStats(
     }
   }
 
+  const velox::connector::hive::HiveConfig hiveConfig{
+      connector()->connectorConfig()};
   auto stats = estimateStatsFromPartitionStats(
-      partitionStats_, partitionFilters, statsColumns, numBuckets());
+      partitionStats_,
+      partitionFilters,
+      statsColumns,
+      numBuckets(),
+      *hivePartitionColumnsType(),
+      partitionValueParsingOptions(hiveConfig, *session));
   if (!partitionStats_.empty()) {
     // A table with no partition statistics estimates zero rows; reporting that
     // as the rows read would understate the scan rather than leave it unknown.

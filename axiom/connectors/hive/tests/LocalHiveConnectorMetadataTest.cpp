@@ -487,6 +487,46 @@ TEST(HiveTableLayoutTest, bucketStats) {
   }
 }
 
+// A partition listing gives each partition column's distinct count and bounds
+// exactly. A column null in every partition has no bounds.
+TEST(HiveTableLayoutTest, partitionColumnStats) {
+  const std::vector<PartitionKeyValues> partitions{
+      {{"ds", "2024-01-02"}, {"hr", "3"}, {"x", std::nullopt}},
+      {{"ds", "2024-01-01"}, {"hr", "12"}, {"x", std::nullopt}},
+      {{"ds", "2024-01-02"}, {"hr", std::nullopt}, {"x", std::nullopt}},
+  };
+  const auto columns = ROW({"ds", "hr", "x"}, {VARCHAR(), INTEGER(), BIGINT()});
+  const PartitionValueParsingOptions parsingOptions{
+      .timestampMode = velox::connector::PartitionValue::TimestampMode::kUtc,
+      .dateMode = velox::connector::PartitionValue::DateMode::kIsoString,
+  };
+
+  const auto stats = HiveTableLayout::partitionColumnStats(
+      partitions, *columns, parsingOptions);
+  ASSERT_EQ(stats.size(), 3);
+
+  EXPECT_EQ(stats[0].name, "ds");
+  EXPECT_EQ(stats[0].numDistinct, 2);
+  EXPECT_EQ(stats[0].min, Variant("2024-01-01"));
+  EXPECT_EQ(stats[0].max, Variant("2024-01-02"));
+
+  // Bounds compare as integers: 3 < 12.
+  EXPECT_EQ(stats[1].name, "hr");
+  EXPECT_EQ(stats[1].numDistinct, 2);
+  EXPECT_EQ(stats[1].min, Variant(int32_t{3}));
+  EXPECT_EQ(stats[1].max, Variant(int32_t{12}));
+
+  EXPECT_EQ(stats[2].name, "x");
+  EXPECT_EQ(stats[2].numDistinct, 0);
+  EXPECT_FALSE(stats[2].min.has_value());
+  EXPECT_FALSE(stats[2].max.has_value());
+
+  VELOX_ASSERT_THROW(
+      HiveTableLayout::partitionColumnStats(
+          partitions, *ROW("y", INTEGER()), parsingOptions),
+      "Partition does not contain key: y");
+}
+
 TEST_F(LocalHiveConnectorMetadataTest, basic) {
   auto table = metadata_->findTable(qualifiedName("t"));
   ASSERT_TRUE(table != nullptr);
