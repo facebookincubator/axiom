@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <algorithm>
 #include <functional>
 
 #include "axiom/application/DdlExecutor.h"
@@ -23,6 +24,7 @@
 #include "axiom/optimizer/ConstantExprEvaluator.h"
 #include "axiom/optimizer/tests/HiveQueriesTestBase.h"
 #include "velox/common/base/tests/GTestUtils.h"
+#include "velox/exec/PartitionFunction.h"
 
 #include <folly/coro/BlockingWait.h>
 
@@ -60,6 +62,7 @@ class WriteTest : public test::HiveQueriesTestBase {
     velox::common::Filter::registerSerDe();
     velox::core::ITypedExpr::registerSerDe();
     velox::core::PlanNode::registerSerDe();
+    velox::exec::registerPartitionFunctionSerDe();
     velox::connector::hive::HiveConnector::registerSerDe();
     createTpchTables(
         {velox::tpch::Table::TBL_NATION, velox::tpch::Table::TBL_LINEITEM});
@@ -180,6 +183,35 @@ class WriteTest : public test::HiveQueriesTestBase {
     auto result = runFragmentedPlan(plan);
 
     checkWrittenRows(result, writtenRows);
+  }
+
+  // Runs a CTAS whose distributed plan must match 'matcher'.
+  void runCtas(
+      const std::string& sql,
+      int64_t writtenRows,
+      const std::shared_ptr<core::PlanMatcher>& matcher,
+      const MultiFragmentPlan::Options& options = {
+          .maxRemotePartitions = 4,
+          .maxLocalPartitions = 4,
+      }) {
+    runCtas(
+        sql,
+        writtenRows,
+        [&](const auto& plan) {
+          AXIOM_ASSERT_DISTRIBUTED_PLAN(&plan, matcher);
+        },
+        options);
+  }
+
+  // Runs an INSERT whose distributed plan must match 'matcher'.
+  void runInsert(
+      const std::string& sql,
+      int64_t writtenRows,
+      const std::shared_ptr<core::PlanMatcher>& matcher) {
+    SCOPED_TRACE(sql);
+    auto plan = planVelox(parseInsert(sql));
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(plan.plan, matcher);
+    checkWrittenRows(runFragmentedPlan(plan), writtenRows);
   }
 
   void runCreateTable(std::string_view sql) {
@@ -944,6 +976,159 @@ TEST_F(WriteTest, ctasValuesNoMerge) {
         AXIOM_ASSERT_PLAN(nodeAt(plan, 0), matcher);
       },
       {.maxRemotePartitions = 4, .maxLocalPartitions = 4});
+}
+
+// With 'scaleWriters', a write into a layout without partition columns reads
+// its input through an arbitrary exchange, and its writers run in a SINK stage
+// of their own. A single-worker plan, a write into a bucketed table and an
+// input whose rows the plan caps keep their writers in place.
+TEST_F(WriteTest, scaleWriters) {
+  SCOPE_EXIT {
+    dropTableIfExists("test");
+    dropTableIfExists("u");
+  };
+
+  optimizerOptions_.scaleWriters = true;
+
+  const std::string nationWithPkSql =
+      "SELECT n_nationkey, n_nationkey % 3 AS pk FROM nation";
+  const auto nationWithPkData = makeRowVector({
+      makeFlatVector<int64_t>(25, std::identity{}),
+      makeFlatVector<int64_t>(25, [](auto row) { return row % 3; }),
+  });
+  // Appends the writers that read 'input' through an arbitrary exchange.
+  // 'input' runs in a stage of type 'producer'.
+  auto matchScaledWrite = [](core::PlanMatcherBuilder input,
+                             core::StageType producer) {
+    return input.arbitrary(producer)
+        .tableWrite()
+        .localGather()
+        .tableWriteMerge()
+        .gather(core::StageType::kSink)
+        .tableWriteMerge()
+        .build();
+  };
+
+  runCtas(
+      "CREATE TABLE test AS " + nationWithPkSql,
+      25,
+      matchScaledWrite(
+          core::PlanMatcherBuilder().tableScan("nation").project(
+              {"n_nationkey", "n_nationkey % 3 as pk"}),
+          core::StageType::kSource));
+  checkTableData("test", nationWithPkData);
+
+  runCtas(
+      "CREATE TABLE test WITH (partitioned_by = ARRAY['pk']) AS " +
+          nationWithPkSql,
+      25,
+      matchScaledWrite(
+          core::PlanMatcherBuilder().tableScan("nation").project(
+              {"n_nationkey", "n_nationkey % 3 as pk"}),
+          core::StageType::kSource));
+  checkTableData("test", nationWithPkData);
+
+  createTable("test", ROW({"n_nationkey", "pk"}, BIGINT()), {});
+  runInsert(
+      "INSERT INTO test " + nationWithPkSql,
+      25,
+      matchScaledWrite(
+          core::PlanMatcherBuilder().tableScan("nation").project(
+              {"n_nationkey", "n_nationkey % 3 as pk"}),
+          core::StageType::kSource));
+  checkTableData("test", nationWithPkData);
+
+  const auto numSinkStages = [](const MultiFragmentPlan& plan) {
+    return std::ranges::count_if(plan.stages(), [](const auto& stage) {
+      return stage.type == core::StageType::kSink;
+    });
+  };
+
+  // An input whose rows the plan caps runs on one task and keeps its writers
+  // there.
+  for (const auto& [sql, writtenRows] :
+       std::vector<std::pair<std::string, int64_t>>{
+           {"SELECT 1 AS a, 'foo' AS b", 1},
+           {"SELECT count(*) AS c FROM nation", 1},
+           {"SELECT (SELECT max(n_nationkey) FROM nation) AS m", 1},
+           {"SELECT n_nationkey FROM nation LIMIT 5", 5},
+           {"SELECT n_nationkey FROM nation ORDER BY n_name LIMIT 5", 5},
+           {"SELECT DISTINCT n_regionkey FROM nation LIMIT 3", 3},
+       }) {
+    runCtas("CREATE TABLE test AS " + sql, writtenRows, [&](const auto& plan) {
+      EXPECT_EQ(numSinkStages(plan), 0);
+    });
+  }
+
+  // An input that runs on one task with no cap on its rows gets scaled writers.
+  runCtas(
+      "CREATE TABLE test AS "
+      "SELECT n_nationkey, row_number() OVER (ORDER BY n_name) AS rn "
+      "FROM nation",
+      25,
+      [&](const auto& plan) { EXPECT_EQ(numSinkStages(plan), 1); });
+
+  runCtas(
+      "CREATE TABLE u "
+      "WITH (bucket_count = 4, bucketed_by = ARRAY['n_nationkey']) AS " +
+          nationWithPkSql,
+      25,
+      core::PlanMatcherBuilder()
+          .tableScan("nation")
+          .project({"n_nationkey", "n_nationkey % 3 as pk"})
+          .shuffle({"n_nationkey"}, core::StageType::kSource)
+          .localPartition()
+          .tableWrite()
+          .localGather()
+          .tableWriteMerge()
+          .gather(core::StageType::kFixed)
+          .tableWriteMerge()
+          .build());
+
+  // An aggregation over the bucketed table runs grouped in front of the
+  // scaled writers.
+  runCtas(
+      "CREATE TABLE test AS "
+      "SELECT n_nationkey, count(*) AS c FROM u GROUP BY n_nationkey",
+      25,
+      matchScaledWrite(
+          core::PlanMatcherBuilder()
+              .tableScan("u")
+              .localAggregation({"n_nationkey"}, {"count(*) as c"})
+              .fragment({.width = 4, .bucketedScans = 1}),
+          core::StageType::kFixed));
+  checkTableData(
+      "test",
+      makeRowVector({
+          makeFlatVector<int64_t>(25, std::identity{}),
+          makeConstant<int64_t>(1, 25),
+      }));
+
+  runCtas(
+      "CREATE TABLE test AS " + nationWithPkSql,
+      25,
+      core::PlanMatcherBuilder()
+          .tableScan("nation")
+          .project({"n_nationkey", "n_nationkey % 3 as pk"})
+          .tableWrite()
+          .localGather()
+          .tableWriteMerge()
+          .build(),
+      {.maxRemotePartitions = 1, .maxLocalPartitions = 4});
+
+  optimizerOptions_.scaleWriters = false;
+  runCtas(
+      "CREATE TABLE test AS " + nationWithPkSql,
+      25,
+      core::PlanMatcherBuilder()
+          .tableScan("nation")
+          .project({"n_nationkey", "n_nationkey % 3 as pk"})
+          .tableWrite()
+          .localGather()
+          .tableWriteMerge()
+          .gather(core::StageType::kSource)
+          .tableWriteMerge()
+          .build());
 }
 
 // One source value written into two target columns.

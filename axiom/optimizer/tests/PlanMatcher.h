@@ -917,6 +917,14 @@ class PlanMatcherBuilder {
   PlanMatcherBuilder& arbitrary(
       std::optional<StageType> producer = std::nullopt);
 
+  /// Matches an arbitrary shuffle boundary (see arbitrary()) only when
+  /// 'condition' is true; otherwise a no-op.
+  PlanMatcherBuilder& arbitraryIf(
+      bool condition,
+      std::optional<StageType> producer = std::nullopt) {
+    return condition ? arbitrary(producer) : *this;
+  }
+
   /// Matches a gather shuffle boundary in a distributed plan.
   /// Verifies that PartitionedOutputNode::numPartitions() == 1. When 'producer'
   /// is set, also asserts the type of the producer fragment this boundary
