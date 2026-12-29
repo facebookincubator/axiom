@@ -735,6 +735,7 @@ PrestoSqlQueryRunner::co_run(std::string sql, RunOptions options) {
         std::chrono::microseconds(completionInfo.timing.parse));
 
     runOptions.tokenProvider = checkPermission(
+        context,
         runOptions,
         completionInfo,
         statement->views(),
@@ -2182,6 +2183,7 @@ std::vector<velox::RowVectorPtr> PrestoSqlQueryRunner::runShowStatsForQuery(
 
 std::shared_ptr<velox::filesystems::TokenProvider>
 PrestoSqlQueryRunner::checkPermission(
+    const facebook::axiom::connector::ConnectorContextPtr& context,
     const RunOptions& options,
     QueryCompletionInfo& completionInfo,
     const presto::ViewMap& views,
@@ -2190,6 +2192,7 @@ PrestoSqlQueryRunner::checkPermission(
     velox::MicrosecondTimer timer(&completionInfo.timing.checkPermission);
     return permissionCheck_(
         completionInfo.startInfo.queryId,
+        context,
         completionInfo.startInfo.query,
         options.defaultConnectorId.value_or(defaultConnectorId_),
         options.defaultSchema

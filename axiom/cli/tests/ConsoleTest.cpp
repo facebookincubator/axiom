@@ -122,6 +122,7 @@ TEST_F(ConsoleTest, permissionCheckCalledBeforeExecution) {
   std::string capturedCatalog;
 
   auto runner = makeRunner([&](std::string_view /*queryId*/,
+                               const auto& context,
                                std::string_view sql,
                                std::string_view catalog,
                                std::optional<std::string_view> /*schema*/,
@@ -129,6 +130,7 @@ TEST_F(ConsoleTest, permissionCheckCalledBeforeExecution) {
                                const auto& /*referencedTables*/,
                                const auto* /*callerCredentials*/) {
     called = true;
+    EXPECT_NE(context, nullptr);
     capturedSql = std::string(sql);
     capturedCatalog = std::string(catalog);
     return std::shared_ptr<facebook::velox::filesystems::TokenProvider>{};
