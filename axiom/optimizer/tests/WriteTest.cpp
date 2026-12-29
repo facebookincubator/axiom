@@ -16,6 +16,7 @@
 
 #include <functional>
 
+#include "axiom/application/DdlExecutor.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/connectors/SchemaResolver.h"
 #include "axiom/logical_plan/PlanBuilder.h"
@@ -110,7 +111,8 @@ class WriteTest : public test::HiveQueriesTestBase {
         tableName.schema,
         tableName.table,
         schema,
-        ConstantExprEvaluator::evaluateProperties(properties));
+        ConstantExprEvaluator::evaluateProperties(
+            properties, velox::core::QueryCtx::create()));
   }
 
   connector::TablePtr createTable(
@@ -124,18 +126,14 @@ class WriteTest : public test::HiveQueriesTestBase {
   // the ConnectorMetadata contract the table becomes findable only after that
   // write's finishWrite, so pre-committing here would write a spurious empty
   // stats file.
-  connector::TablePtr createTable(
-      const ::axiom::sql::presto::CreateTableAsSelectStatement& statement) {
-    auto& metadata = hiveMetadata();
-    metadata.dropTableIfExists(statement.tableName());
-    auto table = folly::coro::blockingWait(metadata.co_createTable(
-        makeSession(),
-        statement.tableName(),
-        statement.definition(ConstantExprEvaluator::evaluateProperties),
-        /*ifNotExists=*/false,
-        /*explain=*/false));
-    VELOX_CHECK_NOT_NULL(table);
-    return table;
+  connector::TablePtr createTable(const lp::CreateTableAsStatement& statement) {
+    hiveMetadata().dropTableIfExists(statement.tableName());
+    return folly::coro::blockingWait(
+        application::DdlExecutor::co_createTable(
+            statement,
+            *connector::makeTestContext("test"),
+            velox::core::QueryCtx::create(),
+            /*explain=*/false));
   }
 
   lp::LogicalPlanNodePtr parseInsert(std::string_view sql) {
@@ -158,17 +156,18 @@ class WriteTest : public test::HiveQueriesTestBase {
     auto statement = prestoParser().parse(sql);
     VELOX_CHECK(statement->isCreateTableAsSelect());
 
-    auto ctasStatement =
-        statement->as<::axiom::sql::presto::CreateTableAsSelectStatement>();
+    const auto& ctas = *statement->as<::axiom::sql::presto::DdlSqlStatement>()
+                            ->statement()
+                            ->as<lp::CreateTableAsStatement>();
 
-    auto table = createTable(*ctasStatement);
+    auto table = createTable(ctas);
 
     connector::SchemaResolver schemaResolver{
         connector::ConnectorMetadataRegistry::global()};
     schemaResolver.setTargetTable(
-        ctasStatement->connectorId(), ctasStatement->tableName(), table);
+        std::string(ctas.connectorId()), ctas.tableName(), table);
 
-    auto plan = planVelox(ctasStatement->plan(), schemaResolver, options);
+    auto plan = planVelox(ctas.plan(), schemaResolver, options);
     if (verifyPlan != nullptr) {
       verifyPlan(*plan.plan);
       if (::testing::Test::HasNonfatalFailure()) {
@@ -189,13 +188,14 @@ class WriteTest : public test::HiveQueriesTestBase {
     auto statement = prestoParser().parse(sql);
     VELOX_CHECK(statement->isCreateTable());
 
-    auto createTableStatement =
-        statement->as<::axiom::sql::presto::CreateTableStatement>();
+    const auto& create = *statement->as<::axiom::sql::presto::DdlSqlStatement>()
+                              ->statement()
+                              ->as<lp::CreateTableStatement>();
 
     createTable(
-        createTableStatement->tableName(),
-        createTableStatement->tableSchema(),
-        createTableStatement->properties());
+        create.tableName(),
+        create.declaration().rowType(),
+        create.declaration().properties);
   }
 
   const connector::hive::LocalHiveTableLayout& getLayout(
@@ -382,9 +382,6 @@ class WriteTest : public test::HiveQueriesTestBase {
     }
     return data;
   }
-
- private:
-  velox::Variant evaluateConstantExpr(const lp::Expr& expr);
 };
 
 TEST_F(WriteTest, basic) {

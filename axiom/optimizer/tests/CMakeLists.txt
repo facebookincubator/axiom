@@ -72,6 +72,7 @@ add_library(axiom_optimizer_tests_hive_queries_test_base HiveQueriesTestBase.cpp
 
 target_link_libraries(
   axiom_optimizer_tests_hive_queries_test_base
+  axiom_application
   axiom_optimizer_tests_tpch_data_generator
   axiom_optimizer_tests_plan_matcher
   axiom_optimizer_tests_query_test_base

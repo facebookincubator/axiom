@@ -14,6 +14,7 @@
 
 add_library(
   axiom_logical_plan
+  DdlStatement.cpp
   Expr.cpp
   ExprPrinter.cpp
   ExprResolver.cpp

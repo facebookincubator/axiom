@@ -47,7 +47,7 @@ class ConstantExprEvaluatorTest : public ::testing::Test {
             logical_plan::ExprResolver::makeConstantEvaluator(
                 velox::core::QueryCtx::create())));
     return ConstantExprEvaluator::evaluateConstantExpr(
-        *parser.parseExpression(sql));
+        *parser.parseExpression(sql), velox::core::QueryCtx::create());
   }
 };
 

@@ -21,6 +21,7 @@
 #include <folly/container/F14Map.h>
 
 #include "axiom/logical_plan/Expr.h"
+#include "velox/core/QueryCtx.h"
 
 namespace facebook::axiom::optimizer {
 
@@ -30,11 +31,17 @@ class ConstantExprEvaluator {
   /// Throws if expression is not constant or non-deterministic or if an error
   /// occurred during evaluation (e.g. evaluating "5 / 0" expression fails with
   /// division by zero error).
-  static velox::Variant evaluateConstantExpr(const logical_plan::Expr& expr);
+  ///
+  /// Evaluates in 'queryCtx', whose config holds settings such as the session
+  /// time zone. 'queryCtx' must not be null.
+  static velox::Variant evaluateConstantExpr(
+      const logical_plan::Expr& expr,
+      const std::shared_ptr<velox::core::QueryCtx>& queryCtx);
 
   /// Evaluates each of 'properties', table or column properties by name, as
-  /// evaluateConstantExpr does.
+  /// evaluateConstantExpr does in 'queryCtx'.
   static folly::F14FastMap<std::string, velox::Variant> evaluateProperties(
-      const folly::F14FastMap<std::string, logical_plan::ExprPtr>& properties);
+      const folly::F14FastMap<std::string, logical_plan::ExprPtr>& properties,
+      const std::shared_ptr<velox::core::QueryCtx>& queryCtx);
 };
 } // namespace facebook::axiom::optimizer

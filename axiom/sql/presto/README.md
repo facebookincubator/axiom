@@ -39,7 +39,7 @@ LogicalPlanNode tree
    │
    │  Phase 4: Wrapping
    ▼
-SqlStatement (SelectStatement / InsertStatement / CreateTableStatement / ...)
+SqlStatement (SelectStatement / InsertStatement / DdlSqlStatement / ...)
 ```
 
 ### Phase 1: ANTLR4 Lexing and Parsing
@@ -124,11 +124,7 @@ The `LogicalPlanNode` tree is wrapped in a `SqlStatement` subclass:
 |-----|-------|
 | SELECT | `SelectStatement` |
 | INSERT | `InsertStatement` |
-| CREATE TABLE | `CreateTableStatement` |
-| CREATE TABLE AS SELECT | `CreateTableAsSelectStatement` |
-| DROP TABLE | `DropTableStatement` |
-| ALTER TABLE ADD VECTOR INDEX | `AddVectorIndexStatement` |
-| ALTER TABLE DROP VECTOR INDEX | `DropVectorIndexStatement` |
+| CREATE TABLE [AS SELECT], DROP TABLE, ALTER TABLE ADD COLUMN, ALTER TABLE ADD / DROP VECTOR INDEX, CREATE / DROP SCHEMA | `DdlSqlStatement`, wrapping a dialect-agnostic `logical_plan::DdlStatement` |
 | REFRESH VECTOR INDEX | `RefreshVectorIndexStatement` |
 | EXPLAIN | `ExplainStatement` |
 | USE | `UseStatement` |
