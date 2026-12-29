@@ -113,14 +113,15 @@ class CollagenService final
     std::string schema;
   };
 
-  // An Axiom logical plan translated from Spark Connect, and the table options
-  // of its write, if it writes.
+  // An Axiom logical plan translated from Spark Connect, and the statement
+  // that creates its table, if it creates one.
   struct Translation {
     // The plan to optimize.
     facebook::axiom::logical_plan::LogicalPlanNodePtr plan;
 
-    // The table options of the write. Empty for a query.
-    spark_connect::SparkToAxiom::WriteTarget writeTarget;
+    // The statement of a plan that creates its table. Nullptr otherwise.
+    std::shared_ptr<const facebook::axiom::logical_plan::CreateTableAsStatement>
+        createTableAs;
   };
 
   // Starts the query of Spark Connect 'plan' for 'user' in Spark session

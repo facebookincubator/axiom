@@ -153,6 +153,18 @@ TEST_F(DdlStatementTest, createTableAs) {
   VELOX_ASSERT_THROW(
       CreateTableAsStatement(insert, std::nullopt, {}),
       "CREATE TABLE AS plan must create its table: INSERT");
+
+  auto noColumns = std::make_shared<TableWriteNode>(
+      "write",
+      createWrite()->onlyInput(),
+      "hive",
+      SchemaTableName{"s", "t"},
+      WriteKind::kCreate,
+      std::vector<std::string>{},
+      std::vector<ExprPtr>{});
+  VELOX_ASSERT_THROW(
+      CreateTableAsStatement(noColumns, std::nullopt, {}),
+      "CREATE TABLE AS plan must write at least one column");
 }
 
 // Declarations are checked when a statement is made.

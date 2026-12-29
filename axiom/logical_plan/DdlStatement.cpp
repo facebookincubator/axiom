@@ -81,18 +81,22 @@ SchemaTableName deserializeTableName(const folly::dynamic& obj) {
   return {obj["schema"].asString(), obj["table"].asString()};
 }
 
-// Returns 'plan' as the write a CreateTableAsStatement requires.
+// Returns 'plan' as the write a CreateTableAsStatement requires. A client may
+// build the statement, so a plan that does not fit is a user error.
 const TableWriteNode& checkCreateWrite(const LogicalPlanNodePtr& plan) {
-  VELOX_CHECK_NOT_NULL(plan);
-  VELOX_CHECK(
+  VELOX_USER_CHECK_NOT_NULL(plan, "CREATE TABLE AS needs a plan");
+  VELOX_USER_CHECK(
       plan->is(NodeKind::kTableWrite),
       "CREATE TABLE AS plan must be a table write: {}",
       NodeKindName::toName(plan->kind()));
   const auto* write = plan->as<TableWriteNode>();
-  VELOX_CHECK(
+  VELOX_USER_CHECK(
       write->writeKind() == WriteKind::kCreate,
       "CREATE TABLE AS plan must create its table: {}",
       WriteKindName::toName(write->writeKind()));
+  VELOX_USER_CHECK(
+      !write->columnNames().empty(),
+      "CREATE TABLE AS plan must write at least one column");
   return *write;
 }
 

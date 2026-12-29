@@ -361,6 +361,15 @@ SparkToAxiom::LogicalPlanNodePtr SparkToAxiom::planNode() {
   return plan_;
 }
 
+std::shared_ptr<const lp::CreateTableAsStatement>
+SparkToAxiom::createTableAs() {
+  if (!createProperties_.has_value()) {
+    return nullptr;
+  }
+  return std::make_shared<lp::CreateTableAsStatement>(
+      planNode(), /*comment=*/std::nullopt, *createProperties_);
+}
+
 namespace {
 
 // Splits a Spark table name, such as "t", "schema.t" or
@@ -1067,14 +1076,20 @@ void SparkToAxiom::write(
     VELOX_USER_CHECK_NOT_NULL(column, "Unable to resolve reference: {}", name);
     return *column;
   };
-  // Returns the table option that lists 'names'.
+  // Returns a table property with value 'value'.
+  auto literal = [](velox::Variant value) -> lp::ExprPtr {
+    auto type = value.inferType();
+    return std::make_shared<lp::ConstantExpr>(
+        std::move(type), std::make_shared<velox::Variant>(std::move(value)));
+  };
+  // Returns the table property that lists 'names'.
   auto toArray = [&](const std::vector<std::string>& names) {
     std::vector<velox::Variant> array;
     array.reserve(names.size());
     for (const auto& name : names) {
       array.emplace_back(metadata->normalizeIdentifier(name));
     }
-    return velox::Variant::array(array);
+    return literal(velox::Variant::array(array));
   };
 
   folly::F14FastSet<std::string_view> seen;
@@ -1098,6 +1113,7 @@ void SparkToAxiom::write(
   }
 
   if (kind == lp::WriteKind::kCreate) {
+    auto& properties = createProperties_.emplace();
     // Hive reads these options as arrays and numbers, not strings.
     static const folly::F14FastSet<std::string_view> kTypedOptions = {
         HiveWriteOptions::kPartitionedBy,
@@ -1110,25 +1126,23 @@ void SparkToAxiom::write(
           !kTypedOptions.contains(key),
           "Write option is not supported: {}",
           key);
-      writeTarget_.tableOptions.emplace(key, velox::Variant(value));
+      properties.emplace(key, literal(velox::Variant(value)));
     }
     if (!partitionColumns.empty()) {
-      writeTarget_.tableOptions[HiveWriteOptions::kPartitionedBy] =
-          toArray(partitionColumns);
+      properties[HiveWriteOptions::kPartitionedBy] = toArray(partitionColumns);
     }
     if (bucketing.has_value()) {
-      writeTarget_.tableOptions[HiveWriteOptions::kBucketedBy] =
-          toArray(bucketing->columns);
-      writeTarget_.tableOptions[HiveWriteOptions::kBucketCount] =
-          velox::Variant(bucketing->numBuckets);
+      properties[HiveWriteOptions::kBucketedBy] = toArray(bucketing->columns);
+      properties[HiveWriteOptions::kBucketCount] =
+          literal(velox::Variant(bucketing->numBuckets));
       if (!bucketing->sortColumns.empty()) {
-        writeTarget_.tableOptions[HiveWriteOptions::kSortedBy] =
+        properties[HiveWriteOptions::kSortedBy] =
             toArray(bucketing->sortColumns);
       }
     }
     if (format.has_value()) {
-      writeTarget_.tableOptions[HiveWriteOptions::kFormat] =
-          velox::Variant(std::string(*format));
+      properties[HiveWriteOptions::kFormat] =
+          literal(velox::Variant(std::string(*format)));
     }
   } else {
     VELOX_NYI_CHECK(
