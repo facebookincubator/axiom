@@ -213,11 +213,28 @@ class HiveTableLayout : public TableLayout {
       const PartitionValueParsingOptions& parsingOptions,
       const PartitionFilterEvaluation& filter);
 
+  /// Returns the statistics a partition listing gives for each of
+  /// 'partitionColumns' over 'partitions', in the order of 'partitionColumns':
+  /// the exact number of distinct non-null values, and their bounds. A key that
+  /// is null in every partition has no bounds. Null counts are left to the
+  /// caller, which knows how many rows each partition holds. Fails if a
+  /// partition lacks one of 'partitionColumns'.
+  static std::vector<ColumnStatistics> partitionColumnStats(
+      std::span<const PartitionKeyValues> partitions,
+      const velox::RowType& partitionColumns,
+      const PartitionValueParsingOptions& parsingOptions);
+
   /// Resolves partition-value parsing modes with the same FileConfig accessors
   /// as the file reader.
   static PartitionValueParsingOptions partitionValueParsingOptions(
       const velox::connector::FileConfig& config,
       const velox::config::ConfigBase* session);
+
+  /// Resolves partition-value parsing modes for 'session', whose properties
+  /// override 'config'.
+  static PartitionValueParsingOptions partitionValueParsingOptions(
+      const velox::connector::FileConfig& config,
+      const ConnectorSession& session);
 
   velox::dwio::common::FileFormat fileFormat() const {
     return fileFormat_;

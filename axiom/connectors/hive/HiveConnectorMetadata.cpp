@@ -22,6 +22,7 @@
 #include <folly/Expected.h>
 #include <folly/String.h>
 #include <folly/container/F14Map.h>
+#include <folly/container/F14Set.h>
 #include <folly/json/dynamic.h>
 #include <folly/json/json.h>
 #include <algorithm>
@@ -49,6 +50,16 @@ PartitionValueParsingOptions HiveTableLayout::partitionValueParsingOptions(
           : velox::connector::PartitionValue::TimestampMode::kUtc,
       .dateMode = velox::connector::PartitionValue::DateMode::kIsoString,
   };
+}
+
+// static
+PartitionValueParsingOptions HiveTableLayout::partitionValueParsingOptions(
+    const velox::connector::FileConfig& config,
+    const ConnectorSession& session) {
+  const velox::config::ConfigBase sessionConfig{
+      std::unordered_map<std::string, std::string>{
+          session.properties().begin(), session.properties().end()}};
+  return partitionValueParsingOptions(config, &sessionConfig);
 }
 
 namespace {
@@ -82,6 +93,46 @@ velox::VectorPtr makePartitionVector(
 }
 
 } // namespace
+
+// static
+std::vector<ColumnStatistics> HiveTableLayout::partitionColumnStats(
+    std::span<const PartitionKeyValues> partitions,
+    const velox::RowType& partitionColumns,
+    const PartitionValueParsingOptions& parsingOptions) {
+  std::vector<ColumnStatistics> result(partitionColumns.size());
+  std::vector<folly::F14FastSet<std::string>> distinctValues(
+      partitionColumns.size());
+  for (const auto& partition : partitions) {
+    for (uint32_t column = 0; column < partitionColumns.size(); ++column) {
+      const auto& name = partitionColumns.nameOf(column);
+      const auto value = partition.find(name);
+      VELOX_CHECK(
+          value != partition.end(), "Partition does not contain key: {}", name);
+      if (!value->second.has_value() ||
+          !distinctValues[column].insert(*value->second).second) {
+        continue;
+      }
+      auto variant = velox::connector::PartitionValue::fromString(
+          *value->second,
+          *partitionColumns.childAt(column),
+          parsingOptions.timestampMode,
+          parsingOptions.dateMode);
+      auto& stats = result[column];
+      if (!stats.min.has_value() || variant < *stats.min) {
+        stats.min = variant;
+      }
+      if (!stats.max.has_value() || *stats.max < variant) {
+        stats.max = std::move(variant);
+      }
+    }
+  }
+  for (uint32_t column = 0; column < partitionColumns.size(); ++column) {
+    result[column].name = partitionColumns.nameOf(column);
+    result[column].numDistinct =
+        static_cast<int64_t>(distinctValues[column].size());
+  }
+  return result;
+}
 
 std::vector<velox::vector_size_t> HiveTableLayout::evaluatePartitionFilter(
     std::span<const PartitionKeyValues> partitions,
