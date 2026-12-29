@@ -35,19 +35,156 @@ AggregateSignatures getAggregateSignatures(const std::string& functionName) {
   return std::move(*signatures);
 }
 
-bool supportsAggregateInputType(
-    const AggregateSignatures& signatures,
-    const velox::TypePtr& inputType) {
-  const std::vector<velox::TypePtr> inputTypes{inputType};
-  for (const auto& signature : signatures) {
-    velox::exec::SignatureBinder binder(
-        *signature, inputTypes, velox::TypeCoercer::defaults());
-    if (binder.tryBind() &&
-        binder.tryResolveType(signature->intermediateType()) != nullptr) {
-      return true;
+// A varchar column gets a min and max only when no value is longer, in bytes.
+constexpr int64_t kShortStringLimit{20};
+
+// An aggregate the dialect registers for statistics, with the signatures that
+// tell which column types it accepts.
+struct StatsFunction {
+  explicit StatsFunction(std::string_view functionName)
+      : name{functionName}, signatures{getAggregateSignatures(name)} {}
+
+  bool accepts(const velox::TypePtr& type) const {
+    const std::vector<velox::TypePtr> inputTypes{type};
+    for (const auto& signature : signatures) {
+      velox::exec::SignatureBinder binder(
+          *signature, inputTypes, velox::TypeCoercer::defaults());
+      if (binder.tryBind() &&
+          binder.tryResolveType(signature->intermediateType()) != nullptr) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const std::string name;
+  const AggregateSignatures signatures;
+};
+
+// The aggregates that compute write statistics.
+struct StatsFunctions {
+  std::string count;
+  StatsFunction min;
+  StatsFunction max;
+  StatsFunction countIf;
+  StatsFunction approxDistinct;
+  StatsFunction sumDataSize;
+  StatsFunction vectorCount;
+  // Internal functions, taking the column and kShortStringLimit.
+  std::string minShortString;
+  std::string maxShortString;
+};
+
+// One statistic of a column: the field it fills and the aggregate call that
+// computes it.
+struct ColumnStat {
+  ColumnStatField field;
+  velox::core::CallTypedExprPtr call;
+};
+
+// Returns the statistics of 'column', in the order of their channels.
+std::vector<ColumnStat> columnStats(
+    const StatsFunctions& functions,
+    const velox::core::FieldAccessTypedExprPtr& column) {
+  const auto& type = column->type();
+  std::vector<ColumnStat> stats;
+  auto add = [&](ColumnStatField field,
+                 std::string_view functionName,
+                 const velox::TypePtr& returnType,
+                 std::vector<velox::core::TypedExprPtr> inputs) {
+    stats.push_back(
+        {field,
+         std::make_shared<velox::core::CallTypedExpr>(
+             returnType, std::move(inputs), std::string(functionName))});
+  };
+  auto addIfAccepted = [&](const StatsFunction& function,
+                           ColumnStatField field,
+                           const velox::TypePtr& returnType) {
+    if (function.accepts(type)) {
+      add(field, function.name, returnType, {column});
+    }
+  };
+
+  add(ColumnStatField::kCount, functions.count, velox::BIGINT(), {column});
+
+  // Min, max and distinct count mean nothing for a vector index.
+  if (type->equivalent(*velox::VECTOR_INDEX())) {
+    addIfAccepted(
+        functions.vectorCount, ColumnStatField::kVectorCount, velox::BIGINT());
+  } else {
+    switch (type->kind()) {
+      case velox::TypeKind::BOOLEAN:
+        addIfAccepted(
+            functions.countIf, ColumnStatField::kCountIf, velox::BIGINT());
+        break;
+
+      case velox::TypeKind::TINYINT:
+      case velox::TypeKind::SMALLINT:
+      case velox::TypeKind::INTEGER:
+      case velox::TypeKind::BIGINT:
+      case velox::TypeKind::REAL:
+      case velox::TypeKind::DOUBLE:
+      case velox::TypeKind::TIMESTAMP:
+        addIfAccepted(functions.min, ColumnStatField::kMin, type);
+        addIfAccepted(functions.max, ColumnStatField::kMax, type);
+        addIfAccepted(
+            functions.approxDistinct,
+            ColumnStatField::kApproxDistinct,
+            velox::BIGINT());
+        break;
+
+      case velox::TypeKind::VARCHAR: {
+        // Only plain varchar: custom types stored as varchar, such as JSON,
+        // get no min or max.
+        if (type == velox::VARCHAR()) {
+          const auto limit = std::make_shared<velox::core::ConstantTypedExpr>(
+              velox::BIGINT(), velox::Variant(kShortStringLimit));
+          add(ColumnStatField::kMin,
+              functions.minShortString,
+              type,
+              {column, limit});
+          add(ColumnStatField::kMax,
+              functions.maxShortString,
+              type,
+              {column, limit});
+        }
+        addIfAccepted(
+            functions.approxDistinct,
+            ColumnStatField::kApproxDistinct,
+            velox::BIGINT());
+        break;
+      }
+
+      // No min or max: one binary value, such as an HTML page, can be
+      // megabytes, and the write's stats carry each extremum whole.
+      case velox::TypeKind::VARBINARY:
+        addIfAccepted(
+            functions.approxDistinct,
+            ColumnStatField::kApproxDistinct,
+            velox::BIGINT());
+        break;
+
+      default:
+        break;
     }
   }
-  return false;
+
+  if (!type->isFixedWidth()) {
+    addIfAccepted(
+        functions.sumDataSize, ColumnStatField::kSumDataSize, velox::BIGINT());
+  }
+  return stats;
+}
+
+// Returns the aggregate that runs 'call' on raw input.
+velox::core::AggregationNode::Aggregate makeAggregate(
+    velox::core::CallTypedExprPtr call) {
+  velox::core::AggregationNode::Aggregate aggregate;
+  for (const auto& input : call->inputs()) {
+    aggregate.rawInputTypes.push_back(input->type());
+  }
+  aggregate.call = std::move(call);
+  return aggregate;
 }
 
 } // namespace
@@ -74,117 +211,45 @@ WriteStatsBuilder::WriteStatsBuilder(
   needsMerge_ = numDrivers > 1 || numWorkers > 1;
   needsFinalMerge_ = numWorkers > 1;
 
-  const auto minSignatures = getAggregateSignatures(statsAggs->min);
-  const auto maxSignatures = getAggregateSignatures(statsAggs->max);
-  const auto countIfSignatures = getAggregateSignatures(statsAggs->countIf);
-  const auto approxDistinctSignatures =
-      getAggregateSignatures(statsAggs->approxDistinct);
-  const auto sumDataSizeSignatures =
-      getAggregateSignatures(statsAggs->sumDataSize);
-  const auto vectorCountSignatures =
-      getAggregateSignatures(statsAggs->vectorCount);
+  const auto& internalPrefix = registry.internalPrefix();
+  VELOX_CHECK(
+      internalPrefix.has_value(),
+      "Write statistics need the internal function prefix");
+  const StatsFunctions functions{
+      .count = *countName,
+      .min = StatsFunction(statsAggs->min),
+      .max = StatsFunction(statsAggs->max),
+      .countIf = StatsFunction(statsAggs->countIf),
+      .approxDistinct = StatsFunction(statsAggs->approxDistinct),
+      .sumDataSize = StatsFunction(statsAggs->sumDataSize),
+      .vectorCount = StatsFunction(statsAggs->vectorCount),
+      .minShortString = *internalPrefix + "min_short_string",
+      .maxShortString = *internalPrefix + "max_short_string",
+  };
 
   // When there are grouping keys, add a count(*) aggregate (no input
   // columns) as the first stats channel to provide exact per-group row
   // counts.
   const bool hasGroupingKeys = !writeHandle.statsGroupingKeys().empty();
   if (hasGroupingKeys) {
-    static constexpr auto kRowCount = "$row_count";
-
-    velox::core::AggregationNode::Aggregate agg;
-    agg.call = std::make_shared<velox::core::CallTypedExpr>(
-        velox::BIGINT(), *countName);
-    aggregates_.push_back(std::move(agg));
-    aggregateNames_.push_back(kRowCount);
+    aggregates_.push_back(makeAggregate(
+        std::make_shared<velox::core::CallTypedExpr>(
+            velox::BIGINT(), *countName)));
+    aggregateNames_.emplace_back("$row_count");
   }
 
   for (velox::column_index_t i = 0; i < inputType->size(); ++i) {
-    const auto& colType = inputType->childAt(i);
-
-    auto inputField = std::make_shared<velox::core::FieldAccessTypedExpr>(
-        colType, inputType->nameOf(i));
-
-    ColumnStatMapping mapping;
-    mapping.columnName = table.type()->nameOf(i);
-
-    auto addAggregate = [&](const std::string& funcName,
-                            const velox::TypePtr& returnType) {
-      velox::core::AggregationNode::Aggregate agg;
-      agg.call = std::make_shared<velox::core::CallTypedExpr>(
-          returnType, funcName, inputField);
-      agg.rawInputTypes = {colType};
-      aggregates_.push_back(std::move(agg));
-
+    const auto& columnName = table.type()->nameOf(i);
+    ColumnStatMapping mapping{.columnName = columnName};
+    for (auto& stat : columnStats(
+             functions,
+             std::make_shared<velox::core::FieldAccessTypedExpr>(
+                 inputType->childAt(i), inputType->nameOf(i)))) {
+      mapping.fields.push_back(stat.field);
       aggregateNames_.push_back(
-          fmt::format("{}.{}", table.type()->nameOf(i), funcName));
-    };
-
-    auto addAggregateIfSupported = [&](const AggregateSignatures& signatures,
-                                       ColumnStatField field,
-                                       const std::string& functionName,
-                                       const velox::TypePtr& returnType) {
-      if (supportsAggregateInputType(signatures, colType)) {
-        mapping.fields.push_back(field);
-        addAggregate(functionName, returnType);
-      }
-    };
-
-    mapping.fields.push_back(ColumnStatField::kCount);
-    addAggregate(*countName, velox::BIGINT());
-
-    // Min, max and distinct count mean nothing for a vector index.
-    if (colType->equivalent(*velox::VECTOR_INDEX())) {
-      addAggregateIfSupported(
-          vectorCountSignatures,
-          ColumnStatField::kVectorCount,
-          statsAggs->vectorCount,
-          velox::BIGINT());
-    } else {
-      switch (colType->kind()) {
-        case velox::TypeKind::BOOLEAN:
-          addAggregateIfSupported(
-              countIfSignatures,
-              ColumnStatField::kCountIf,
-              statsAggs->countIf,
-              velox::BIGINT());
-          break;
-
-        case velox::TypeKind::TINYINT:
-        case velox::TypeKind::SMALLINT:
-        case velox::TypeKind::INTEGER:
-        case velox::TypeKind::BIGINT:
-        case velox::TypeKind::REAL:
-        case velox::TypeKind::DOUBLE:
-        case velox::TypeKind::TIMESTAMP:
-        case velox::TypeKind::VARCHAR:
-          addAggregateIfSupported(
-              minSignatures, ColumnStatField::kMin, statsAggs->min, colType);
-          addAggregateIfSupported(
-              maxSignatures, ColumnStatField::kMax, statsAggs->max, colType);
-          [[fallthrough]];
-        // No min or max: one binary value, such as an HTML page, can be
-        // megabytes, and the write's stats carry each extremum whole.
-        case velox::TypeKind::VARBINARY:
-          addAggregateIfSupported(
-              approxDistinctSignatures,
-              ColumnStatField::kApproxDistinct,
-              statsAggs->approxDistinct,
-              velox::BIGINT());
-          break;
-
-        default:
-          break;
-      }
+          fmt::format("{}.{}", columnName, stat.call->name()));
+      aggregates_.push_back(makeAggregate(std::move(stat.call)));
     }
-
-    if (!colType->isFixedWidth()) {
-      addAggregateIfSupported(
-          sumDataSizeSignatures,
-          ColumnStatField::kSumDataSize,
-          statsAggs->sumDataSize,
-          velox::BIGINT());
-    }
-
     statsMapping_.columns.push_back(std::move(mapping));
   }
 
@@ -226,15 +291,8 @@ velox::core::ColumnStatsSpec WriteStatsBuilder::writeSpec() const {
     for (auto& aggregate : aggregates) {
       auto intermediateType = velox::exec::resolveIntermediateType(
           aggregate.call->name(), aggregate.rawInputTypes);
-      if (aggregate.call->inputs().empty()) {
-        aggregate.call = std::make_shared<velox::core::CallTypedExpr>(
-            intermediateType, aggregate.call->name());
-      } else {
-        aggregate.call = std::make_shared<velox::core::CallTypedExpr>(
-            intermediateType,
-            aggregate.call->name(),
-            aggregate.call->inputs()[0]);
-      }
+      aggregate.call = std::make_shared<velox::core::CallTypedExpr>(
+          intermediateType, aggregate.call->inputs(), aggregate.call->name());
     }
   }
 

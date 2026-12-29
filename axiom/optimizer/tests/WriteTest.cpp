@@ -601,7 +601,8 @@ TEST_F(WriteTest, ctasSql) {
 
 // Verifies that CTAS and INSERT on unpartitioned tables populate per-column
 // stats (count, min, max, numDistinct, average size of variable-width values)
-// and that INSERT merges with existing stats.
+// and that INSERT merges with existing stats. Strings get a min and max only
+// when every value is at most 20 bytes long.
 TEST_F(WriteTest, columnStatsUnpartitioned) {
   SCOPE_EXIT {
     dropTableIfExists("test");
@@ -611,14 +612,17 @@ TEST_F(WriteTest, columnStatsUnpartitioned) {
       "CREATE TABLE test AS "
       "SELECT n_nationkey AS x, n_nationkey * 1.5 AS y, "
       "CAST(n_nationkey AS VARCHAR) AS s, "
-      "to_utf8(CAST(n_nationkey AS VARCHAR)) AS payload "
+      "to_utf8(CAST(n_nationkey AS VARCHAR)) AS payload, "
+      "n_name AS c "
       "FROM nation WHERE n_nationkey < 10",
       10);
 
   auto verifyStats = [&](int64_t expectedNumValues,
                          int64_t expectedMinX,
                          int64_t expectedMaxX,
-                         int32_t expectedAvgSizeS) {
+                         int32_t expectedAvgSizeS,
+                         const std::optional<velox::Variant>& expectedMinC,
+                         const std::optional<velox::Variant>& expectedMaxC) {
     auto table = hiveMetadata().findTable({kDefaultSchema, "test"});
     ASSERT_TRUE(table != nullptr);
 
@@ -660,7 +664,19 @@ TEST_F(WriteTest, columnStatsUnpartitioned) {
       ASSERT_TRUE(stats != nullptr);
 
       EXPECT_EQ(expectedNumValues, stats->numValues);
+      EXPECT_EQ(velox::Variant("0"), stats->min);
+      EXPECT_EQ(velox::Variant("9"), stats->max);
       EXPECT_EQ(expectedAvgSizeS, stats->avgSizeInBytes);
+    }
+
+    // Varchar column 'c'.
+    {
+      const auto* stats = table->findColumn("c")->stats();
+      ASSERT_NE(stats, nullptr);
+
+      EXPECT_EQ(expectedNumValues, stats->numValues);
+      EXPECT_EQ(expectedMinC, stats->min);
+      EXPECT_EQ(expectedMaxC, stats->max);
     }
 
     {
@@ -678,22 +694,23 @@ TEST_F(WriteTest, columnStatsUnpartitioned) {
     }
   };
 
-  // Keys 0 to 9 are 1 character, so 5 bytes.
-  verifyStats(10, 0, 9, 5);
+  // Keys 0 to 9 are 1 character, so 5 bytes. Nation names are short.
+  verifyStats(
+      10, 0, 9, 5, velox::Variant("ALGERIA"), velox::Variant("INDONESIA"));
 
   // INSERT more data. Stats should be merged (counts summed, min/max
-  // extended).
+  // extended). Comments are longer than 20 bytes, so 'c' loses its bounds.
   {
     auto logicalPlan = parseInsert(
         "INSERT INTO test "
         "SELECT n_nationkey, n_nationkey * 1.5, CAST(n_nationkey AS VARCHAR), "
-        "to_utf8(CAST(n_nationkey AS VARCHAR)) "
+        "to_utf8(CAST(n_nationkey AS VARCHAR)), n_comment "
         "FROM nation WHERE n_nationkey >= 10");
     checkWrittenRows(runVelox(logicalPlan), 15);
   }
 
   // Keys 10 to 24 are 6 bytes: (10 * 5 + 15 * 6) / 25 = 5.6.
-  verifyStats(25, 0, 24, 6);
+  verifyStats(25, 0, 24, 6, std::nullopt, std::nullopt);
 }
 
 // Verifies that all-null columns produce zero count, no min/max/ndv, and an

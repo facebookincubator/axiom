@@ -116,18 +116,29 @@ PersistedStats persistedStatsFromJson(const folly::dynamic& json) {
   return result;
 }
 
+// True if 'stats' has values but no min or max, so its bounds are unknown.
+bool hasUnknownBounds(const ColumnStatistics& stats) {
+  return stats.numValues > 0 &&
+      (!stats.min.has_value() || !stats.max.has_value());
+}
+
 void mergeColumnStatsValues(
     ColumnStatistics& target,
     const ColumnStatistics& source) {
+  const bool unknownBounds =
+      hasUnknownBounds(target) || hasUnknownBounds(source);
   target.numValues += source.numValues;
 
-  if (source.min.has_value()) {
-    if (!target.min.has_value() || source.min.value() < target.min.value()) {
+  if (unknownBounds) {
+    target.min.reset();
+    target.max.reset();
+  } else {
+    if (source.min.has_value() &&
+        (!target.min.has_value() || source.min.value() < target.min.value())) {
       target.min = source.min;
     }
-  }
-  if (source.max.has_value()) {
-    if (!target.max.has_value() || target.max.value() < source.max.value()) {
+    if (source.max.has_value() &&
+        (!target.max.has_value() || target.max.value() < source.max.value())) {
       target.max = source.max;
     }
   }
