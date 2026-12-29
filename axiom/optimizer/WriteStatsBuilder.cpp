@@ -157,11 +157,14 @@ WriteStatsBuilder::WriteStatsBuilder(
         case velox::TypeKind::DOUBLE:
         case velox::TypeKind::TIMESTAMP:
         case velox::TypeKind::VARCHAR:
-        case velox::TypeKind::VARBINARY:
           addAggregateIfSupported(
               minSignatures, ColumnStatField::kMin, statsAggs->min, colType);
           addAggregateIfSupported(
               maxSignatures, ColumnStatField::kMax, statsAggs->max, colType);
+          [[fallthrough]];
+        // No min or max: one binary value, such as an HTML page, can be
+        // megabytes, and the write's stats carry each extremum whole.
+        case velox::TypeKind::VARBINARY:
           addAggregateIfSupported(
               approxDistinctSignatures,
               ColumnStatField::kApproxDistinct,
