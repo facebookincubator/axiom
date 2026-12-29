@@ -607,12 +607,11 @@ TEST_F(WriteTest, columnStatsUnpartitioned) {
     dropTableIfExists("test");
   };
 
-  // CTAS: create an unpartitioned table with integer, double and varchar
-  // columns.
   runCtas(
       "CREATE TABLE test AS "
       "SELECT n_nationkey AS x, n_nationkey * 1.5 AS y, "
-      "CAST(n_nationkey AS VARCHAR) AS s "
+      "CAST(n_nationkey AS VARCHAR) AS s, "
+      "to_utf8(CAST(n_nationkey AS VARCHAR)) AS payload "
       "FROM nation WHERE n_nationkey < 10",
       10);
 
@@ -663,6 +662,20 @@ TEST_F(WriteTest, columnStatsUnpartitioned) {
       EXPECT_EQ(expectedNumValues, stats->numValues);
       EXPECT_EQ(expectedAvgSizeS, stats->avgSizeInBytes);
     }
+
+    {
+      const auto* column = table->findColumn("payload");
+      ASSERT_NE(column, nullptr);
+      const auto* stats = column->stats();
+      ASSERT_NE(stats, nullptr);
+
+      EXPECT_EQ(expectedNumValues, stats->numValues);
+      EXPECT_FALSE(stats->min.has_value());
+      EXPECT_FALSE(stats->max.has_value());
+      ASSERT_TRUE(stats->numDistinct.has_value());
+      EXPECT_GT(stats->numDistinct.value(), 0);
+      EXPECT_EQ(expectedAvgSizeS, stats->avgSizeInBytes);
+    }
   };
 
   // Keys 0 to 9 are 1 character, so 5 bytes.
@@ -673,7 +686,8 @@ TEST_F(WriteTest, columnStatsUnpartitioned) {
   {
     auto logicalPlan = parseInsert(
         "INSERT INTO test "
-        "SELECT n_nationkey, n_nationkey * 1.5, CAST(n_nationkey AS VARCHAR) "
+        "SELECT n_nationkey, n_nationkey * 1.5, CAST(n_nationkey AS VARCHAR), "
+        "to_utf8(CAST(n_nationkey AS VARCHAR)) "
         "FROM nation WHERE n_nationkey >= 10");
     checkWrittenRows(runVelox(logicalPlan), 15);
   }
