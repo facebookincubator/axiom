@@ -222,6 +222,12 @@ SELECT
   array_agg(IF(b > 140, a, NULL) ORDER BY b)
 FROM t
 ----
+-- The division by zero at a = 1 raises an error only when IF selects it.
+SELECT max(IF(a > 1, 10 / (a - 1), NULL)) FROM t
+----
+-- error: division by zero
+SELECT max(IF(a < 3, 10 / (a - 1), NULL)) FROM t
+----
 -- sum and count do not depend on input order, so the ORDER BY has no effect.
 SELECT sum(b ORDER BY a), count(c ORDER BY b) FROM t
 ----

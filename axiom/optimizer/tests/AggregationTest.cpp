@@ -1928,13 +1928,15 @@ TEST_F(AggregationTest, ifToMask) {
                               "if(c > 0, a, null) as y",
                               "if(b > 0, c, null) as w",
                               "b",
-                              "if(b > 0, a, null) as z"})
+                              "if(b > 0, a, null) as z",
+                              "if(b > 0, a / b, null) as d"})
                          .aggregate(
                              {},
                              {"sum(x)",
                               "sum(y) FILTER (WHERE b < 100)",
                               "sum(w)",
-                              "array_agg(z)"})
+                              "array_agg(z)",
+                              "sum(d)"})
                          .build();
 
   AXIOM_ASSERT_PLAN(
@@ -1945,13 +1947,15 @@ TEST_F(AggregationTest, ifToMask) {
                "b > 0 as m1",
                "b < 100 AND c > 0 as m2",
                "c",
-               "if(b > 0, a, null) as p"})
+               "if(b > 0, a, null) as p",
+               "if(b > 0, a / b, null) as q"})
           .singleAggregation(
               {},
               {"sum(a) FILTER (WHERE m1)",
                "sum(a) FILTER (WHERE m2)",
                "sum(c) FILTER (WHERE m1)",
-               "array_agg(p)"})
+               "array_agg(p)",
+               "sum(q)"})
           .build());
 }
 

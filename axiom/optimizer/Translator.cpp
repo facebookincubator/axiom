@@ -1313,10 +1313,16 @@ const optimizer::Aggregate* Translator::toAggregateCall(
       if (ifCall == nullptr) {
         continue;
       }
+      // The projection evaluates the value before the aggregate applies its
+      // mask. Keep computed values inside IF so skipped rows cannot throw.
+      const auto& args = ifCall->args();
+      if (!args[1]->isColumn() && !args[1]->isLiteral()) {
+        continue;
+      }
       condition = condition == nullptr
-          ? ifCall->args()[0]
-          : exprFactory_.makeAnd(condition, ifCall->args()[0]);
-      argument = ifCall->args()[1];
+          ? args[0]
+          : exprFactory_.makeAnd(condition, args[0]);
+      argument = args[1];
     }
     if (condition != nullptr) {
       condition = simplifier_.simplify(condition);
