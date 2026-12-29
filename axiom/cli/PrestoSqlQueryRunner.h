@@ -28,6 +28,7 @@
 #include <vector>
 #include "axiom/common/ConfigRegistry.h"
 #include "axiom/common/SessionConfig.h"
+#include "axiom/connectors/ConnectorContext.h"
 #include "axiom/connectors/ConnectorMetadataRegistry.h"
 #include "axiom/connectors/SchemaResolver.h"
 #include "axiom/optimizer/OptimizerSession.h"
@@ -50,11 +51,15 @@ struct CallerCredentials {
 };
 
 /// Checks permissions before query execution. Throws on denial and may return
-/// a per-query token provider. No-op (nullptr) by default. `callerCredentials`
-/// is the run's RunOptions::callerCredentials, or null.
+/// a per-query token provider. No-op (nullptr) by default. `context` is the
+/// query's connector context, whose `sessionFor(connectorId)` gives each
+/// catalog's session; its token provider is not set yet, since the check
+/// supplies it. `callerCredentials` is the run's
+/// RunOptions::callerCredentials, or null.
 using PermissionCheck =
     std::function<std::shared_ptr<facebook::velox::filesystems::TokenProvider>(
         std::string_view queryId,
+        const facebook::axiom::connector::ConnectorContextPtr& context,
         std::string_view sql,
         std::string_view catalog,
         std::optional<std::string_view> schema,
@@ -558,8 +563,10 @@ class PrestoSqlQueryRunner {
 
  private:
   // Checks permissions for the query via the configured PermissionCheck
-  // callback. Returns a TokenProvider for authenticated file system access.
+  // callback, which gets the query's 'context'. Returns a TokenProvider for
+  // authenticated file system access.
   std::shared_ptr<facebook::velox::filesystems::TokenProvider> checkPermission(
+      const facebook::axiom::connector::ConnectorContextPtr& context,
       const RunOptions& options,
       QueryCompletionInfo& completionInfo,
       const presto::ViewMap& views,
