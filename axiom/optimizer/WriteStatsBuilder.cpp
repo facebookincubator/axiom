@@ -194,7 +194,8 @@ WriteStatsBuilder::WriteStatsBuilder(
     const velox::RowTypePtr& inputType,
     const connector::ConnectorWriteHandle& writeHandle,
     int32_t numDrivers,
-    int32_t numWorkers) {
+    int32_t numWorkers)
+    : needsLocalMerge_{numDrivers > 1}, needsFinalMerge_{numWorkers > 1} {
   // Statistics are read positionally, so the input's columns are the table's.
   VELOX_CHECK_EQ(
       inputType->size(),
@@ -207,9 +208,6 @@ WriteStatsBuilder::WriteStatsBuilder(
   if (!statsAggs.has_value() || !countName.has_value()) {
     return;
   }
-
-  needsMerge_ = numDrivers > 1 || numWorkers > 1;
-  needsFinalMerge_ = numWorkers > 1;
 
   const auto& internalPrefix = registry.internalPrefix();
   VELOX_CHECK(
@@ -283,11 +281,10 @@ WriteStatsBuilder::WriteStatsBuilder(
 
 velox::core::ColumnStatsSpec WriteStatsBuilder::writeSpec() const {
   VELOX_CHECK(hasStats_);
-  auto step = needsMerge_ ? velox::core::AggregationNode::Step::kPartial
-                          : velox::core::AggregationNode::Step::kSingle;
+  const bool needsMerge = needsLocalMerge_ || needsFinalMerge_;
 
   auto aggregates = aggregates_;
-  if (needsMerge_) {
+  if (needsMerge) {
     for (auto& aggregate : aggregates) {
       auto intermediateType = velox::exec::resolveIntermediateType(
           aggregate.call->name(), aggregate.rawInputTypes);
@@ -296,12 +293,14 @@ velox::core::ColumnStatsSpec WriteStatsBuilder::writeSpec() const {
     }
   }
 
+  auto step = needsMerge ? velox::core::AggregationNode::Step::kPartial
+                         : velox::core::AggregationNode::Step::kSingle;
   return {groupingKeys_, step, aggregateNames_, std::move(aggregates)};
 }
 
 velox::core::ColumnStatsSpec WriteStatsBuilder::localMergeSpec(
     const velox::RowTypePtr& sourceType) const {
-  VELOX_CHECK(needsMerge());
+  VELOX_CHECK(needsLocalMerge());
   if (needsFinalMerge_) {
     return buildMergeSpec(
         velox::core::AggregationNode::Step::kIntermediate,

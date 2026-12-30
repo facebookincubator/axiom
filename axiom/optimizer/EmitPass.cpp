@@ -2866,11 +2866,11 @@ velox::core::PlanNodePtr Emitter::emitInsert(const TableWrite& tableWrite) {
 
   auto input = emit(tableWrite.input());
 
-  // A single-fragment write over a single-threaded pipeline (e.g. a Values
-  // source) has one writer producing all rows, so the per-driver stats need no
-  // merge. Reporting one driver keeps the plan a bare TableWrite.
-  const int32_t writerNumDrivers =
-      !distributed && isSingleThreadedPipeline(input)
+  // A writer runs on one driver when its pipeline is single-threaded, as over
+  // a Values source, or when the connector writes on one thread. Each task then
+  // has one writer, whose stats need no local merge.
+  const int32_t writerNumDrivers = isSingleThreadedPipeline(input) ||
+          !writeHandle->veloxHandle()->supportsMultiThreading()
       ? 1
       : options_.maxLocalPartitions;
   const auto inputType = input->outputType();
@@ -2914,7 +2914,7 @@ velox::core::PlanNodePtr Emitter::emitInsert(const TableWrite& tableWrite) {
           std::move(input));
 
   // Combine the per-driver write stats within a worker.
-  if (statsBuilder.needsMerge()) {
+  if (statsBuilder.needsLocalMerge()) {
     result = velox::core::LocalPartitionNode::gather(
         nextId(), std::vector<velox::core::PlanNodePtr>{result});
     auto localMergeSpec = statsBuilder.localMergeSpec(result->outputType());
@@ -2929,7 +2929,7 @@ velox::core::PlanNodePtr Emitter::emitInsert(const TableWrite& tableWrite) {
 
   result =
       closeWriterFragment(tableWrite.input(), std::move(result), writerState);
-  if (!distributed || !statsBuilder.needsFinalMerge()) {
+  if (!statsBuilder.needsFinalMerge()) {
     return result;
   }
 

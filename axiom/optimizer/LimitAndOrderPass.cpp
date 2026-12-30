@@ -261,6 +261,8 @@ class LimitAndOrderRewriter : public NodeRewriter<LimitContext> {
   LIMIT_BARRIER(InvariantHashJoin, rewriteInvariantHashJoin, false)
   LIMIT_BARRIER(FixedPoint, rewriteFixedPoint, false)
   LIMIT_BARRIER(Repeat, rewriteRepeat, false)
+  // A write does not keep its input's order.
+  LIMIT_BARRIER(TableWrite, rewriteTableWrite, false)
   // A probe row gives up to 'k' rows per matching index, and none for an inner
   // search that matches nothing, so a bound on the output does not bound an
   // input.

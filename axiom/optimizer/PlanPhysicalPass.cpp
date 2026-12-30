@@ -4182,7 +4182,7 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   // exchange of their own, as the 'scaleWriters' option asks.
   NodeCP scaleWriters(NodeCP input, const TableWrite& write) {
     if (options_.scaleWriters == OptimizerOptions::ScaleWriters::kOff ||
-        numWorkers_ == 1) {
+        numWorkers_ == 1 || isGathered(input)) {
       return input;
     }
 

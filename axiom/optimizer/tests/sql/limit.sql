@@ -6,6 +6,8 @@ SELECT
   b AS x,
   CAST(ROW(CAST(b AS VARCHAR), CAST(c AS VARCHAR)) AS ROW(f VARCHAR, g VARCHAR)) AS r
 FROM t
+----
+CREATE TABLE v AS SELECT a, b FROM t ORDER BY b DESC LIMIT 3
 -- end_setup
 
 -- Table t(a BIGINT, b BIGINT, c DOUBLE) with 15 rows across 3 splits:
@@ -151,3 +153,6 @@ SELECT k, a, b
 FROM (SELECT k, x, length(r.f) AS a, r.f AS b FROM u)
 ORDER BY x DESC
 LIMIT 3
+----
+-- Table v, written by ORDER BY b DESC LIMIT 3, holds the three largest b.
+SELECT * FROM v

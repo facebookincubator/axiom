@@ -125,8 +125,9 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
 
   /// Whether a write gets an exchange of its own, whose consumers the runtime
   /// sizes to the data. Applies to writes whose layout requires no
-  /// distribution; a distribution the layout requires takes precedence. The
-  /// application chooses the value for its runtime.
+  /// distribution and whose rows come from more than one task: a distribution
+  /// the layout requires takes precedence, and rows that one task produces are
+  /// written by that task. The application chooses the value for its runtime.
   enum class ScaleWriters {
     /// No added exchange: the write runs in the stage that produces its rows.
     kOff,

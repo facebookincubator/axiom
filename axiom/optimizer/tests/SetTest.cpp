@@ -993,12 +993,14 @@ TEST_F(SetTest, filterOnDuplicateColumnInUnionAll) {
 
   {
     // Values is isolated behind an arbitrary exchange.
-    auto matcher = matchScan("t")
-                       .filter("x > 0")
-                       .project()
-                       .localPartition(matchValues().arbitrary().project())
-                       .gather()
-                       .build();
+    auto matcher =
+        matchScan("t")
+            .filter("x > 0")
+            .project()
+            .localPartition(
+                matchValues().arbitrary(core::StageType::kSingle).project())
+            .gather()
+            .build();
     AXIOM_ASSERT_DISTRIBUTED_PLAN(planVelox(logicalPlan).plan, matcher);
   }
 }
