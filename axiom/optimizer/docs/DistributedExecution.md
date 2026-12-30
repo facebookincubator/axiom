@@ -208,6 +208,7 @@ struct StageInput {
 enum class StageType {
     kSource,       /// Task count driven by splits at runtime.
     kFixed,        /// Exactly 'numRemotePartitions' tasks.
+    kSink,         /// Task count driven by bytes written, at runtime.
     kSingle,       /// Exactly 1 task, any worker.
     kCoordinator,  /// Exactly 1 task, on coordinator.
 };
@@ -216,7 +217,8 @@ struct Stage {
     /// Identifies the stage within its plan.
     int32_t id;
     StageType type;
-    /// Required for kFixed, optional hint for kSource, nullopt otherwise.
+    /// Required for kFixed, optional for kSource (an override) and kSink (a
+    /// hint), nullopt otherwise.
     std::optional<int32_t> numRemotePartitions;
     velox::core::PlanNodePtr plan;
     std::vector<StageInput> inputs;
@@ -239,6 +241,14 @@ The runtime determines task count based on `StageType`:
   as a recommended task count. The runtime may use this as a starting point
   but is not bound by it — it may adjust based on actual split count
   and available workers.
+- **kSink** — runtime decides, from the bytes the stage writes. A kSource
+  stage spreads its splits across tasks for parallelism and balance. A kSink
+  stage keeps each partition on as few tasks as possible, each up to a byte
+  budget, so each partition of the table gets a few files of a useful size.
+  The type tells the runtime which of the two it must do. A kSink fragment
+  holds a write and reads only the exchange the scaled writers option adds
+  under it. The runtime may give a task any group of a hash
+  exchange's partitions, or part of one.
 
 > **Future work: cardinality-based width selection.** The optimizer sets a
 > kFixed fragment's `numRemotePartitions` to the number of workers, capped by

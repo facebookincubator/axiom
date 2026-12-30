@@ -265,24 +265,23 @@ std::vector<velox::core::Stage> topologicalSort(
   return result;
 }
 
-// A kSource stage runs as many tasks as LocalRunner gives every such stage,
-// while a partitioned producer writes the count its plan fixed, so the counts
-// can differ and leave partitions unread.
-void checkSourceStageInputs(const optimizer::MultiFragmentPlan& plan) {
-  for (const auto& stage : plan.stages()) {
-    if (stage.type != velox::core::StageType::kSource) {
-      continue;
-    }
+// Returns how many tasks run 'stage'. LocalRunner gives partition i of an
+// exchange to task i, so a SINK stage that reads a partitioned exchange runs
+// one task per partition.
+int32_t numStageTasks(
+    const optimizer::MultiFragmentPlan& plan,
+    const velox::core::Stage& stage) {
+  if (stage.type == velox::core::StageType::kSink) {
     for (const auto& input : stage.inputs) {
-      const auto& producer = plan.stagePlan().stage(input.producerStageId);
-      if (producer.plan->as<velox::core::PartitionedOutputNode>()
-              ->isPartitioned()) {
-        VELOX_NYI(
-            "LocalRunner does not run a SOURCE stage that reads a partitioned exchange: stage {}",
-            stage.id);
+      const auto* output = plan.stagePlan()
+                               .stage(input.producerStageId)
+                               .plan->as<velox::core::PartitionedOutputNode>();
+      if (output->isPartitioned()) {
+        return output->numPartitions();
       }
     }
   }
+  return stage.numTasks(plan.options().maxRemotePartitions);
 }
 
 } // namespace
@@ -301,7 +300,6 @@ LocalRunner::LocalRunner(
       finishWrite_{std::move(finishWrite)},
       splitSourceFactory_{std::move(splitSourceFactory)},
       baseSpillDirectory_{std::move(baseSpillDirectory)} {
-  checkSourceStageInputs(*plan_);
   params_.queryCtx = std::move(queryCtx);
   params_.outputPool = std::move(outputPool);
   if (params_.outputPool == nullptr) {
@@ -872,8 +870,7 @@ void LocalRunner::makeStages(
       stages_.emplace_back();
     }
 
-    const auto numTasks =
-        fragment.numTasks(plan_->options().maxRemotePartitions);
+    const auto numTasks = numStageTasks(*plan_, fragment);
     auto stageTaskId = [queryId = params_.queryCtx->queryId(),
                         fragmentId = fragment.id](int32_t i) {
       return fmt::format("local://{}/fragment{}.{}", queryId, fragmentId, i);

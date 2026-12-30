@@ -981,7 +981,7 @@ TEST_F(WriteTest, ctasValuesNoMerge) {
 
 // A write whose layout requires no distribution gets an exchange of its own
 // when the scaled writers option asks for one, unless one task produces its
-// rows, and its writers run in a SOURCE stage, whose task count the runtime
+// rows, and its writers run in a SINK stage, whose task count the runtime
 // decides. Partitioned hashes on the table's partition columns only when the
 // write spans several partitions.
 TEST_F(WriteTest, scaledWriters) {
@@ -1000,7 +1000,7 @@ TEST_F(WriteTest, scaledWriters) {
             .arbitrary(core::StageType::kSource)
             .tableWrite()
             .localWriteMerge()
-            .finalWriteMerge(core::StageType::kSource)
+            .finalWriteMerge(core::StageType::kSink)
             .build());
   }
 
@@ -1026,7 +1026,7 @@ TEST_F(WriteTest, scaledWriters) {
                        .arbitrary(core::StageType::kSource)
                        .tableWrite()
                        .localWriteMerge()
-                       .finalWriteMerge(core::StageType::kSource)
+                       .finalWriteMerge(core::StageType::kSink)
                        .build();
 
     runDistributedCtas(
@@ -1042,20 +1042,17 @@ TEST_F(WriteTest, scaledWriters) {
         matcher);
   }
 
-  // Several partitions hash on the partition column. LocalRunner gives SOURCE
-  // stages a task count of its own, so it rejects the plan.
-  VELOX_ASSERT_THROW(
-      runDistributedCtas(
-          "CREATE TABLE t WITH (partitioned_by = ARRAY['p']) AS "
-          "SELECT n_nationkey, n_regionkey AS p FROM nation",
-          25,
-          matchHiveScan("nation")
-              .shuffle({"n_regionkey"}, core::StageType::kSource)
-              .tableWrite()
-              .localWriteMerge()
-              .finalWriteMerge(core::StageType::kSource)
-              .build()),
-      "LocalRunner does not run a SOURCE stage that reads a partitioned exchange");
+  // Several partitions hash on the partition column.
+  runDistributedCtas(
+      "CREATE TABLE t WITH (partitioned_by = ARRAY['p']) AS "
+      "SELECT n_nationkey, n_regionkey AS p FROM nation",
+      25,
+      matchHiveScan("nation")
+          .shuffle({"n_regionkey"}, core::StageType::kSource)
+          .tableWrite()
+          .localWriteMerge()
+          .finalWriteMerge(core::StageType::kSink)
+          .build());
 
   // A bucketed layout requires its distribution, which the option leaves as
   // is.
