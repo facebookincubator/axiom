@@ -403,6 +403,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
   // column is reached after the consumers whose paths it extends, and a Scan
   // sees the finished access when it negotiates with its connector.
   NodeCP rewrite(NodeCP node, PushdownContext& context) override {
+    queryCtx()->checkpoint();
     if (context.collectingFilters) {
       collectFilters(node, context);
       return node;

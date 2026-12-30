@@ -16,15 +16,20 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
+#include <utility>
 
 #include <fmt/format.h>
+#include <folly/CancellationToken.h>
+#include <folly/ScopeGuard.h>
 #include <folly/container/F14Map.h>
 #include <folly/container/F14Set.h>
 #include <folly/hash/Hash.h>
 #include "axiom/common/Enums.h"
 #include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/optimizer/ArenaCache.h"
+#include "axiom/optimizer/OptimizerSession.h"
 #include "velox/common/memory/HashStringAllocator.h"
 #include "velox/type/Variant.h"
 
@@ -417,11 +422,33 @@ class QueryGraphContext {
   /// square of this count, and an unbounded plan exhausts memory instead of
   /// erroring. See OptimizerOptions::kMaxPlanObjectsDefault.
   /// 'functionRegistry' supplies function semantics for the query and must be
-  /// non-null.
+  /// non-null. The optional 'yield' lets a cooperative scheduler run other
+  /// work on the planning thread. It must return with the same query context.
   QueryGraphContext(
       velox::HashStringAllocator& allocator,
       int32_t maxPlanObjects,
-      std::shared_ptr<const FunctionRegistry> functionRegistry);
+      std::shared_ptr<const FunctionRegistry> functionRegistry,
+      std::function<void()> yield = {});
+
+  /// Uses the session's cancellation token until the returned guard goes out
+  /// of scope. The optimizer sets this for each planning call. A front end
+  /// can also use it while building the logical plan. Destroy nested guards
+  /// in reverse order, before destroying this context.
+  [[nodiscard]] auto scopedCancellation(const OptimizerSession& session) {
+    auto previous =
+        std::exchange(cancellationToken_, session.cancellationToken());
+    return folly::makeGuard([this, previous = std::move(previous)]() mutable {
+      cancellationToken_ = std::move(previous);
+    });
+  }
+
+  /// Checks for cancellation on entry and immediately after each yield.
+  /// Throws folly::OperationCancelled if either check sees a request.
+  /// The optional scheduler callback runs every 256 checkpoints. Cancellation
+  /// is cooperative: this interval does not bound response time. DPhyp can
+  /// generate and sort neighbor subsets between checks. The range merge in
+  /// UnionConstraints can scan all covered ranges for one input between checks.
+  void checkpoint();
 
   /// Returns a new unique id to use for 'object' and associates 'object' to
   /// this id. Tagging objects with integers ids is useful for efficiently
@@ -588,6 +615,13 @@ class QueryGraphContext {
   const size_t maxPlanObjects_;
 
   const std::shared_ptr<const FunctionRegistry> functionRegistry_;
+
+  // Cache the active session's token so checkpoints need no locks.
+  folly::CancellationToken cancellationToken_;
+
+  // Only callers with a cooperative scheduler pay for counting work.
+  const std::function<void()> yield_;
+  uint32_t numCheckpoints_{0};
 
   // Set of interned copies of identifiers. insert() into this returns the
   // canonical interned copy of any string. Lifetime is limited to 'allocator_'.

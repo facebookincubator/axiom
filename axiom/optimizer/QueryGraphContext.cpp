@@ -18,6 +18,7 @@
 
 #include <algorithm>
 
+#include <folly/OperationCancelled.h>
 #include <folly/String.h>
 #include <folly/hash/Hash.h>
 #include "axiom/optimizer/BitSet.h"
@@ -64,11 +65,13 @@ std::string QueryGraphContext::topPlanObjectTypes(size_t top) const {
 QueryGraphContext::QueryGraphContext(
     velox::HashStringAllocator& allocator,
     int32_t maxPlanObjects,
-    std::shared_ptr<const FunctionRegistry> functionRegistry)
+    std::shared_ptr<const FunctionRegistry> functionRegistry,
+    std::function<void()> yield)
     : allocator_(allocator),
       cache_(allocator_),
       maxPlanObjects_(maxPlanObjects),
-      functionRegistry_(std::move(functionRegistry)) {
+      functionRegistry_(std::move(functionRegistry)),
+      yield_(std::move(yield)) {
   VELOX_USER_CHECK_GE(maxPlanObjects, 1, "max_plan_objects must be >= 1");
   VELOX_CHECK_NOT_NULL(functionRegistry_);
 
@@ -89,6 +92,19 @@ QueryGraphContext::QueryGraphContext(
   addName(SpecialFormCallNames::kRowConstructor);
 
   populateFunctionNames();
+}
+
+void QueryGraphContext::checkpoint() {
+  const auto checkCancellation = [this] {
+    if (cancellationToken_.isCancellationRequested()) {
+      throw folly::OperationCancelled{};
+    }
+  };
+  checkCancellation();
+  if (yield_ && ++numCheckpoints_ % 256 == 0) {
+    yield_();
+    checkCancellation();
+  }
 }
 
 QueryGraphContext*& queryCtx() {

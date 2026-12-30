@@ -2860,6 +2860,15 @@ velox::core::PlanNodePtr Emitter::emitInsert(const TableWrite& tableWrite) {
       tableWrite.kind(),
       session_.options().explain);
 
+  // Emitting the input can throw before FinishWrite owns the write. EXPLAIN
+  // creates a display-only handle with no state to abort.
+  auto abortWrite = folly::makeGuard([&]() noexcept {
+    if (!session_.options().explain) {
+      static_cast<void>(
+          connection.metadata->abortWrite(connection.session, writeHandle));
+    }
+  });
+
   WriterFragmentState writerState;
   openWriterFragment(tableWrite.input(), writerState);
   const bool distributed = writerState.split;
@@ -2897,9 +2906,10 @@ velox::core::PlanNodePtr Emitter::emitInsert(const TableWrite& tableWrite) {
   finishWrite_ = FinishWrite{
       connection.metadata,
       connection.id,
-      std::move(connection.session),
-      std::move(writeHandle),
+      connection.session,
+      writeHandle,
       statsBuilder.statsMapping()};
+  abortWrite.dismiss();
 
   velox::core::PlanNodePtr result =
       std::make_shared<velox::core::TableWriteNode>(

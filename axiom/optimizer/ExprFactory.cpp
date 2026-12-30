@@ -482,6 +482,7 @@ class Replacer : public ExprRewriter<> {
     if (const auto it = mapping_.find(expr); it != mapping_.end()) {
       return it->second;
     }
+    queryCtx()->checkpoint();
     return ExprRewriter::rewriteExpr(expr, context);
   }
 

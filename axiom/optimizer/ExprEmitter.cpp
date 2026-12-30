@@ -143,6 +143,7 @@ velox::core::TypedExprPtr ExprEmitter::toTypedExpr(
     ColumnNaming naming,
     ExprCache& cache,
     const ReplacementMap& replacements) {
+  queryCtx()->checkpoint();
   if (const auto it = replacements.find(expr); it != replacements.end()) {
     return it->second;
   }

@@ -315,7 +315,8 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
    public:
     ScopedQueryGraphContext(
         velox::memory::MemoryPool& pool,
-        std::shared_ptr<optimizer::FunctionRegistry> functionRegistry);
+        std::shared_ptr<optimizer::FunctionRegistry> functionRegistry,
+        std::function<void()> yield);
 
     ~ScopedQueryGraphContext();
 
@@ -330,7 +331,7 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
   /// Makes a query graph context current until the returned object is
   /// destroyed.
   ScopedQueryGraphContext scopedQueryGraphContext() const {
-    return {*optimizerPool_, functionRegistry_};
+    return {*optimizerPool_, functionRegistry_, planningYield_};
   }
 
   /// Returns the function semantics the suite plans with: Presto functions,
@@ -476,6 +477,9 @@ class QueryTestBase : public velox::exec::test::HiveConnectorTestBase {
   // The token that cancels every query the test plans. Never cancelled unless
   // the test sets one.
   folly::CancellationToken cancellationToken_;
+
+  // Called periodically inside planning passes when set.
+  std::function<void()> planningYield_;
 
   // Connector used by parseSelect(sql). Subclasses may change it in SetUp.
   std::string defaultConnectorId_{kTestConnectorId};
