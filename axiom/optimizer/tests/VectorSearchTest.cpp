@@ -287,10 +287,7 @@ TEST_F(VectorSearchTest, refresh) {
     AXIOM_ASSERT_DISTRIBUTED_PLAN(
         planVeloxWithPlaceholders(plans.buildPlan, codecId).plan,
         matchBuild(/*distributed=*/true)
-            .localGather()
-            .tableWriteMerge()
-            .gather()
-            .tableWriteMerge()
+            .finalWriteMerge(core::StageType::kFixed)
             .build());
   }
 }

@@ -911,11 +911,9 @@ class PlanMatcherBuilder {
   }
 
   /// Matches an arbitrary (round-robin) shuffle boundary in a distributed plan.
-  /// Verifies that PartitionedOutputNode::isArbitrary() is true. When
-  /// 'producer' is set, also asserts the type of the producer fragment this
-  /// boundary closes.
-  PlanMatcherBuilder& arbitrary(
-      std::optional<StageType> producer = std::nullopt);
+  /// Verifies that PartitionedOutputNode::isArbitrary() is true and that
+  /// 'producer' is the type of the producer fragment this boundary closes.
+  PlanMatcherBuilder& arbitrary(StageType producer);
 
   /// Matches a gather shuffle boundary in a distributed plan.
   /// Verifies that PartitionedOutputNode::numPartitions() == 1. When 'producer'
@@ -997,6 +995,23 @@ class PlanMatcherBuilder {
 
   /// Matches any TableWriteMerge node.
   PlanMatcherBuilder& tableWriteMerge();
+
+  /// Shortcut for localGather().tableWriteMerge(), which merges the results of
+  /// one writer task's drivers. A write ends in one of four shapes, by the
+  /// number of writer tasks and of drivers per task:
+  ///
+  ///   tasks x drivers | matcher
+  ///   1 x 1           | tableWrite()
+  ///   1 x N           | tableWrite().localWriteMerge()
+  ///   N x 1           | tableWrite().finalWriteMerge(writerStage)
+  ///   N x N           | tableWrite().localWriteMerge().finalWriteMerge(
+  ///                   |     writerStage)
+  PlanMatcherBuilder& localWriteMerge();
+
+  /// Shortcut for gather(writerStage).tableWriteMerge(), which merges the
+  /// results of all writer tasks: the N x 1 and N x N shapes listed at
+  /// localWriteMerge().
+  PlanMatcherBuilder& finalWriteMerge(StageType writerStage);
 
   /// Matches an EnforceSingleRow node, which validates that its input
   /// produces exactly one row. Used for scalar subqueries.

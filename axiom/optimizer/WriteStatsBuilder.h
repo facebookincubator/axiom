@@ -27,8 +27,10 @@ namespace facebook::axiom::optimizer {
 ///   - Single driver, single worker: writeSpec (kSingle)
 ///   - Multi driver, single worker: writeSpec (kPartial) + localMergeSpec
 ///     (kFinal)
-///   - Multi worker: writeSpec (kPartial) + localMergeSpec (kIntermediate)
-///     + finalMergeSpec (kFinal)
+///   - Single driver, multi worker: writeSpec (kPartial) + finalMergeSpec
+///     (kFinal)
+///   - Multi driver, multi worker: writeSpec (kPartial) + localMergeSpec
+///     (kIntermediate) + finalMergeSpec (kFinal)
 class WriteStatsBuilder {
  public:
   WriteStatsBuilder(
@@ -42,10 +44,14 @@ class WriteStatsBuilder {
     return hasStats_;
   }
 
-  bool needsMerge() const {
-    return hasStats_ && needsMerge_;
+  /// True when the write has stats and each writer task runs several drivers,
+  /// whose stats the task merges.
+  bool needsLocalMerge() const {
+    return hasStats_ && needsLocalMerge_;
   }
 
+  /// True when the write has stats and runs in several writer tasks, whose
+  /// stats one task merges.
   bool needsFinalMerge() const {
     return hasStats_ && needsFinalMerge_;
   }
@@ -55,16 +61,19 @@ class WriteStatsBuilder {
   }
 
   /// Spec for the TableWriteNode. kSingle when no merge needed, kPartial
-  /// with intermediate output types otherwise.
+  /// with intermediate output types otherwise. Call only when hasStats() is
+  /// true.
   velox::core::ColumnStatsSpec writeSpec() const;
 
   /// Spec for the local TableWriteMergeNode. kFinal (single worker) or
   /// kIntermediate (multi worker). Reads intermediate state from sourceType.
+  /// Call only when needsLocalMerge() is true.
   velox::core::ColumnStatsSpec localMergeSpec(
       const velox::RowTypePtr& sourceType) const;
 
   /// Spec for the final TableWriteMergeNode in multi-worker writes. Always
-  /// kFinal. Reads intermediate state from sourceType.
+  /// kFinal. Reads intermediate state from sourceType. Call only when
+  /// needsFinalMerge() is true.
   velox::core::ColumnStatsSpec finalMergeSpec(
       const velox::RowTypePtr& sourceType) const;
 
@@ -76,8 +85,8 @@ class WriteStatsBuilder {
           outputAggregates) const;
 
   bool hasStats_{false};
-  bool needsMerge_{false};
-  bool needsFinalMerge_{false};
+  const bool needsLocalMerge_;
+  const bool needsFinalMerge_;
   std::vector<velox::core::FieldAccessTypedExprPtr> groupingKeys_;
   std::vector<std::string> aggregateNames_;
   std::vector<velox::core::AggregationNode::Aggregate> aggregates_;

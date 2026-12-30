@@ -730,7 +730,8 @@ TEST_F(FixedPointTest, invariantInputDrivers) {
               .outputState(/*append=*/false, matchValues().broadcast())
               .vectorState(
                   "limit",
-                  matchScan("t").distributedLimit(0, 5'000).arbitrary())
+                  matchScan("t").distributedLimit(0, 5'000).arbitrary(
+                      core::StageType::kSingle))
               .plan(
                   core::PlanMatcherBuilder()
                       .stateSource("limit", /*delta=*/false)

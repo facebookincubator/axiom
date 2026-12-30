@@ -31,7 +31,8 @@ namespace facebook::axiom::optimizer {
 ///  - collapses a `Limit` over a `Limit` or `TopN` into a single bound;
 ///  - pushes a `Limit` through row-preserving nodes (`Project`,
 ///    `AssignUniqueId`, `MarkDistinct`) and copies it into each `UnionAll` leg;
-///  - drops a bare `Sort` whose order no consumer observes.
+///  - drops a bare `Sort` whose order no consumer observes, such as one under a
+///    `TableWrite`.
 class LimitAndOrderPass {
  public:
   /// Returns `root` with the rewrites above applied. Runs after decorrelate.

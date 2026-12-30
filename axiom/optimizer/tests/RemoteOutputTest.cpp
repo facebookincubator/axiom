@@ -191,10 +191,10 @@ TEST_F(RemoteOutputTest, tableWrite) {
          .maxLocalPartitions = 2,
          .remoteOutput = remoteOutput});
 
-    auto builder = matchScan("t").tableWrite().localGather().tableWriteMerge();
-    // The final TableWriteMerge runs on a separate coordinator fragment fed by
-    // a shuffle.
-    builder.shuffle().tableWriteMerge();
+    // The test connector writes on one thread, so each task has one writer and
+    // no local merge of writers' stats.
+    auto builder =
+        matchScan("t").tableWrite().finalWriteMerge(core::StageType::kSource);
 
     // With remote output the output fragment's root is capped by a single
     // PartitionedOutputNode so the written-row count can be consumed remotely.

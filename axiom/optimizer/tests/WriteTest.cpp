@@ -67,14 +67,6 @@ class WriteTest : public test::HiveQueriesTestBase {
         {velox::tpch::Table::TBL_NATION, velox::tpch::Table::TBL_LINEITEM});
   }
 
-  void TearDown() override {
-    HiveQueriesTestBase::TearDown();
-  }
-
-  void dropTableIfExists(std::string_view name) {
-    hiveMetadata().dropTableIfExists({kDefaultSchema, std::string(name)});
-  }
-
   // Creates and commits an empty table so it is findable by a later INSERT. Per
   // the ConnectorMetadata contract a new table is not visible via findTable
   // until finishWrite completes, so an empty create still commits.
@@ -184,6 +176,39 @@ class WriteTest : public test::HiveQueriesTestBase {
     checkWrittenRows(result, writtenRows);
   }
 
+  // Runs 'sql' on one worker with 'numDrivers' drivers, checks that it writes
+  // 'numRows' rows, and asserts that its single-stage plan matches 'matcher'.
+  void runSingleNodeCtas(
+      const std::string& sql,
+      int64_t numRows,
+      const std::shared_ptr<core::PlanMatcher>& matcher,
+      int32_t numDrivers = 4) {
+    runCtas(
+        sql,
+        numRows,
+        [&](const auto& plan) {
+          ASSERT_EQ(1, plan.stages().size());
+          AXIOM_ASSERT_PLAN(plan.stages().front().plan, matcher);
+        },
+        {.maxRemotePartitions = 1, .maxLocalPartitions = numDrivers});
+  }
+
+  // Runs 'sql' on 4 workers with 'numDrivers' drivers each, checks that it
+  // writes 'numRows' rows, and asserts that its plan matches 'matcher'.
+  void runDistributedCtas(
+      const std::string& sql,
+      int64_t numRows,
+      const std::shared_ptr<core::PlanMatcher>& matcher,
+      int32_t numDrivers = 4) {
+    runCtas(
+        sql,
+        numRows,
+        [&](const auto& plan) {
+          AXIOM_ASSERT_DISTRIBUTED_PLAN(&plan, matcher);
+        },
+        {.maxRemotePartitions = 4, .maxLocalPartitions = numDrivers});
+  }
+
   void runCreateTable(std::string_view sql) {
     SCOPED_TRACE(sql);
 
@@ -280,7 +305,10 @@ class WriteTest : public test::HiveQueriesTestBase {
     {
       auto testResult = runSelect(
           fmt::format(
-              "SELECT \"$bucket\", \"$path\", count(*) FROM {} GROUP BY 1, 2 ORDER BY 1",
+              "SELECT \"$bucket\", \"$path\", count(*) "
+              "FROM {} "
+              "GROUP BY 1, 2 "
+              "ORDER BY 1",
               tableName));
       ASSERT_EQ(numBuckets, testResult.countRows());
 
@@ -384,14 +412,43 @@ class WriteTest : public test::HiveQueriesTestBase {
     }
     return data;
   }
+
+  // Matches a write of 'tableName''s rows, shuffled to the writers by the
+  // target table's bucketing, whose writers' results are merged on one task.
+  static std::shared_ptr<core::PlanMatcher> matchShuffledWrite(
+      const std::string& tableName) {
+    return matchHiveScan(tableName)
+        .notBucketed()
+        .project()
+        .shuffle()
+        .localPartition()
+        .tableWrite()
+        .localWriteMerge()
+        .finalWriteMerge(core::StageType::kFixed)
+        .build();
+  }
+
+  // Matches a write collocated with the scan of 'test' (no exchange between the
+  // two) that runs one task per bucket group. The target table has 'numBuckets'
+  // buckets on its DOUBLE 'key', which partition the rows among the writers.
+  static std::shared_ptr<core::PlanMatcher> matchCollocatedWrite(
+      int32_t numBuckets) {
+    return matchHiveScan("test")
+        .fragment({.width = 4, .bucketedScans = 1})
+        .project({"key", "l_orderkey", "l_linenumber + 1 as x"})
+        // TODO Enhance the optimizer to eliminate local exchange.
+        .localPartition(
+            {"key"},
+            std::make_shared<connector::hive::HivePartitionType>(
+                numBuckets, std::vector<TypePtr>{DOUBLE()}))
+        .tableWrite({"key", "l_orderkey", "x"})
+        .localWriteMerge()
+        .finalWriteMerge(core::StageType::kFixed)
+        .build();
+  }
 };
 
 TEST_F(WriteTest, basic) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
-    dropTableIfExists("test2");
-  };
-
   auto tableType = ROW({
       {"key1", BIGINT()},
       {"key2", INTEGER()},
@@ -479,10 +536,6 @@ TEST_F(WriteTest, basic) {
 }
 
 TEST_F(WriteTest, insertSql) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
-  };
-
   createTable(
       "test", ROW({"a", "b", "c"}, {INTEGER(), DOUBLE(), VARCHAR()}), {});
 
@@ -500,7 +553,7 @@ TEST_F(WriteTest, insertSql) {
   {
     auto logicalPlan = parseInsert(
         "INSERT INTO test(a, b) "
-        "SELECT x, x * 0.1 FROM unnest(array[3, 4, 5]) as t(x)");
+        "SELECT x, x * 0.1 FROM unnest(array[3, 4, 5]) AS t(x)");
     checkWrittenRows(runVelox(logicalPlan), 3);
   }
 
@@ -517,17 +570,14 @@ TEST_F(WriteTest, insertSql) {
 // INSERT into a bucketed table where the column feeding the bucket column is
 // named differently from the target column.
 TEST_F(WriteTest, insertBucketedSql) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
-  };
-
   runCreateTable(
       "CREATE TABLE test(a integer, b double) "
       "WITH (bucket_count = 8, bucketed_by = ARRAY['a'])");
 
   {
     auto logicalPlan = parseInsert(
-        "INSERT INTO test SELECT x, x * 0.1 FROM unnest(array[1, 2, 4]) AS t(x)");
+        "INSERT INTO test "
+        "SELECT x, x * 0.1 FROM unnest(array[1, 2, 4]) AS t(x)");
     checkWrittenRows(runVelox(logicalPlan), 3);
     checkTableData(
         "test",
@@ -539,7 +589,8 @@ TEST_F(WriteTest, insertBucketedSql) {
 
   {
     auto logicalPlan = parseInsert(
-        "INSERT INTO test(b, a) SELECT x * 0.2, x * 2 FROM unnest(array[1, 2, 4]) AS t(x)");
+        "INSERT INTO test(b, a) "
+        "SELECT x * 0.2, x * 2 FROM unnest(array[1, 2, 4]) AS t(x)");
     checkWrittenRows(runVelox(logicalPlan), 3);
     checkTableData(
         "test",
@@ -552,10 +603,6 @@ TEST_F(WriteTest, insertBucketedSql) {
 
 TEST_F(WriteTest, ctasSql) {
   {
-    SCOPE_EXIT {
-      dropTableIfExists("test");
-    };
-
     runCtas("CREATE TABLE test(a, b, c) AS SELECT 1, 0.123, 'foo'", 1);
 
     ASSERT_TRUE(hiveMetadata().findTable({kDefaultSchema, "test"}) != nullptr);
@@ -569,13 +616,9 @@ TEST_F(WriteTest, ctasSql) {
   }
 
   {
-    SCOPE_EXIT {
-      dropTableIfExists("test");
-    };
-
     runCtas(
         "CREATE TABLE test AS "
-        "SELECT x, x * 0.1 as y FROM unnest(array[1, 2, 3]) as t(x)",
+        "SELECT x, x * 0.1 AS y FROM unnest(array[1, 2, 3]) AS t(x)",
         3);
 
     ASSERT_TRUE(hiveMetadata().findTable({kDefaultSchema, "test"}) != nullptr);
@@ -589,10 +632,6 @@ TEST_F(WriteTest, ctasSql) {
 
   // Verify that newly created table is deleted if write fails.
   {
-    SCOPE_EXIT {
-      dropTableIfExists("test");
-    };
-
     VELOX_ASSERT_THROW(
         runCtas("CREATE TABLE test(a, b, c) AS SELECT 1, 0.123, 123 % 0", 0),
         "Cannot divide by 0");
@@ -602,23 +641,11 @@ TEST_F(WriteTest, ctasSql) {
 }
 
 // Verifies that CTAS and INSERT on unpartitioned tables populate per-column
-// stats (count, min, max, numDistinct, average size of variable-width values)
-// and that INSERT merges with existing stats. Strings get a min and max only
-// when every value is at most 20 bytes long.
+// stats (count, min, max, numDistinct, average size of variable-width values),
+// the same whatever the number of writer tasks and of drivers per task, and
+// that INSERT merges with existing stats. Strings get a min and max only when
+// every value is at most 20 bytes long.
 TEST_F(WriteTest, columnStatsUnpartitioned) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
-  };
-
-  runCtas(
-      "CREATE TABLE test AS "
-      "SELECT n_nationkey AS x, n_nationkey * 1.5 AS y, "
-      "CAST(n_nationkey AS VARCHAR) AS s, "
-      "to_utf8(CAST(n_nationkey AS VARCHAR)) AS payload, "
-      "n_name AS c "
-      "FROM nation WHERE n_nationkey < 10",
-      10);
-
   auto verifyStats = [&](int64_t expectedNumValues,
                          int64_t expectedMinX,
                          int64_t expectedMaxX,
@@ -696,18 +723,95 @@ TEST_F(WriteTest, columnStatsUnpartitioned) {
     }
   };
 
+  const std::string ctas =
+      "CREATE TABLE test AS "
+      "SELECT "
+      "    n_nationkey AS x, "
+      "    n_nationkey * 1.5 AS y, "
+      "    CAST(n_nationkey AS VARCHAR) AS s, "
+      "    to_utf8(CAST(n_nationkey AS VARCHAR)) AS payload, "
+      "    n_name AS c "
+      "FROM nation "
+      "WHERE n_nationkey < 10";
+
   // Keys 0 to 9 are 1 character, so 5 bytes. Nation names are short.
-  verifyStats(
-      10, 0, 9, 5, velox::Variant("ALGERIA"), velox::Variant("INDONESIA"));
+  const auto verifyFirstTenRows = [&]() {
+    verifyStats(
+        10, 0, 9, 5, velox::Variant("ALGERIA"), velox::Variant("INDONESIA"));
+  };
+
+  // One writer: no merge.
+  {
+    SCOPED_TRACE("1 worker x 1 driver");
+    runSingleNodeCtas(
+        ctas,
+        10,
+        matchHiveScan("nation").project().tableWrite().build(),
+        /*numDrivers=*/1);
+    verifyFirstTenRows();
+  }
+
+  // One task with several drivers: the task merges its drivers' stats.
+  {
+    SCOPED_TRACE("1 worker x 4 drivers");
+    runSingleNodeCtas(
+        ctas,
+        10,
+        matchHiveScan("nation")
+            .project()
+            .tableWrite()
+            .localWriteMerge()
+            .build(),
+        /*numDrivers=*/4);
+    verifyFirstTenRows();
+  }
+
+  // Several tasks with one driver each: the final merge reads each writer's
+  // stats.
+  {
+    SCOPED_TRACE("4 workers x 1 driver");
+    runDistributedCtas(
+        ctas,
+        10,
+        matchHiveScan("nation")
+            .project()
+            .tableWrite()
+            .finalWriteMerge(core::StageType::kSource)
+            .build(),
+        /*numDrivers=*/1);
+    verifyFirstTenRows();
+  }
+
+  // Several tasks with several drivers: each task merges its drivers' stats,
+  // then the final merge combines the tasks'.
+  {
+    SCOPED_TRACE("4 workers x 4 drivers");
+    runDistributedCtas(
+        ctas,
+        10,
+        matchHiveScan("nation")
+            .project()
+            .tableWrite()
+            .localWriteMerge()
+            .finalWriteMerge(core::StageType::kSource)
+            .build(),
+        /*numDrivers=*/4);
+    verifyFirstTenRows();
+  }
 
   // INSERT more data. Stats should be merged (counts summed, min/max
   // extended). Comments are longer than 20 bytes, so 'c' loses its bounds.
   {
     auto logicalPlan = parseInsert(
         "INSERT INTO test "
-        "SELECT n_nationkey, n_nationkey * 1.5, CAST(n_nationkey AS VARCHAR), "
-        "to_utf8(CAST(n_nationkey AS VARCHAR)), n_comment "
-        "FROM nation WHERE n_nationkey >= 10");
+        "SELECT "
+        "    n_nationkey, "
+        "    n_nationkey * 1.5, "
+        "    CAST(n_nationkey AS VARCHAR), "
+        "    to_utf8(CAST(n_nationkey AS VARCHAR)), "
+        "    n_comment "
+        "FROM nation "
+        "WHERE n_nationkey >= 10");
     checkWrittenRows(runVelox(logicalPlan), 15);
   }
 
@@ -718,14 +822,12 @@ TEST_F(WriteTest, columnStatsUnpartitioned) {
 // Verifies that all-null columns produce zero count, no min/max/ndv, and an
 // average size of 0 for a variable-width column.
 TEST_F(WriteTest, columnStatsAllNulls) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
-  };
-
   runCtas(
       "CREATE TABLE test AS "
-      "SELECT CAST(null AS INTEGER) AS x, CAST(null AS DOUBLE) AS y, "
-      "CAST(null AS VARCHAR) AS s "
+      "SELECT "
+      "    CAST(null AS INTEGER) AS x, "
+      "    CAST(null AS DOUBLE) AS y, "
+      "    CAST(null AS VARCHAR) AS s "
       "FROM nation",
       25);
 
@@ -751,13 +853,9 @@ TEST_F(WriteTest, columnStatsAllNulls) {
 
 // Verifies that INSERT into a table created empty populates per-column stats.
 TEST_F(WriteTest, columnStatsEmptyTable) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
-  };
-
   runCtas(
-      "CREATE TABLE test AS SELECT * FROM (VALUES (1, 'ab')) AS t(x, s) "
-      "WHERE false",
+      "CREATE TABLE test AS "
+      "SELECT * FROM (VALUES (1, 'ab')) AS t(x, s) WHERE false",
       0);
 
   {
@@ -788,14 +886,10 @@ TEST_F(WriteTest, columnStatsEmptyTable) {
 
 // Verifies that CTAS collects only statistics supported by each custom type.
 TEST_F(WriteTest, columnStatsCustomTypes) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
-  };
-
   runCtas(
       "CREATE TABLE test AS "
-      "SELECT json_parse('1') AS json_value, "
-      "DATE '2026-01-02' AS date_value FROM nation",
+      "SELECT json_parse('1') AS json_value, DATE '2026-01-02' AS date_value "
+      "FROM nation",
       25);
 
   const auto table = hiveMetadata().findTable({kDefaultSchema, "test"});
@@ -830,14 +924,11 @@ TEST_F(WriteTest, columnStatsCustomTypes) {
 // Verifies that CTAS on partitioned tables stores per-partition stats but
 // does not produce table-level stats.
 TEST_F(WriteTest, columnStatsPartitioned) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
-  };
-
   runCtas(
       "CREATE TABLE test WITH (partitioned_by = ARRAY['pk']) AS "
       "SELECT n_nationkey AS x, n_nationkey * 2 AS y, n_nationkey % 3 AS pk "
-      "FROM nation WHERE n_nationkey < 12",
+      "FROM nation "
+      "WHERE n_nationkey < 12",
       12);
 
   auto table = hiveMetadata().findTable({kDefaultSchema, "test"});
@@ -860,13 +951,9 @@ TEST_F(WriteTest, columnStatsPartitioned) {
 }
 
 TEST_F(WriteTest, ctasPartitionedSql) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
-  };
-
   runCtas(
       "CREATE TABLE test WITH (partitioned_by = ARRAY['pk']) AS "
-      "SELECT n_nationkey, n_name, n_nationkey % 3 as pk FROM nation",
+      "SELECT n_nationkey, n_name, n_nationkey % 3 AS pk FROM nation",
       25);
 
   auto table = hiveMetadata().findTable({kDefaultSchema, "test"});
@@ -882,222 +969,136 @@ TEST_F(WriteTest, ctasPartitionedSql) {
   ASSERT_EQ(0, layout->partitionColumns().size());
 }
 
-const velox::core::PlanNodePtr nodeAt(
-    const MultiFragmentPlan& plan,
-    size_t index) {
-  return plan.stages().at(index).plan;
-}
-
-// Verify that distributed plan has exchange before table write and
-// tableWriteMerge after. The coordinator gets a kFinal merge after the
-// gather exchange.
-void verifyPartitionedWrite(const MultiFragmentPlan& plan) {
-  auto matcher = core::PlanMatcherBuilder()
-                     .tableScan()
-                     .notBucketed()
-                     .project()
-                     .shuffle()
-                     .localPartition()
-                     .tableWrite()
-                     .localGather()
-                     .tableWriteMerge()
-                     .shuffle()
-                     .tableWriteMerge()
-                     .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(&plan, matcher);
-}
-
-// Verify that table write is collocated with table scan (no exchange between
-// the two) and runs one task per bucket group. 'partitionType' is the target
-// table's bucketing, which partitions the rows among the writers.
-void verifyCollocatedWrite(
-    const MultiFragmentPlan& plan,
-    std::shared_ptr<const connector::PartitionType> partitionType) {
-  auto matcher = core::PlanMatcherBuilder()
-                     .tableScan("test")
-                     .fragment({.width = 4, .bucketedScans = 1})
-                     .project({"key", "l_orderkey", "l_linenumber + 1 as x"})
-                     // TODO Enhance the optimizer to eliminate local exchange.
-                     .localPartition({"key"}, std::move(partitionType))
-                     .tableWrite({"key", "l_orderkey", "x"})
-                     .localGather()
-                     .tableWriteMerge()
-                     .gather()
-                     .tableWriteMerge()
-                     .build();
-  AXIOM_ASSERT_DISTRIBUTED_PLAN(&plan, matcher);
-}
-
 // Verifies that CTAS with a Values input (single-fragment, single-threaded
 // pipeline) does not produce LocalGather + TableWriteMerge nodes even when
 // numWorkers > 1 and numDrivers > 1.
 TEST_F(WriteTest, ctasValuesNoMerge) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
-  };
-
-  runCtas(
+  runDistributedCtas(
       "CREATE TABLE test(a, b, c) AS SELECT 1, 0.123, 'foo'",
       1,
-      [](const auto& plan) {
-        ASSERT_EQ(1, plan.stages().size());
-
-        auto matcher = matchValues().tableWrite().build();
-        AXIOM_ASSERT_PLAN(nodeAt(plan, 0), matcher);
-      },
-      {.maxRemotePartitions = 4, .maxLocalPartitions = 4});
+      matchValues().tableWrite().build());
 }
 
 // A write whose layout requires no distribution gets an exchange of its own
-// when the scaled writers option asks for one, and its writers run in a SOURCE
-// stage, whose task count the runtime decides. Partitioned if needed hashes on
-// the table's partition columns only when the write spans several partitions.
+// when the scaled writers option asks for one, unless one task produces its
+// rows, and its writers run in a SOURCE stage, whose task count the runtime
+// decides. Partitioned hashes on the table's partition columns only when the
+// write spans several partitions.
 TEST_F(WriteTest, scaledWriters) {
   using ScaleWriters = OptimizerOptions::ScaleWriters;
-  // Matches the writers and the merge of their results that follow
-  // 'producer'. 'writerStage' is the type of the writers' stage.
-  const auto writersAfter = [](core::PlanMatcherBuilder producer,
-                               core::StageType writerStage) {
-    return producer.tableWrite()
-        .localGather()
-        .tableWriteMerge()
-        .gather(writerStage)
-        .tableWriteMerge()
-        .build();
-  };
 
   // An unpartitioned table has one partition: both values spread rows
   // arbitrarily.
   for (const auto scaleWriters :
        {ScaleWriters::kArbitrary, ScaleWriters::kPartitioned}) {
     SCOPED_TRACE(OptimizerOptions::toName(scaleWriters));
-    SCOPE_EXIT {
-      dropTableIfExists("t");
-    };
     optimizerOptions_.scaleWriters = scaleWriters;
-    runCtas(
+    runDistributedCtas(
         "CREATE TABLE t AS SELECT n_nationkey, n_name FROM nation",
         25,
-        [&](const auto& plan) {
-          AXIOM_ASSERT_DISTRIBUTED_PLAN(
-              &plan,
-              writersAfter(
-                  matchHiveScan("nation").arbitrary(core::StageType::kSource),
-                  core::StageType::kSource));
-        });
+        matchHiveScan("nation")
+            .arbitrary(core::StageType::kSource)
+            .tableWrite()
+            .localWriteMerge()
+            .finalWriteMerge(core::StageType::kSource)
+            .build());
   }
 
   optimizerOptions_.scaleWriters = ScaleWriters::kArbitrary;
 
-  // The option decides, whatever the input's task count.
-  {
-    SCOPE_EXIT {
-      dropTableIfExists("t");
-    };
-    runCtas(
-        "CREATE TABLE t AS SELECT count(*) AS c FROM nation",
-        1,
-        [&](const auto& plan) {
-          AXIOM_ASSERT_DISTRIBUTED_PLAN(
-              &plan,
-              writersAfter(
-                  matchHiveScan("nation")
-                      .partialAggregation()
-                      .gather(core::StageType::kSource)
-                      .localGather()
-                      .finalAggregation()
-                      .arbitrary(core::StageType::kSingle),
-                  core::StageType::kSource));
-        });
-  }
+  // Rows that one task produces, as a global aggregation does, are written
+  // by that task, with no exchange.
+  runDistributedCtas(
+      "CREATE TABLE t AS SELECT count(*) AS c FROM nation",
+      1,
+      matchHiveScan("nation")
+          .distributedAggregation({}, {"count(*)"})
+          .tableWrite()
+          .build());
 
   optimizerOptions_.scaleWriters = ScaleWriters::kPartitioned;
 
   // A partition column held to one value, by a constant or a filter, spans
   // one partition.
-  struct OnePartitionCase {
-    std::string select;
-    int64_t numRows;
-    std::vector<std::string> projections;
-  };
-  for (const auto& [select, numRows, projections] :
-       std::vector<OnePartitionCase>{
-           {"SELECT n_nationkey, 1 AS p FROM nation",
-            25,
-            {"n_nationkey", "1 as p"}},
-           {"SELECT n_nationkey, n_regionkey AS p FROM nation "
-            "WHERE n_regionkey = 2",
-            5,
-            {"n_nationkey", "2 as p"}},
-       }) {
-    SCOPE_EXIT {
-      dropTableIfExists("t");
-    };
-    runCtas(
-        "CREATE TABLE t WITH (partitioned_by = ARRAY['p']) AS " + select,
-        numRows,
-        [&](const auto& plan) {
-          AXIOM_ASSERT_DISTRIBUTED_PLAN(
-              &plan,
-              writersAfter(
-                  matchHiveScan("nation")
-                      .project(projections)
-                      .arbitrary(core::StageType::kSource),
-                  core::StageType::kSource));
-        });
+  {
+    auto matcher = matchHiveScan("nation")
+                       .project({"n_nationkey", "1 as p"})
+                       .arbitrary(core::StageType::kSource)
+                       .tableWrite()
+                       .localWriteMerge()
+                       .finalWriteMerge(core::StageType::kSource)
+                       .build();
+
+    runDistributedCtas(
+        "CREATE TABLE t WITH (partitioned_by = ARRAY['p']) AS "
+        "SELECT n_nationkey, 1 AS p FROM nation",
+        25,
+        matcher);
+
+    runDistributedCtas(
+        "CREATE TABLE t WITH (partitioned_by = ARRAY['p']) AS "
+        "SELECT n_nationkey, n_regionkey AS p FROM nation WHERE n_regionkey = 1",
+        5,
+        matcher);
   }
 
   // Several partitions hash on the partition column. LocalRunner gives SOURCE
   // stages a task count of its own, so it rejects the plan.
-  {
-    SCOPE_EXIT {
-      dropTableIfExists("t");
-    };
-    VELOX_ASSERT_THROW(
-        runCtas(
-            "CREATE TABLE t WITH (partitioned_by = ARRAY['p']) AS "
-            "SELECT n_nationkey, n_regionkey AS p FROM nation",
-            25,
-            [&](const auto& plan) {
-              AXIOM_ASSERT_DISTRIBUTED_PLAN(
-                  &plan,
-                  writersAfter(
-                      matchHiveScan("nation").shuffle(
-                          {"n_regionkey"}, core::StageType::kSource),
-                      core::StageType::kSource));
-            }),
-        "LocalRunner does not run a SOURCE stage that reads a partitioned exchange");
-  }
+  VELOX_ASSERT_THROW(
+      runDistributedCtas(
+          "CREATE TABLE t WITH (partitioned_by = ARRAY['p']) AS "
+          "SELECT n_nationkey, n_regionkey AS p FROM nation",
+          25,
+          matchHiveScan("nation")
+              .shuffle({"n_regionkey"}, core::StageType::kSource)
+              .tableWrite()
+              .localWriteMerge()
+              .finalWriteMerge(core::StageType::kSource)
+              .build()),
+      "LocalRunner does not run a SOURCE stage that reads a partitioned exchange");
 
   // A bucketed layout requires its distribution, which the option leaves as
   // is.
-  {
-    SCOPE_EXIT {
-      dropTableIfExists("t");
-    };
-    runCtas(
-        "CREATE TABLE t WITH (bucket_count = 4, bucketed_by = ARRAY['k']) AS "
-        "SELECT n_nationkey AS k, n_name FROM nation",
-        25,
-        [&](const auto& plan) {
-          AXIOM_ASSERT_DISTRIBUTED_PLAN(
-              &plan,
-              writersAfter(
-                  matchHiveScan("nation")
-                      .shuffle({"n_nationkey"})
-                      .localPartition(
-                          {"n_nationkey"}, getLayout("t").partitionType()),
-                  core::StageType::kFixed));
-        });
-  }
+  runDistributedCtas(
+      "CREATE TABLE t WITH (bucket_count = 4, bucketed_by = ARRAY['k']) AS "
+      "SELECT n_nationkey AS k, n_name FROM nation",
+      25,
+      matchHiveScan("nation")
+          .shuffle({"n_nationkey"})
+          .localPartition(
+              {"n_nationkey"},
+              std::make_shared<connector::hive::HivePartitionType>(
+                  4, std::vector<TypePtr>{BIGINT()}))
+          .tableWrite()
+          .localWriteMerge()
+          .finalWriteMerge(core::StageType::kFixed)
+          .build());
+}
+
+// A table's rows have no order, so a write drops an ORDER BY over its input.
+TEST_F(WriteTest, ctasOrderBy) {
+  const std::string sql =
+      "CREATE TABLE t AS "
+      "SELECT n_nationkey, n_name FROM nation ORDER BY n_name";
+
+  runSingleNodeCtas(
+      sql,
+      25,
+      matchHiveScan("nation").tableWrite().build(),
+      /*numDrivers=*/1);
+
+  runDistributedCtas(
+      sql,
+      25,
+      matchHiveScan("nation")
+          .tableWrite()
+          .localWriteMerge()
+          .finalWriteMerge(core::StageType::kSource)
+          .build());
 }
 
 // One source value written into two target columns.
 TEST_F(WriteTest, ctasRepeatedValue) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
-  };
-
   runCtas(
       "CREATE TABLE test(a, b) AS SELECT n_nationkey, n_nationkey FROM nation",
       25);
@@ -1108,10 +1109,6 @@ TEST_F(WriteTest, ctasRepeatedValue) {
 
 // Equal inner-join keys remain separate columns in the written table.
 TEST_F(WriteTest, ctasJoinKeys) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
-  };
-
   runCtas(
       "CREATE TABLE test AS "
       "SELECT t_k, u_k "
@@ -1124,115 +1121,80 @@ TEST_F(WriteTest, ctasJoinKeys) {
 }
 
 TEST_F(WriteTest, ctasBucketedSql) {
-  SCOPE_EXIT {
-    for (const auto& name : {"test", "more", "same", "fewer"}) {
-      dropTableIfExists(name);
-    }
-  };
-
-  runCtas(
+  runDistributedCtas(
       "CREATE TABLE test WITH (bucket_count = 8, bucketed_by = ARRAY['key']) AS "
-      "SELECT rand() as key, l_orderkey, l_partkey, l_linenumber FROM lineitem",
+      "SELECT rand() AS key, l_orderkey, l_partkey, l_linenumber FROM lineitem",
       600'572,
-      [](const auto& plan) { verifyPartitionedWrite(plan); });
+      matchShuffledWrite("lineitem"));
 
   verifyPartitionedLayout(getLayout("test"), "key", 8);
 
   // Copy bucketed table with a larger bucket_count. Expect no shuffle.
-  runCtas(
+  runDistributedCtas(
       "CREATE TABLE more WITH (bucket_count = 16, bucketed_by = ARRAY['key']) AS "
-      "SELECT key, l_orderkey, l_linenumber + 1 as x FROM test",
+      "SELECT key, l_orderkey, l_linenumber + 1 AS x FROM test",
       600'572,
-      [this](const auto& plan) {
-        verifyCollocatedWrite(plan, getLayout("more").partitionType());
-      });
+      matchCollocatedWrite(16));
 
   verifyPartitionedLayout(getLayout("more"), "key", 16);
 
   // Copy bucketed table with same bucket_count. Expect no shuffle.
-  runCtas(
+  runDistributedCtas(
       "CREATE TABLE same WITH (bucket_count = 8, bucketed_by = ARRAY['key']) AS "
-      "SELECT key, l_orderkey, l_linenumber + 1 as x FROM test",
+      "SELECT key, l_orderkey, l_linenumber + 1 AS x FROM test",
       600'572,
-      [this](const auto& plan) {
-        verifyCollocatedWrite(plan, getLayout("same").partitionType());
-      });
+      matchCollocatedWrite(8));
 
   verifyPartitionedLayout(getLayout("same"), "key", 8);
 
   // Copy bucketed table with a smaller bucket_count. Expect shuffle.
-  runCtas(
+  runDistributedCtas(
       "CREATE TABLE fewer WITH (bucket_count = 2, bucketed_by = ARRAY['key']) AS "
-      "SELECT key, l_orderkey, l_linenumber + 1 as x FROM test",
+      "SELECT key, l_orderkey, l_linenumber + 1 AS x FROM test",
       600'572,
-      [](const auto& plan) { verifyPartitionedWrite(plan); });
+      matchShuffledWrite("test"));
 
   verifyPartitionedLayout(getLayout("fewer"), "key", 2);
 }
 
 TEST_F(WriteTest, ctasBucketedSingleNode) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
-  };
-
-  runCtas(
+  runSingleNodeCtas(
       "CREATE TABLE test WITH (bucket_count = 128, bucketed_by = ARRAY['key']) AS "
-      "SELECT rand() as key, l_orderkey, l_partkey, l_linenumber FROM lineitem",
+      "SELECT rand() AS key, l_orderkey, l_partkey, l_linenumber FROM lineitem",
       600'572,
-      [](const auto& plan) {
-        const auto& fragments = plan.stages();
-        ASSERT_EQ(1, fragments.size());
-
-        auto matcher = core::PlanMatcherBuilder()
-                           .tableScan()
-                           .project()
-                           .localPartition()
-                           .tableWrite()
-                           .localGather()
-                           .tableWriteMerge()
-                           .build();
-        AXIOM_ASSERT_PLAN(nodeAt(plan, 0), matcher);
-      },
-      {.maxRemotePartitions = 1, .maxLocalPartitions = 3});
+      matchHiveScan("lineitem")
+          .project()
+          .localPartition()
+          .tableWrite()
+          .localWriteMerge()
+          .build(),
+      /*numDrivers=*/3);
 
   verifyPartitionedLayout(getLayout("test"), "key", 128);
 }
 
 TEST_F(WriteTest, ctasBucketedSingleThreaded) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
-  };
-
-  runCtas(
+  runSingleNodeCtas(
       "CREATE TABLE test WITH (bucket_count = 64, bucketed_by = ARRAY['key']) AS "
-      "SELECT rand() as key, l_orderkey, l_partkey, l_linenumber FROM lineitem",
+      "SELECT rand() AS key, l_orderkey, l_partkey, l_linenumber FROM lineitem",
       600'572,
-      [](const auto& plan) {
-        const auto& fragments = plan.stages();
-        ASSERT_EQ(1, fragments.size());
-
-        auto matcher = core::PlanMatcherBuilder()
-                           .tableScan()
-                           .project()
-                           .tableWrite()
-                           .build();
-        AXIOM_ASSERT_PLAN(nodeAt(plan, 0), matcher);
-      },
-      {.maxRemotePartitions = 1, .maxLocalPartitions = 1});
+      matchHiveScan("lineitem").project().tableWrite().build(),
+      /*numDrivers=*/1);
 
   verifyPartitionedLayout(getLayout("test"), "key", 64);
 }
 
 TEST_F(WriteTest, ctasBucketedAndSorted) {
-  SCOPE_EXIT {
-    dropTableIfExists("test");
-  };
-
-  runCtas(
-      "CREATE TABLE test WITH (bucket_count = 16, bucketed_by = ARRAY['n_nationkey'], sorted_by = ARRAY['n_name']) AS "
-      "SELECT n_nationkey, n_name, 'bar' as y FROM nation",
+  runDistributedCtas(
+      "CREATE TABLE test "
+      "WITH ("
+      "    bucket_count = 16, "
+      "    bucketed_by = ARRAY['n_nationkey'], "
+      "    sorted_by = ARRAY['n_name']) AS "
+      "SELECT n_nationkey, n_name, 'bar' AS y "
+      "FROM nation",
       25,
-      [](const auto& plan) { verifyPartitionedWrite(plan); });
+      matchShuffledWrite("nation"));
 
   verifyPartitionedLayout(getLayout("test"), "n_nationkey", 16, "n_name");
 }

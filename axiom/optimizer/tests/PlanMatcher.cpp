@@ -3345,8 +3345,7 @@ PlanMatcherBuilder& PlanMatcherBuilder::broadcast(
   return *this;
 }
 
-PlanMatcherBuilder& PlanMatcherBuilder::arbitrary(
-    std::optional<StageType> producer) {
+PlanMatcherBuilder& PlanMatcherBuilder::arbitrary(StageType producer) {
   VELOX_USER_CHECK_NOT_NULL(matcher_);
   matcher_ = std::make_shared<ShuffleBoundaryMatcher>(
       matcher_,
@@ -3468,6 +3467,14 @@ PlanMatcherBuilder& PlanMatcherBuilder::tableWriteMerge() {
   VELOX_USER_CHECK_NOT_NULL(matcher_);
   matcher_ = std::make_shared<PlanMatcherImpl<TableWriteMergeNode>>(matcher_);
   return *this;
+}
+
+PlanMatcherBuilder& PlanMatcherBuilder::localWriteMerge() {
+  return localGather().tableWriteMerge();
+}
+
+PlanMatcherBuilder& PlanMatcherBuilder::finalWriteMerge(StageType writerStage) {
+  return gather(writerStage).tableWriteMerge();
 }
 
 PlanMatcherBuilder& PlanMatcherBuilder::observe(
