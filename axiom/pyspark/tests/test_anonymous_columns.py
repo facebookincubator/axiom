@@ -17,6 +17,7 @@
 import re
 
 from pyspark.errors.exceptions.connect import SparkConnectGrpcException
+from pyspark.sql.connect import functions as F
 
 from .collagen_test_base import CollagenTest
 from .dataframe_cases import print_schema
@@ -30,6 +31,10 @@ class AnonymousColumnsTest(CollagenTest):
         df = self._spark.createDataFrame([(1, 2)], ["k", "a"]).groupBy("k").sum("a")
 
         self.assertEqual(df.columns, ["k", "<anonymous>"])
+        self.assertEqual(
+            df.select("k").groupBy("k").agg(F.count("*"), F.col("k")).columns,
+            ["k", "<anonymous>", "k"],
+        )
         self.assertEqual(
             print_schema(df),
             "root\n"

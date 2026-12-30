@@ -140,9 +140,24 @@ def cases(employees: DataFrame, sales: DataFrame, spark: SparkSession) -> None:
     case(scores.agg(F.countDistinct("k").alias("n")))
 
     # '*' in an aggregate list expands to the input columns, which must all be
-    # grouping keys. The output repeats the keys under the same names.
-    # ignore-column-names
+    # grouping keys.
     case(scores.groupBy("k", "v").agg(F.count("*").alias("n"), F.col("*")))
+
+    # A grouping key the aggregate list repeats keeps its name in both copies.
+    case(
+        scores.groupBy((F.col("v") + 1).alias("w")).agg(
+            F.count("*").alias("n"), (F.col("v") + 1).alias("w")
+        )
+    )
+
+    # A grouping key keeps its name when it comes from one side of a join that
+    # repeats the name.
+    labels = spark.createDataFrame([("a", "x"), ("b", "y")], ["k", "label"])
+    case(
+        scores.join(labels, scores.k == labels.k)
+        .groupBy(labels.k)
+        .agg(F.count("*").alias("n"), (F.max("v") + 1).alias("m"))
+    )
 
     # error: Column must be an aggregate expression or appear in GROUP BY clause: v
     case(scores.groupBy("k").agg(F.col("*")))

@@ -372,9 +372,6 @@ class SparkToAxiom : public SparkPlanVisitor {
   // others.
   static Columns columnsOf(const PlanBuilder& builder, bool hidden);
 
-  // Projects 'builder' onto its visible columns when it has hidden ones.
-  static void dropHiddenColumns(PlanBuilder& builder);
-
   // Aggregates the plan in 'builder_' by 'groupingKeys' and computes
   // 'expressions' over the result. Each expression may read the grouping keys
   // and the aggregate calls in 'calls', which were collected from
@@ -385,11 +382,14 @@ class SparkToAxiom : public SparkPlanVisitor {
       const facebook::axiom::logical_plan::AggregateCalls& calls,
       SparkPlanVisitorContext& context);
 
-  // Projects 'builder' onto the columns of a query's result: its visible
-  // columns, with '<anonymous>' as the name of each one without a name, such
-  // as the column of an expression without an alias. Does nothing when
-  // 'builder' has no hidden columns and every visible column has a name.
-  static void projectResultColumns(PlanBuilder& builder);
+  // Records in 'columnNames_' the name of each of 'columns' that has one.
+  void recordNames(std::span<const Column> columns);
+
+  // Returns the names of the visible columns of 'builder_' for a query's
+  // result. A column without a name takes the last name its ID had, or
+  // '<anonymous>' if it never had one, such as the column of an expression
+  // without an alias.
+  std::vector<std::optional<std::string>> resultNames() const;
 
   // Visits 'relation' and returns the builder holding its plan.
   PlanBuilder visitInput(
@@ -527,6 +527,10 @@ class SparkToAxiom : public SparkPlanVisitor {
   // Output columns of each DataFrame alias and table, by alias, table name t
   // and qualified table names s.t and c.s.t.
   folly::F14FastMap<std::string, std::vector<Columns>> aliasOutputs_;
+
+  // The last name each column ID had. Names a result column that has no name
+  // of its own.
+  folly::F14FastMap<std::string, std::string> columnNames_;
 
   // Lambda variables in scope, innermost last: the name in the Spark plan and
   // the parameter name allocated for it, which differs from every column ID.

@@ -53,6 +53,13 @@ def cases(orders: DataFrame, customers: DataFrame) -> None:
     # error: Reference is ambiguous: id
     case(joined.select(F.col("id")))
 
+    # A column repeated in the output keeps its name in every copy.
+    case(orders.select("id", "amount", "id"))
+
+    # A reference to a repeated column resolves, since both copies are the same
+    # column.
+    case(orders.select("id", "amount", "id").select("id"))
+
     # error: Unable to resolve reference: total
     case(orders.select(F.col("total")))
 
