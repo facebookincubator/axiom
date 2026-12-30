@@ -129,7 +129,10 @@ int32_t printResults(
       rowData.resize(numColumns);
       for (auto column = 0; column < numColumns; ++column) {
         rowData[column] = PrestoTypes::valueToString(
-            decodedColumns[column], row, type->childAt(column));
+            decodedColumns[column],
+            row,
+            type->childAt(column),
+            /*timeZone=*/nullptr);
         widths[column] = std::max(widths[column], rowData[column].size());
       }
 
