@@ -431,29 +431,29 @@ std::vector<SparkToAxiom::ExprApi> SparkToAxiom::translateList(
   return exprs;
 }
 
-void SparkToAxiom::dropHiddenColumns(PlanBuilder& builder) {
-  if (columnsOf(builder, /*hidden=*/true).empty()) {
-    return;
+void SparkToAxiom::recordNames(std::span<const Column> columns) {
+  for (const auto& column : columns) {
+    if (!column.name.empty()) {
+      columnNames_[column.id] = column.name;
+    }
   }
-  builder.project(toCols(columnsOf(builder, /*hidden=*/false)));
 }
 
-void SparkToAxiom::projectResultColumns(PlanBuilder& builder) {
-  const auto columns = columnsOf(builder, /*hidden=*/false);
-  if (columnsOf(builder, /*hidden=*/true).empty() &&
-      std::none_of(columns.begin(), columns.end(), [](const auto& column) {
-        return column.name.empty();
-      })) {
-    return;
-  }
-  std::vector<ExprApi> projections;
-  projections.reserve(columns.size());
+std::vector<std::optional<std::string>> SparkToAxiom::resultNames() const {
+  const auto columns = columnsOf(*builder_, /*hidden=*/false);
+  std::vector<std::optional<std::string>> names;
+  names.reserve(columns.size());
   for (const auto& column : columns) {
-    projections.push_back(
-        lp::Col(column.id).as(
-            column.name.empty() ? "<anonymous>" : column.name));
+    if (!column.name.empty()) {
+      names.emplace_back(column.name);
+    } else if (auto it = columnNames_.find(column.id);
+               it != columnNames_.end()) {
+      names.emplace_back(it->second);
+    } else {
+      names.emplace_back("<anonymous>");
+    }
   }
-  builder.project(projections);
+  return names;
 }
 
 SparkToAxiom::ExprApi SparkToAxiom::toCol(const Column& column) {
@@ -464,6 +464,8 @@ SparkToAxiom::ExprApi SparkToAxiom::toCol(const Column& column) {
 void SparkToAxiom::finishRelation(const SparkPlanVisitorContext& context) {
   scope_ = columnsOf(*builder_, /*hidden=*/false);
   hiddenScope_ = columnsOf(*builder_, /*hidden=*/true);
+  recordNames(scope_);
+  recordNames(hiddenScope_);
   if (context.planId >= 0) {
     planIdOutputs_[context.planId].push_back(scope_);
     planIdHiddenOutputs_[context.planId].push_back(hiddenScope_);
@@ -494,12 +496,14 @@ SparkToAxiom::ExprApi SparkToAxiom::toExpr(
 SparkToAxiom::LogicalPlanNodePtr SparkToAxiom::planNode() {
   if (plan_ == nullptr) {
     VELOX_CHECK(builder_.has_value(), "No relation was visited");
-    if (!isWrite_) {
+    if (isWrite_) {
+      plan_ = builder_->planNode();
+    } else {
       // An output node needs any hidden columns after the visible ones, which
       // a join interleaves, so the result drops them.
-      projectResultColumns(*builder_);
+      builder_->dropHiddenColumns();
+      plan_ = builder_->build(resultNames());
     }
-    plan_ = isWrite_ ? builder_->planNode() : builder_->build();
   }
   return plan_;
 }
@@ -891,20 +895,25 @@ void SparkToAxiom::addAggregation(
     }
   };
 
-  const auto aggregates = namedCalls(calls);
+  // The calls have no names, so an expression that is just a call has none in
+  // the output either (D1).
+  const auto& aggregates = calls.calls();
   builder_->aggregate(groupingKeys, aggregates);
+  // Records the names of the grouping keys, which the Project below may repeat.
+  const auto columns = columnsOf(*builder_, /*hidden=*/false);
+  recordNames(std::span(columns).first(groupingKeys.size()));
 
-  const auto columns = builder_->findOrAssignOutputNames();
   velox::core::ExprMap<velox::core::ExprPtr> inputs;
   std::vector<ExprApi> projections;
   projections.reserve(groupingKeys.size() + expressions.size());
   for (size_t i = 0; i < groupingKeys.size(); ++i) {
-    projections.push_back(columns[i].toCol());
+    projections.push_back(toCol(columns[i]));
     inputs.emplace(groupingKeys[i].expr(), projections.back().expr());
   }
   for (size_t i = 0; i < aggregates.size(); ++i) {
     inputs.emplace(
-        aggregates[i].expr(), columns[groupingKeys.size() + i].toCol().expr());
+        aggregates[i].expr(),
+        lp::Col(columns[groupingKeys.size() + i].id).expr());
   }
   for (const auto& expression : expressions) {
     projections.emplace_back(
@@ -1538,10 +1547,10 @@ void SparkToAxiom::visit(
   // A set operation combines the inputs' visible columns. As in Spark, its
   // output has no hidden columns, such as a table's metadata columns.
   auto left = visitInput(setOperation.left_input(), context);
-  dropHiddenColumns(left);
+  left.dropHiddenColumns();
   const auto leftColumns = columnsOf(left, /*hidden=*/false);
   auto right = visitInput(setOperation.right_input(), context);
-  dropHiddenColumns(right);
+  right.dropHiddenColumns();
   const auto rightColumns = columnsOf(right, /*hidden=*/false);
 
   // unionByName matches the right input's columns to the left input's by name.
