@@ -661,7 +661,7 @@ class GroupedSplitSource {
     /// ready yet. Must report all groups in
     /// 0..partitionType.numPartitions()-1, including empty ones
     /// (groups with no splits).
-    virtual folly::coro::Task<SplitGroupBatch> co_getGroups(
+    virtual folly::coro::movable_task<SplitGroupBatch> co_getGroups(
         uint32_t maxNumGroups) = 0;
 };
 
@@ -745,7 +745,7 @@ class SplitSource {
  public:
     /// Returns the next batch of splits. Returns an empty vector
     /// with noMoreSplits=true when exhausted.
-    virtual folly::coro::Task<SplitBatch> co_getSplits(
+    virtual folly::coro::movable_task<SplitBatch> co_getSplits(
         uint32_t maxSplits) = 0;
 };
 

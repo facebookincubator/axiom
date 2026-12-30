@@ -45,7 +45,7 @@ struct FilteredTableStats {
   std::vector<ColumnStatistics> columnStats;
 };
 
-virtual folly::coro::Task<std::optional<FilteredTableStats>> co_estimateStats(
+virtual folly::coro::movable_task<std::optional<FilteredTableStats>> co_estimateStats(
     ConnectorSessionPtr session,
     ConnectorReadHandlePtr readHandle,
     velox::core::ExpressionEvaluator& evaluator,
