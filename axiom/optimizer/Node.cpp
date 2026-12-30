@@ -4660,12 +4660,16 @@ Exchange::Exchange(Key key)
               })),
       input_(key.input),
       partitioning_(std::move(key.partitioning)),
-      placement_(key.placement) {
+      placement_(key.placement),
+      flexibleConsumers_(key.flexibleConsumers) {
   VELOX_CHECK_NOT_NULL(input_);
   VELOX_CHECK_NE(
       partitioning_.kind,
       PartitionKind::kUnspecified,
       "Exchange requires concrete partitioning");
+  VELOX_CHECK(
+      !flexibleConsumers_ || partitioning_.allowsFlexibleConsumers(),
+      "Only a global arbitrary or partitioned exchange has flexible consumers");
   // A global exchange's drivers come from its stage, which only its placement
   // records; a driver exchange decides them from its partitioning.
   VELOX_CHECK_EQ(
@@ -4729,7 +4733,8 @@ size_t Exchange::KeyHash::operator()(const Exchange* node) const {
       partitioning.orderTypes,
       static_cast<uint8_t>(partitioning.scope),
       partitioning.replicateNullsAndAny,
-      node->placement());
+      node->placement(),
+      node->flexibleConsumers());
 }
 
 size_t Exchange::KeyHash::operator()(const Key& key) const {
@@ -4742,20 +4747,23 @@ size_t Exchange::KeyHash::operator()(const Key& key) const {
       key.partitioning.orderTypes,
       static_cast<uint8_t>(key.partitioning.scope),
       key.partitioning.replicateNullsAndAny,
-      key.placement);
+      key.placement,
+      key.flexibleConsumers);
 }
 
 bool Exchange::KeyEq::operator()(const Exchange* left, const Exchange* right)
     const {
   return left->input() == right->input() &&
       left->partitioning() == right->partitioning() &&
-      left->placement() == right->placement();
+      left->placement() == right->placement() &&
+      left->flexibleConsumers() == right->flexibleConsumers();
 }
 
 bool Exchange::KeyEq::operator()(const Key& key, const Exchange* node) const {
   return key.input == node->input() &&
       key.partitioning == node->partitioning() &&
-      key.placement == node->placement();
+      key.placement == node->placement() &&
+      key.flexibleConsumers == node->flexibleConsumers();
 }
 
 bool Exchange::KeyEq::operator()(const Exchange* node, const Key& key) const {
@@ -5913,8 +5921,9 @@ class InvariantInputHoister : public NodeRewriter<> {
                   PartitionKind::kArbitrary)) {
             input = input->as<Exchange>()->input();
           }
-          return builder().make<Exchange>(
-              {input, exchange->partitioning(), exchange->placement()});
+          auto key = exchange->key();
+          key.input = input;
+          return builder().make<Exchange>(std::move(key));
         }
       }
       return NodeRewriter<>::rewrite(node, context);

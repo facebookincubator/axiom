@@ -456,8 +456,9 @@ class NodeRewriter {
     if (newInput == node->input()) {
       return node;
     }
-    return builder_.template make<Exchange>(
-        {newInput, node->partitioning(), node->placement()});
+    auto key = node->key();
+    key.input = newInput;
+    return builder_.template make<Exchange>(std::move(key));
   }
 
   virtual NodeCP rewriteTableWrite(const TableWrite* node, TContext& context) {

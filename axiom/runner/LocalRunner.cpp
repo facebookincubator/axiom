@@ -264,6 +264,27 @@ std::vector<velox::core::Stage> topologicalSort(
   std::reverse(result.begin(), result.end());
   return result;
 }
+
+// A kSource stage runs as many tasks as LocalRunner gives every such stage,
+// while a partitioned producer writes the count its plan fixed, so the counts
+// can differ and leave partitions unread.
+void checkSourceStageInputs(const optimizer::MultiFragmentPlan& plan) {
+  for (const auto& stage : plan.stages()) {
+    if (stage.type != velox::core::StageType::kSource) {
+      continue;
+    }
+    for (const auto& input : stage.inputs) {
+      const auto& producer = plan.stagePlan().stage(input.producerStageId);
+      if (producer.plan->as<velox::core::PartitionedOutputNode>()
+              ->isPartitioned()) {
+        VELOX_NYI(
+            "LocalRunner does not run a SOURCE stage that reads a partitioned exchange: stage {}",
+            stage.id);
+      }
+    }
+  }
+}
+
 } // namespace
 
 LocalRunner::LocalRunner(
@@ -280,6 +301,7 @@ LocalRunner::LocalRunner(
       finishWrite_{std::move(finishWrite)},
       splitSourceFactory_{std::move(splitSourceFactory)},
       baseSpillDirectory_{std::move(baseSpillDirectory)} {
+  checkSourceStageInputs(*plan_);
   params_.queryCtx = std::move(queryCtx);
   params_.outputPool = std::move(outputPool);
   if (params_.outputPool == nullptr) {

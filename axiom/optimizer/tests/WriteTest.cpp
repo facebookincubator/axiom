@@ -23,6 +23,7 @@
 #include "axiom/optimizer/ConstantExprEvaluator.h"
 #include "axiom/optimizer/tests/HiveQueriesTestBase.h"
 #include "velox/common/base/tests/GTestUtils.h"
+#include "velox/exec/PartitionFunction.h"
 
 #include <folly/coro/BlockingWait.h>
 
@@ -61,6 +62,7 @@ class WriteTest : public test::HiveQueriesTestBase {
     velox::core::ITypedExpr::registerSerDe();
     velox::core::PlanNode::registerSerDe();
     velox::connector::hive::HiveConnector::registerSerDe();
+    velox::exec::registerPartitionFunctionSerDe();
     createTpchTables(
         {velox::tpch::Table::TBL_NATION, velox::tpch::Table::TBL_LINEITEM});
   }
@@ -944,6 +946,150 @@ TEST_F(WriteTest, ctasValuesNoMerge) {
         AXIOM_ASSERT_PLAN(nodeAt(plan, 0), matcher);
       },
       {.maxRemotePartitions = 4, .maxLocalPartitions = 4});
+}
+
+// A write whose layout requires no distribution gets an exchange of its own
+// when the scaled writers option asks for one, and its writers run in a SOURCE
+// stage, whose task count the runtime decides. Partitioned if needed hashes on
+// the table's partition columns only when the write spans several partitions.
+TEST_F(WriteTest, scaledWriters) {
+  using ScaleWriters = OptimizerOptions::ScaleWriters;
+  // Matches the writers and the merge of their results that follow
+  // 'producer'. 'writerStage' is the type of the writers' stage.
+  const auto writersAfter = [](core::PlanMatcherBuilder producer,
+                               core::StageType writerStage) {
+    return producer.tableWrite()
+        .localGather()
+        .tableWriteMerge()
+        .gather(writerStage)
+        .tableWriteMerge()
+        .build();
+  };
+
+  // An unpartitioned table has one partition: both values spread rows
+  // arbitrarily.
+  for (const auto scaleWriters :
+       {ScaleWriters::kArbitrary, ScaleWriters::kPartitioned}) {
+    SCOPED_TRACE(OptimizerOptions::toName(scaleWriters));
+    SCOPE_EXIT {
+      dropTableIfExists("t");
+    };
+    optimizerOptions_.scaleWriters = scaleWriters;
+    runCtas(
+        "CREATE TABLE t AS SELECT n_nationkey, n_name FROM nation",
+        25,
+        [&](const auto& plan) {
+          AXIOM_ASSERT_DISTRIBUTED_PLAN(
+              &plan,
+              writersAfter(
+                  matchHiveScan("nation").arbitrary(core::StageType::kSource),
+                  core::StageType::kSource));
+        });
+  }
+
+  optimizerOptions_.scaleWriters = ScaleWriters::kArbitrary;
+
+  // The option decides, whatever the input's task count.
+  {
+    SCOPE_EXIT {
+      dropTableIfExists("t");
+    };
+    runCtas(
+        "CREATE TABLE t AS SELECT count(*) AS c FROM nation",
+        1,
+        [&](const auto& plan) {
+          AXIOM_ASSERT_DISTRIBUTED_PLAN(
+              &plan,
+              writersAfter(
+                  matchHiveScan("nation")
+                      .partialAggregation()
+                      .gather(core::StageType::kSource)
+                      .localGather()
+                      .finalAggregation()
+                      .arbitrary(core::StageType::kSingle),
+                  core::StageType::kSource));
+        });
+  }
+
+  optimizerOptions_.scaleWriters = ScaleWriters::kPartitioned;
+
+  // A partition column held to one value, by a constant or a filter, spans
+  // one partition.
+  struct OnePartitionCase {
+    std::string select;
+    int64_t numRows;
+    std::vector<std::string> projections;
+  };
+  for (const auto& [select, numRows, projections] :
+       std::vector<OnePartitionCase>{
+           {"SELECT n_nationkey, 1 AS p FROM nation",
+            25,
+            {"n_nationkey", "1 as p"}},
+           {"SELECT n_nationkey, n_regionkey AS p FROM nation "
+            "WHERE n_regionkey = 2",
+            5,
+            {"n_nationkey", "2 as p"}},
+       }) {
+    SCOPE_EXIT {
+      dropTableIfExists("t");
+    };
+    runCtas(
+        "CREATE TABLE t WITH (partitioned_by = ARRAY['p']) AS " + select,
+        numRows,
+        [&](const auto& plan) {
+          AXIOM_ASSERT_DISTRIBUTED_PLAN(
+              &plan,
+              writersAfter(
+                  matchHiveScan("nation")
+                      .project(projections)
+                      .arbitrary(core::StageType::kSource),
+                  core::StageType::kSource));
+        });
+  }
+
+  // Several partitions hash on the partition column. LocalRunner gives SOURCE
+  // stages a task count of its own, so it rejects the plan.
+  {
+    SCOPE_EXIT {
+      dropTableIfExists("t");
+    };
+    VELOX_ASSERT_THROW(
+        runCtas(
+            "CREATE TABLE t WITH (partitioned_by = ARRAY['p']) AS "
+            "SELECT n_nationkey, n_regionkey AS p FROM nation",
+            25,
+            [&](const auto& plan) {
+              AXIOM_ASSERT_DISTRIBUTED_PLAN(
+                  &plan,
+                  writersAfter(
+                      matchHiveScan("nation").shuffle(
+                          {"n_regionkey"}, core::StageType::kSource),
+                      core::StageType::kSource));
+            }),
+        "LocalRunner does not run a SOURCE stage that reads a partitioned exchange");
+  }
+
+  // A bucketed layout requires its distribution, which the option leaves as
+  // is.
+  {
+    SCOPE_EXIT {
+      dropTableIfExists("t");
+    };
+    runCtas(
+        "CREATE TABLE t WITH (bucket_count = 4, bucketed_by = ARRAY['k']) AS "
+        "SELECT n_nationkey AS k, n_name FROM nation",
+        25,
+        [&](const auto& plan) {
+          AXIOM_ASSERT_DISTRIBUTED_PLAN(
+              &plan,
+              writersAfter(
+                  matchHiveScan("nation")
+                      .shuffle({"n_nationkey"})
+                      .localPartition(
+                          {"n_nationkey"}, getLayout("t").partitionType()),
+                  core::StageType::kFixed));
+        });
+  }
 }
 
 // One source value written into two target columns.

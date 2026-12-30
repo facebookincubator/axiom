@@ -136,6 +136,14 @@ struct Partitioning {
     return scope == PropertyScope::kGlobal;
   }
 
+  /// True if an exchange by this partitioning can have flexible consumers:
+  /// any number of tasks, each reading any group of partitions or part of
+  /// one. A global arbitrary or partitioned exchange can.
+  bool allowsFlexibleConsumers() const {
+    return isGlobal() &&
+        (is(PartitionKind::kArbitrary) || is(PartitionKind::kPartitioned));
+  }
+
   /// True for a partitioning across the drivers of a task.
   bool isDriver() const {
     return scope == PropertyScope::kDriver;

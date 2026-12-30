@@ -2333,11 +2333,14 @@ std::optional<velox::core::StageType> mergeFragmentTypes(
 
 // The fragment type the subtree at 'node' contributes, walking down to (not
 // across) inner exchanges. An exchange yields its consumer-side type
-// (partitioned → kFixed, gather → kSingle, broadcast/arbitrary → no
-// constraint); a scan yields kSource, or kCoordinator when it reads a
-// coordinator-only layout.
+// (flexible consumers → kSource, partitioned → kFixed, gather → kSingle,
+// broadcast/arbitrary → no constraint); a scan yields kSource, or kCoordinator
+// when it reads a coordinator-only layout.
 std::optional<velox::core::StageType> fragmentTypeContribution(NodeCP node) {
   if (node->is(NodeType::kExchange)) {
+    if (node->as<Exchange>()->flexibleConsumers()) {
+      return velox::core::StageType::kSource;
+    }
     const auto& partitioning = node->as<Exchange>()->partitioning();
     if (partitioning.isDriver()) {
       return fragmentTypeContribution(node->as<Exchange>()->input());

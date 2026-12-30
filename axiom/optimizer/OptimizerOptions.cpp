@@ -29,6 +29,17 @@ using velox::config::ConfigPropertyType;
 
 namespace {
 
+const auto& scaleWritersNames() {
+  static const folly::
+      F14FastMap<OptimizerOptions::ScaleWriters, std::string_view>
+          kNames = {
+              {OptimizerOptions::ScaleWriters::kOff, "OFF"},
+              {OptimizerOptions::ScaleWriters::kArbitrary, "ARBITRARY"},
+              {OptimizerOptions::ScaleWriters::kPartitioned, "PARTITIONED"},
+          };
+  return kNames;
+}
+
 int32_t parsePositiveInt(std::string_view name, std::string_view value) {
   int32_t result;
   try {
@@ -180,6 +191,11 @@ std::vector<ConfigProperty> buildProperties(
 }
 
 } // namespace
+
+AXIOM_DEFINE_EMBEDDED_ENUM_NAME(
+    OptimizerOptions,
+    ScaleWriters,
+    scaleWritersNames);
 
 OptimizerOptions::OptimizerOptions() : properties_(buildProperties({})) {}
 
