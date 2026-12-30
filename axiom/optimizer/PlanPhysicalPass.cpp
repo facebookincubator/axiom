@@ -4153,27 +4153,69 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
         }};
   }
 
-  // Resolves target-layout column names into INSERT input expressions.
+  // Resolves target table columns into INSERT input expressions.
+  static ExprVector resolveColumns(
+      const TableWrite& write,
+      std::span<const connector::Column* const> columns) {
+    const auto& schema = write.table()->type();
+    ExprVector expressions;
+    expressions.reserve(columns.size());
+    for (const auto* column : columns) {
+      expressions.push_back(
+          write.columnExprs().at(schema->getChildIdx(column->name())));
+    }
+    return expressions;
+  }
+
+  // Resolves the target layout's requirements into INSERT input expressions.
   WriterRequirements resolveInsertRequirements(const TableWrite& write) {
     const auto* layout = write.table()->primaryLayout();
-    const auto& schema = write.table()->type();
-    const auto resolveColumns =
-        [&](const std::vector<const connector::Column*>& columns) {
-          ExprVector expressions;
-          expressions.reserve(columns.size());
-          for (const auto* column : columns) {
-            expressions.push_back(
-                write.columnExprs().at(schema->getChildIdx(column->name())));
-          }
-          return expressions;
-        };
-
     return WriterRequirements{
-        .partitionKeys = resolveColumns(layout->partitionColumns()),
+        .partitionKeys = resolveColumns(write, layout->partitionColumns()),
         .partitionType = layout->partitionType(),
         .orderKeys = {},
         .orderTypes = {},
     };
+  }
+
+  // Gives the writers of an INSERT whose layout requires no distribution an
+  // exchange of their own, as the 'scaleWriters' option asks.
+  NodeCP scaleWriters(NodeCP input, const TableWrite& write) {
+    if (options_.scaleWriters == OptimizerOptions::ScaleWriters::kOff ||
+        numWorkers_ == 1) {
+      return input;
+    }
+
+    if (options_.scaleWriters == OptimizerOptions::ScaleWriters::kPartitioned) {
+      // TODO: Take the partition columns from the connector once partitions
+      // are first class in the connector interface.
+      const auto keys = resolveColumns(
+          write, write.table()->primaryLayout()->discretePredicateColumns());
+      if (spansSeveralPartitions(input, keys)) {
+        return writerExchange(
+            input, Partitioning::hash(PropertyScope::kGlobal, keys));
+      }
+    }
+
+    return writerExchange(
+        input, Partitioning::arbitrary(PropertyScope::kGlobal));
+  }
+
+  NodeCP writerExchange(NodeCP input, Partitioning partitioning) {
+    return exchange(
+        {.input = input,
+         .partitioning = std::move(partitioning),
+         .flexibleConsumers = true});
+  }
+
+  // True unless 'input' estimates one group on 'keys'. An unknown count may
+  // span several. With no keys, the table has one partition.
+  bool spansSeveralPartitions(NodeCP input, const ExprVector& keys) {
+    if (keys.empty()) {
+      return false;
+    }
+    const auto numGroups = estimateProvider_.estimate(input).numGroups(keys);
+    return !numGroups.has_value() || *numGroups > 1;
   }
 
   // Adds the shared global, driver, and per-writer ordering topology.
@@ -4290,8 +4332,11 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
       return rewriteDelete(*node, newInput);
     }
 
-    newInput =
-        applyWriterRequirements(newInput, resolveInsertRequirements(*node));
+    const auto requirements = resolveInsertRequirements(*node);
+    if (requirements.partitionKeys.empty()) {
+      newInput = scaleWriters(newInput, *node);
+    }
+    newInput = applyWriterRequirements(newInput, requirements);
     if (newInput == node->input()) {
       return node;
     }

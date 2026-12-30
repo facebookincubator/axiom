@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <unordered_map>
 
+#include "axiom/common/Enums.h"
 #include "velox/common/config/ConfigProvider.h"
 
 namespace facebook::axiom::optimizer {
@@ -121,6 +122,25 @@ struct OptimizerOptions : public velox::config::ConfigProvider {
     return hashPartitionCount > 0 ? std::min(hashPartitionCount, numWorkers)
                                   : numWorkers;
   }
+
+  /// Whether a write gets an exchange of its own, whose consumers the runtime
+  /// sizes to the data. Applies to writes whose layout requires no
+  /// distribution; a distribution the layout requires takes precedence. The
+  /// application chooses the value for its runtime.
+  enum class ScaleWriters {
+    /// No added exchange: the write runs in the stage that produces its rows.
+    kOff,
+    /// An arbitrary exchange: any writer task may take any row.
+    kArbitrary,
+    /// A hash exchange on the table's partition columns when the write spans
+    /// more than one partition, else an arbitrary exchange. A hash keeps each
+    /// partition's rows together, for fewer files.
+    kPartitioned,
+  };
+
+  AXIOM_DECLARE_EMBEDDED_ENUM_NAME(ScaleWriters);
+
+  ScaleWriters scaleWriters{ScaleWriters::kOff};
 
   /// Uses CompactRow serialization for internal exchanges whose Presto
   /// encoding has at least this many columnar channels.

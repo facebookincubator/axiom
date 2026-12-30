@@ -3148,6 +3148,8 @@ using ObserveCP = const Observe*;
 ///   - Every key in `partitioning.orderKeys` is a `Column`.
 ///   - `placement` is what `placementAfter` returns for `input` and
 ///     `partitioning`.
+///   - `flexibleConsumers` is set only when
+///     `partitioning.allowsFlexibleConsumers()`.
 ///   - A gather's `input` is not already gathered at the exchange's scope.
 ///   - A global exchange's `input` is not broadcast: its copies would merge.
 ///
@@ -3162,6 +3164,11 @@ class Exchange : public Node {
     Partitioning partitioning;
     /// How the rows after this exchange run; see `placementAfter`.
     Placement placement{Placement::kUnplaced};
+    /// When true, the runtime decides how many tasks consume the exchange, and
+    /// may give a task any group of its partitions or part of one. Producers
+    /// still partition every row; its consumers must not rely on equal keys
+    /// reaching one task.
+    bool flexibleConsumers{false};
   };
 
   /// Transparent hasher for interning `Exchange`s by identity.
@@ -3194,6 +3201,16 @@ class Exchange : public Node {
     return placement_;
   }
 
+  /// See `Key::flexibleConsumers`.
+  bool flexibleConsumers() const {
+    return flexibleConsumers_;
+  }
+
+  /// Returns the key this exchange was built from.
+  Key key() const {
+    return {input_, partitioning_, placement_, flexibleConsumers_};
+  }
+
   /// Returns how the rows after an exchange of 'input' by 'partitioning' run.
   /// 'oneDriverPerTask' says whether the stage runs one driver per task.
   /// A global exchange decides the tasks: a gather runs on one task, any other
@@ -3221,6 +3238,7 @@ class Exchange : public Node {
   const NodeCP input_;
   const Partitioning partitioning_;
   const Placement placement_;
+  const bool flexibleConsumers_;
 };
 
 using ExchangeCP = const Exchange*;
