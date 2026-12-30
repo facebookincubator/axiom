@@ -61,6 +61,8 @@ class ShowOptions:
 class Annotations:
     error: str | None = None
     ordered: bool = False
+    # '# ignore-column-names': compare the column types and rows, not the names.
+    ignore_column_names: bool = False
     # '# count': compare the number of rows with Spark's, not the rows.
     count: bool = False
     # The number of rows '# count N' expects of Collagen, instead of Spark's.
@@ -126,6 +128,8 @@ def _annotations(lines: list[str], line: int, file: str) -> Annotations:
             annotations.error = text[len("error:") :].strip()
         elif text == "ordered":
             annotations.ordered = True
+        elif text == "ignore-column-names":
+            annotations.ignore_column_names = True
         elif text == "count" or text.startswith("count "):
             annotations.count = True
             if text != "count":
@@ -408,7 +412,13 @@ def check(test: unittest.TestCase, case: Case) -> None:
     test.assertIsNone(spark.error, f"Spark failed: {spark.error}")
 
     test.assertIsNone(collagen.error, f"Collagen failed: {collagen.error}")
-    test.assertEqual(collagen.columns, spark.columns)
+    if annotations.ignore_column_names:
+        test.assertEqual(
+            [column_type for _, column_type in collagen.columns],
+            [column_type for _, column_type in spark.columns],
+        )
+    else:
+        test.assertEqual(collagen.columns, spark.columns)
     test.assertEqual(
         comparable_rows(collagen, annotations.ordered),
         comparable_rows(spark, annotations.ordered),

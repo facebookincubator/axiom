@@ -73,6 +73,13 @@ def cases(
     # count 8000
     case(partsupp)
 
+    # 'c.s.t.a' and 'c.s.t.*' name a table by its catalog and schema.
+    # count 5
+    case(nation.select("tpch.tiny.nation.n_regionkey").distinct())
+
+    # count 5
+    case(nation.select("tpch.tiny.nation.*").select("n_regionkey").distinct())
+
     # count 5
     case(nation.filter(nation.n_regionkey == 1))
 

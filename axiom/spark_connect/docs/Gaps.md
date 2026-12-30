@@ -20,7 +20,6 @@ runs. A new gap takes the next number.
 
 | ID | Gap |
 | --- | --- |
-| GC2 | `*` is supported only in `count(*)` |
 | GC3 | Some of Spark's implicit casts are missing |
 | GC4 | Aggregate and window functions are a mix of Spark's and Presto's |
 | GF5 | `exists()` with a lambda fails |
@@ -29,7 +28,6 @@ runs. A new gap takes the next number.
 | GF10 | `df.write` supports only `saveAsTable` creating an unpartitioned table or appending |
 | GC11 | `posexplode` returns the position as BIGINT |
 | GC13 | TIMESTAMP values come back in UTC |
-| GF14 | A map lookup that returns an array fails |
 | GC16 | A generator's columns come last in a select |
 | GC17 | `range` with 2^31 or more rows returns too few rows |
 | GF19 | Casting an array, map or struct to a string, or showing one, fails |
@@ -49,17 +47,11 @@ runs. A new gap takes the next number.
 | GF35 | `_metadata` after `distinct` fails |
 | GC36 | `struct` names a field taken from another struct `col<N>` |
 | GF37 | A reference to a non-key column across `dropDuplicates` with a subset fails |
+| GF39 | `count` of more than one column fails |
+| GF40 | `s.*` on a struct whose field names differ only in capitalization fails |
+| GF41 | `_metadata.*` fails |
 
 ## Details
-
-### GC2: `*` is supported only in `count(*)`
-
-```python
-df.select("*")
-```
-
-Collagen translates `*` as a TRUE constant, so this returns one boolean column.
-Spark returns all of the input's columns.
 
 ### GC3: Some of Spark's implicit casts are missing
 
@@ -158,16 +150,6 @@ spark.createDataFrame(
 In the America/Los_Angeles session time zone, Collagen returns
 2025-01-02 00:00, the UTC value. Spark returns 2025-01-01 16:00, the value in
 the session time zone.
-
-### GF14: A map lookup that returns an array fails
-
-```python
-df.select(df.m["k"])  # m is MAP<STRING, ARRAY<INT>>
-```
-
-The server fails with
-`Invalid: Expected 1 children for imported format '+l', ArrowArray struct has 0`
-while it converts the result to Arrow. A lookup that returns a scalar works.
 
 ### GC16: A generator's columns come last in a select
 
@@ -389,3 +371,36 @@ df.dropDuplicates(["k"]).select(df.v)
 Collagen fails with `Column is not available in the current input`. Collagen
 keeps one row of each key's other columns as a row value and unpacks it into new
 columns. Spark keeps the input's columns, so a reference to them resolves.
+
+### GF39: `count` of more than one column fails
+
+```python
+df.agg(F.count_distinct(F.col("*")))
+```
+
+Collagen fails with `Aggregate function signature is not supported: count`.
+Collagen uses Presto's `count`, which takes at most one argument (see GC4).
+Spark's `count` takes several and counts the rows where none of them is null.
+`count(DISTINCT *)` and `count(t.*)` expand to that form.
+
+### GF40: `s.*` on a struct whose field names differ only in capitalization fails
+
+```python
+df = spark.createDataFrame([((1, 2),)], "s struct<a: int, A: int>")
+df.select("s.*")
+```
+
+Collagen fails with `'.*' of a struct with field names that differ only in
+capitalization is not supported`. Collagen reads struct fields by name,
+matched case-insensitively, so it cannot tell 'a' and 'A' apart. Spark reads
+each field by position.
+
+### GF41: `_metadata.*` fails
+
+```python
+df.select("_metadata.*")
+```
+
+Collagen fails with `Unable to resolve reference: _metadata`. Spark expands
+every field of the file metadata. Collagen supports `_metadata.file_path` and
+`_metadata.file_size` one at a time.

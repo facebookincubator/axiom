@@ -99,7 +99,6 @@ def cases(
 
     case(all_types.select(all_types.c13["k2"].alias("b")))
 
-    # gap: GF14
     case(all_types.select(all_types.c14["k1"].alias("c")))
 
     case(
