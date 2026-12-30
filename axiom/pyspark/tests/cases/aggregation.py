@@ -118,6 +118,13 @@ def cases(employees: DataFrame, sales: DataFrame, spark: SparkSession) -> None:
     # error: Cannot nest aggregations inside aggregation: sum
     case(sales.agg(F.sum(F.max(F.min("amount"))).alias("s")))
 
+    # count('t.*') counts the rows where every column of 't' is not null.
+    # gap: GF39 Aggregate function signature is not supported: count
+    case(sales.alias("s").agg(F.count("s.*").alias("n")))
+
+    # error: '*' must be an item of a select list or a function argument
+    case(sales.filter(F.col("*")))
+
     scores = spark.createDataFrame(
         [("a", 1), ("a", 1), ("a", 2), ("b", 3), ("b", 3), ("b", None)], ["k", "v"]
     )
@@ -131,6 +138,18 @@ def cases(employees: DataFrame, sales: DataFrame, spark: SparkSession) -> None:
     )
 
     case(scores.agg(F.countDistinct("k").alias("n")))
+
+    # '*' in an aggregate list expands to the input columns, which must all be
+    # grouping keys. The output repeats the keys under the same names.
+    # ignore-column-names
+    case(scores.groupBy("k", "v").agg(F.count("*").alias("n"), F.col("*")))
+
+    # error: Column must be an aggregate expression or appear in GROUP BY clause: v
+    case(scores.groupBy("k").agg(F.col("*")))
+
+    # count(DISTINCT *) counts the distinct rows.
+    # gap: GF39 Aggregate function signature is not supported: count
+    case(scores.agg(F.countDistinct(F.col("*")).alias("n")))
 
     case(e.select("department").distinct())
 

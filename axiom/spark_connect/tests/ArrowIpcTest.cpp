@@ -89,6 +89,30 @@ TEST_F(ArrowIpcTest, constant) {
   velox::test::assertEqualVectors(expected, output[0]);
 }
 
+// Dictionary columns of complex types are exported as flat columns.
+TEST_F(ArrowIpcTest, dictionary) {
+  const auto indices = makeIndices({0, 0, 1});
+  const auto input = makeRowVector({
+      makeFlatVector<int64_t>({1, 2, 3}),
+      wrapInDictionary(indices, makeArrayVector<int64_t>({{1, 2}, {3}})),
+      wrapInDictionary(
+          indices, makeMapVector<int64_t, int64_t>({{{1, 10}}, {{2, 20}}})),
+      wrapInDictionary(
+          indices, makeRowVector({makeFlatVector<int64_t>({5, 6})})),
+  });
+
+  const auto expected = makeRowVector({
+      makeFlatVector<int64_t>({1, 2, 3}),
+      makeArrayVector<int64_t>({{1, 2}, {1, 2}, {3}}),
+      makeMapVector<int64_t, int64_t>({{{1, 10}}, {{1, 10}}, {{2, 20}}}),
+      makeRowVector({makeFlatVector<int64_t>({5, 5, 6})}),
+  });
+
+  const auto output = roundTrip({input});
+  ASSERT_EQ(output.size(), 1);
+  velox::test::assertEqualVectors(expected, output[0]);
+}
+
 TEST_F(ArrowIpcTest, empty) {
   uint64_t rowCount{1};
   const auto buffer = ArrowIpc::serialize({}, rowCount);
