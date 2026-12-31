@@ -43,7 +43,7 @@ jobs:
     name: Linux ${{ matrix.build_type }}
     runs-on: 32-core-ubuntu
     container:
-      image: ghcr.io/facebookincubator/velox-dev:centos9
+      image: ghcr.io/velox-foundation/velox-dev:centos9
     env:
       CCACHE_DIR: ${{ github.workspace }}/ccache
       VELOX_DEPENDENCY_SOURCE: SYSTEM

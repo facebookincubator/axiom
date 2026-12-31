@@ -52,7 +52,7 @@ step is skipped.
 
 ## Linux (`linux.yml`)
 
-Uses the pre-built `ghcr.io/facebookincubator/velox-dev:centos9` container
+Uses the pre-built `ghcr.io/velox-foundation/velox-dev:centos9` container
 with all dependencies pre-installed. Dependencies are resolved as `SYSTEM`.
 
 ## macOS (`macos.yml`)
