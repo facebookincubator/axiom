@@ -844,6 +844,24 @@ FROM (VALUES (1, 10), (2, 20)) t(a, b)
 FULL JOIN (VALUES (1, 1), (3, 3)) u(x, y) ON a = x
 WHERE coalesce(y, 1) > 0
 ----
+-- IS NOT NULL on the right input rejects its nulls and reduces FULL to RIGHT.
+SELECT a, b, x, y
+FROM (VALUES (1, 10), (2, 20)) t(a, b)
+FULL JOIN (VALUES (1, 1), (2, NULL), (3, 3), (4, NULL)) u(x, y) ON a = x
+WHERE y IS NOT NULL
+----
+-- A coalesce that is false for a NULL right input rejects its nulls.
+SELECT a, b, x, y
+FROM (VALUES (1, 10), (2, 20)) t(a, b)
+FULL JOIN (VALUES (1, 1), (2, NULL), (3, 3), (4, 0)) u(x, y) ON a = x
+WHERE coalesce(y, 0) > 0
+----
+-- IS NOT NULL on the right input of a LEFT JOIN reduces it to INNER.
+SELECT a, b, x, y
+FROM (VALUES (1, 10), (2, 20)) t(a, b)
+LEFT JOIN (VALUES (1, 1), (2, NULL)) u(x, y) ON a = x
+WHERE y IS NOT NULL
+----
 -- A column that only a lambda reads does not reject nulls: the call that takes
 -- the lambda returns a value whatever the column holds. The LEFT JOIN keeps its
 -- unmatched row.

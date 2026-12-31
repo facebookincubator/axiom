@@ -15,15 +15,26 @@
  */
 
 #include "axiom/optimizer/OuterJoinReduction.h"
+#include "axiom/optimizer/ExprSimplifier.h"
+#include "axiom/optimizer/PlanUtils.h"
 
 namespace facebook::axiom::optimizer {
 namespace {
 
-// Conservatively recognizes predicates that cannot hold when any referenced
-// column from `columns` is NULL.
-bool isNullRejecting(ExprCP conjunct, const PlanObjectSet& columns) {
-  return conjunct->columns().hasIntersection(columns) &&
-      !conjunct->containsNonDefaultNullBehavior();
+// True if `conjunct` is known to be false or NULL on a row where every column
+// of `columns` is NULL, as on the rows an outer join pads with NULLs.
+bool isNullRejecting(
+    ExprCP conjunct,
+    const PlanObjectSet& columns,
+    ExprSimplifier& simplifier) {
+  if (!conjunct->columns().hasIntersection(columns)) {
+    return false;
+  }
+  if (!conjunct->containsNonDefaultNullBehavior()) {
+    return true;
+  }
+  ExprCP simplified = simplifier.withNullColumns(conjunct, columns);
+  return isConstantNull(simplified) || isConstantFalse(simplified);
 }
 
 } // namespace
@@ -33,10 +44,11 @@ velox::core::JoinType OuterJoinReduction::reduce(
     const ExprVector& pending,
     const PlanObjectSet& nonNullColumns,
     const PlanObjectSet& leftColumns,
-    const PlanObjectSet& rightColumns) {
+    const PlanObjectSet& rightColumns,
+    ExprSimplifier& simplifier) {
   const auto anyRejects = [&](const PlanObjectSet& columns) {
     for (ExprCP conjunct : pending) {
-      if (isNullRejecting(conjunct, columns)) {
+      if (isNullRejecting(conjunct, columns, simplifier)) {
         return true;
       }
     }

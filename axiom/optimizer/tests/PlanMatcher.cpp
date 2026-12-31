@@ -154,26 +154,26 @@ class PlanMatcherImpl : public PlanMatcher {
 
 // Returns the plan name 'symbols' maps 'name' to, or 'name' when unmapped.
 std::string resolveSymbol(
-    const std::string& name,
+    std::string_view name,
     const std::unordered_map<std::string, std::string>& symbols) {
-  const auto it = symbols.find(name);
-  return it != symbols.end() ? it->second : name;
+  const auto it = symbols.find(std::string(name));
+  return it != symbols.end() ? it->second : std::string(name);
 }
 
 // The symbol key under which a fixed point binds 'alias', an alias its
 // initial-state matcher gives an output column, to the state column at the
 // same position. Only reads of the state resolve state columns through these
 // keys, so the aliases do not leak into other matchers.
-std::string stateColumnKey(const std::string& alias) {
-  return "$state_column." + alias;
+std::string stateColumnKey(std::string_view alias) {
+  return fmt::format("$state_column.{}", alias);
 }
 
 // Parses a state column a read takes, `"label"` or `"label AS l"`, into the
 // column's name and the alias of the output column, which is the column's name
 // when not given.
-std::pair<std::string, std::string> parseStateColumn(
-    const std::string& column) {
-  const auto parsed = parse::DuckSqlExpressionsParser().parseExpr(column);
+std::pair<std::string, std::string> parseStateColumn(std::string_view column) {
+  const auto parsed =
+      parse::DuckSqlExpressionsParser().parseExpr(std::string(column));
   const auto* field = core::FieldAccessExpr::tryAsRootColumn(parsed);
   VELOX_USER_CHECK_NOT_NULL(
       field, "State column must be a plain column reference: {}", column);
@@ -183,8 +183,9 @@ std::pair<std::string, std::string> parseStateColumn(
 // Parses `"a = b"` into a pair of column names `(a, b)`. Requires
 // both sides to be plain column references.
 std::pair<std::string, std::string> parseEqualityColumnPair(
-    const std::string& equality) {
-  const auto parsed = parse::DuckSqlExpressionsParser().parseExpr(equality);
+    std::string_view equality) {
+  const auto parsed =
+      parse::DuckSqlExpressionsParser().parseExpr(std::string(equality));
   const auto* call = dynamic_cast<const core::CallExpr*>(parsed.get());
   VELOX_USER_CHECK_NOT_NULL(
       call, "Expected equality expression of the form `a = b`: {}", equality);
@@ -212,7 +213,7 @@ class TableScanMatcher : public PlanMatcherImpl<TableScanNode> {
   explicit TableScanMatcher() : PlanMatcherImpl<TableScanNode>() {}
 
   explicit TableScanMatcher(
-      const std::string& tableName,
+      std::string_view tableName,
       const RowTypePtr& columns = nullptr)
       : PlanMatcherImpl<TableScanNode>(),
         tableName_{tableName},
@@ -256,9 +257,9 @@ class TableScanMatcher : public PlanMatcherImpl<TableScanNode> {
 class HiveScanMatcher : public PlanMatcherImpl<TableScanNode> {
  public:
   HiveScanMatcher(
-      const std::string& tableName,
+      std::string_view tableName,
       common::SubfieldFilters subfieldFilters,
-      const std::string& remainingFilter,
+      std::string_view remainingFilter,
       std::optional<double> sampleRate)
       : PlanMatcherImpl<TableScanNode>(),
         tableName_{tableName},
@@ -675,8 +676,8 @@ class FixedPointMatcher : public PlanMatcherImpl<FixedPointNode> {
   // names 'alias', the name the matcher uses.
   static const StateDeclaration* FOLLY_NULLABLE expectState(
       const FixedPointNode& plan,
-      const std::string& name,
-      const std::string& alias) {
+      std::string_view name,
+      std::string_view alias) {
     for (const auto& declaration : plan.stateDeclarations()) {
       if (declaration->name() == name) {
         return declaration.get();
@@ -776,7 +777,7 @@ class FilterMatcher : public PlanMatcherImpl<FilterNode> {
 
   FilterMatcher(
       const std::shared_ptr<PlanMatcher>& matcher,
-      const std::string& predicate,
+      std::string_view predicate,
       const parse::ParseOptions& options)
       : PlanMatcherImpl<FilterNode>({matcher}, options),
         predicate_{predicate} {}
@@ -1445,14 +1446,10 @@ class HashJoinMatcher : public PlanMatcherImpl<HashJoinNode> {
       EXPECT_EQ(plan.leftKeys().size(), keys_->size());
       AXIOM_TEST_RETURN_IF_FAILURE
 
-      auto resolve = [&](const std::string& name) {
-        auto it = symbols.find(name);
-        return it != symbols.end() ? it->second : name;
-      };
       for (size_t i = 0; i < keys_->size(); ++i) {
         const auto [lhs, rhs] = parseEqualityColumnPair((*keys_)[i]);
-        EXPECT_EQ(plan.leftKeys()[i]->name(), resolve(lhs));
-        EXPECT_EQ(plan.rightKeys()[i]->name(), resolve(rhs));
+        EXPECT_EQ(plan.leftKeys()[i]->name(), resolveSymbol(lhs, symbols));
+        EXPECT_EQ(plan.rightKeys()[i]->name(), resolveSymbol(rhs, symbols));
       }
       AXIOM_TEST_RETURN_IF_FAILURE
     }
@@ -2018,7 +2015,7 @@ class AssignUniqueIdMatcher : public PlanMatcherImpl<AssignUniqueIdNode> {
  public:
   AssignUniqueIdMatcher(
       const std::shared_ptr<PlanMatcher>& matcher,
-      const std::string& alias)
+      std::string_view alias)
       : PlanMatcherImpl<AssignUniqueIdNode>({matcher}), alias_{alias} {}
 
   MatchResult matchDetails(
@@ -2665,7 +2662,7 @@ class GroupIdMatcher : public PlanMatcherImpl<GroupIdNode> {
       const std::shared_ptr<PlanMatcher>& matcher,
       std::vector<std::vector<std::string>> groupingSets,
       std::vector<std::string> aggregationInputs,
-      const std::string& groupIdAlias,
+      std::string_view groupIdAlias,
       std::vector<std::pair<std::string, std::string>> keyAliases = {})
       : PlanMatcherImpl<GroupIdNode>({matcher}),
         groupingSets_{std::move(groupingSets)},
@@ -2801,15 +2798,14 @@ PlanMatcherBuilder& PlanMatcherBuilder::tableScan() {
   return *this;
 }
 
-PlanMatcherBuilder& PlanMatcherBuilder::tableScan(
-    const std::string& tableName) {
+PlanMatcherBuilder& PlanMatcherBuilder::tableScan(std::string_view tableName) {
   VELOX_USER_CHECK_NULL(matcher_);
   matcher_ = std::make_shared<TableScanMatcher>(tableName);
   return *this;
 }
 
 PlanMatcherBuilder& PlanMatcherBuilder::tableScan(
-    const std::string& tableName,
+    std::string_view tableName,
     const RowTypePtr& outputType) {
   VELOX_USER_CHECK_NULL(matcher_);
   matcher_ = std::make_shared<TableScanMatcher>(tableName, outputType);
@@ -2817,7 +2813,7 @@ PlanMatcherBuilder& PlanMatcherBuilder::tableScan(
 }
 
 PlanMatcherBuilder& PlanMatcherBuilder::tableScan(
-    const std::string& tableName,
+    std::string_view tableName,
     OnMatchCallback onMatch) {
   VELOX_USER_CHECK_NULL(matcher_);
   matcher_ = std::make_shared<TableScanMatcher>(tableName);
@@ -2826,9 +2822,9 @@ PlanMatcherBuilder& PlanMatcherBuilder::tableScan(
 }
 
 PlanMatcherBuilder& PlanMatcherBuilder::hiveScan(
-    const std::string& tableName,
+    std::string_view tableName,
     common::SubfieldFilters subfieldFilters,
-    const std::string& remainingFilter,
+    std::string_view remainingFilter,
     std::optional<double> sampleRate,
     OnMatchCallback onMatch) {
   VELOX_USER_CHECK_NULL(matcher_);
@@ -2887,16 +2883,16 @@ PlanMatcherBuilder& PlanMatcherBuilder::values(
 }
 
 PlanMatcherBuilder& PlanMatcherBuilder::stateSource(
-    const std::string& stateName,
+    std::string_view stateName,
     bool delta) {
   VELOX_USER_CHECK_NULL(matcher_);
   matcher_ = std::make_shared<StateSourceMatcher>(
-      stateName, delta, std::nullopt, std::vector<std::string>{});
+      std::string(stateName), delta, std::nullopt, std::vector<std::string>{});
   return *this;
 }
 
 PlanMatcherBuilder& PlanMatcherBuilder::stateSource(
-    const std::string& stateName,
+    std::string_view stateName,
     bool delta,
     const std::vector<std::string>& columns) {
   VELOX_USER_CHECK_NULL(matcher_);
@@ -2910,7 +2906,10 @@ PlanMatcherBuilder& PlanMatcherBuilder::stateSource(
     aliases.push_back(std::move(alias));
   }
   matcher_ = std::make_shared<StateSourceMatcher>(
-      stateName, delta, std::move(stateColumns), std::move(aliases));
+      std::string(stateName),
+      delta,
+      std::move(stateColumns),
+      std::move(aliases));
   return *this;
 }
 
@@ -3008,7 +3007,7 @@ PlanMatcherBuilder& PlanMatcherBuilder::filter() {
 }
 
 PlanMatcherBuilder& PlanMatcherBuilder::filter(
-    const std::string& predicate,
+    std::string_view predicate,
     const parse::ParseOptions& options) {
   VELOX_USER_CHECK_NOT_NULL(matcher_);
   matcher_ = std::make_shared<FilterMatcher>(matcher_, predicate, options);
@@ -3184,12 +3183,18 @@ PlanMatcherBuilder& PlanMatcherBuilder::vectorSearchJoin(
     PlanMatcherBuilder rightMatcher,
     JoinType joinType,
     const std::vector<std::string>& keys,
-    const std::string& embedding,
-    const std::string& index,
+    std::string_view embedding,
+    std::string_view index,
     int64_t k) {
   VELOX_USER_CHECK_NOT_NULL(matcher_);
   matcher_ = std::make_shared<VectorSearchJoinMatcher>(
-      matcher_, rightMatcher.build(), joinType, keys, embedding, index, k);
+      matcher_,
+      rightMatcher.build(),
+      joinType,
+      keys,
+      std::string(embedding),
+      std::string(index),
+      k);
   return *this;
 }
 
@@ -3496,8 +3501,7 @@ PlanMatcherBuilder& PlanMatcherBuilder::assignUniqueId() {
   return *this;
 }
 
-PlanMatcherBuilder& PlanMatcherBuilder::assignUniqueId(
-    const std::string& alias) {
+PlanMatcherBuilder& PlanMatcherBuilder::assignUniqueId(std::string_view alias) {
   VELOX_USER_CHECK_NOT_NULL(matcher_);
   matcher_ = std::make_shared<AssignUniqueIdMatcher>(matcher_, alias);
   return *this;
@@ -3542,9 +3546,9 @@ PlanMatcherBuilder& PlanMatcherBuilder::enforceDistinct(
   return *this;
 }
 
-PlanMatcherBuilder& PlanMatcherBuilder::inference(const std::string& call) {
+PlanMatcherBuilder& PlanMatcherBuilder::inference(std::string_view call) {
   VELOX_USER_CHECK_NOT_NULL(matcher_);
-  matcher_ = std::make_shared<InferenceMatcher>(matcher_, call);
+  matcher_ = std::make_shared<InferenceMatcher>(matcher_, std::string(call));
   return *this;
 }
 
@@ -3746,7 +3750,7 @@ PlanMatcherBuilder& PlanMatcherBuilder::markDistinct(
 PlanMatcherBuilder& PlanMatcherBuilder::groupId(
     const std::vector<std::vector<std::string>>& groupingSets,
     const std::vector<std::string>& aggregationInputs,
-    const std::string& groupIdAlias,
+    std::string_view groupIdAlias,
     const std::vector<std::pair<std::string, std::string>>& keyAliases) {
   VELOX_USER_CHECK_NOT_NULL(matcher_);
   matcher_ = std::make_shared<GroupIdMatcher>(

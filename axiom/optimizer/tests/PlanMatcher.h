@@ -148,8 +148,9 @@ class PlanMatcher {
   /// Parses `expr` as a DuckDB SQL expression using this matcher's parse
   /// options. Use instead of constructing a DuckSqlExpressionsParser directly
   /// so the matcher's options (e.g. integer-literal kind) are honored.
-  ExprPtr parseExpr(const std::string& expr) const {
-    return parse::DuckSqlExpressionsParser(options_).parseExpr(expr);
+  ExprPtr parseExpr(std::string_view expr) const {
+    return parse::DuckSqlExpressionsParser(options_).parseExpr(
+        std::string(expr));
   }
 
   // Expects 'actual' to have as many entries as 'expected', each equal to the
@@ -365,14 +366,14 @@ class PlanMatcherBuilder {
 
   /// Matches a TableScan node with the specified table name.
   /// @param tableName The expected table name.
-  PlanMatcherBuilder& tableScan(const std::string& tableName);
+  PlanMatcherBuilder& tableScan(std::string_view tableName);
 
   /// Matches a TableScan node with the specified table name and output type.
   /// @param tableName The name of the table.
   /// @param outputType The list of schema names and types of columns in the
   /// output of the scan node.
   PlanMatcherBuilder& tableScan(
-      const std::string& tableName,
+      std::string_view tableName,
       const RowTypePtr& outputType);
 
   /// Matches a TableScan node with the specified table name and invokes
@@ -382,7 +383,7 @@ class PlanMatcherBuilder {
   /// @param tableName The expected table name.
   /// @param onMatch Invoked with the matched scan node.
   PlanMatcherBuilder& tableScan(
-      const std::string& tableName,
+      std::string_view tableName,
       OnMatchCallback onMatch);
 
   /// Matches a Hive TableScan node with the specified table name, subfield
@@ -397,9 +398,9 @@ class PlanMatcherBuilder {
   /// @param onMatch Invoked with the matched scan node, for assertions the
   /// matchers do not cover.
   PlanMatcherBuilder& hiveScan(
-      const std::string& tableName,
+      std::string_view tableName,
       common::SubfieldFilters subfieldFilters,
-      const std::string& remainingFilter = "",
+      std::string_view remainingFilter = "",
       std::optional<double> sampleRate = std::nullopt,
       OnMatchCallback onMatch = nullptr);
 
@@ -424,7 +425,7 @@ class PlanMatcherBuilder {
   /// alias the enclosing FixedPointMatch binds or the state's name. 'delta'
   /// selects which read: true is the rows the previous iteration produced,
   /// false the entry's full accumulation.
-  PlanMatcherBuilder& stateSource(const std::string& stateName, bool delta);
+  PlanMatcherBuilder& stateSource(std::string_view stateName, bool delta);
 
   /// Same as above, also matching the state columns the read takes, in output
   /// order. Each of 'columns' names one, as "label", or as "label AS l" to
@@ -432,7 +433,7 @@ class PlanMatcherBuilder {
   /// the plan or by an alias the enclosing FixedPointMatch's initial-state
   /// matcher gives the column at its position.
   PlanMatcherBuilder& stateSource(
-      const std::string& stateName,
+      std::string_view stateName,
       bool delta,
       const std::vector<std::string>& columns);
 
@@ -474,12 +475,12 @@ class PlanMatcherBuilder {
   /// literals as BIGINT; pass '{.parseIntegerAsBigint = false}' when the plan
   /// uses INTEGER literals.
   PlanMatcherBuilder& filter(
-      const std::string& predicate,
+      std::string_view predicate,
       const parse::ParseOptions& options = {});
 
   PlanMatcherBuilder& filterIf(
       bool condition,
-      const std::string& predicate,
+      std::string_view predicate,
       const parse::ParseOptions& options = {}) {
     return condition ? filter(predicate, options) : *this;
   }
@@ -717,8 +718,8 @@ class PlanMatcherBuilder {
       PlanMatcherBuilder rightMatcher,
       JoinType joinType,
       const std::vector<std::string>& keys,
-      const std::string& embedding,
-      const std::string& index,
+      std::string_view embedding,
+      std::string_view index,
       int64_t k);
 
   /// Matches a NestedLoopJoin node with the specified right side matcher and
@@ -1030,7 +1031,7 @@ class PlanMatcherBuilder {
   /// Matches an AssignUniqueId node and captures the unique ID column name
   /// as a symbol alias for use in parent matchers via symbol rewriting.
   /// @param alias The alias to use for the unique ID column.
-  PlanMatcherBuilder& assignUniqueId(const std::string& alias);
+  PlanMatcherBuilder& assignUniqueId(std::string_view alias);
 
   /// Binds aliases to the previous matcher's output columns by position so
   /// downstream matchers can reference them by stable names regardless of
@@ -1070,7 +1071,7 @@ class PlanMatcherBuilder {
   /// Matches an inference node evaluating 'call', e.g.
   /// "text_embedding(comment) as embedding". An alias names the result
   /// column for downstream matchers.
-  PlanMatcherBuilder& inference(const std::string& call);
+  PlanMatcherBuilder& inference(std::string_view call);
 
   /// What a Python call node must carry besides its calls. Unset fields are
   /// not checked.
@@ -1252,7 +1253,7 @@ class PlanMatcherBuilder {
   PlanMatcherBuilder& groupId(
       const std::vector<std::vector<std::string>>& groupingSets,
       const std::vector<std::string>& aggregationInputs,
-      const std::string& groupIdAlias,
+      std::string_view groupIdAlias,
       const std::vector<std::pair<std::string, std::string>>& keyAliases = {});
 
   /// Asserts the current fragment has at least one grouped scan record

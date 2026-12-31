@@ -20,6 +20,8 @@
 
 namespace facebook::axiom::optimizer {
 
+class ExprSimplifier;
+
 /// Derives an effective join type and output identities when predicates reject
 /// NULL-padded rows.
 ///
@@ -34,13 +36,16 @@ namespace facebook::axiom::optimizer {
 ///       right
 class OuterJoinReduction {
  public:
-  /// Returns the effective join type after applying null-rejecting facts.
+  /// Returns the effective join type after applying null-rejecting facts. A
+  /// conjunct of `pending` rejects a side's NULLs when `simplifier` folds it to
+  /// false or NULL with that side's columns NULL.
   static velox::core::JoinType reduce(
       velox::core::JoinType joinType,
       const ExprVector& pending,
       const PlanObjectSet& nonNullColumns,
       const PlanObjectSet& leftColumns,
-      const PlanObjectSet& rightColumns);
+      const PlanObjectSet& rightColumns,
+      ExprSimplifier& simplifier);
 
   /// Maps fresh join outputs to the input columns that supply them.
   static PlanSubstitutions outputSources(const Join* join);

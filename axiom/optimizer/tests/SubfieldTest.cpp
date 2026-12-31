@@ -928,7 +928,7 @@ TEST_F(SubfieldTest, recursiveCte) {
         "      FROM r"
         "      WHERE d < 1 AND y.g > 0"
         "    ) q ON gate.k = q.d + 1"
-        "    WHERE coalesce(q.d, -1) >= 0"
+        "    WHERE coalesce(q.d, 0) >= 0"
         "  ) step)"
         " SELECT x.f, y.g, d FROM r");
     AXIOM_ASSERT_PLAN(

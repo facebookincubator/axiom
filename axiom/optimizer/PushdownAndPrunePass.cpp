@@ -1473,7 +1473,8 @@ class Pushdown : public NodeRewriter<PushdownContext> {
         sourceSubstitutions.apply(context.pending, exprs_),
         rewriteColumnSet(exprs_, context.nonNullColumns, sourceSubstitutions),
         leftColumns,
-        rightColumns);
+        rightColumns,
+        simplifier_);
     result.reductionSubstitutions = OuterJoinReduction::reducedOutputs(
         node, result.joinType, leftColumns, rightColumns);
     if (!result.reductionSubstitutions.empty()) {
