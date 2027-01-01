@@ -18,20 +18,6 @@
 
 namespace facebook::axiom::optimizer {
 
-namespace {
-
-// Adds the columns of each of 'keys' that a NULL makes NULL: an equi-key of
-// default null behavior, which no NULL matches.
-void addMatchedKeyColumns(const ExprVector& keys, PlanObjectSet& columns) {
-  for (ExprCP key : keys) {
-    if (!key->containsNonDefaultNullBehavior()) {
-      columns.unionColumns(key);
-    }
-  }
-}
-
-} // namespace
-
 const PlanObjectSet& NonNullOutput::get(NodeCP node) {
   if (const auto it = cache_.find(node); it != cache_.end()) {
     return it->second;
@@ -92,9 +78,11 @@ const PlanObjectSet& NonNullOutput::get(NodeCP node) {
     // An inner search outputs only matched rows: their keys, embedding and
     // index are non-null, and each has an entry with an id and a score.
     if (search->joinType() == velox::core::JoinType::kInner) {
-      PlanObjectSet matched;
-      addMatchedKeyColumns(search->leftKeys(), matched);
-      addMatchedKeyColumns(search->rightKeys(), matched);
+      PlanObjectSet matched = Join::matchedKeyColumns(
+          search->leftKeys(),
+          search->rightKeys(),
+          /*nullAware=*/false,
+          /*nullAsValue=*/false);
       matched.add(search->embedding());
       if (search->id() != nullptr) {
         matched.add(search->id());
@@ -116,11 +104,8 @@ const PlanObjectSet& NonNullOutput::get(NodeCP node) {
     if (preserved.right) {
       propagate(get(join->right()), join->outputColumns(), result);
     }
-    if (join->isInner() && !join->nullAsValue()) {
-      PlanObjectSet equiColumns;
-      addMatchedKeyColumns(join->leftKeys(), equiColumns);
-      addMatchedKeyColumns(join->rightKeys(), equiColumns);
-      propagate(equiColumns, join->outputColumns(), result);
+    if (join->isInner()) {
+      propagate(join->matchedKeyColumns(), join->outputColumns(), result);
     }
     return save(node, std::move(result));
   }

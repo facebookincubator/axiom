@@ -865,6 +865,17 @@ TEST_F(JoinTest, nonNullJoinKey) {
             .build());
   }
 
+  // A matched row's 'a' is non-NULL, since the key 'a + 1' is NULL whenever
+  // 'a' is. Once 'x > 0' makes the join inner, 'a IS NULL' is false.
+  {
+    SCOPED_TRACE("Expression key");
+    const auto query =
+        "SELECT t.a, u.x "
+        "FROM large_table t LEFT JOIN medium_table u ON t.a + 1 = u.x "
+        "WHERE u.x > 0 AND t.a IS NULL";
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matchValues().build());
+  }
+
   {
     SCOPED_TRACE("Nested COALESCE");
     const auto query =
@@ -1473,11 +1484,8 @@ TEST_F(JoinTest, constantSemiFilterJoinKeys) {
         toSingleNodePlan(query),
         matchScan("t")
             .filter("a = 1")
-            .nestedLoopJoinLeftSemiProject(
+            .nestedLoopJoinLeftSemiFilter(
                 matchScan("u").filter("x = 1").projectNone())
-            .aliases({"b", "mark"})
-            .filter("mark")
-            .project({"b"})
             .build());
   }
 
@@ -1491,11 +1499,8 @@ TEST_F(JoinTest, constantSemiFilterJoinKeys) {
         matchScan("t")
             .filter("a = 1")
             .project({"b"})
-            .nestedLoopJoinLeftSemiProject(
+            .nestedLoopJoinLeftSemiFilter(
                 matchScan("u").filter("x = 1").projectNone())
-            .aliases({"b", "mark"})
-            .filter("mark")
-            .project({"b"})
             .build());
   }
 
@@ -1509,11 +1514,8 @@ TEST_F(JoinTest, constantSemiFilterJoinKeys) {
         matchScan("t")
             .filter("a = 1")
             .project({"b"})
-            .nestedLoopJoinLeftSemiProject(
+            .nestedLoopJoinLeftSemiFilter(
                 matchScan("u").filter("x = 1").projectNone())
-            .aliases({"b", "mark"})
-            .filter("mark")
-            .project({"b"})
             .build());
   }
 
@@ -1623,11 +1625,8 @@ TEST_F(JoinTest, constantAntiJoinKeys) {
         matchScan("t")
             .project({"b", "a = 1 OR a IS NULL"})
             .aliases({"b", "condition"})
-            .nestedLoopJoinLeftSemiProject(
+            .nestedLoopJoinAnti(
                 matchScan("u").filter("x = 1").projectNone(), "condition")
-            .aliases({"b", "mark"})
-            .filter("not(mark)")
-            .project({"b"})
             .build());
   }
 
@@ -1640,11 +1639,7 @@ TEST_F(JoinTest, constantAntiJoinKeys) {
         matchScan("t")
             .filter("a = 1")
             .project({"b"})
-            .nestedLoopJoinLeftSemiProject(
-                matchScan("u").filter("x = 1 OR x IS NULL"))
-            .aliases({"b", "mark"})
-            .filter("not(mark)")
-            .project({"b"})
+            .nestedLoopJoinAnti(matchScan("u").filter("x = 1 OR x IS NULL"))
             .build());
   }
 
@@ -1662,12 +1657,7 @@ TEST_F(JoinTest, constantAntiJoinKeys) {
     SCOPED_TRACE(nullProbeKey);
     AXIOM_ASSERT_PLAN(
         toSingleNodePlan(nullProbeKey),
-        matchScan("t")
-            .nestedLoopJoinLeftSemiProject(matchScan("u"))
-            .aliases({"b", "mark"})
-            .filter("not(mark)")
-            .project({"b"})
-            .build());
+        matchScan("t").nestedLoopJoinAnti(matchScan("u")).build());
   }
 
   {
@@ -3536,10 +3526,7 @@ TEST_F(JoinTest, gatheredProbe) {
 
   const auto matchProbe = [](core::PlanMatcherBuilder build) {
     return matchValues()
-        .nestedLoopJoinLeftSemiProject(std::move(build))
-        .aliases({"m"})
-        .filter("NOT m")
-        .projectNone()
+        .nestedLoopJoinAnti(std::move(build))
         .project({"1"})
         .build();
   };
@@ -3985,7 +3972,7 @@ TEST_F(JoinTest, fullThenFilter) {
   {
     auto query =
         "SELECT * FROM t FULL JOIN (SELECT x, y + 1 as z FROM u) ON a = x "
-        "WHERE z > 0 AND is_null(a)";
+        "WHERE z > 0 AND is_null(b)";
     SCOPED_TRACE(query);
 
     // `z` is computed before the join.
@@ -3993,7 +3980,7 @@ TEST_F(JoinTest, fullThenFilter) {
         matchScan("t")
             .hashJoinRight(
                 matchScan("u").filter("y + 1 > 0").project({"x", "y + 1 as z"}))
-            .filter("is_null(a)")
+            .filter("is_null(b)")
             .build();
 
     auto plan = toSingleNodePlan(query);
@@ -4009,14 +3996,14 @@ TEST_F(JoinTest, fullThenFilter) {
        }) {
     const auto query = fmt::format(
         "SELECT * FROM t FULL JOIN (SELECT x, y + 1 as z FROM u) ON a = x "
-        "WHERE {} AND is_null(a)",
+        "WHERE {} AND is_null(b)",
         predicate);
     SCOPED_TRACE(query);
 
     auto matcher = matchScan("t")
                        .hashJoinRight(matchScan("u").filter(pushed).project(
                            {"x", "y + 1 as z"}))
-                       .filter("is_null(a)")
+                       .filter("is_null(b)")
                        .build();
 
     auto plan = toSingleNodePlan(query);
@@ -4081,6 +4068,118 @@ TEST_F(JoinTest, fullThenFilter) {
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
+  }
+}
+
+// A filter that no matched row passes keeps only the rows an outer join pads
+// with NULLs, so the join becomes an anti join and the padded columns read as
+// NULL.
+TEST_F(JoinTest, antiFromIsNull) {
+  testConnector_->addTable("t", ROW({"a", "b"}, BIGINT()));
+  testConnector_->addTable("u", ROW({"x", "y"}, BIGINT()));
+
+  {
+    auto query =
+        "SELECT a, b, x, y FROM t LEFT JOIN u ON a = x WHERE x IS NULL";
+    SCOPED_TRACE(query);
+
+    auto matcher = matchScan("t")
+                       .hashJoinAnti(matchScan("u"), {.keys = {{"a = x"}}})
+                       .project({"a", "b", "null", "null"})
+                       .build();
+
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
+  }
+
+  {
+    auto query =
+        "SELECT a, b, x, y FROM t RIGHT JOIN u ON a = x WHERE a IS NULL";
+    SCOPED_TRACE(query);
+
+    auto matcher = matchScan("u")
+                       .hashJoinAnti(matchScan("t"), {.keys = {{"x = a"}}})
+                       .project({"null", "null", "x", "y"})
+                       .build();
+
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
+  }
+
+  // Every matched row passes the ON condition, so its 'y' is not NULL.
+  {
+    auto query =
+        "SELECT a, b, x, y FROM t LEFT JOIN u ON a = x AND y > 0 "
+        "WHERE y IS NULL";
+    SCOPED_TRACE(query);
+
+    auto matcher = matchScan("t")
+                       .hashJoinAnti(
+                           matchScan("u").filter("y > 0").project({"x"}),
+                           {.keys = {{"a = x"}}})
+                       .project({"a", "b", "null", "null"})
+                       .build();
+
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
+  }
+
+  // 'a IS NOT NULL' drops the rows a FULL JOIN pads on the left, and
+  // 'x IS NULL' the matched rows.
+  {
+    auto query =
+        "SELECT a, b, x, y FROM t FULL JOIN u ON a = x "
+        "WHERE a IS NOT NULL AND x IS NULL";
+    SCOPED_TRACE(query);
+
+    auto matcher = matchScan("t")
+                       .filter("a IS NOT NULL")
+                       .hashJoinAnti(matchScan("u"), {.keys = {{"a = x"}}})
+                       .project({"a", "b", "null", "null"})
+                       .build();
+
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
+  }
+
+  // 'z > 0' drops the rows a FULL JOIN pads on the right, and 'a IS NULL' the
+  // matched rows.
+  {
+    auto query =
+        "SELECT * FROM t FULL JOIN (SELECT x, y + 1 AS z FROM u) ON a = x "
+        "WHERE z > 0 AND a IS NULL";
+    SCOPED_TRACE(query);
+
+    auto matcher = matchScan("u")
+                       .filter("y + 1 > 0")
+                       .project({"x", "y + 1 as z"})
+                       .hashJoinAnti(matchScan("t"), {.keys = {{"x = a"}}})
+                       .project({"null", "null", "x", "z"})
+                       .build();
+
+    AXIOM_ASSERT_PLAN(toSingleNodePlan(query), matcher);
+  }
+
+  // A RIGHT JOIN without equi-keys keeps its unmatched right rows with a nested
+  // loop anti join that probes with the right input.
+  {
+    auto query =
+        "SELECT a, b, x, y FROM t RIGHT JOIN u ON a < x WHERE a IS NULL";
+    SCOPED_TRACE(query);
+
+    const auto logicalPlan = parseSelect(query);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(logicalPlan),
+        matchScan("u")
+            .nestedLoopJoinAnti(matchScan("t"), "a < x")
+            .project({"null", "null", "x", "y"})
+            .build());
+
+    AXIOM_ASSERT_DISTRIBUTED_PLAN(
+        planVelox(logicalPlan).plan,
+        matchScan("u")
+            .nestedLoopJoinAnti(
+                matchScan("t").partialAggregation({"a"}, {}).broadcast(),
+                "a < x")
+            .project({"null", "null", "x", "y"})
+            .gather()
+            .build());
   }
 }
 

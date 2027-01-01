@@ -680,25 +680,9 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     return result;
   }
 
-  // Adds the column keys of a join to 'nonNull'. Unless the join matches NULL
-  // to NULL ('nullAsValue'), rows agree on a key only when it is not NULL.
-  template <typename Keys>
-  static void
-  addNonNullKeys(const Keys& keys, bool nullAsValue, PlanObjectSet& nonNull) {
-    if (nullAsValue) {
-      return;
-    }
-    for (ExprCP key : keys) {
-      if (key->isColumn()) {
-        nonNull.add(key);
-      }
-    }
-  }
-
-  // Substitutes equivalent join-key columns into deterministic filters. Unless
-  // the join matches NULL to NULL ('nullAsValue'), rows agree on a key only
-  // when it is not NULL, so the targets are non-null in what a derived filter
-  // is about. Returns true if a derived filter simplifies to false.
+  // Substitutes equivalent join-key columns into deterministic filters, which
+  // read the targets as non-NULL where `Join::matchedKeyColumns` proves them
+  // so. Returns true if a derived filter simplifies to false.
   bool deriveFilters(
       const ExprVector& filters,
       const ColumnVector& sources,
@@ -706,8 +690,10 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       bool nullAsValue,
       ExprVector& derived) {
     const auto substitutions = makeSubstitutions(sources, targets);
-    PlanObjectSet nonNullTargets;
-    addNonNullKeys(targets, nullAsValue, nonNullTargets);
+    const PlanObjectSet nonNullTargets = Join::matchedKeyColumns(
+        toExprs(targets),
+        /*nullAware=*/false,
+        nullAsValue);
     for (ExprCP filter : filters) {
       for (const auto& mapping : substitutions) {
         if (deriveFilter(filter, mapping, nonNullTargets, derived)) {
@@ -1469,14 +1455,18 @@ class Pushdown : public NodeRewriter<PushdownContext> {
 
     const auto sourceSubstitutions = OuterJoinReduction::outputSources(node);
     result.joinType = OuterJoinReduction::reduce(
-        node->joinType(),
+        node,
         sourceSubstitutions.apply(context.pending, exprs_),
         rewriteColumnSet(exprs_, context.nonNullColumns, sourceSubstitutions),
         leftColumns,
         rightColumns,
+        // A lookup-only table is read only through an index lookup join, which
+        // has no anti form.
+        /*canDropLeft=*/lookupOnlyScan(node->left()) == nullptr,
+        /*canDropRight=*/lookupOnlyScan(node->right()) == nullptr,
         simplifier_);
     result.reductionSubstitutions = OuterJoinReduction::reducedOutputs(
-        node, result.joinType, leftColumns, rightColumns);
+        node, result.joinType, leftColumns, rightColumns, exprs_);
     if (!result.reductionSubstitutions.empty()) {
       context.pending =
           result.reductionSubstitutions.apply(context.pending, exprs_);
@@ -1501,9 +1491,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
         node->leftKeys(),
         node->rightKeys(),
         keys);
-    PlanObjectSet nonNullKeys;
-    addNonNullKeys(node->leftKeys(), node->nullAsValue(), nonNullKeys);
-    addNonNullKeys(node->rightKeys(), node->nullAsValue(), nonNullKeys);
+    const PlanObjectSet nonNullKeys = node->matchedKeyColumns();
     ExprVector conjuncts = keys.apply(pending, exprs_);
     for (ExprCP& conjunct : conjuncts) {
       conjunct = simplifier_.simplify(conjunct, nonNullKeys);
@@ -1539,8 +1527,13 @@ class Pushdown : public NodeRewriter<PushdownContext> {
          zip(node->outputColumns(), node->sourceColumns())) {
       // Consumers above name the original output, while the predicates kept
       // above, rewritten by prepareJoin, name the rewritten one.
-      const ColumnCP rewritten =
-          rewriteColumn(exprs_, column, prepared.reductionSubstitutions);
+      ExprCP replacement =
+          prepared.reductionSubstitutions.apply(column, exprs_);
+      // A constant replaces an output of the side an anti join drops.
+      if (!replacement->isColumn()) {
+        continue;
+      }
+      const ColumnCP rewritten = replacement->as<Column>();
       // The fused conjunct was the mark's only consumer.
       if (column != prepared.fusedMark &&
           (outputsKept.contains(column) || outputsKept.contains(rewritten))) {
@@ -1552,6 +1545,8 @@ class Pushdown : public NodeRewriter<PushdownContext> {
   }
 
   struct IndexLookupSides {
+    // kInner or kLeft: the probe input is preserved.
+    velox::core::JoinType joinType;
     NodeCP probeInput;
     const Scan* lookupScan;
     ExprVector probeKeys;
@@ -1565,9 +1560,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       const PreparedJoin& prepared,
       JoinPredicatePlacement::Routed& routed) {
     // An index lookup does not match NULL keys.
-    if ((prepared.joinType != velox::core::JoinType::kInner &&
-         prepared.joinType != velox::core::JoinType::kLeft) ||
-        routed.leftKeys.empty() || routed.nullAsValue) {
+    if (routed.leftKeys.empty() || routed.nullAsValue) {
       return std::nullopt;
     }
 
@@ -1578,9 +1571,15 @@ class Pushdown : public NodeRewriter<PushdownContext> {
         "Joining two lookup-only tables is unsupported");
     const bool lookupOnRight = rightLookup != nullptr;
     const Scan* lookupScan = lookupOnRight ? rightLookup : leftLookup;
-    if (lookupScan == nullptr ||
-        (!lookupOnRight &&
-         prepared.joinType != velox::core::JoinType::kInner)) {
+    if (lookupScan == nullptr) {
+      return std::nullopt;
+    }
+    // The lookup may drop or pad its own rows, but keeps every probe row.
+    const velox::core::JoinType preservesProbe = lookupOnRight
+        ? velox::core::JoinType::kLeft
+        : velox::core::JoinType::kRight;
+    if (prepared.joinType != velox::core::JoinType::kInner &&
+        prepared.joinType != preservesProbe) {
       return std::nullopt;
     }
 
@@ -1593,6 +1592,9 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     }
 
     return IndexLookupSides{
+        .joinType = prepared.joinType == velox::core::JoinType::kInner
+            ? velox::core::JoinType::kInner
+            : velox::core::JoinType::kLeft,
         .probeInput = lookupOnRight ? node->left() : node->right(),
         .lookupScan = lookupScan,
         .probeKeys = lookupOnRight ? std::move(routed.leftKeys)
@@ -1609,7 +1611,6 @@ class Pushdown : public NodeRewriter<PushdownContext> {
   }
 
   void deduplicateLookupKeys(
-      velox::core::JoinType joinType,
       IndexLookupSides& sides,
       ExprVector& joinPredicates) {
     folly::F14FastMap<ColumnCP, ExprCP> firstProbeKey;
@@ -1624,7 +1625,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
       if (inserted) {
         uniqueProbeKeys.push_back(sides.probeKeys[i]);
         uniqueLookupKeyExpressions.push_back(lookupKey);
-      } else if (joinType == velox::core::JoinType::kInner) {
+      } else if (sides.joinType == velox::core::JoinType::kInner) {
         sides.probePredicates.push_back(
             exprs_.makeEq(sides.probeKeys[i], it->second));
       } else {
@@ -1700,7 +1701,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     if (!sides.has_value()) {
       return nullptr;
     }
-    deduplicateLookupKeys(prepared.joinType, *sides, routed.joinPredicates);
+    deduplicateLookupKeys(*sides, routed.joinPredicates);
     auto [index, lookupKeys] = orderLookupKeysForIndex(*sides);
 
     PlanObjectSet sideRequired =
@@ -1712,11 +1713,9 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     PlanObjectSet childNonNullColumns = rewriteColumnSet(
         exprs_, context.nonNullColumns, prepared.reductionSubstitutions);
     if (prepared.joinType == velox::core::JoinType::kInner) {
-      for (ExprCP probeKey : sides->probeKeys) {
-        if (!probeKey->containsNonDefaultNullBehavior()) {
-          childNonNullColumns.unionColumns(probeKey);
-        }
-      }
+      childNonNullColumns.unionSet(
+          Join::matchedKeyColumns(
+              sides->probeKeys, node->nullAware(), node->nullAsValue()));
     }
     PushdownContext probeContext = makeJoinInputContext(
         std::move(sides->probePredicates),
@@ -1784,7 +1783,7 @@ class Pushdown : public NodeRewriter<PushdownContext> {
             index,
             std::move(lookupOutputs),
             handle,
-            prepared.joinType,
+            sides->joinType,
             std::move(rewritten.leftKeys),
             std::move(lookupKeys),
             std::move(rewritten.filter),
@@ -1813,20 +1812,18 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     sideRequired.unionColumns(routed.rightKeys);
     sideRequired.unionColumns(routed.joinPredicates);
 
-    // Equi-keys of an inner join prove their default-null-behavior inputs
-    // non-NULL, which may let a descendant outer join become inner.
+    // The keys of an inner join prove columns below it non-NULL (see
+    // `Join::matchedKeyColumns`), which may let a descendant outer join become
+    // inner.
     PlanObjectSet childNonNullColumns = rewriteColumnSet(
         exprs_, context.nonNullColumns, prepared.reductionSubstitutions);
     if (prepared.joinType == velox::core::JoinType::kInner) {
-      auto addIfDefaultNull = [&](ExprCP key) {
-        if (!key->containsNonDefaultNullBehavior()) {
-          childNonNullColumns.unionColumns(key);
-        }
-      };
-      for (size_t i = 0; i < routed.leftKeys.size(); ++i) {
-        addIfDefaultNull(routed.leftKeys[i]);
-        addIfDefaultNull(routed.rightKeys[i]);
-      }
+      childNonNullColumns.unionSet(
+          Join::matchedKeyColumns(
+              routed.leftKeys,
+              routed.rightKeys,
+              node->nullAware(),
+              routed.nullAsValue));
     }
 
     PushdownContext leftContext = makeJoinInputContext(
@@ -3580,10 +3577,10 @@ class Pushdown : public NodeRewriter<PushdownContext> {
     };
     const auto toLeft = makeSubstitutions(rightKeys, leftKeys);
     const auto toRight = makeSubstitutions(leftKeys, rightKeys);
-    PlanObjectSet nonNullLeft;
-    addNonNullKeys(leftKeys, node->nullAsValue(), nonNullLeft);
-    PlanObjectSet nonNullRight;
-    addNonNullKeys(rightKeys, node->nullAsValue(), nonNullRight);
+    const PlanObjectSet nonNullLeft = Join::matchedKeyColumns(
+        toExprs(leftKeys), node->nullAware(), node->nullAsValue());
+    const PlanObjectSet nonNullRight = Join::matchedKeyColumns(
+        toExprs(rightKeys), node->nullAware(), node->nullAsValue());
 
     auto suppliesPair = [&](ExprCP conjunct) {
       if (const auto sides = ExprFactory::equality(conjunct)) {

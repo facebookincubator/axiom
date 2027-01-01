@@ -2296,6 +2296,38 @@ bool Join::projectsMark(velox::core::JoinType joinType) {
       joinType == velox::core::JoinType::kRightSemiProject;
 }
 
+// static
+PlanObjectSet Join::matchedKeyColumns(
+    const ExprVector& keys,
+    bool nullAware,
+    bool nullAsValue) {
+  PlanObjectSet columns;
+  if (nullKeysMatch(nullAware, nullAsValue)) {
+    return columns;
+  }
+  for (ExprCP key : keys) {
+    if (!key->containsNonDefaultNullBehavior()) {
+      columns.unionColumns(key);
+    }
+  }
+  return columns;
+}
+
+// static
+PlanObjectSet Join::matchedKeyColumns(
+    const ExprVector& leftKeys,
+    const ExprVector& rightKeys,
+    bool nullAware,
+    bool nullAsValue) {
+  PlanObjectSet columns = matchedKeyColumns(leftKeys, nullAware, nullAsValue);
+  columns.unionSet(matchedKeyColumns(rightKeys, nullAware, nullAsValue));
+  return columns;
+}
+
+PlanObjectSet Join::matchedKeyColumns() const {
+  return matchedKeyColumns(leftKeys_, rightKeys_, nullAware(), nullAsValue());
+}
+
 bool Join::preservesSource(
     velox::core::JoinType joinType,
     ColumnCP source,
@@ -3065,10 +3097,22 @@ bool VectorSearch::KeyEq::operator()(const VectorSearch* node, const Key& key)
 
 // static
 bool Join::canSwapInputs(velox::core::JoinType joinType) {
-  return joinType == velox::core::JoinType::kInner ||
-      joinType == velox::core::JoinType::kLeft ||
-      joinType == velox::core::JoinType::kRight ||
-      joinType == velox::core::JoinType::kFull;
+  using JoinType = velox::core::JoinType;
+  switch (joinType) {
+    case JoinType::kInner:
+    case JoinType::kLeft:
+    case JoinType::kRight:
+    case JoinType::kFull:
+    case JoinType::kLeftSemiFilter:
+    case JoinType::kRightSemiFilter:
+    case JoinType::kLeftSemiProject:
+    case JoinType::kRightSemiProject:
+    case JoinType::kAnti:
+    case JoinType::kRightAnti:
+      return true;
+    default:
+      return false;
+  }
 }
 
 // static
@@ -3179,6 +3223,10 @@ velox::core::JoinType Join::swapType(velox::core::JoinType joinType) {
       return JoinType::kRightSemiProject;
     case JoinType::kRightSemiProject:
       return JoinType::kLeftSemiProject;
+    case JoinType::kAnti:
+      return JoinType::kRightAnti;
+    case JoinType::kRightAnti:
+      return JoinType::kAnti;
     default:
       VELOX_UNREACHABLE(
           "Join type has no swapped representation: {}",

@@ -35,6 +35,20 @@ namespace facebook::axiom::optimizer {
 
 namespace {
 
+// Returns the left form of a right-form `joinType`: the same join with its
+// inputs swapped. Nullopt for any other join type.
+std::optional<velox::core::JoinType> leftForm(velox::core::JoinType joinType) {
+  switch (joinType) {
+    case velox::core::JoinType::kRight:
+    case velox::core::JoinType::kRightSemiFilter:
+    case velox::core::JoinType::kRightSemiProject:
+    case velox::core::JoinType::kRightAnti:
+      return Join::swapType(joinType);
+    default:
+      return std::nullopt;
+  }
+}
+
 // Cluster leaves whose columns `expression` references.
 RelationSet expressionRelations(
     ExprCP expression,
@@ -168,43 +182,20 @@ SubtreeRelations populateJoinInputs(
       join->right(), leafIds, unnestIds, inputs, unnestSubtrees, graph);
   graph.addWrittenJoin({left.allRelations, right.allRelations});
 
-  // Normalize right-form joins to their left form by swapping operands.
-  // kRight, kRightSemiFilter and kRightSemiProject each map to the
-  // matching left-form type; the rest of the pipeline never sees a
-  // right-form join.
-  switch (join->joinType()) {
-    case velox::core::JoinType::kRight:
-      inputs[join] = JoinInputs{
-          .leftLeaves = right.leaves,
-          .rightLeaves = left.leaves,
-          .leftRelations = right.allRelations,
-          .rightRelations = left.allRelations,
-          .joinType = velox::core::JoinType::kLeft};
-      break;
-    case velox::core::JoinType::kRightSemiFilter:
-      inputs[join] = JoinInputs{
-          .leftLeaves = right.leaves,
-          .rightLeaves = left.leaves,
-          .leftRelations = right.allRelations,
-          .rightRelations = left.allRelations,
-          .joinType = velox::core::JoinType::kLeftSemiFilter};
-      break;
-    case velox::core::JoinType::kRightSemiProject:
-      inputs[join] = JoinInputs{
-          .leftLeaves = right.leaves,
-          .rightLeaves = left.leaves,
-          .leftRelations = right.allRelations,
-          .rightRelations = left.allRelations,
-          .joinType = velox::core::JoinType::kLeftSemiProject};
-      break;
-    default:
-      inputs[join] = JoinInputs{
-          .leftLeaves = left.leaves,
-          .rightLeaves = right.leaves,
-          .leftRelations = left.allRelations,
-          .rightRelations = right.allRelations,
-          .joinType = join->joinType()};
-  }
+  // Normalize right-form joins to their left form by swapping operands; the
+  // rest of the pipeline never sees a right-form join.
+  const std::optional<velox::core::JoinType> normalizedType =
+      leftForm(join->joinType());
+  const SubtreeRelations& normalizedLeft =
+      normalizedType.has_value() ? right : left;
+  const SubtreeRelations& normalizedRight =
+      normalizedType.has_value() ? left : right;
+  inputs[join] = JoinInputs{
+      .leftLeaves = normalizedLeft.leaves,
+      .rightLeaves = normalizedRight.leaves,
+      .leftRelations = normalizedLeft.allRelations,
+      .rightRelations = normalizedRight.allRelations,
+      .joinType = normalizedType.value_or(join->joinType())};
   SubtreeRelations subtree{left};
   subtree.leaves.unionSet(right.leaves);
   subtree.allRelations.unionSet(right.allRelations);
@@ -734,9 +725,7 @@ struct EdgeBuilder {
 
     // Swap keys when the IR join is a right-form join so the edge's
     // leftKeys reference the normalized left input.
-    const bool flip = join->joinType() == velox::core::JoinType::kRight ||
-        join->joinType() == velox::core::JoinType::kRightSemiFilter ||
-        join->joinType() == velox::core::JoinType::kRightSemiProject;
+    const bool flip = leftForm(join->joinType()).has_value();
     const ExprVector& edgeLeftKeys =
         flip ? join->rightKeys() : join->leftKeys();
     const ExprVector& edgeRightKeys =

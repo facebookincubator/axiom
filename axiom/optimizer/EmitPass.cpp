@@ -23,7 +23,6 @@
 
 #include "axiom/connectors/ConnectorMetadata.h"
 #include "axiom/logical_plan/Expr.h"
-#include "axiom/optimizer/AppendAll.h"
 #include "axiom/optimizer/EstimateProvider.h"
 #include "axiom/optimizer/ExprEmitter.h"
 #include "axiom/optimizer/PhysicalProperties.h"
@@ -497,15 +496,6 @@ class Emitter {
   // Returns how to merge the partial rows of 'node' into its values, with no
   // plan node id.
   Observation toObservation(const Observe& node);
-
-  // Lowers `Join(kAnti | kLeftSemiFilter)` with no equi-keys to
-  // `NestedLoopJoin(kLeftSemiProject) + Filter + Project`. See
-  // https://github.com/facebookincubator/velox/issues/17650.
-  velox::core::PlanNodePtr emitSemiAntiViaLeftSemiProject(
-      const Join& join,
-      velox::core::PlanNodePtr left,
-      velox::core::PlanNodePtr right,
-      velox::core::TypedExprPtr filter);
 
   // Wraps 'input' in a `ProjectNode` that keeps only 'keepColumns'.
   velox::core::PlanNodePtr projectToColumns(
@@ -1644,24 +1634,12 @@ velox::core::PlanNodePtr Emitter::emitJoin(const Join& join) {
             join.nullAsValue()));
   }
 
-  const auto joinType = join.joinType();
-  if (joinType == velox::core::JoinType::kAnti ||
-      joinType == velox::core::JoinType::kLeftSemiFilter) {
-    // Velox NestedLoopJoinNode supports kLeftSemiProject but not kAnti
-    // or kLeftSemiFilter; lower via a kLeftSemiProject mark column plus
-    // a Filter on the mark, then project it away. Remove once Velox
-    // closes https://github.com/facebookincubator/velox/issues/17650.
-    VELOX_CHECK(
-        !join.nullAware(),
-        "Null-aware kAnti/kLeftSemiFilter without equi-keys is not supported");
-    return finishJoin(emitSemiAntiViaLeftSemiProject(
-        join, std::move(left), std::move(right), filter));
-  }
-
+  VELOX_CHECK(
+      !join.nullAware(), "Null-aware join without equi-keys is not supported");
   return finishJoin(
       std::make_shared<velox::core::NestedLoopJoinNode>(
           nextId(),
-          joinType,
+          join.joinType(),
           filter,
           std::move(left),
           std::move(right),
@@ -1762,40 +1740,6 @@ velox::core::PlanNodePtr Emitter::emitVectorSearch(const VectorSearch& search) {
       ? std::move(result)
       : wrapWithRenameProject(
             std::move(result), search.sourceColumns(), outputNames);
-}
-
-velox::core::PlanNodePtr Emitter::emitSemiAntiViaLeftSemiProject(
-    const Join& join,
-    velox::core::PlanNodePtr left,
-    velox::core::PlanNodePtr right,
-    velox::core::TypedExprPtr filter) {
-  const std::string markName = fmt::format("__nlj_mark_{}", nextNodeId_);
-  const auto& outputColumns = join.outputColumns();
-
-  auto outputType = ExprEmitter::toRowType(outputColumns)
-                        ->unionWith(markName, velox::BOOLEAN());
-
-  auto joinNode = std::make_shared<velox::core::NestedLoopJoinNode>(
-      nextId(),
-      velox::core::JoinType::kLeftSemiProject,
-      filter,
-      std::move(left),
-      std::move(right),
-      std::move(outputType));
-
-  auto markRef = toFieldAccess(velox::BOOLEAN(), markName);
-  velox::core::TypedExprPtr markPredicate = markRef;
-  if (join.joinType() == velox::core::JoinType::kAnti) {
-    markPredicate = std::make_shared<velox::core::CallTypedExpr>(
-        velox::BOOLEAN(),
-        std::vector<velox::core::TypedExprPtr>{markRef},
-        std::string{queryCtx()->functionNames().negation});
-  }
-
-  auto filtered = std::make_shared<velox::core::FilterNode>(
-      nextId(), std::move(markPredicate), std::move(joinNode));
-
-  return projectToColumns(outputColumns, std::move(filtered));
 }
 
 velox::core::PlanNodePtr Emitter::emitSort(const Sort& sort) {

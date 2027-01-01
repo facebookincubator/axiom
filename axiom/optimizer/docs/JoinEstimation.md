@@ -131,6 +131,7 @@ The mark is NULL only for a null-aware join.
 | Left semi project | `\|L\|` |
 | Right semi project | `\|R\|` |
 | Anti | `antiL` |
+| Right anti | `antiR` |
 | Counting left semi filter | `min(semiL, semiR)` |
 | Counting anti | `\|L\| − min(semiL, semiR)` |
 

@@ -246,9 +246,8 @@ TEST_F(SubqueryTest, correlatedExists) {
         "EXISTS (SELECT 1 FROM region WHERE r_regionkey > n_regionkey)";
 
     auto matcher = matchHiveScan("nation")
-                       .nestedLoopJoinLeftSemiProject(matchHiveScan("region"))
-                       .filter()
-                       .project()
+                       .nestedLoopJoinLeftSemiFilter(
+                           matchHiveScan("region"), "n_regionkey < r_regionkey")
                        .build();
 
     SCOPED_TRACE(query);
@@ -1172,10 +1171,7 @@ TEST_F(SubqueryTest, inKeyReadingOuterColumn) {
         kTestConnectorId));
     auto matcher =
         matchScan("t")
-            .nestedLoopJoinLeftSemiProject(matchScan("u"), "a = b + x")
-            .aliases({std::nullopt, "m"})
-            .filter("m")
-            .project({"a"})
+            .nestedLoopJoinLeftSemiFilter(matchScan("u"), "a = b + x")
             .build();
     AXIOM_ASSERT_PLAN(plan, matcher);
   }
@@ -1479,13 +1475,10 @@ TEST_F(SubqueryTest, uncorrelatedExists) {
     auto query = "SELECT * FROM region WHERE EXISTS (SELECT 1 FROM nation)";
 
     // One subquery row settles existence, so the subquery is capped at one
-    // row. The outer row is marked, and the mark is filtered above the join.
+    // row.
     auto matcher = matchHiveScan("region")
-                       .nestedLoopJoin(
-                           matchHiveScan("nation").finalLimit(0, 1),
-                           velox::core::JoinType::kLeftSemiProject)
-                       .filter()
-                       .project()
+                       .nestedLoopJoinLeftSemiFilter(
+                           matchHiveScan("nation").finalLimit(0, 1))
                        .build();
 
     SCOPED_TRACE(query);
@@ -1497,13 +1490,10 @@ TEST_F(SubqueryTest, uncorrelatedExists) {
   {
     auto query = "SELECT * FROM region WHERE NOT EXISTS (SELECT 1 FROM nation)";
 
-    auto matcher = matchHiveScan("region")
-                       .nestedLoopJoin(
-                           matchHiveScan("nation").finalLimit(0, 1),
-                           velox::core::JoinType::kLeftSemiProject)
-                       .filter()
-                       .project()
-                       .build();
+    auto matcher =
+        matchHiveScan("region")
+            .nestedLoopJoinAnti(matchHiveScan("nation").finalLimit(0, 1))
+            .build();
 
     SCOPED_TRACE(query);
     auto plan = toSingleNodePlan(query);
@@ -1536,12 +1526,9 @@ TEST_F(SubqueryTest, correlatedNotExists) {
         "SELECT * FROM nation WHERE "
         "NOT EXISTS (SELECT 1 FROM region WHERE r_regionkey > n_regionkey)";
 
-    // NOT EXISTS with non-equality correlation uses nested loop join with
-    // LEFT SEMI PROJECT, then filters and negates the result.
     auto matcher = matchHiveScan("nation")
-                       .nestedLoopJoinLeftSemiProject(matchHiveScan("region"))
-                       .filter()
-                       .project()
+                       .nestedLoopJoinAnti(
+                           matchHiveScan("region"), "n_regionkey < r_regionkey")
                        .build();
 
     SCOPED_TRACE(query);

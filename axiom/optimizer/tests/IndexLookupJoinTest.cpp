@@ -65,13 +65,62 @@ TEST_F(IndexLookupJoinTest, lookupOnLeft) {
 }
 
 TEST_F(IndexLookupJoinTest, leftJoin) {
-  const auto sql = "SELECT * FROM t LEFT JOIN lookup ON t.a = lookup.k1";
-  AXIOM_ASSERT_PLAN(
-      toSingleNodePlan(parseSelect(sql)),
-      matchScan("t")
-          .indexLookupJoin(
-              matchScan("lookup"), core::JoinType::kLeft, {"a = k1"})
-          .build());
+  {
+    const auto sql = "SELECT * FROM t LEFT JOIN lookup ON t.a = lookup.k1";
+    SCOPED_TRACE(sql);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(sql)),
+        matchScan("t")
+            .indexLookupJoin(
+                matchScan("lookup"), core::JoinType::kLeft, {"a = k1"})
+            .build());
+  }
+
+  // A LEFT JOIN to a lookup-only table under IS NULL on its key stays an index
+  // lookup join.
+  {
+    const auto sql =
+        "SELECT * FROM t LEFT JOIN lookup ON t.a = lookup.k1 "
+        "WHERE lookup.k1 IS NULL";
+    SCOPED_TRACE(sql);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(sql)),
+        matchScan("t")
+            .indexLookupJoin(
+                matchScan("lookup"), core::JoinType::kLeft, {"a = k1"})
+            .filter("k1 IS NULL")
+            .build());
+  }
+}
+
+// A RIGHT JOIN whose left input is the lookup-only table probes the lookup
+// with its right input.
+TEST_F(IndexLookupJoinTest, rightJoin) {
+  {
+    const auto sql = "SELECT * FROM lookup RIGHT JOIN t ON lookup.k1 = t.a";
+    SCOPED_TRACE(sql);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(sql)),
+        matchScan("t")
+            .indexLookupJoin(
+                matchScan("lookup"), core::JoinType::kLeft, {"a = k1"})
+            .build());
+  }
+
+  // IS NULL on the lookup-only table's key keeps the index lookup join.
+  {
+    const auto sql =
+        "SELECT * FROM lookup RIGHT JOIN t ON lookup.k1 = t.a "
+        "WHERE lookup.k1 IS NULL";
+    SCOPED_TRACE(sql);
+    AXIOM_ASSERT_PLAN(
+        toSingleNodePlan(parseSelect(sql)),
+        matchScan("t")
+            .indexLookupJoin(
+                matchScan("lookup"), core::JoinType::kLeft, {"a = k1"})
+            .filter("k1 IS NULL")
+            .build());
+  }
 }
 
 TEST_F(IndexLookupJoinTest, multiKey) {

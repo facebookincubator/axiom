@@ -233,6 +233,7 @@ std::pair<bool, bool> readsSideRows(velox::core::JoinType joinType) {
       return {true, false};
     case JoinType::kRightSemiFilter:
     case JoinType::kRightSemiProject:
+    case JoinType::kRightAnti:
       return {false, true};
     case JoinType::kCountingLeftSemiFilter:
     case JoinType::kCountingAnti:
@@ -314,6 +315,8 @@ std::optional<float> shapeByJoinType(
       return rightCardinality;
     case velox::core::JoinType::kAnti:
       return rows.left.anti;
+    case velox::core::JoinType::kRightAnti:
+      return rows.right.anti;
     case velox::core::JoinType::kCountingLeftSemiFilter:
       return minOf(rows.left.semi, rows.right.semi);
     case velox::core::JoinType::kCountingAnti:

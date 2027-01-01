@@ -34,6 +34,7 @@ Any unknown row count, key NDV or filter selectivity makes the result unknown.
 | Left semi project | \|L\| |
 | Right semi project | \|R\| |
 | Anti | antiL |
+| Right anti | antiR |
 | Counting left semi filter | min(semiL, semiR) |
 | Counting anti | \|L\| − min(semiL, semiR) |
 
