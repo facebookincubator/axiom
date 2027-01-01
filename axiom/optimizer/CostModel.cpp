@@ -69,60 +69,35 @@ std::optional<float> sideRowCount(
   return rows;
 }
 
+// Returns the `JoinFanout::keyStatistics` of an equi-edge. Each side's joint
+// key NDV is capped at its leaf relations' row count. That count is fixed per
+// relation, so a cover's estimate does not depend on how the cover was split.
+// Key NDVs and null fractions come from `constraints`, the cover's refined
+// per-column Values.
+std::optional<JoinFanout::KeyStatistics> edgeKeyStatistics(
+    const JoinEdge& edge,
+    const JoinHypergraph& graph,
+    const ConstraintMap& constraints) {
+  return JoinFanout::keyStatistics(
+      edge.leftKeys(),
+      edge.rightKeys(),
+      edge.nullAsValue(),
+      constraints,
+      sideRowCount(edge.leftEndpoints(), graph),
+      sideRowCount(edge.rightEndpoints(), graph));
+}
+
 // Selectivity of an inner equi-edge relative to the cross product of its
-// operands: leftMatchable * rightMatchable / max(jointNdvLeft, jointNdvRight).
-// Each side's matchable fraction is `JoinFanout::matchableFraction`, and its
-// joint key NDV is the product of its per-key NDVs capped at the side's rows
-// that can match (a side cannot have more distinct key tuples than rows — the
-// cap keeps a correlated composite key from being over-counted). The cap is
-// taken from the leaf relations' row count, a fixed per-relation value, so a
-// cover's cardinality — the product of its operands' cardinalities and its
-// internal edges' selectivities — stays independent of the order the edges are
-// applied. Key NDVs and null fractions come from `constraints` (the cover's
-// refined per-column Values — post-filter, or the derived NDV of an aggregate
-// output) with the column's base `value()` as fallback. An unknown key NDV
-// makes it unknown; a zero-NDV key makes it 0 (empty join).
-//
-// `JoinFanout::estimateJoinCardinality` answers the same question for a join
-// that is already built, from one joint NDV over all keys capped by the operand
-// cardinalities. That form depends on how the cover was split, so it cannot be
-// used here.
+// operands. Unknown if a key NDV is unknown.
 std::optional<float> innerEdgeSelectivity(
     const JoinEdge& edge,
     const JoinHypergraph& graph,
     const ConstraintMap& constraints) {
-  const auto& leftKeys = edge.leftKeys();
-  const auto& rightKeys = edge.rightKeys();
-  float jointNdvLeft{1};
-  float jointNdvRight{1};
-  for (auto [leftKey, rightKey] : zip(leftKeys, rightKeys)) {
-    const std::optional<float> leftNdv =
-        value(constraints, leftKey).cardinality;
-    const std::optional<float> rightNdv =
-        value(constraints, rightKey).cardinality;
-    if (!leftNdv.has_value() || !rightNdv.has_value()) {
-      return std::nullopt;
-    }
-    if (*leftNdv == 0 || *rightNdv == 0) {
-      return 0.0f;
-    }
-    jointNdvLeft *= *leftNdv;
-    jointNdvRight *= *rightNdv;
+  const auto keys = edgeKeyStatistics(edge, graph, constraints);
+  if (!keys.has_value()) {
+    return std::nullopt;
   }
-  const float leftMatchable =
-      JoinFanout::matchableFraction(leftKeys, edge.nullAsValue(), constraints);
-  const float rightMatchable =
-      JoinFanout::matchableFraction(rightKeys, edge.nullAsValue(), constraints);
-  if (const auto leftRows = sideRowCount(edge.leftEndpoints(), graph)) {
-    jointNdvLeft = std::min(jointNdvLeft, *leftRows * leftMatchable);
-  }
-  if (const auto rightRows = sideRowCount(edge.rightEndpoints(), graph)) {
-    jointNdvRight = std::min(jointNdvRight, *rightRows * rightMatchable);
-  }
-  if (jointNdvLeft == 0 || jointNdvRight == 0) {
-    return 0.0f;
-  }
-  return leftMatchable * rightMatchable / std::max(jointNdvLeft, jointNdvRight);
+  return JoinFanout::selectivity(*keys);
 }
 
 // Applies the selectivities of filter edges that the emitter puts in a
@@ -166,20 +141,24 @@ ExprVector appliedConjuncts(const JoinOp& join, const JoinHypergraph& graph) {
 }
 
 // Product of the operand cardinalities and the selectivities of the edges
-// crossing the join: its primary edge, plus the key edges of a cyclic cover
-// when the primary is inner. This is the inner-join match count, and — for an
-// all-inner cover — the cover's output cardinality. Filter edges constrain the
-// shaped output instead, so they are applied by the caller after the join type
-// has been accounted for.
+// crossing the join: its primary edge, whose `keyStatistics` are 'primaryKeys',
+// plus the key edges of a cyclic cover when the primary is inner. This is the
+// inner-join match count, and — for an all-inner cover — the cover's output
+// cardinality. Filter edges constrain the shaped output instead, so they are
+// applied by the caller after the join type has been accounted for.
 std::optional<float> innerMatchCardinality(
     const JoinOp& join,
     const JoinHypergraph& graph,
     const ConstraintMap& constraints,
     std::optional<float> leftCardinality,
-    std::optional<float> rightCardinality) {
+    std::optional<float> rightCardinality,
+    const std::optional<JoinFanout::KeyStatistics>& primaryKeys) {
+  if (!primaryKeys.has_value()) {
+    return std::nullopt;
+  }
   const auto& edge = graph.edges()[join.edgeIndex];
-  std::optional<float> matched = mul(leftCardinality, rightCardinality);
-  matched = mul(matched, innerEdgeSelectivity(edge, graph, constraints));
+  std::optional<float> matched =
+      JoinFanout::matchedPairs(*primaryKeys, leftCardinality, rightCardinality);
   if (edge.joinType() != velox::core::JoinType::kInner) {
     return matched;
   }
@@ -326,8 +305,15 @@ joinEstimate(const JoinOp& join, const JoinHypergraph& graph, BySetMap& bySet) {
   mergeConstraints(left.constraints, result.constraints);
   mergeConstraints(right.constraints, result.constraints);
 
+  const std::optional<JoinFanout::KeyStatistics> keys =
+      edgeKeyStatistics(edge, graph, result.constraints);
   const std::optional<float> matched = innerMatchCardinality(
-      join, graph, result.constraints, left.cardinality, right.cardinality);
+      join,
+      graph,
+      result.constraints,
+      left.cardinality,
+      right.cardinality,
+      keys);
   // Operands are passed in the edge's orientation, which `outputCardinality`
   // requires for kAnti: a reversed antijoin swaps them but has no flipped type.
   const bool edgeLeftIsPhysicalLeft =
@@ -337,7 +323,10 @@ joinEstimate(const JoinOp& join, const JoinHypergraph& graph, BySetMap& bySet) {
       edgeLeftIsPhysicalLeft ? left.cardinality : right.cardinality,
       edgeLeftIsPhysicalLeft ? right.cardinality : left.cardinality,
       matched,
+      keys,
+      edge.nullAware(),
       appliedConjuncts(join, graph),
+      edge.markColumn(),
       result.constraints);
   // Filter edges run above the join, so they reduce what the join
   // type shaped — including null-padded rows, which fail an equality on the

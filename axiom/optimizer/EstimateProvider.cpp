@@ -192,6 +192,39 @@ std::optional<float> keptRowsOfOuterJoin(
   }
 }
 
+// Returns the rows 'join' of 'leftCardinality' and 'rightCardinality' rows
+// outputs, with key statistics 'keys'. An outer join that emits each row of
+// its kept side once outputs that side's rows. Any other join refines
+// 'constraints' by the join filter and gives a semi project join's mark its
+// fractions (see `JoinFanout::outputCardinality`).
+std::optional<float> joinRows(
+    const Join& join,
+    const Join::Sides& emittedOnce,
+    std::optional<float> leftCardinality,
+    std::optional<float> rightCardinality,
+    const std::optional<JoinFanout::KeyStatistics>& keys,
+    ConstraintMap& constraints) {
+  if (const auto kept = keptRowsOfOuterJoin(
+          join.joinType(), emittedOnce, leftCardinality, rightCardinality)) {
+    return kept;
+  }
+  const std::optional<float> matched = keys.has_value()
+      ? JoinFanout::matchedPairs(*keys, leftCardinality, rightCardinality)
+      : std::nullopt;
+  return maxOf(
+      1.0f,
+      JoinFanout::outputCardinality(
+          join.joinType(),
+          leftCardinality,
+          rightCardinality,
+          matched,
+          keys,
+          join.nullAware(),
+          join.filter(),
+          Join::projectsMark(join.joinType()) ? join.markColumn() : nullptr,
+          constraints));
+}
+
 // The most rows a join of 'joinType' can emit given the bounds of its inputs.
 // An input whose rows each appear at most once in the output (see
 // `Join::emittedOnceSides`) bounds it, since every output row carries one of
@@ -220,9 +253,9 @@ std::optional<float> maxRowsOfJoin(
 
 // The share of 'join's 'cardinality' output rows on which the join null-extends
 // the columns of each side: the rows of the other side that match nothing.
-// Unknown when the join has a filter, which the key NDVs do not account for,
-// when a cardinality or key NDV is unknown, or for a side the join does not
-// null-extend.
+// 'keys' gives each side's matched fraction. Unknown when the join has a
+// filter, which the key NDVs do not account for, when a cardinality or 'keys'
+// is unknown, or for a side the join does not null-extend.
 struct NullExtendedShares {
   std::optional<float> left;
   std::optional<float> right;
@@ -233,35 +266,29 @@ NullExtendedShares nullExtendedShares(
     std::optional<float> leftCardinality,
     std::optional<float> rightCardinality,
     std::optional<float> cardinality,
-    const ConstraintMap& constraints) {
+    const std::optional<JoinFanout::KeyStatistics>& keys) {
   using velox::core::JoinType;
   const JoinType joinType = join.joinType();
   if (joinType != JoinType::kLeft && joinType != JoinType::kRight &&
       joinType != JoinType::kFull) {
     return {};
   }
-  if (!join.filter().empty() || !cardinality.has_value()) {
+  if (!join.filter().empty() || !cardinality.has_value() ||
+      !leftCardinality.has_value() || !rightCardinality.has_value() ||
+      !keys.has_value()) {
     return {};
   }
-  const auto matched = JoinFanout::matchedFractions(
-      leftCardinality,
-      rightCardinality,
-      join.leftKeys(),
-      join.rightKeys(),
-      join.nullAsValue(),
-      constraints);
-  if (!matched.has_value()) {
-    return {};
-  }
+  const JoinFanout::MatchedFractions matched =
+      JoinFanout::matchedFractions(*keys);
   const auto unmatchedShare = [&](float rows, float matchedFraction) {
     return std::min(1.0f, rows * (1 - matchedFraction) / *cardinality);
   };
   NullExtendedShares shares;
   if (joinType != JoinType::kLeft) {
-    shares.left = unmatchedShare(*rightCardinality, matched->right);
+    shares.left = unmatchedShare(*rightCardinality, matched.right);
   }
   if (joinType != JoinType::kRight) {
-    shares.right = unmatchedShare(*leftCardinality, matched->left);
+    shares.right = unmatchedShare(*leftCardinality, matched.left);
   }
   return shares;
 }
@@ -614,40 +641,28 @@ Estimate EstimateProvider::compute(NodeCP node) {
           join->right(),
           join->leftKeys(),
           join->rightKeys());
-      result.cardinality = keptRowsOfOuterJoin(
-          join->joinType(), emittedOnce, left.cardinality, right.cardinality);
-      if (!result.cardinality.has_value()) {
-        // Matched-row count is unknown when any join-key NDV is unknown; that
-        // propagates through to the output cardinality.
-        const std::optional<float> matched =
-            JoinFanout::estimateJoinCardinality(
-                left.cardinality,
-                right.cardinality,
-                join->leftKeys(),
-                join->rightKeys(),
-                join->nullAsValue(),
-                result.constraints);
-        result.cardinality = maxOf(
-            1.0f,
-            JoinFanout::outputCardinality(
-                join->joinType(),
-                left.cardinality,
-                right.cardinality,
-                matched,
-                join->filter(),
-                result.constraints));
-      }
+      const std::optional<JoinFanout::KeyStatistics> keys =
+          JoinFanout::keyStatistics(
+              join->leftKeys(),
+              join->rightKeys(),
+              join->nullAsValue(),
+              result.constraints,
+              left.cardinality,
+              right.cardinality);
+      result.cardinality = joinRows(
+          *join,
+          emittedOnce,
+          left.cardinality,
+          right.cardinality,
+          keys,
+          result.constraints);
       result.maxCardinality = maxRowsOfJoin(
           join->joinType(),
           emittedOnce,
           left.maxCardinality,
           right.maxCardinality);
       const NullExtendedShares shares = nullExtendedShares(
-          *join,
-          left.cardinality,
-          right.cardinality,
-          result.cardinality,
-          result.constraints);
+          *join, left.cardinality, right.cardinality, result.cardinality, keys);
       JoinConstraints::refineInnerKeys(
           join->joinType(),
           join->leftKeys(),
