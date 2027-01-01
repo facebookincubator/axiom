@@ -284,6 +284,37 @@ TEST_F(ReferencedTableCollectorTest, deleteTargetIsBothReadAndWritten) {
   EXPECT_EQ(referenced.outputTable, table("orders"));
 }
 
+TEST_F(ReferencedTableCollectorTest, nestedWrite) {
+  const auto writeInLateralJoin = [&]() {
+    return startScan("orders").as("o").lateralJoin(
+        startScan("lineitem")
+            .tableWrite(
+                "orders_copy",
+                WriteKind::kInsert,
+                {"id", "amount"},
+                {"id", "quantity"}),
+        std::nullopt,
+        JoinType::kInner);
+  };
+  const std::vector<std::pair<std::string, LogicalPlanNodePtr>> plans{
+      {"read at the root", writeInLateralJoin().build()},
+      {"write at the root",
+       writeInLateralJoin()
+           .tableWrite(
+               "orders",
+               WriteKind::kInsert,
+               {"id", "amount"},
+               {"o.id", "o.amount"})
+           .build()},
+  };
+
+  for (const auto& [name, plan] : plans) {
+    SCOPED_TRACE(name);
+    VELOX_ASSERT_USER_THROW(
+        collect(plan), "TableWrite must be the root of the plan");
+  }
+}
+
 TEST_F(ReferencedTableCollectorTest, planWithoutTablesReferencesNothing) {
   auto plan =
       planBuilder()

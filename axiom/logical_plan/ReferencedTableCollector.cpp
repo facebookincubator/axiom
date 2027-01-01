@@ -35,6 +35,7 @@ ReferencedTables ReferencedTableCollector::collect(
       return;
     }
 
+    VELOX_USER_CHECK(&node == &plan, "TableWrite must be the root of the plan");
     const auto* write = node.as<TableWriteNode>();
     tables.outputTable = CatalogSchemaTableName{
         .catalogName = write->connectorId(),
