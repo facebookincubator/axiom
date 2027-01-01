@@ -26,7 +26,8 @@ class ReferencedTableCollector {
  public:
   /// Returns the tables 'plan' reads and writes. Every TableScan is an input
   /// table, including scans reached through a subquery expression. A TableWrite
-  /// is the output table; a plan has at most one, at its root.
+  /// is the output table. Throws a user error for a TableWrite anywhere but the
+  /// root.
   static ReferencedTables collect(const LogicalPlanNode& plan);
 };
 
