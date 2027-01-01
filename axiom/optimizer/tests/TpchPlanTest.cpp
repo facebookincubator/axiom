@@ -776,7 +776,7 @@ TEST_F(TpchPlanTest, q19) {
 
 TEST_F(TpchPlanTest, q20) {
   // The availqty subquery decorrelates to a lineitem aggregation grouped by
-  // (l_partkey, l_suppkey) RIGHT-joined back to the forest partsupps; the outer
+  // (l_partkey, l_suppkey) joined to the forest partsupps; the outer
   // s_suppkey IN is a top RIGHT SEMI against supplier ⋈ nation[CANADA]. A
   // magic-set reduction (pushing the outer supplier keys into the partsupp
   // subquery) would be cheaper, but the optimizer does not insert reducing
@@ -787,13 +787,12 @@ TEST_F(TpchPlanTest, q20) {
               "l_shipdate >= date '1994-01-01' and l_shipdate < date '1995-01-01'")
           .project({"l_partkey", "l_suppkey", "l_quantity"})
           .aggregation()
-          .hashJoinRight(
+          .hashJoinInner(
               matchScan("partsupp")
                   .hashJoinLeftSemiFilter(matchScan("part")
                                               .filter("like(p_name, 'forest%')")
-                                              .project({"p_partkey"})))
-          .filter("cast(ps_availqty as double) > sum * 0.5")
-          .project()
+                                              .project({"p_partkey"})),
+              {.filter = "cast(ps_availqty as double) > sum * 0.5"})
           .hashJoinRightSemiFilter(
               matchScan("supplier")
                   .hashJoinInner(matchScan("nation")

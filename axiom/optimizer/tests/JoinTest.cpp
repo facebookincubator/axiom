@@ -3774,21 +3774,27 @@ TEST_F(JoinTest, leftThenFilter) {
     AXIOM_ASSERT_PLAN(plan, matcher);
   }
 
-  // A filter that does eliminate NULLs turns the LEFT JOIN into an INNER JOIN.
-  {
-    auto query =
+  // A filter that is false or NULL when the right side is NULL turns the LEFT
+  // JOIN into an INNER JOIN and is pushed below it.
+  for (const auto& [predicate, pushed] :
+       std::vector<std::pair<std::string_view, std::string_view>>{
+           {"z > 0", "y + 1 > 0"},
+           {"z IS NOT NULL", "not(is_null(y + 1))"},
+           {"coalesce(z, 0) > 0", "coalesce(y + 1, 0) > 0"},
+       }) {
+    const auto query = fmt::format(
         "SELECT * FROM t LEFT JOIN (SELECT x, y + 1 as z FROM u) ON a = x "
-        "WHERE z > 0";
+        "WHERE {}",
+        predicate);
     SCOPED_TRACE(query);
 
     // `z` is computed before join fanout, and `x` is restored from the equal
     // key `a` after the join.
-    auto matcher =
-        matchScan("t")
-            .hashJoinInner(
-                matchScan("u").filter("y + 1 > 0").project({"x", "y + 1 as z"}))
-            .project({"a", "b", "c", "a", "z"})
-            .build();
+    auto matcher = matchScan("t")
+                       .hashJoinInner(matchScan("u").filter(pushed).project(
+                           {"x", "y + 1 as z"}))
+                       .project({"a", "b", "c", "a", "z"})
+                       .build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);
@@ -3989,6 +3995,29 @@ TEST_F(JoinTest, fullThenFilter) {
                 matchScan("u").filter("y + 1 > 0").project({"x", "y + 1 as z"}))
             .filter("is_null(a)")
             .build();
+
+    auto plan = toSingleNodePlan(query);
+    AXIOM_ASSERT_PLAN(plan, matcher);
+  }
+
+  // A conjunct that is false or NULL when the right side is NULL turns the FULL
+  // join into a RIGHT join and is pushed below it.
+  for (const auto& [predicate, pushed] :
+       std::vector<std::pair<std::string_view, std::string_view>>{
+           {"z IS NOT NULL", "not(is_null(y + 1))"},
+           {"coalesce(z, 0) > 0", "coalesce(y + 1, 0) > 0"},
+       }) {
+    const auto query = fmt::format(
+        "SELECT * FROM t FULL JOIN (SELECT x, y + 1 as z FROM u) ON a = x "
+        "WHERE {} AND is_null(a)",
+        predicate);
+    SCOPED_TRACE(query);
+
+    auto matcher = matchScan("t")
+                       .hashJoinRight(matchScan("u").filter(pushed).project(
+                           {"x", "y + 1 as z"}))
+                       .filter("is_null(a)")
+                       .build();
 
     auto plan = toSingleNodePlan(query);
     AXIOM_ASSERT_PLAN(plan, matcher);

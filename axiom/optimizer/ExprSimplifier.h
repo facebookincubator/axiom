@@ -66,6 +66,11 @@ class ExprSimplifier {
   /// `x = x` is true for a non-null, deterministic `x` of a primitive type.
   ExprCP simplify(ExprCP expr, const PlanObjectSet& nonNullColumns) const;
 
+  /// Replaces each of `nullColumns` in `expr` with NULL and returns the
+  /// simplified result. For a NULL `x`, `x IS NOT NULL` and
+  /// `coalesce(x, 0) > 0` become false.
+  ExprCP withNullColumns(ExprCP expr, const PlanObjectSet& nullColumns);
+
   /// Evaluates a column-free `expr` to a single value. Places no determinism
   /// or constant-ness requirement on `expr`: for contexts like VALUES where an
   /// expression is evaluated exactly once. `expr` must not reference any

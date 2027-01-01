@@ -656,6 +656,20 @@ ExprCP ExprSimplifier::simplify(
   return NonNullSimplifier{builder_, nonNullColumns}.rewrite(expr);
 }
 
+ExprCP ExprSimplifier::withNullColumns(
+    ExprCP expr,
+    const PlanObjectSet& nullColumns) {
+  ColumnVector sources;
+  ExprVector nulls;
+  expr->columns().forEach<Column>([&](ColumnCP column) {
+    if (nullColumns.contains(column)) {
+      sources.push_back(column);
+      nulls.push_back(exprFactory_.makeNull(column->value().type));
+    }
+  });
+  return simplify(exprFactory_.substitute(expr, sources, nulls));
+}
+
 ExprCP ExprSimplifier::tryFoldConjunct(ExprCP expr) {
   if (!expr->isCall()) {
     return expr;
