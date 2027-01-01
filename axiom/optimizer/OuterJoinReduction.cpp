@@ -37,14 +37,51 @@ bool isNullRejecting(
   return isConstantNull(simplified) || isConstantFalse(simplified);
 }
 
+// Returns whether a conjunct of `pending` is false or NULL on every row `join`
+// matches, so that only the rows the join pads with NULLs pass. A matched row's
+// key columns are non-NULL (see `Join::matchedKeyColumns`), and so are the
+// columns whose NULLs the join's filter rejects, since every matched row passes
+// it.
+bool rejectsMatchedRows(
+    const Join& join,
+    const ExprVector& pending,
+    ExprSimplifier& simplifier) {
+  if (pending.empty()) {
+    return false;
+  }
+  const PlanObjectSet pendingColumns = PlanObjectSet::columnsOf(pending);
+  PlanObjectSet matched = join.matchedKeyColumns();
+  for (ExprCP conjunct : join.filter()) {
+    conjunct->columns().forEach([&](PlanObjectCP column) {
+      if (pendingColumns.contains(column) &&
+          isNullRejecting(
+              conjunct, PlanObjectSet::single(column), simplifier)) {
+        matched.add(column);
+      }
+    });
+  }
+  for (ExprCP conjunct : pending) {
+    if (!conjunct->columns().hasIntersection(matched)) {
+      continue;
+    }
+    ExprCP simplified = simplifier.simplify(conjunct, matched);
+    if (isConstantNull(simplified) || isConstantFalse(simplified)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 } // namespace
 
 velox::core::JoinType OuterJoinReduction::reduce(
-    velox::core::JoinType joinType,
+    const Join* join,
     const ExprVector& pending,
     const PlanObjectSet& nonNullColumns,
     const PlanObjectSet& leftColumns,
     const PlanObjectSet& rightColumns,
+    bool canDropLeft,
+    bool canDropRight,
     ExprSimplifier& simplifier) {
   const auto anyRejects = [&](const PlanObjectSet& columns) {
     for (ExprCP conjunct : pending) {
@@ -54,12 +91,31 @@ velox::core::JoinType OuterJoinReduction::reduce(
     }
     return columns.hasIntersection(nonNullColumns);
   };
-  switch (joinType) {
+  const auto outerOrAnti = [&](velox::core::JoinType outer,
+                               velox::core::JoinType anti,
+                               bool canDrop) {
+    return canDrop && rejectsMatchedRows(*join, pending, simplifier) ? anti
+                                                                     : outer;
+  };
+  const auto leftOrAnti = [&]() {
+    return outerOrAnti(
+        velox::core::JoinType::kLeft,
+        velox::core::JoinType::kAnti,
+        canDropRight);
+  };
+  const auto rightOrAnti = [&]() {
+    return outerOrAnti(
+        velox::core::JoinType::kRight,
+        velox::core::JoinType::kRightAnti,
+        canDropLeft);
+  };
+  switch (join->joinType()) {
     case velox::core::JoinType::kLeft:
       return anyRejects(rightColumns) ? velox::core::JoinType::kInner
-                                      : joinType;
+                                      : leftOrAnti();
     case velox::core::JoinType::kRight:
-      return anyRejects(leftColumns) ? velox::core::JoinType::kInner : joinType;
+      return anyRejects(leftColumns) ? velox::core::JoinType::kInner
+                                     : rightOrAnti();
     case velox::core::JoinType::kFull: {
       // Rejecting one input's NULLs eliminates the other input's unmatched
       // rows. The referenced input remains row-preserving.
@@ -69,12 +125,14 @@ velox::core::JoinType OuterJoinReduction::reduce(
         return velox::core::JoinType::kInner;
       }
       if (rejectsLeft) {
-        return velox::core::JoinType::kLeft;
+        return leftOrAnti();
       }
       if (rejectsRight) {
-        return velox::core::JoinType::kRight;
+        return rightOrAnti();
       }
-      return joinType;
+      // When only the matched rows fail, both sides' unmatched rows remain,
+      // which no join type outputs on its own.
+      return velox::core::JoinType::kFull;
     }
     case velox::core::JoinType::kInner:
     case velox::core::JoinType::kLeftSemiFilter:
@@ -85,7 +143,7 @@ velox::core::JoinType OuterJoinReduction::reduce(
     case velox::core::JoinType::kRightAnti:
     case velox::core::JoinType::kAnti:
     case velox::core::JoinType::kCountingAnti:
-      return joinType;
+      return join->joinType();
     case velox::core::JoinType::kNumJoinTypes:
       break;
   }
@@ -106,17 +164,23 @@ PlanSubstitutions OuterJoinReduction::reducedOutputs(
     const Join* join,
     velox::core::JoinType joinType,
     const PlanObjectSet& leftColumns,
-    const PlanObjectSet& rightColumns) {
+    const PlanObjectSet& rightColumns,
+    ExprFactory& exprs) {
+  const bool anti = velox::core::isAntiJoin(joinType) ||
+      velox::core::isRightAntiJoin(joinType);
   PlanSubstitutions substitutions;
   for (size_t i = 0; i < join->outputColumns().size(); ++i) {
+    ColumnCP output = join->outputColumns()[i];
     ColumnCP source = join->sourceColumns()[i];
     const bool originallyPreserved = Join::preservesSource(
         join->joinType(), source, leftColumns, rightColumns);
     const bool nowPreserved =
         Join::preservesSource(joinType, source, leftColumns, rightColumns);
-    if (!originallyPreserved && nowPreserved &&
-        join->outputColumns()[i] != source) {
-      substitutions.add(join->outputColumns()[i], source);
+    if (anti && !nowPreserved) {
+      // An anti join emits only the rows the outer join padded with NULLs.
+      substitutions.add(output, exprs.makeNull(output->value().type));
+    } else if (!originallyPreserved && nowPreserved && output != source) {
+      substitutions.add(output, source);
     }
   }
   return substitutions;

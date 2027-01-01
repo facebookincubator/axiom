@@ -862,6 +862,99 @@ FROM (VALUES (1, 10), (2, 20)) t(a, b)
 LEFT JOIN (VALUES (1, 1), (2, NULL)) u(x, y) ON a = x
 WHERE y IS NOT NULL
 ----
+-- IS NULL on the right key of a LEFT JOIN keeps the unmatched left rows,
+-- including one with a NULL key, once each when the right key repeats.
+SELECT a, b, x, y
+FROM (VALUES (1, 10), (2, 20), (NULL, 30)) t(a, b)
+LEFT JOIN (VALUES (1, 1), (1, 2), (3, 3)) u(x, y) ON a = x
+WHERE x IS NULL
+----
+-- IS NULL on the left key of a RIGHT JOIN keeps the unmatched right rows,
+-- including one with a NULL key.
+SELECT a, b, x, y
+FROM (VALUES (1, 10), (1, 11), (2, 20)) t(a, b)
+RIGHT JOIN (VALUES (1, 1), (3, 3), (NULL, 4)) u(x, y) ON a = x
+WHERE a IS NULL
+----
+-- A left row whose only key match fails the ON condition is unmatched.
+SELECT a, b, x
+FROM (VALUES (1, 10), (2, 20), (3, 30)) t(a, b)
+LEFT JOIN (VALUES (1, 1), (2, 5)) u(x, y) ON a = x AND y > 2
+WHERE x IS NULL
+----
+-- IS NULL on a non-key right column also keeps matched rows where it is NULL.
+SELECT a, b, x, y
+FROM (VALUES (1, 10), (2, 20), (NULL, 30)) t(a, b)
+LEFT JOIN (VALUES (1, NULL), (3, 3)) u(x, y) ON a = x
+WHERE y IS NULL
+----
+-- IS NULL on the left key of a LEFT JOIN keeps only the left row with a NULL
+-- key.
+SELECT a, b, x
+FROM (VALUES (1, 10), (2, 20), (NULL, 30)) t(a, b)
+LEFT JOIN (VALUES (1, 1), (3, 3)) u(x, y) ON a = x
+WHERE a IS NULL
+----
+-- A key that matches NULL to NULL can match a row whose right key is NULL.
+SELECT a, b, x
+FROM (VALUES (1, 10), (2, 20), (NULL, 30)) t(a, b)
+LEFT JOIN (VALUES (1, 1), (NULL, 3)) u(x, y) ON a IS NOT DISTINCT FROM x
+WHERE x IS NULL
+----
+-- A key that reads coalesce can match a row whose right column is NULL.
+SELECT a, b, x
+FROM (VALUES (0, 10), (2, 20)) t(a, b)
+LEFT JOIN (VALUES (NULL, 1), (3, 3)) u(x, y) ON a = coalesce(x, 0)
+WHERE x IS NULL
+----
+-- IS NULL on the right key of a FULL JOIN also keeps an unmatched right row
+-- with a NULL key.
+SELECT a, b, x, y
+FROM (VALUES (1, 10), (2, 20)) t(a, b)
+FULL JOIN (VALUES (1, 1), (NULL, 4)) u(x, y) ON a = x
+WHERE x IS NULL
+----
+-- IS NULL on a right column that the ON condition compares keeps the unmatched
+-- left rows, including one whose key matches only a row that fails the ON
+-- condition.
+SELECT a, b, x, y
+FROM (VALUES (1, 10), (2, 20), (3, 30)) t(a, b)
+LEFT JOIN (VALUES (1, 1), (2, 5), (2, NULL)) u(x, y) ON a = x AND y > 2
+WHERE y IS NULL
+----
+-- IS NOT NULL on the left key and IS NULL on the right key of a FULL JOIN keep
+-- the unmatched left rows with non-NULL keys.
+SELECT a, b, x, y
+FROM (VALUES (1, 10), (2, 20), (NULL, 30)) t(a, b)
+FULL JOIN (VALUES (1, 1), (NULL, 4), (5, 5)) u(x, y) ON a = x
+WHERE a IS NOT NULL AND x IS NULL
+----
+-- IS NULL on the right column of a LEFT JOIN on a non-equi condition keeps the
+-- unmatched left rows.
+SELECT a, b, x, y
+FROM (VALUES (1, 10), (5, 20), (NULL, 30)) t(a, b)
+LEFT JOIN (VALUES (3, 1), (4, 2)) u(x, y) ON a < x
+WHERE x IS NULL
+----
+-- The same for the unmatched right rows of a RIGHT JOIN.
+SELECT a, b, x, y
+FROM (VALUES (1, 10), (5, 20)) t(a, b)
+RIGHT JOIN (VALUES (3, 1), (0, 2), (NULL, 3)) u(x, y) ON a < x
+WHERE a IS NULL
+----
+-- A conjunct on the right of a FULL JOIN drops its unmatched left rows, and IS
+-- NULL on the left key drops its matched rows.
+SELECT a, b, x, y
+FROM (VALUES (1, 10), (2, 20)) t(a, b)
+FULL JOIN (VALUES (1, 1), (3, 3), (4, -1)) u(x, y) ON a = x
+WHERE y > 0 AND a IS NULL
+----
+-- A right row whose only key match fails the ON condition is unmatched.
+SELECT a, x, y
+FROM (VALUES (1, 10), (2, 20)) t(a, b)
+RIGHT JOIN (VALUES (1, 1), (2, 5), (3, 3)) u(x, y) ON a = x AND b > 15
+WHERE a IS NULL
+----
 -- A column that only a lambda reads does not reject nulls: the call that takes
 -- the lambda returns a value whatever the column holds. The LEFT JOIN keeps its
 -- unmatched row.
@@ -880,6 +973,13 @@ JOIN (VALUES (1), (NULL), (3)) u(x) ON a IS NOT DISTINCT FROM x
 SELECT a, x
 FROM (VALUES (1), (2), (NULL)) t(a), (VALUES (1), (NULL), (3)) u(x)
 WHERE a IS NOT DISTINCT FROM x
+----
+-- A join on IS NOT DISTINCT FROM matches the NULL a LEFT JOIN below it pads
+-- with, so the LEFT JOIN keeps its unmatched row.
+SELECT a, x, k
+FROM (VALUES (1), (2)) t(a)
+LEFT JOIN (VALUES (1)) u(x) ON a = x
+JOIN (VALUES (NULL), (1)) w(k) ON x IS NOT DISTINCT FROM k
 ----
 -- A LEFT JOIN on IS NOT DISTINCT FROM keeps the rows whose key matches nothing.
 SELECT a, x

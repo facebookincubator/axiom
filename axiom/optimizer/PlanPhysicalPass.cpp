@@ -48,6 +48,7 @@
 #include "axiom/optimizer/PlanUtils.h"
 #include "axiom/optimizer/PrecomputeProjections.h"
 #include "axiom/optimizer/VeloxExprImporter.h"
+#include "velox/core/PlanNode.h"
 
 namespace facebook::axiom::optimizer {
 
@@ -75,7 +76,7 @@ bool canPlaceAll(const ExprVector& conjuncts) {
 }
 
 // Reorder limit: inner / LEFT / RIGHT / FULL equi-joins,
-// plus filtering semijoin (kLeftSemiFilter), antijoin (kAnti),
+// plus filtering semijoin (kLeftSemiFilter), antijoins (kAnti, kRightAnti),
 // mark-preserving semijoin (kLeftSemiProject), and counting semijoin
 // (kCountingLeftSemiFilter). A non-deterministic filter must run on the rows
 // of the join it is written on, so it keeps the join out. So does an inner
@@ -99,7 +100,7 @@ bool isClusterable(const Join* join) {
   return kind == JoinType::kInner || kind == JoinType::kLeft ||
       kind == JoinType::kRight || kind == JoinType::kFull ||
       kind == JoinType::kLeftSemiFilter || kind == JoinType::kAnti ||
-      kind == JoinType::kLeftSemiProject;
+      kind == JoinType::kRightAnti || kind == JoinType::kLeftSemiProject;
 }
 
 // True when a Filter over `node` stands between joins the cluster enumerates
@@ -2256,8 +2257,15 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
     };
   }
 
-  // Adds the exchanges required by a join outside DPhyp and translates it.
+  // Adds the exchanges required by a join outside DPhyp and translates it. A
+  // join without keys runs as a nested loop join, which has semi and anti
+  // joins in left form only, so a right semi or anti join without keys takes
+  // its left form first.
   NodeCP makePhysicalJoin(Join::Key join) {
+    if (join.leftKeys.empty() &&
+        !velox::core::NestedLoopJoinNode::isSupported(join.joinType)) {
+      join.swapInputs();
+    }
     placeJoinInputs(
         join.joinType,
         join.nullAware,
@@ -2509,7 +2517,8 @@ class PhysicalPlanRewriter : public NodeRewriter<PhysicalContext> {
   NodeCP rewriteJoin(const Join* node, PhysicalContext& context) override {
     // Syntactic mode keeps every join in query order, including its input
     // orientation, except that the single-row input of an inner join without
-    // keys goes on the build side.
+    // keys goes on the build side, and a right semi or anti join without keys
+    // takes its left form (see `makePhysicalJoin`).
     if (options_.syntacticJoinOrder) {
       context.preferredPartitionKeys.clear();
       Join::Key join = rewriteJoinInputs(node, context);

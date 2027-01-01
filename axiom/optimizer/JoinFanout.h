@@ -108,6 +108,7 @@ class JoinFanout {
   ///   - left/right semi project: every left / right row, with a mark: true
   ///     on the rows the semi filter join outputs, false on the rows the anti
   ///     join outputs, and NULL on the rest.
+  ///   - right anti: right rows the right semi filter join does not output.
   ///   - anti: left rows the left semi filter join does not output. If
   ///     'nullAware', only rows with non-NULL keys, and only if the right
   ///     side has no NULL key. That has probability at least 1 minus the right

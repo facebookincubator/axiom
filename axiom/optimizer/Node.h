@@ -1553,8 +1553,8 @@ class Join : public Node {
     }
 
     /// Exchanges the left and right inputs, equi-keys, join type, and the side
-    /// that ships its keys of an inner or outer join. Preserves the filter,
-    /// null semantics, and output.
+    /// that ships its keys of a join `canSwapInputs` accepts. Preserves the
+    /// filter, null semantics, and output.
     void swapInputs();
   };
 
@@ -1669,6 +1669,25 @@ class Join : public Node {
     return nullAware || nullAsValue;
   }
 
+  /// Returns the columns of `keys`, one side's equi-join keys, that are
+  /// non-NULL on every row the join matches. A NULL key matches nothing, so
+  /// each key is non-NULL on a matched row. So are the columns of a key whose
+  /// functions all return NULL for a NULL argument: `a` in `a = x` and in
+  /// `a + 1 = x`, but not in `coalesce(a, 0) = x`. Returns no columns when
+  /// NULL keys match (see `nullKeysMatch`).
+  static PlanObjectSet
+  matchedKeyColumns(const ExprVector& keys, bool nullAware, bool nullAsValue);
+
+  /// Returns the `matchedKeyColumns` of both sides' keys.
+  static PlanObjectSet matchedKeyColumns(
+      const ExprVector& leftKeys,
+      const ExprVector& rightKeys,
+      bool nullAware,
+      bool nullAsValue);
+
+  /// Returns the `matchedKeyColumns` of both sides' keys of this join.
+  PlanObjectSet matchedKeyColumns() const;
+
   /// Returns whether `source` comes from an input preserved by `joinType`.
   static bool preservesSource(
       velox::core::JoinType joinType,
@@ -1681,7 +1700,8 @@ class Join : public Node {
   static velox::core::JoinType swapType(velox::core::JoinType joinType);
 
   /// True when `Key::swapInputs` can exchange the inputs of a join of
-  /// 'joinType' while preserving its output: an inner or outer join.
+  /// 'joinType' while preserving its output: an inner, outer, semi or anti
+  /// join other than a counting join.
   static bool canSwapInputs(velox::core::JoinType joinType);
 
   /// Returns the input of a join in a loop's step that can be loop-invariant

@@ -762,6 +762,22 @@ class PlanMatcherBuilder {
         std::move(rightMatcher), JoinType::kFull, std::move(joinCondition));
   }
 
+  PlanMatcherBuilder& nestedLoopJoinLeftSemiFilter(
+      PlanMatcherBuilder rightMatcher,
+      std::optional<std::string> joinCondition = std::nullopt) {
+    return nestedLoopJoin(
+        std::move(rightMatcher),
+        JoinType::kLeftSemiFilter,
+        std::move(joinCondition));
+  }
+
+  PlanMatcherBuilder& nestedLoopJoinAnti(
+      PlanMatcherBuilder rightMatcher,
+      std::optional<std::string> joinCondition = std::nullopt) {
+    return nestedLoopJoin(
+        std::move(rightMatcher), JoinType::kAnti, std::move(joinCondition));
+  }
+
   PlanMatcherBuilder& nestedLoopJoinLeftSemiProject(
       PlanMatcherBuilder rightMatcher,
       std::optional<std::string> joinCondition = std::nullopt) {

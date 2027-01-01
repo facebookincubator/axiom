@@ -813,6 +813,13 @@ TEST_F(EstimateProviderTest, join) {
           "SELECT b FROM t WHERE b NOT IN (SELECT a FROM t WHERE a < 5)",
           2'500,
       },
+      // A right anti join keeps the rows of 'w' that no row of 't' matches.
+      // 't.a < w.a' matches each row of 'w' to thousands of rows of 't', so
+      // almost every row of 'w' has a match.
+      {
+          "SELECT w.a FROM t RIGHT JOIN t w ON t.a < w.a WHERE t.a IS NULL",
+          1,
+      },
       // In a disjunction, that NOT IN is NULL on the rows whose 'b' is NULL and
       // true on those 2'500 rows, and 'a > 989' keeps another 1%.
       {

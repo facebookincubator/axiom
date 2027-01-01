@@ -15,7 +15,6 @@
  */
 #pragma once
 
-#include "axiom/optimizer/PlanObject.h"
 #include "axiom/optimizer/QueryGraph.h"
 
 namespace facebook::axiom::optimizer {

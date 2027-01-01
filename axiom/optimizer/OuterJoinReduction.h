@@ -22,8 +22,10 @@ namespace facebook::axiom::optimizer {
 
 class ExprSimplifier;
 
-/// Derives an effective join type and output identities when predicates reject
-/// NULL-padded rows.
+/// Derives an effective join type and output identities from the predicates
+/// above an outer join. A predicate that rejects the rows the join pads with
+/// NULLs makes the join inner, and one that no matched row passes leaves only
+/// the padded rows, which an anti join produces.
 ///
 /// A filter that rejects the right side's padded NULLs turns a left join into
 /// an inner join. The right output can then use its source column directly:
@@ -34,28 +36,51 @@ class ExprSimplifier;
 ///       source: left.a, right.b             left
 ///       left                                right
 ///       right
+///
+/// A filter that no matched row passes turns it into an anti join, and the
+/// right output reads NULL:
+///
+///   Filter(rightOutput IS NULL)         Project(left.a, NULL)
+///     LeftJoin(left.a = right.b)  ->      AntiJoin(left.a = right.b)
 class OuterJoinReduction {
  public:
-  /// Returns the effective join type after applying null-rejecting facts. A
-  /// conjunct of `pending` rejects a side's NULLs when `simplifier` folds it to
-  /// false or NULL with that side's columns NULL.
+  /// Returns the effective join type of `join` under the conjuncts `pending`
+  /// above it. `nonNullColumns` are the columns the plan above proves non-NULL.
+  ///   - Inner, when a conjunct or `nonNullColumns` rejects the NULLs an outer
+  ///     join pads a side with: `simplifier` folds the conjunct to false or
+  ///     NULL with that side's columns NULL.
+  ///   - Left, when a full join's conjuncts reject the left side's NULLs, and
+  ///     right for the right side's.
+  ///   - Anti or right anti, when a conjunct folds to false or NULL on every
+  ///     row a left or right join matches: `u.x IS NULL` over
+  ///     `t LEFT JOIN u ON t.a = u.x`. A matched row's equi-key columns are
+  ///     non-NULL, and so are the columns whose NULLs the join's filter
+  ///     rejects. A full join that a conjunct reduces to a left or right join
+  ///     reduces further the same way. An anti join that would drop the left
+  ///     input needs `canDropLeft`, and one that would drop the right input
+  ///     needs `canDropRight`.
   static velox::core::JoinType reduce(
-      velox::core::JoinType joinType,
+      const Join* join,
       const ExprVector& pending,
       const PlanObjectSet& nonNullColumns,
       const PlanObjectSet& leftColumns,
       const PlanObjectSet& rightColumns,
+      bool canDropLeft,
+      bool canDropRight,
       ExprSimplifier& simplifier);
 
   /// Maps fresh join outputs to the input columns that supply them.
   static PlanSubstitutions outputSources(const Join* join);
 
-  /// Returns output-to-source mappings made valid by `joinType`.
+  /// Returns the replacements of `join`'s outputs under `joinType`: an output
+  /// of a side the join now preserves reads its source column, and an output of
+  /// the side an anti join drops reads NULL.
   static PlanSubstitutions reducedOutputs(
       const Join* join,
       velox::core::JoinType joinType,
       const PlanObjectSet& leftColumns,
-      const PlanObjectSet& rightColumns);
+      const PlanObjectSet& rightColumns,
+      ExprFactory& exprs);
 };
 
 } // namespace facebook::axiom::optimizer
