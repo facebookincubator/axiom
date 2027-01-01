@@ -193,19 +193,19 @@ class EstimateProviderTest : public optimizer::test::QueryTestBase {
     return rows[0];
   }
 
-  // Returns the estimate of the first node of 'type' in the plan 'sql' parses
-  // to, after 'pass'.
-  Estimate
-  estimateNode(std::string_view sql, Optimizer::Pass pass, NodeType type) {
+  // Returns the cardinality estimated for the first node of 'type' in the plan
+  // 'sql' parses to, after 'pass'.
+  std::optional<float>
+  estimateNodeRows(std::string_view sql, Optimizer::Pass pass, NodeType type) {
     SCOPED_TRACE(sql);
-    Estimate result;
+    std::optional<float> rows;
     verifyOptimization(*parseSelect(sql), pass, [&](NodeCP root) {
       NodeCP node = findNode(root, type);
       VELOX_CHECK_NOT_NULL(node, "No node: {}", NodeTypeName::toName(type));
       EstimateProvider estimateProvider;
-      result = estimateProvider.estimate(node);
+      rows = estimateProvider.estimate(node).cardinality;
     });
-    return result;
+    return rows;
   }
 
   // Returns the estimated statistics of the output column of 'root'
@@ -599,11 +599,12 @@ TEST_F(EstimateProviderTest, aggregate) {
 
 // A GroupId emits each input row once per grouping set.
 TEST_F(EstimateProviderTest, groupId) {
-  const Estimate estimate = estimateNode(
-      "SELECT a, b, count(*) FROM t GROUP BY GROUPING SETS ((a), (b))",
-      Optimizer::Pass::kPlanPhysical,
-      NodeType::kGroupId);
-  EXPECT_EQ(estimate.cardinality, 20'000);
+  EXPECT_EQ(
+      estimateNodeRows(
+          "SELECT a, b, count(*) FROM t GROUP BY GROUPING SETS ((a), (b))",
+          Optimizer::Pass::kPlanPhysical,
+          NodeType::kGroupId),
+      20'000);
 }
 
 // With several drivers, an aggregation splits into a partial step and a final
@@ -754,6 +755,115 @@ TEST_F(EstimateProviderTest, join) {
           "WHERE w.x IS NULL")
           .first,
       5'000);
+
+  // Semi and anti joins keep each row of 't' once, however many rows it
+  // matches.
+  struct {
+    std::string_view sql;
+    float rows;
+  } semiAndAntiCases[] = {
+      // The 100 rows whose 'a' is one of the 10 values of 'b' match, 500 rows
+      // each. The anti join keeps the other 9'900.
+      {
+          "SELECT a FROM t WHERE EXISTS (SELECT 1 FROM t w WHERE w.b = t.a)",
+          100,
+      },
+      {
+          "SELECT a FROM t WHERE NOT EXISTS (SELECT 1 FROM t w WHERE w.b = t.a)",
+          9'900,
+      },
+      // A filter on the matched pairs leaves each of those rows with some of
+      // its 500 matches, so the joins keep the same rows as without it.
+      {
+          "SELECT a FROM t "
+          "WHERE EXISTS (SELECT 1 FROM t w WHERE w.b = t.a AND w.a < t.a)",
+          100,
+      },
+      {
+          "SELECT a FROM t "
+          "WHERE NOT EXISTS (SELECT 1 FROM t w WHERE w.b = t.a AND w.a < t.a)",
+          9'900,
+      },
+      // EXISTS in a disjunction is true on the 1% of the rows that match, and
+      // 'a > 989' keeps another 1%: 1 - 0.99 * 0.99 of the rows.
+      {
+          "SELECT a FROM t "
+          "WHERE EXISTS (SELECT 1 FROM t w WHERE w.b = t.a) OR a > 989",
+          199,
+      },
+      // A row whose 'b' is NULL matches nothing, so the semi join keeps the
+      // other half, and the anti join keeps the NULL half.
+      {
+          "SELECT b FROM t WHERE EXISTS (SELECT 1 FROM t w WHERE w.a = t.b)",
+          5'000,
+      },
+      {
+          "SELECT b FROM t WHERE NOT EXISTS (SELECT 1 FROM t w WHERE w.a = t.b)",
+          5'000,
+      },
+      // NOT IN keeps no row when the subquery has a NULL, as 'b' surely does.
+      {
+          "SELECT a FROM t WHERE a NOT IN (SELECT b FROM t)",
+          1,
+      },
+      // NOT IN keeps no row whose value is NULL. Of the 5'000 rows whose 'b' is
+      // not NULL, it keeps the half whose 'b' is not one of the 5 values of
+      // 'a'.
+      {
+          "SELECT b FROM t WHERE b NOT IN (SELECT a FROM t WHERE a < 5)",
+          2'500,
+      },
+      // In a disjunction, that NOT IN is NULL on the rows whose 'b' is NULL and
+      // true on those 2'500 rows, and 'a > 989' keeps another 1%.
+      {
+          "SELECT b FROM t "
+          "WHERE b NOT IN (SELECT a FROM t WHERE a < 5) OR a > 989",
+          2'575,
+      },
+  };
+  for (const auto& [sql, rows] : semiAndAntiCases) {
+    EXPECT_EQ(estimateRows(sql).first, rows);
+  }
+
+  // Each row of 't' matches the 10 rows with its 'a', and stays if the filter
+  // keeps any of them. The filter keeps each pair independently, with the
+  // probability it keeps a pair of the inner join.
+  // TODO: Compare after placement too, once the semi join estimate counts
+  // the build side's distinct tuples, which a partial aggregation on the build
+  // side does not change.
+  {
+    const float pairs =
+        estimateRows("SELECT t.a FROM t JOIN t w ON w.a = t.a").first.value();
+    const float keptPairs =
+        estimateRows("SELECT t.a FROM t JOIN t w ON w.a = t.a AND w.b < t.b")
+            .first.value();
+    EXPECT_EQ(pairs, 100'000);
+    EXPECT_NEAR(
+        estimateNodeRows(
+            "SELECT a FROM t "
+            "WHERE EXISTS (SELECT 1 FROM t w WHERE w.a = t.a AND w.b < t.b)",
+            Optimizer::Pass::kLowerRepeat,
+            NodeType::kJoin)
+            .value(),
+        10'000 * (1 - std::pow(1 - keptPairs / pairs, 10)),
+        1);
+  }
+
+  // INTERSECT ALL keeps, for each of the 10 values of 'b' that are values of
+  // 'a', as many rows as the side with fewer: 10 each. EXCEPT ALL keeps the
+  // other rows of its left side.
+  for (std::string_view sql : {
+           "SELECT a FROM t INTERSECT ALL SELECT b FROM t",
+           "SELECT b FROM t INTERSECT ALL SELECT a FROM t",
+       }) {
+    EXPECT_EQ(estimateRows(sql).first, 100);
+  }
+  for (std::string_view sql : {
+           "SELECT a FROM t EXCEPT ALL SELECT b FROM t",
+           "SELECT b FROM t EXCEPT ALL SELECT a FROM t",
+       }) {
+    EXPECT_EQ(estimateRows(sql).first, 9'900);
+  }
 
   // A full join null-extends each side on the rows of the other that match
   // nothing. Every value of 'x' is a value of 'a', so 'a' is never null.
@@ -1028,15 +1138,16 @@ TEST_F(EstimateProviderTest, vectorSearch) {
   };
 
   // A later pass lowers the search into searches of the index.
-  const Estimate estimate = estimateNode(
-      "SELECT name, id "
-      "FROM TABLE(vector_search("
-      "   queries => TABLE(SELECT name, embedding FROM queries), "
-      "   corpus => TABLE(items), embeddings => DESCRIPTOR(embedding), "
-      "   metric => 'cosine', k => 2, score => DESCRIPTOR(score)))",
-      Optimizer::Pass::kTranslate,
-      NodeType::kVectorSearch);
-  EXPECT_EQ(estimate.cardinality, 20);
+  EXPECT_EQ(
+      estimateNodeRows(
+          "SELECT name, id "
+          "FROM TABLE(vector_search("
+          "   queries => TABLE(SELECT name, embedding FROM queries), "
+          "   corpus => TABLE(items), embeddings => DESCRIPTOR(embedding), "
+          "   metric => 'cosine', k => 2, score => DESCRIPTOR(score)))",
+          Optimizer::Pass::kTranslate,
+          NodeType::kVectorSearch),
+      20);
 }
 
 TEST_F(EstimateProviderTest, limit) {

@@ -546,6 +546,11 @@ Goal and models:
 Optimize as well as the available information, models, and search budget allow.
 Producing the globally best plan for every query is not a requirement.
 
+Correct results are the floor. The bar is the best plan, produced quickly with
+little memory and CPU. Planning cost is part of every change. Estimation and
+costing run for every candidate the search considers, so redundant work there
+multiplies. Compute a derived value once per node or candidate and reuse it.
+
 - Preserve query semantics using explicit, verifiable invariants. Statistical
   estimates do not provide correctness guarantees. A query with `rand()` or a
   sample has a distribution of results, and a rewrite keeps that distribution.
@@ -571,6 +576,11 @@ Build general capabilities:
   query plan well.
 - Choose the design that handles the general case cleanly over the smallest
   diff. A narrow fix leaves sibling cases broken for someone else to find.
+- When a change exposes a class of problems, fix the class. List its members
+  across the operators and join types it applies to, and fix each one, in the
+  change or in follow-up changes named in it. A member that was broken before
+  the change still belongs to the class. When the scope grows, discuss how to
+  split the work. The class stays the scope.
 - An investigation can uncover a bug or gap worth fixing even when the
   motivating query's plan stays unchanged. Evaluate the fix by the correctness,
   estimates, or cost modeling it improves across the cases it applies to, and

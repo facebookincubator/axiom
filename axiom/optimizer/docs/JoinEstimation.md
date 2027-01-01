@@ -3,7 +3,9 @@
 This document describes how the optimizer estimates the rows a join produces
 and the statistics of its output columns. `EstimateProvider` computes a
 join's estimate from the estimates of its two inputs; the row count comes from
-`JoinFanout`, the key statistics from `JoinConstraints`.
+`JoinFanout`, the key statistics from `JoinConstraints`. Join enumeration
+(`CostModel`) estimates the joins it considers with the same `JoinFanout`
+formulas.
 
 For a compact cheat sheet, see
 [JoinEstimationQuickRef.md](JoinEstimationQuickRef.md).
@@ -24,8 +26,8 @@ An unknown row count or key NDV makes the join's row count unknown.
 
 The estimate first counts the pairs of rows that match on the keys.
 
-**Rows that take part.** A NULL key matches nothing, so only the rows whose
-keys are all non-NULL take part:
+**Rows that can match.** A NULL key matches nothing, so only the rows whose
+keys are all non-NULL can match:
 
 ```
 fL = Π (1 - nullFraction(leftKey))
@@ -36,7 +38,8 @@ A join that matches NULL keys as values (`nullAsValue`) has `fL = fR = 1`. A key
 with an unknown null fraction counts as having no NULLs.
 
 **Joint key NDV.** With several keys, a side's distinct key tuples are the
-product of its keys' NDVs, capped at the side's rows that take part:
+product of its keys' NDVs, capped at the side's rows that can match. A key with
+zero NDV makes both joint NDVs zero, and the join matches nothing:
 
 ```
 ndvL = min(Π ndv(leftKey),  |L| × fL)
@@ -53,29 +56,83 @@ matched = (|L| × fL) × (|R| × fR) / max(ndvL, ndvR)
 The formula is the same with the sides swapped. A join without keys pairs
 every row with every row: `matched = |L| × |R|`.
 
-**Filter.** The filter is part of the match condition, so it scales the
-matches for every join type:
+**Matched fractions.** Under the same assumption, the fraction of each side's
+rows that match a row of the other side is:
 
 ```
-matched = matched × filterSelectivity
+matchedFractionL = fL × min(1, ndvR / ndvL)
+matchedFractionR = fR × min(1, ndvL / ndvR)
 ```
 
-An unknown filter selectivity makes `matched` unknown.
+**Filter.** The filter is part of the match condition. It keeps a fraction
+`s = filterSelectivity` of the matched pairs, each independently:
+
+```
+kept = matched × s
+```
+
+An unknown filter selectivity makes `kept` unknown.
+
+## Semi and anti join rows
+
+A semi join outputs each row of its side that has a pair the filter keeps,
+once however many pairs it has. An anti join outputs the rest.
+
+**Semi rows.** Before the filter, the left side's matching rows are
+`matchedFractionL` of its rows, and no more than the matched pairs. Each has
+`k` pairs on average. It stays if the filter keeps any of them:
+
+```
+rowsL = min(|L| × matchedFractionL, matched)
+k = matched / rowsL
+semiL = rowsL × (1 − (1 − s)^k)
+antiL = |L| − semiL
+```
+
+The right side's `semiR` and `antiR` are symmetric.
+
+**Null-aware anti join.** `x NOT IN (subquery)` outputs a row only when `x` is
+not NULL, matches nothing, and the subquery has no NULL key. The right side has no NULL key with probability at
+least `1 − |R| × (1 − fR)`, one minus its expected number of NULL keys. That is
+exact when the right side has at most one NULL key, as after a grouping on the
+keys:
+
+```
+antiL = (|L| × fL − semiL) × max(0, 1 − |R| × (1 − fR))
+```
+
+**Counting joins.** `INTERSECT ALL` outputs, for each key, as many left rows as
+the side with fewer rows for that key. Assuming each side has equally many rows
+per key, that is `min(semiL, semiR)`. `EXCEPT ALL` outputs the rest of the left
+rows.
+
+**Mark of a semi project join.** A semi project join, as for `EXISTS` or `IN`
+in a disjunction, outputs every row of its side with a boolean mark. The mark
+is true on the rows the semi join outputs, false on the rows the anti join
+outputs, and NULL on the rest:
+
+```
+trueFraction = semiL / |L|
+nullFraction = 1 − (semiL + antiL) / |L|
+```
+
+The mark is NULL only for a null-aware join.
 
 ## Output rows by join type
 
 | Join type | Output rows |
 |-----------|-------------|
-| Inner | `matched` |
-| Left | `max(matched, \|L\|)` |
-| Right | `max(matched, \|R\|)` |
-| Full | `max(matched, \|L\|) + max(matched, \|R\|) − matched` |
-| Left semi filter | `min(\|L\|, matched)` |
-| Right semi filter | `min(\|R\|, matched)` |
+| Inner | `kept` |
+| Left | `max(kept, \|L\|)` |
+| Right | `max(kept, \|R\|)` |
+| Full | `max(kept, \|L\|) + max(kept, \|R\|) − kept` |
+| Left semi filter | `semiL` |
+| Right semi filter | `semiR` |
 | Left semi project | `\|L\|` |
 | Right semi project | `\|R\|` |
-| Anti | `\|L\| − min(\|L\|, matched)` |
-| Counting left semi filter | `min(\|L\|, \|R\|, matched)` |
+| Anti | `antiL` |
+| Counting left semi filter | `min(semiL, semiR)` |
+| Counting anti | `\|L\| − min(semiL, semiR)` |
 
 A left or right join whose other input has at most one row per key emits each
 row of its kept input exactly once, so its output is `|L|` (or `|R|`) whatever
@@ -109,7 +166,6 @@ For the right columns of a left join, `share` is the left rows that match
 nothing as a fraction of the output:
 
 ```
-matchedFractionL = fL × min(1, ndvR / ndvL)
 share = |L| × (1 − matchedFractionL) / outputRows
 ```
 
@@ -146,10 +202,15 @@ matched = 900 × 50 / 100 = 450
 |-----------|-------------|
 | Inner | 450 |
 | Left | max(450, 1000) = 1000 |
-| Left semi filter | min(1000, 450) = 450 |
+| Left semi filter | min(1000 × 0.45, 450) = 450 |
 | Anti | 1000 − 450 = 550 |
+| Null-aware anti (`a NOT IN (SELECT x FROM u)`) | 1000 × 0.9 − 450 = 450 |
 
 For the inner join, `a` and `x` both get NDV 50, range [50, 150] and no NULLs.
 
-For the left join, 45% of the left rows match (`0.9 × min(1, 50/100)`), so 550
-of the 1000 output rows are padded: `x` and `y` get a null fraction of 0.55.
+45% of the left rows match: `matchedFractionL = 0.9 × min(1, 50/100)`. The
+null-aware anti join leaves out the 100 rows whose `a` is NULL. `x` has no
+NULLs, so the subquery has no NULL key.
+
+For the left join, 550 of the 1000 output rows are padded: `x` and `y` get a
+null fraction of 0.55.
