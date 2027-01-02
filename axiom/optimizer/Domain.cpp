@@ -17,6 +17,7 @@
 #include "axiom/optimizer/Domain.h"
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -258,6 +259,29 @@ Domain Domain::unite(const Domain& other) const {
   combined.insert(combined.end(), other.ranges_.begin(), other.ranges_.end());
 
   return Domain(newNullsAllowed, normalize(std::move(combined)));
+}
+
+// static
+Domain Domain::intersectAll(std::vector<Domain> domains) {
+  // A value is in every domain when no complement contains it.
+  for (Domain& domain : domains) {
+    domain = domain.complement();
+  }
+  return uniteAll(std::move(domains)).complement();
+}
+
+// static
+Domain Domain::uniteAll(std::vector<Domain> domains) {
+  bool nullsAllowed{false};
+  std::vector<Range> ranges;
+  for (Domain& domain : domains) {
+    nullsAllowed = nullsAllowed || domain.nullsAllowed_;
+    std::move(
+        domain.ranges_.begin(),
+        domain.ranges_.end(),
+        std::back_inserter(ranges));
+  }
+  return Domain(nullsAllowed, normalize(std::move(ranges)));
 }
 
 Domain Domain::subtract(const Domain& other) const {
@@ -566,7 +590,8 @@ class DomainConverter {
       }
       const bool intersect = (name == SpecialFormCallNames::kAnd) ==
           (result == PredicateResult::kTrue);
-      std::optional<Domain> domain;
+      std::vector<Domain> domains;
+      domains.reserve(args.size());
       for (ExprCP arg : args) {
         auto next = convert(arg, result);
         if (!next.has_value()) {
@@ -575,13 +600,13 @@ class DomainConverter {
           }
           return std::nullopt;
         }
-        if (!domain.has_value()) {
-          domain = std::move(next);
-        } else {
-          domain = intersect ? domain->intersect(*next) : domain->unite(*next);
-        }
+        domains.push_back(std::move(*next));
       }
-      return domain;
+      if (domains.empty()) {
+        return std::nullopt;
+      }
+      return intersect ? Domain::intersectAll(std::move(domains))
+                       : Domain::uniteAll(std::move(domains));
     }
 
     if (name == functionNames.isNull && args.size() == 1 &&

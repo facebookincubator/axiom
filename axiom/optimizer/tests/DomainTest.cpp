@@ -89,6 +89,51 @@ TEST_F(DomainTest, uniteOverlapping) {
   ASSERT_EQ(result.ranges().size(), 1);
 }
 
+TEST_F(DomainTest, uniteAll) {
+  const auto value = [](int64_t v) { return Variant(v); };
+  // [1, 5] and (5, 8) merge into [1, 8); null joins from the last domain.
+  const auto united = Domain::uniteAll({
+      Domain::greaterThanOrEqual(value(1)).intersect(
+          Domain::lessThanOrEqual(value(5))),
+      Domain::greaterThan(value(5)).intersect(Domain::lessThan(value(8))),
+      Domain::singleValue(value(20)),
+      Domain::onlyNull(),
+  });
+  EXPECT_EQ(
+      united,
+      Domain::greaterThanOrEqual(value(1))
+          .intersect(Domain::lessThan(value(8)))
+          .unite(Domain::singleValue(value(20)))
+          .unite(Domain::onlyNull()));
+
+  EXPECT_EQ(Domain::uniteAll({}), Domain::none());
+}
+
+TEST_F(DomainTest, intersectAll) {
+  const auto value = [](int64_t v) { return Variant(v); };
+  // 'a >= 1 AND a <= 10 AND a <> 5', with all() adding nothing.
+  const auto intersected = Domain::intersectAll({
+      Domain::greaterThanOrEqual(value(1)),
+      Domain::lessThanOrEqual(value(10)),
+      Domain::notNull().subtract(Domain::singleValue(value(5))),
+      Domain::all(),
+  });
+  EXPECT_EQ(
+      intersected,
+      Domain::greaterThanOrEqual(value(1))
+          .intersect(Domain::lessThan(value(5)))
+          .unite(
+              Domain::greaterThan(value(5)).intersect(
+                  Domain::lessThanOrEqual(value(10)))));
+
+  // Null stays only when every domain allows it.
+  EXPECT_EQ(
+      Domain::intersectAll({Domain::onlyNull(), Domain::all()}),
+      Domain::onlyNull());
+
+  EXPECT_EQ(Domain::intersectAll({}), Domain::all());
+}
+
 TEST_F(DomainTest, subtract) {
   auto excluded = Domain::greaterThanOrEqual(Variant(int64_t{10}))
                       .intersect(Domain::lessThanOrEqual(Variant(int64_t{20})));

@@ -139,6 +139,15 @@ class Domain {
   /// OR: union of two domains.
   Domain unite(const Domain& other) const;
 
+  /// AND of any number of domains: the values every one of 'domains'
+  /// contains. Returns `all()` for no domains.
+  static Domain intersectAll(std::vector<Domain> domains);
+
+  /// OR of any number of domains: the values any of 'domains' contains.
+  /// Normalizes the ranges once, so the cost is O(n log n) in the number of
+  /// ranges. Returns `none()` for no domains.
+  static Domain uniteAll(std::vector<Domain> domains);
+
   /// Returns values present in this domain but not in 'other'.
   Domain subtract(const Domain& other) const;
 
