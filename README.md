@@ -75,8 +75,9 @@ make unittest                       # build and run tests
 
 Building Iceberg C++ requires a C++23-capable compiler (GCC 14+ or Clang 18+).
 The setup script installs C++20-compatible Iceberg headers, and Axiom builds as
-C++20. After installing the standard dependencies, run these commands from the
-repository root.
+C++20. The Avro reader uses zlib, Snappy, and Zstandard.
+After installing the standard dependencies and codecs, run these commands from
+the repository root.
 
 ```sh
 scripts/setup-iceberg-cpp.sh
@@ -84,7 +85,13 @@ EXTRA_CMAKE_FLAGS="-DAXIOM_ENABLE_ICEBERG_CPP=ON" make debug
 ```
 
 The setup script installs nanoarrow and the static Iceberg core, data, and REST
-libraries in `INSTALL_PREFIX`, with the Iceberg bundle disabled.
+libraries in `INSTALL_PREFIX`, with the Iceberg bundle disabled. To use the
+reader from C++, link `axiom_iceberg_avro`, include
+`axiom/connectors/iceberg/IcebergAvroReader.h`, and call
+`facebook::axiom::connector::iceberg::registerIcebergManifestReaders()`
+before opening Iceberg manifests or manifest lists. See the
+[Avro manifest reader coverage and limitations](axiom/connectors/iceberg/tests/README.md)
+for differences from Iceberg Java.
 
 ### Running Tests
 
