@@ -226,7 +226,7 @@ void LocalTableBuilder::build(const std::string& tablePath) {
     readerOptions.setFileFormat(fileFormat_);
 
     if (fileFormat_ == velox::dwio::common::FileFormat::TEXT && tableType) {
-      readerOptions.setFileSchema(tableType);
+      readerOptions.setTableSchema(tableType);
     }
 
     auto input = std::make_unique<velox::dwio::common::BufferedInput>(
